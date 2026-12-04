@@ -8,8 +8,9 @@ namespace bjit
         constexpr std::uint32_t s_FirstArgumentOffset = 4;
     }
 
-    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention) noexcept :
+    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller) noexcept :
         m_Registers(registers),
+        m_Caller(caller),
         m_Thread(thread),
         m_Convention(convention)
     {
@@ -32,13 +33,32 @@ namespace bjit
         return load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + s_FirstArgumentOffset + index * 4);
     }
 
+    TitleCallResult CallFrame::call(Address function, std::span<const std::uint32_t> arguments)
+    {
+        if (!m_Caller || m_Ended)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        const TitleCallResult result = m_Caller->callTitle(function, arguments);
+        m_Ended = result.Status != TitleCallStatus::Returned;
+        return result;
+    }
+
     void CallFrame::returns(std::uint32_t value) noexcept
     {
+        if (m_Ended)
+        {
+            return;
+        }
         m_Registers[static_cast<std::size_t>(Register::EAX)] = value;
     }
 
     void CallFrame::returns64(std::uint64_t value) noexcept
     {
+        if (m_Ended)
+        {
+            return;
+        }
         m_Registers[static_cast<std::size_t>(Register::EAX)] = static_cast<std::uint32_t>(value);
         m_Registers[static_cast<std::size_t>(Register::EDX)] = static_cast<std::uint32_t>(value >> 32);
     }

@@ -1,5 +1,6 @@
 #include "execute/Dispatcher.hpp"
 
+#include <algorithm>
 #include <span>
 
 namespace bjit
@@ -10,6 +11,7 @@ namespace bjit
         // so a call through it arrives here with the ordinal in the low bits.
         constexpr Address s_KernelOrdinalBase = 0x80000000;
         constexpr Address s_KernelOrdinalEnd = 0x80000200;
+        constexpr std::uint32_t s_DirectionFlag = 0x400;
 
         std::uint32_t calleeCleanupBytes(const HostBinding& binding)
         {
@@ -28,64 +30,146 @@ namespace bjit
 
     Result<StopInfo> Dispatcher::run(ThreadContext& context)
     {
+        m_Context = &context;
+        m_Stop.reset();
+        loop(std::nullopt);
+        return std::move(*m_Stop);
+    }
+
+    Dispatcher::LoopEnd Dispatcher::loop(std::optional<Address> escapeESP)
+    {
+        ThreadContext& context = *m_Context;
         for (;;)
         {
+            if (m_Stop)
+            {
+                return LoopEnd::Stopped;
+            }
             // Blocks are not chained yet, so every block returns here and sees a stop request.
             if (m_Environment.StopRequested.load(std::memory_order_relaxed))
             {
-                return stopInfo(context, StopReason::Terminated);
+                stop(StopReason::Terminated);
+                return LoopEnd::Stopped;
             }
             const Address address = context.EIP;
+            if (escapeESP)
+            {
+                if (address == NestedReturnAddress)
+                {
+                    return LoopEnd::Returned;
+                }
+                if (context.GPR[static_cast<std::size_t>(Register::ESP)] > *escapeESP)
+                {
+                    return LoopEnd::Escaped;
+                }
+            }
             if (address == ThreadExitAddress)
             {
-                return stopInfo(context, StopReason::ThreadExit);
+                stop(StopReason::ThreadExit);
+                return LoopEnd::Stopped;
             }
             if (const auto binding = m_Environment.Bindings.find(address))
             {
-                if (!callHost(context, *binding))
-                {
-                    return stopInfo(context, StopReason::ThreadExit);
-                }
+                callHost(*binding);
                 continue;
             }
             if (address >= s_KernelOrdinalBase && address < s_KernelOrdinalEnd)
             {
-                return stopInfo(context, StopReason::KernelCall);
+                stop(StopReason::KernelCall);
+                return LoopEnd::Stopped;
             }
 
             auto block = blockAt(address);
             if (!block)
             {
-                return std::unexpected(std::move(block.error()));
+                m_Stop = std::unexpected(std::move(block.error()));
+                return LoopEnd::Stopped;
             }
             if (!*block)
             {
-                return stopInfo(context, StopReason::InvalidTarget);
+                stop(StopReason::InvalidTarget);
+                return LoopEnd::Stopped;
             }
             context.Target = (*block)->HostStart;
             context.Stop = StopReason::None;
             m_Environment.Stubs.enter(context);
             if (context.Stop != StopReason::None)
             {
-                return stopInfo(context, context.Stop);
+                stop(context.Stop);
+                return LoopEnd::Stopped;
             }
         }
     }
 
-    bool Dispatcher::callHost(ThreadContext& context, const HostBinding& binding) const
+    void Dispatcher::callHost(const HostBinding& binding)
     {
-        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention);
+        ThreadContext& context = *m_Context;
+        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this);
         const Address returnAddress = frame.returnAddress();
         binding.Function(frame);
+        if (m_Stop)
+        {
+            return;
+        }
+        if (m_Escaped)
+        {
+            // The title left the call by unwinding; it continues where it went.
+            m_Escaped = false;
+            return;
+        }
         if (frame.exitsThread())
         {
-            return false;
+            stop(StopReason::ThreadExit);
+            return;
         }
         // Return as the called function would: pop the return address and, for callee
         // cleanup, the stack arguments.
         context.EIP = returnAddress;
         context.GPR[static_cast<std::size_t>(Register::ESP)] += 4 + calleeCleanupBytes(binding);
-        return true;
+    }
+
+    TitleCallResult Dispatcher::callTitle(Address function, std::span<const std::uint32_t> arguments)
+    {
+        ThreadContext& context = *m_Context;
+        if (m_Stop)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        std::uint32_t saved[8];
+        std::copy(std::begin(context.GPR), std::end(context.GPR), saved);
+        const Address savedEIP = context.EIP;
+        const std::uint32_t savedEFLAGS = context.EFLAGS;
+
+        const Address escapeESP = context.GPR[static_cast<std::size_t>(Register::ESP)];
+        Address stackPointer = escapeESP;
+        for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
+        {
+            stackPointer -= 4;
+            store(stackPointer, *it);
+        }
+        stackPointer -= 4;
+        store(stackPointer, NestedReturnAddress);
+        context.GPR[static_cast<std::size_t>(Register::ESP)] = stackPointer;
+        context.EIP = function;
+        // Title functions expect the direction flag clear.
+        context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
+
+        switch (loop(escapeESP))
+        {
+        case LoopEnd::Returned: {
+            const TitleCallResult result{ TitleCallStatus::Returned, context.GPR[static_cast<std::size_t>(Register::EAX)], context.GPR[static_cast<std::size_t>(Register::EDX)] };
+            std::copy(std::begin(saved), std::end(saved), context.GPR);
+            context.EIP = savedEIP;
+            context.EFLAGS = savedEFLAGS;
+            return result;
+        }
+        case LoopEnd::Escaped:
+            m_Escaped = true;
+            return { TitleCallStatus::Escaped, 0, 0 };
+        case LoopEnd::Stopped:
+            break;
+        }
+        return { TitleCallStatus::Stopped, 0, 0 };
     }
 
     Result<const TranslatedBlock*> Dispatcher::blockAt(Address address) const
@@ -113,8 +197,9 @@ namespace bjit
         return &cached;
     }
 
-    StopInfo Dispatcher::stopInfo(const ThreadContext& context, StopReason reason) const
+    void Dispatcher::stop(StopReason reason)
     {
+        const ThreadContext& context = *m_Context;
         StopInfo info{};
         info.Reason = reason;
         info.Thread = m_Thread;
@@ -137,6 +222,6 @@ namespace bjit
             info.KernelOrdinal = context.EIP - s_KernelOrdinalBase;
         }
         info.Instruction = m_Environment.BlockTranslator.describe(context.EIP);
-        return info;
+        m_Stop = std::move(info);
     }
 }

@@ -27,7 +27,7 @@ namespace bjit
 
     // Maps title addresses to their translations, and host code back to title addresses.
     //
-    // Thread-safe. Blocks are never removed, so returned references stay valid. The fault
+    // Thread-safe. Blocks are never freed, so returned references stay valid. The fault
     // handler calls titleAddressAt from signal context; it takes the lock only for program
     // counters within the range of translated code, which no thread faults in while holding it.
     class CodeCache
@@ -42,10 +42,15 @@ namespace bjit
         // The title instruction whose translation contains host address pc, if any.
         std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
 
+        // Stops finding blocks with instructions in [begin, end), so that they are translated
+        // again. Their code stays, since a thread may still be leaving it.
+        void invalidate(Address begin, Address end);
+
     private:
         mutable std::shared_mutex m_Mutex;
         std::unordered_map<Address, std::unique_ptr<TranslatedBlock>> m_Blocks;
         std::map<std::uintptr_t, const TranslatedBlock*> m_ByHostAddress;
+        std::vector<std::unique_ptr<TranslatedBlock>> m_Retired;
         std::atomic<std::uintptr_t> m_LowestHost = UINTPTR_MAX;
         std::atomic<std::uintptr_t> m_HighestHost = 0;
     };

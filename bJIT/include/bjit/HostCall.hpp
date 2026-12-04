@@ -34,6 +34,35 @@ namespace bjit
         EDI
     };
 
+    enum class TitleCallStatus : std::uint8_t
+    {
+        // The title function returned; its result is in EAX and EDX.
+        Returned,
+        // The title unwound past the host function, as SEH and C++ exception handling do,
+        // and continues there. The host function must return at once without touching
+        // the frame.
+        Escaped,
+        // The thread stopped. The host function must return at once.
+        Stopped
+    };
+
+    struct TitleCallResult
+    {
+        TitleCallStatus Status;
+        std::uint32_t EAX;
+        std::uint32_t EDX;
+    };
+
+    // Runs title code on the thread of a host call. Implemented by bJIT.
+    class TitleCaller
+    {
+    public:
+        virtual TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) = 0;
+
+    protected:
+        ~TitleCaller() = default;
+    };
+
     // A title thread's call into a host function. The thread is suspended in the call: its
     // stack holds the return address and then the stack arguments. After the function
     // returns, bJIT returns to the caller as the calling convention requires, unless the
@@ -41,7 +70,7 @@ namespace bjit
     class CallFrame
     {
     public:
-        BJIT_API CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention) noexcept;
+        BJIT_API CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller = nullptr) noexcept;
 
         // Argument index, counting from zero, as a 32-bit value. A 64-bit argument takes
         // two consecutive indices, low half first.
@@ -67,6 +96,19 @@ namespace bjit
             return m_Convention;
         }
 
+        // Calls the title function at function on this thread, with arguments pushed as
+        // stdcall and cdecl expect, and returns when it returns. The function may call host
+        // functions in turn. The thread's registers are restored afterwards, except EAX and
+        // EDX, which are in the result. Fails as Stopped when the frame has no caller.
+        BJIT_API TitleCallResult call(Address function, std::span<const std::uint32_t> arguments);
+
+        // Whether a title call escaped or stopped, after which the frame no longer
+        // describes the call and returns() does nothing.
+        bool ended() const noexcept
+        {
+            return m_Ended;
+        }
+
         // Ends the calling thread instead of returning to the caller.
         void exitThread() noexcept
         {
@@ -80,9 +122,11 @@ namespace bjit
 
     private:
         std::span<std::uint32_t, 8> m_Registers;
+        TitleCaller* m_Caller;
         ThreadID m_Thread;
         CallingConvention m_Convention;
         bool m_ExitsThread = false;
+        bool m_Ended = false;
     };
 
     // A host function bound to a title address. It runs on the calling title thread's host

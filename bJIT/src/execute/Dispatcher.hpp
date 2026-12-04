@@ -7,11 +7,16 @@
 #include "translate/Translator.hpp"
 
 #include <bjit/Execution.hpp>
+#include <bjit/HostCall.hpp>
 
 #include <atomic>
+#include <optional>
 
 namespace bjit
 {
+    // Title calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
+    constexpr Address NestedReturnAddress = 0xFFFFFFF4;
+
     // What a dispatcher runs title code with. Shared by all title threads.
     struct ExecutionEnvironment
     {
@@ -23,8 +28,9 @@ namespace bjit
     };
 
     // Runs one title thread: calls the host function bound at its EIP, or finds or translates
-    // the block there and enters it, and repeats until the thread stops.
-    class Dispatcher
+    // the block there and enters it, and repeats until the thread stops. Host functions can
+    // call title code in turn, which runs a nested loop on the same thread.
+    class Dispatcher final : public TitleCaller
     {
     public:
         Dispatcher(const ExecutionEnvironment& environment, ThreadID thread) :
@@ -35,13 +41,29 @@ namespace bjit
 
         Result<StopInfo> run(ThreadContext& context);
 
+        TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) override;
+
     private:
-        // Returns false when the call ended the thread.
-        bool callHost(ThreadContext& context, const HostBinding& binding) const;
+        enum class LoopEnd
+        {
+            Stopped,
+            Returned,
+            Escaped
+        };
+
+        // Runs until the thread stops, or, nested with escapeESP, until the title returns to
+        // NestedReturnAddress or unwinds its stack above escapeESP.
+        LoopEnd loop(std::optional<Address> escapeESP);
+        void callHost(const HostBinding& binding);
         Result<const TranslatedBlock*> blockAt(Address address) const;
-        StopInfo stopInfo(const ThreadContext& context, StopReason reason) const;
+        void stop(StopReason reason);
 
         const ExecutionEnvironment& m_Environment;
         ThreadID m_Thread;
+        ThreadContext* m_Context = nullptr;
+        // How the thread ended, once it has.
+        std::optional<Result<StopInfo>> m_Stop;
+        // Set by a nested loop that the title escaped, for the host call it escaped from.
+        bool m_Escaped = false;
     };
 }

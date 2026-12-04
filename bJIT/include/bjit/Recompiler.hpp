@@ -41,6 +41,14 @@ namespace bjit
         // The loaded image, or null.
         BJIT_API const XBEImage* image() const noexcept;
 
+        // Loads or unloads one of the image's sections, by its index in XBEImage::sections.
+        // Sections are loaded once: loading a loaded section does nothing, and reference
+        // counting across loads is the kernel's. Unloading discards translations of the
+        // section's code, so a section loaded again is translated again.
+        BJIT_API Result<void> loadSection(std::size_t index);
+        BJIT_API Result<void> unloadSection(std::size_t index);
+        BJIT_API bool isSectionLoaded(std::size_t index) const noexcept;
+
         // Runs the loaded image's entry point on a new main thread, with a minimal stack and
         // processor control region, until the title stops: see waitForStop. For running a
         // title without a kernel. The thread's memory stays mapped until the next run or

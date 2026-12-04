@@ -52,7 +52,7 @@ namespace bjit
         m_Image(&image),
         m_Reservation(std::move(reservation)),
         m_PageReferences(alignUp(image.imageSize(), s_PageSize) / s_PageSize),
-        m_SectionLoaded(image.sections().size())
+        m_SectionLoaded(std::make_unique<std::atomic<bool>[]>(image.sections().size()))
     {
     }
 
@@ -62,7 +62,7 @@ namespace bjit
         for (std::size_t i = 0; i < sections.size(); i++)
         {
             const XBESection& section = sections[i];
-            if (m_SectionLoaded[i] && address >= section.VirtualAddress && address - section.VirtualAddress < section.VirtualSize)
+            if (address >= section.VirtualAddress && address - section.VirtualAddress < section.VirtualSize && m_SectionLoaded[i].load(std::memory_order_acquire))
             {
                 return section.VirtualAddress + section.VirtualSize - address;
             }
@@ -72,7 +72,7 @@ namespace bjit
 
     Result<void> ImageMapping::loadSection(std::size_t index)
     {
-        if (m_SectionLoaded[index])
+        if (isSectionLoaded(index))
         {
             return {};
         }
@@ -85,19 +85,20 @@ namespace bjit
         const std::span<const std::byte> data = m_Image->sectionData(index);
         std::memcpy(toPointer<void>(section.VirtualAddress), data.data(), data.size());
         std::memset(toPointer<std::byte>(section.VirtualAddress) + data.size(), 0, section.VirtualSize - data.size());
-        m_SectionLoaded[index] = true;
+        // Published after the data, so that translation never reads a half-loaded section.
+        m_SectionLoaded[index].store(true, std::memory_order_release);
         return {};
     }
 
     void ImageMapping::unloadSection(std::size_t index)
     {
-        if (!m_SectionLoaded[index])
+        if (!isSectionLoaded(index))
         {
             return;
         }
         const XBESection& section = m_Image->sections()[index];
+        m_SectionLoaded[index].store(false, std::memory_order_release);
         releasePages(section.VirtualAddress, section.VirtualSize);
-        m_SectionLoaded[index] = false;
     }
 
     Result<void> ImageMapping::retainPages(Address address, std::size_t size)

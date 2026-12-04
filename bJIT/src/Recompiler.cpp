@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 
@@ -67,6 +68,8 @@ namespace bjit
         // Declared before the mapping, which refers to it.
         std::optional<XBEImage> Image;
         std::optional<ImageMapping> Mapping;
+        // Serializes section loads and unloads.
+        std::mutex SectionMutex;
         TitleMemory Memory;
         HostBindings Bindings;
         std::optional<ExecutionStubs> Stubs;
@@ -315,6 +318,48 @@ namespace bjit
     Result<void> Recompiler::releaseTitleMemory(Address base)
     {
         return m_State->Memory.release(base);
+    }
+
+    Result<void> Recompiler::loadSection(std::size_t index)
+    {
+        State& state = *m_State;
+        if (!state.Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (index >= state.Image->sections().size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+        }
+        std::scoped_lock lock(state.SectionMutex);
+        return state.Mapping->loadSection(index);
+    }
+
+    Result<void> Recompiler::unloadSection(std::size_t index)
+    {
+        State& state = *m_State;
+        if (!state.Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (index >= state.Image->sections().size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+        }
+        std::scoped_lock lock(state.SectionMutex);
+        if (state.Mapping->isSectionLoaded(index))
+        {
+            const XBESection& section = state.Image->sections()[index];
+            state.Mapping->unloadSection(index);
+            state.Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
+        }
+        return {};
+    }
+
+    bool Recompiler::isSectionLoaded(std::size_t index) const noexcept
+    {
+        const State& state = *m_State;
+        return state.Image && index < state.Image->sections().size() && state.Mapping->isSectionLoaded(index);
     }
 
     const XBEImage* Recompiler::image() const noexcept

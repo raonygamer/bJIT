@@ -56,4 +56,26 @@ namespace bjit
         }
         return std::prev(instruction)->second;
     }
+
+    void CodeCache::invalidate(Address begin, Address end)
+    {
+        std::unique_lock lock(m_Mutex);
+        for (auto it = m_Blocks.begin(); it != m_Blocks.end();)
+        {
+            const auto& instructions = it->second->Instructions;
+            const bool overlaps = std::any_of(instructions.begin(), instructions.end(), [&](const auto& instruction)
+            {
+                return instruction.second >= begin && instruction.second < end;
+            });
+            if (overlaps)
+            {
+                m_Retired.push_back(std::move(it->second));
+                it = m_Blocks.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
 }
