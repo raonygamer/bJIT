@@ -51,6 +51,11 @@ namespace bjit
         // The reservation holding the pages of [address, address + size). Called locked.
         Result<std::pair<AddressReservation*, PageRange>> locate(Address address, std::uint32_t size);
         Result<Address> track(Result<AddressReservation> reservation);
+        // Calls visit with each reservation holding pages of [address, address + size),
+        // through its own addresses or its mirror's: the reservation, the part's start at
+        // its own addresses and its size, and where the range names the part. Called locked.
+        template <typename Visit>
+        Result<void> forEachPart(Address address, std::uint32_t size, Visit&& visit);
 
         std::mutex m_Mutex;
         std::map<Address, AddressReservation> m_Reservations;

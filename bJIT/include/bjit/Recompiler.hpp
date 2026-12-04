@@ -151,19 +151,25 @@ namespace bjit
         BJIT_API Result<void> decommitTitleMemory(Address address, std::uint32_t size);
         BJIT_API Result<void> releaseTitleMemory(Address base);
 
-        // Starts tracking writes to the 4 KB pages covering the range, which must lie in one
-        // reservation: from now on, takeTitleWrites reports those of them that are written,
-        // by title code, host code or the host's kernel, through the range or its mirror.
-        // Decommitting a page counts as writing it. Tracking costs a fault on the first
-        // write to a page after each report of it. Fails with Unsupported where the host
-        // cannot track writes to that memory; Linux needs userfaultfd's asynchronous write
-        // protection and PAGEMAP_SCAN (Linux 6.7), and Windows cannot track mirrored memory.
+        // Starts tracking writes to the 4 KB pages of the range that lie in reservations,
+        // which the range may span: from now on, takeTitleWrites reports those of them that
+        // are written, by title code, host code or the host's kernel, through either address
+        // of mirrored memory. Committing or decommitting a page counts as writing it.
+        // Tracking costs a fault on the first write to a page after each report of it.
+        // Fails with Unsupported where the host cannot track writes; Linux needs
+        // userfaultfd's asynchronous write protection and PAGEMAP_SCAN (Linux 6.7).
+        //
+        // On Windows tracked pages are read-only until their first write after a report,
+        // and the system's own writes into them fail with ERROR_NOACCESS rather than fault:
+        // a caller passing title memory to the system writes each page from its own code
+        // first, or retries after doing so.
         BJIT_API Result<void> trackTitleWrites(Address address, std::uint32_t size);
-        // Appends to written the pages of the range, in tracked memory, written since
-        // tracking started or since they were last reported, and tracks them again. Ranges
-        // are at the addresses of the range given, whichever of a mirrored reservation's two
-        // it names; they may come in any order. Thread-safe, also with the title's writes: a
-        // write that races with the report is reported now or by the next one.
+        // Appends to written the pages of the range written since tracking started or since
+        // they were last reported, and tracks them again. Ranges are at the addresses of the
+        // range given, whichever of a mirrored reservation's two it names, and may come in
+        // any order. Fails with Unsupported where part of the range is reserved but not
+        // tracked. Thread-safe, also with the title's writes: a write that races with the
+        // report is reported now or by the next one.
         BJIT_API Result<void> takeTitleWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written);
 
     private:

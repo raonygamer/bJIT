@@ -399,6 +399,33 @@ namespace bjit::tests
             BJIT_CHECK(pagesOf(written) == std::vector<Address>{ base + 0x6000 });
             BJIT_CHECK(recompiler.releaseTitleMemory(base));
         });
+
+        const TestCase s_TrackedWritesAcross("Write tracking spans reservations and skips what is not reserved", []
+        {
+            Recompiler recompiler;
+            constexpr Address first = 0x60000000;
+            constexpr Address second = 0x60020000;
+            constexpr Address untracked = 0x60040000;
+            for (const Address base : { first, second, untracked })
+            {
+                BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
+                BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
+            }
+            const auto tracked = recompiler.trackTitleWrites(first, untracked - first);
+            if (!tracked)
+            {
+                BJIT_CHECK(tracked.error().Code == ErrorCode::Unsupported);
+                return;
+            }
+            store<std::uint32_t>(first + 0xF000, 1);
+            store<std::uint32_t>(second, 2);
+            std::vector<AddressRange> written;
+            BJIT_CHECK(recompiler.takeTitleWrites(first, untracked - first, written));
+            BJIT_CHECK((pagesOf(written) == std::vector<Address>{ first + 0xF000, second }));
+            written.clear();
+            BJIT_CHECK(recompiler.takeTitleWrites(first, untracked - first + 0x1000, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(recompiler.trackTitleWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
+        });
     }
 }
 
