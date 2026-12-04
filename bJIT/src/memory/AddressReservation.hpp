@@ -15,6 +15,9 @@ namespace bjit
         // Fails with AddressInUse when any part of the range is already mapped.
         static Result<AddressReservation> reserve(Address base, std::size_t size);
 
+        // Reserves the first free range of the given size within [low, high).
+        static Result<AddressReservation> reserveWithin(Address low, Address high, std::size_t size);
+
         // The granularity a reservation's base and size must be aligned to.
         static std::size_t granularity() noexcept;
 

@@ -1,0 +1,39 @@
+#pragma once
+
+#include <bjit/Error.hpp>
+
+#include <asmjit/core.h>
+
+namespace bjit
+{
+    struct ThreadContext;
+
+    // The host code that switches between bJIT and translated code.
+    //
+    // enter saves the host's callee-saved state, loads the title's registers from the
+    // context and jumps to its Target, with R15 holding the context. Translated code leaves
+    // through exit, which stores the title's registers back, restores the host state and
+    // returns from enter. Neither touches the title's stack.
+    class ExecutionStubs
+    {
+    public:
+        using EnterFunction = void (*)(ThreadContext*);
+
+        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime);
+
+        void enter(ThreadContext& context) const
+        {
+            m_Enter(&context);
+        }
+
+        // Translated code jumps here with R15 holding the context and EIP already stored.
+        void* exitAddress() const noexcept
+        {
+            return m_Exit;
+        }
+
+    private:
+        EnterFunction m_Enter = nullptr;
+        void* m_Exit = nullptr;
+    };
+}

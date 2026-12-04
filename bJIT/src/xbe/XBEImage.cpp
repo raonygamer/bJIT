@@ -2,6 +2,7 @@
 
 #include "xbe/XBELayout.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>

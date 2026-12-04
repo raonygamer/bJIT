@@ -1,5 +1,6 @@
 #include "xbe/ImageMapping.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 
@@ -53,6 +54,20 @@ namespace bjit
         m_PageReferences(alignUp(image.imageSize(), s_PageSize) / s_PageSize),
         m_SectionLoaded(image.sections().size())
     {
+    }
+
+    std::size_t ImageMapping::readableBytes(Address address) const noexcept
+    {
+        const std::span<const XBESection> sections = m_Image->sections();
+        for (std::size_t i = 0; i < sections.size(); i++)
+        {
+            const XBESection& section = sections[i];
+            if (m_SectionLoaded[i] && address >= section.VirtualAddress && address - section.VirtualAddress < section.VirtualSize)
+            {
+                return section.VirtualAddress + section.VirtualSize - address;
+            }
+        }
+        return 0;
     }
 
     Result<void> ImageMapping::loadSection(std::size_t index)

@@ -1,5 +1,11 @@
 #include <bjit/Recompiler.hpp>
 
+#include "execute/Dispatcher.hpp"
+#include "execute/ExecutionStubs.hpp"
+#include "execute/FaultHandler.hpp"
+#include "execute/TitleThread.hpp"
+#include "translate/CodeCache.hpp"
+#include "translate/Translator.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <Zydis/Zydis.h>
@@ -42,6 +48,11 @@ namespace bjit
         // Declared before the mapping, which refers to it.
         std::optional<XBEImage> Image;
         std::optional<ImageMapping> Mapping;
+        std::optional<ExecutionStubs> Stubs;
+        CodeCache Cache;
+        std::optional<Translator> BlockTranslator;
+        // Kept after it stops, so that its memory stays inspectable.
+        std::optional<TitleThread> MainThread;
     };
 
     std::string_view version() noexcept
@@ -91,6 +102,41 @@ namespace bjit
         }
         m_State->Mapping.emplace(std::move(*mapping));
         return {};
+    }
+
+    Result<StopInfo> Recompiler::run()
+    {
+        State& state = *m_State;
+        if (!state.Image)
+        {
+            return fail(ErrorCode::InvalidImage, "no image is loaded");
+        }
+        if (!state.Stubs)
+        {
+            auto stubs = ExecutionStubs::create(state.Runtime);
+            if (!stubs)
+            {
+                return std::unexpected(std::move(stubs.error()));
+            }
+            state.Stubs.emplace(*stubs);
+            state.BlockTranslator.emplace(state.Decoder, state.Runtime, *state.Mapping, state.Stubs->exitAddress());
+        }
+
+        const XBEImage& image = *state.Image;
+        state.MainThread.reset();
+        auto thread = TitleThread::create(image.entryPoint(), image.stackCommit(), image.baseAddress() + image.imageSize());
+        if (!thread)
+        {
+            return std::unexpected(std::move(thread.error()));
+        }
+        state.MainThread.emplace(std::move(*thread));
+        auto faultHandler = FaultHandler::install(state.Cache, state.Stubs->exitAddress());
+        if (!faultHandler)
+        {
+            return std::unexpected(std::move(faultHandler.error()));
+        }
+        Dispatcher dispatcher(*state.BlockTranslator, state.Cache, *state.Stubs);
+        return dispatcher.run(state.MainThread->context());
     }
 
     const XBEImage* Recompiler::image() const noexcept

@@ -1,0 +1,112 @@
+#include "execute/ExecutionStubs.hpp"
+
+#include "execute/ThreadContext.hpp"
+
+#include <asmjit/x86.h>
+
+#include <cstddef>
+#include <format>
+
+namespace bjit
+{
+    namespace
+    {
+        using namespace asmjit;
+
+        constexpr x86::Gp s_Context = x86::r15;
+
+        x86::Mem field(std::size_t offset, std::uint32_t size)
+        {
+            return x86::ptr(s_Context, static_cast<std::int32_t>(offset), size);
+        }
+
+        // Both host ABIs' callee-saved general purpose registers.
+        const x86::Gp s_SavedRegisters[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
+        // Windows also preserves XMM6-15; the title can only touch XMM0-7.
+        constexpr std::uint32_t s_SavedXMMCount = 10;
+        // After 8 pushes the stack is 8 bytes off alignment.
+        constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
+    }
+
+    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime)
+    {
+        CodeHolder code;
+        code.init(runtime.environment());
+        x86::Assembler a(&code);
+        Label exit = a.new_label();
+
+        // enter(ThreadContext*)
+        for (const x86::Gp& reg : s_SavedRegisters)
+        {
+            a.push(reg);
+        }
+        a.sub(x86::rsp, s_XMMSaveSize);
+        for (std::uint32_t i = 0; i < s_SavedXMMCount; i++)
+        {
+            a.movups(x86::ptr(x86::rsp, std::int32_t(i * 16)), x86::xmm(6 + i));
+        }
+#ifdef _WIN32
+        a.mov(s_Context, x86::rcx);
+#else
+        a.mov(s_Context, x86::rdi);
+#endif
+        a.mov(field(offsetof(ThreadContext, HostRSP), 8), x86::rsp);
+        a.stmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+        a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+        a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
+        }
+        // Flags go through the host stack, before switching to the title's.
+        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+        a.popfq();
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
+        }
+        a.jmp(field(offsetof(ThreadContext, Target), 8));
+
+        // exit: R15 is the context, the title's registers are live.
+        a.bind(exit);
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
+        }
+        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+        a.pushfq();
+        a.pop(x86::rax);
+        a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+        // The host ABIs require the direction flag clear.
+        a.cld();
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
+        }
+        a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+        a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
+        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+        for (std::uint32_t i = 0; i < s_SavedXMMCount; i++)
+        {
+            a.movups(x86::xmm(6 + i), x86::ptr(x86::rsp, std::int32_t(i * 16)));
+        }
+        a.add(x86::rsp, s_XMMSaveSize);
+        for (auto it = std::rbegin(s_SavedRegisters); it != std::rend(s_SavedRegisters); ++it)
+        {
+            a.pop(*it);
+        }
+        a.ret();
+
+        void* base = nullptr;
+        if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
+        {
+            return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));
+        }
+        ExecutionStubs stubs;
+        stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
+        stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
+        return stubs;
+    }
+}

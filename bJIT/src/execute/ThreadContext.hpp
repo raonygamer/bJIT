@@ -1,0 +1,38 @@
+#pragma once
+
+#include <bjit/Execution.hpp>
+
+#include <cstddef>
+#include <cstdint>
+
+namespace bjit
+{
+    // The state of one title thread while it is not running translated code. Translated code
+    // and the execution stubs address it through R15, so its layout is part of their ABI.
+    struct ThreadContext
+    {
+        // In i386 register encoding order: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
+        std::uint32_t GPR[8];
+        Address EIP;
+        std::uint32_t EFLAGS;
+        // Zero, so that EFLAGS loads as the quadword popfq expects.
+        std::uint32_t EFLAGSHigh;
+        std::uint32_t MXCSR;
+        std::uint16_t FPUControl;
+        std::uint16_t HostFPUControl;
+        std::uint32_t HostMXCSR;
+        std::uint64_t HostRSP;
+        // The translated code that the enter stub jumps to.
+        std::uint64_t Target;
+        // The title's FS base: this thread's KPCR.
+        Address KPCR;
+        StopReason Stop;
+        Address FaultAddress;
+        FaultKind Fault;
+        alignas(16) std::uint8_t XMM[8][16];
+    };
+
+    static_assert(offsetof(ThreadContext, EIP) == 0x20);
+    static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
+    static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
+}

@@ -6,7 +6,7 @@ A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK
 
 bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
 
-It currently loads an XBE: parses its headers and maps the image at its base address. Nothing is translated yet.
+It loads an XBE at its base address and runs its entry point on a translated main thread, block by block, until the thread faults, returns, or reaches something not implemented yet. Kernel exports are not implemented: BLACK stops at its first kernel call, `PsCreateSystemThreadEx`, which would start the thread that runs `main`.
 
 ## Layout
 

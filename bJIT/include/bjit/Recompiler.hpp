@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bjit/Error.hpp>
+#include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
@@ -30,6 +31,11 @@ namespace bjit
 
         // The loaded image, or null.
         BJIT_API const XBEImage* image() const noexcept;
+
+        // Runs the loaded image's entry point on a new main thread until the thread stops:
+        // it returns, faults, or reaches code bJIT cannot run yet. The thread's memory stays
+        // mapped until the next run or until the Recompiler is destroyed.
+        BJIT_API Result<StopInfo> run();
 
     private:
         struct State;

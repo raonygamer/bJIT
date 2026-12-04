@@ -22,6 +22,9 @@ namespace bjit
         Result<void> loadSection(std::size_t index);
         void unloadSection(std::size_t index);
 
+        // How many bytes from address on belong to loaded sections; 0 when it is not loaded.
+        std::size_t readableBytes(Address address) const noexcept;
+
         bool isSectionLoaded(std::size_t index) const noexcept
         {
             return m_SectionLoaded[index];

@@ -1,5 +1,6 @@
 #include "SyntheticXBE.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 
@@ -23,7 +24,7 @@ namespace bjit::tests
         }
     }
 
-    std::vector<std::byte> SyntheticXBE::build()
+    std::vector<std::byte> SyntheticXBE::build(std::span<const std::uint8_t> code)
     {
         constexpr std::uint32_t headerSize = 0x400;
         constexpr std::uint32_t textOffset = 0x1000;
@@ -66,7 +67,7 @@ namespace bjit::tests
         };
 
         const Section sections[] = {
-            { 0x06, TextAddress, 0x20, textOffset, 0x20, ".text" },
+            { 0x06, TextAddress, TextSize, textOffset, TextSize, ".text" },
             { 0x03, DataAddress, DataVirtualSize, dataOffset, 0x40, ".data" },
             { 0x01, OptionalAddress, 0x100, optionalOffset, 0x10, "OPTIONAL" },
         };
@@ -88,6 +89,8 @@ namespace bjit::tests
                 file[section.RawOffset + byte] = std::byte(0xC0 + i);
             }
         }
+
+        std::memcpy(file.data() + textOffset, code.data(), std::min<std::size_t>(code.size(), TextSize));
 
         putText(file, libraries, "XAPILIB");
         put16(file, libraries + 8, 1);
