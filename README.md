@@ -2,6 +2,9 @@
 
 A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK (2006) and usable with other titles.
 
+> [!WARNING]
+> bJIT is in early development and experimental. It runs only a small part of a title so far, its API changes without notice, and it is not ready for use outside its own development. Builds are tested on Linux.
+
 ## Target
 
 bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
