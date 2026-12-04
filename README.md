@@ -17,6 +17,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 - calling title code from a host function on the same thread, for callbacks such as APCs, DPCs and exception handlers, including code that unwinds past the host function;
 - starting and stopping title threads, with stacks and processor control regions the kernel lays out;
 - reserving and committing title memory, including memory seen at two addresses, as a kernel maps physical memory twice, and loading and unloading the image's sections.
+- tracking which pages of title memory are written, through either of its addresses and by the host as well as the title, so that an embedder can keep copies of title data, such as a GPU's, and refresh only what changed. Linux tracks writes with userfaultfd's asynchronous write protection and `PAGEMAP_SCAN` (Linux 6.7). Windows makes tracked pages read-only until their first write, which faults. Where neither is available, tracking reports Unsupported.
 
 For an embedder that changes the title's own behaviour, a watched title instruction's translations start with a five-byte patch point, and bJIT reports each one before any thread runs it. A hooking library such as safetyhook can place a mid-function hook there. At the patch point, the title's registers are in the host's registers. For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read.
 

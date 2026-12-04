@@ -20,7 +20,9 @@ namespace bjit
         // No binding, reservation or other object exists at the given address.
         NotFound,
         // The operation needs the title's threads to have stopped, or cannot be made from one.
-        Running
+        Running,
+        // The host cannot do what was asked, or not for the given memory.
+        Unsupported
     };
 
     struct Error

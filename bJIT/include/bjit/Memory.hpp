@@ -21,6 +21,15 @@ namespace bjit
         return static_cast<Address>(reinterpret_cast<std::uintptr_t>(pointer));
     }
 
+    // A range of title memory.
+    struct AddressRange
+    {
+        Address Start = 0;
+        std::uint32_t Size = 0;
+
+        friend bool operator==(const AddressRange&, const AddressRange&) = default;
+    };
+
     // Title data is not necessarily aligned for the host type.
     template <typename T>
         requires std::is_trivially_copyable_v<T>

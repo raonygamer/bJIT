@@ -340,6 +340,16 @@ namespace bjit
         return m_State->Memory.release(base);
     }
 
+    Result<void> Recompiler::trackTitleWrites(Address address, std::uint32_t size)
+    {
+        return m_State->Memory.trackWrites(address, size);
+    }
+
+    Result<void> Recompiler::takeTitleWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
+    {
+        return m_State->Memory.takeWrites(address, size, written);
+    }
+
     void Recompiler::watchInstruction(Address address, TranslationListener listener)
     {
         State& state = *m_State;

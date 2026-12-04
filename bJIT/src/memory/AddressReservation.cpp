@@ -25,7 +25,8 @@ namespace bjit
         m_Base(std::exchange(other.m_Base, 0)),
         m_Size(std::exchange(other.m_Size, 0)),
         m_Mirror(std::exchange(other.m_Mirror, 0)),
-        m_Backing(std::exchange(other.m_Backing, NoBacking))
+        m_Backing(std::exchange(other.m_Backing, NoBacking)),
+        m_Tracked(std::exchange(other.m_Tracked, false))
     {
     }
 
@@ -38,6 +39,7 @@ namespace bjit
             m_Size = std::exchange(other.m_Size, 0);
             m_Mirror = std::exchange(other.m_Mirror, 0);
             m_Backing = std::exchange(other.m_Backing, NoBacking);
+            m_Tracked = std::exchange(other.m_Tracked, false);
         }
         return *this;
     }

@@ -56,6 +56,18 @@ namespace bjit
             return m_Size;
         }
 
+        // Whether some of the reservation's writes are tracked; see WriteWatch. Decommitting
+        // tracked memory keeps the mappings tracking relies on.
+        bool tracked() const noexcept
+        {
+            return m_Tracked;
+        }
+
+        void setTracked() noexcept
+        {
+            m_Tracked = true;
+        }
+
     private:
         AddressReservation(Address base, std::size_t size, Address mirror = 0, std::intptr_t backing = NoBacking) noexcept :
             m_Base(base),
@@ -74,5 +86,6 @@ namespace bjit
         std::size_t m_Size = 0;
         Address m_Mirror = 0;
         std::intptr_t m_Backing = NoBacking;
+        bool m_Tracked = false;
     };
 }

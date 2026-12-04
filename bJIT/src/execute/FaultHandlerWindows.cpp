@@ -1,6 +1,7 @@
 #include "execute/FaultHandler.hpp"
 
 #include "execute/ThreadContext.hpp"
+#include "memory/WriteWatch.hpp"
 #include "translate/CodeCache.hpp"
 
 #include <cstdint>
@@ -41,6 +42,12 @@ namespace bjit
 
         LONG CALLBACK handleException(EXCEPTION_POINTERS* exception)
         {
+            const EXCEPTION_RECORD& record = *exception->ExceptionRecord;
+            // A write into a page whose writes are tracked: resolved, then retried.
+            if (record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 && record.ExceptionInformation[0] == 1 && WriteWatch::resolve(record.ExceptionInformation[1]))
+            {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             FaultKind kind;
             if (!s_Cache || !faultKind(exception->ExceptionRecord->ExceptionCode, kind))
             {

@@ -94,7 +94,12 @@ namespace bjit
             return std::unexpected(std::move(located.error()));
         }
         const auto [reservation, pages] = *located;
-        return reservation->commit(pages.Start, pages.Size);
+        auto committed = reservation->commit(pages.Start, pages.Size);
+        if (committed && reservation->tracked())
+        {
+            m_Writes.noteChanged(*reservation, pages.Start, pages.Size);
+        }
+        return committed;
     }
 
     Result<void> TitleMemory::decommit(Address address, std::uint32_t size)
@@ -107,6 +112,10 @@ namespace bjit
         }
         const auto [reservation, pages] = *located;
         reservation->decommit(pages.Start, pages.Size);
+        if (reservation->tracked())
+        {
+            m_Writes.noteChanged(*reservation, pages.Start, pages.Size);
+        }
         return {};
     }
 
@@ -119,6 +128,10 @@ namespace bjit
         {
             return fail(ErrorCode::NotFound, std::format("no reservation starts at {:#x}", base));
         }
+        if (it->second.tracked())
+        {
+            m_Writes.forget(it->second);
+        }
         released = std::move(it->second);
         m_Reservations.erase(it);
         if (released.mirror())
@@ -126,5 +139,40 @@ namespace bjit
             m_Mirrors.erase(released.mirror());
         }
         return {};
+    }
+
+    Result<void> TitleMemory::trackWrites(Address address, std::uint32_t size)
+    {
+        std::scoped_lock lock(m_Mutex);
+        auto located = locate(address, size);
+        if (!located)
+        {
+            return std::unexpected(std::move(located.error()));
+        }
+        const auto [reservation, pages] = *located;
+        return m_Writes.track(*reservation, pages.Start, pages.Size);
+    }
+
+    Result<void> TitleMemory::takeWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
+    {
+        std::scoped_lock lock(m_Mutex);
+        auto located = locate(address, size);
+        if (!located)
+        {
+            return std::unexpected(std::move(located.error()));
+        }
+        const auto [reservation, pages] = *located;
+        const std::size_t first = written.size();
+        auto taken = m_Writes.take(*reservation, pages.Start, pages.Size, written);
+        // Reported at the addresses of the view the range names.
+        const Address view = address / PageSize * PageSize;
+        if (view != pages.Start)
+        {
+            for (std::size_t i = first; i < written.size(); i++)
+            {
+                written[i].Start = written[i].Start - pages.Start + view;
+            }
+        }
+        return taken;
     }
 }

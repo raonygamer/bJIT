@@ -3,6 +3,7 @@
 
 #include <bjit/Recompiler.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -327,6 +328,76 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.releaseTitleMemory(base));
             auto again = recompiler.reserveTitleMemoryAt(mirror, 0x10000);
             BJIT_CHECK(again && *again == mirror);
+        });
+
+        // The pages of written ranges, which hosts may split or merge differently.
+        std::vector<Address> pagesOf(const std::vector<AddressRange>& written)
+        {
+            std::vector<Address> pages;
+            for (const AddressRange& range : written)
+            {
+                for (Address page = range.Start; page < range.Start + range.Size; page += 0x1000)
+                {
+                    pages.push_back(page);
+                }
+            }
+            std::sort(pages.begin(), pages.end());
+            pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+            return pages;
+        }
+
+        const TestCase s_TrackedWrites("Writes to tracked title memory are reported once, through either view", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xC7, 0x05, 0x04, 0x30, 0x00, 0x40, 0xDD, 0xCC, 0xBB, 0xAA, // mov dword [0x40003004], 0xAABBCCDD
+                0xC7, 0x05, 0x08, 0x50, 0x00, 0x50, 0x01, 0x00, 0x00, 0x00, // mov dword [0x50005008], 1
+                0xC3,                                                       // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            constexpr Address base = 0x40000000;
+            constexpr Address mirror = 0x50000000;
+            BJIT_CHECK(recompiler.reserveMirroredTitleMemoryAt(base, mirror, 0x10000));
+            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x8000));
+            std::vector<AddressRange> written;
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written).error().Code == ErrorCode::Unsupported);
+            const auto tracked = recompiler.trackTitleWrites(base, 0x10000);
+            if (!tracked)
+            {
+                // Hosts without write tracking say so.
+                BJIT_CHECK(tracked.error().Code == ErrorCode::Unsupported);
+                return;
+            }
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(written.empty());
+
+            // Host code, through each view.
+            store<std::uint32_t>(base + 0x1000, 1);
+            store<std::uint32_t>(mirror + 0x2000, 2);
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK((pagesOf(written) == std::vector<Address>{ base + 0x1000, base + 0x2000 }));
+            written.clear();
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(written.empty());
+
+            // Title code, reported at the addresses of the view asked about.
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(load<std::uint32_t>(mirror + 0x3004) == 0xAABBCCDD);
+            BJIT_CHECK(load<std::uint32_t>(base + 0x5008) == 1);
+            BJIT_CHECK(recompiler.takeTitleWrites(mirror, 0x8000, written));
+            BJIT_CHECK((pagesOf(written) == std::vector<Address>{ mirror + 0x3000, mirror + 0x5000 }));
+            written.clear();
+
+            // Decommitting counts as writing, and pages stay tracked once committed again.
+            BJIT_CHECK(recompiler.decommitTitleMemory(base + 0x6000, 0x1000));
+            BJIT_CHECK(recompiler.commitTitleMemory(base + 0x6000, 0x1000));
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(pagesOf(written) == std::vector<Address>{ base + 0x6000 });
+            written.clear();
+            store<std::uint32_t>(base + 0x6000, 3);
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(pagesOf(written) == std::vector<Address>{ base + 0x6000 });
+            BJIT_CHECK(recompiler.releaseTitleMemory(base));
         });
     }
 }

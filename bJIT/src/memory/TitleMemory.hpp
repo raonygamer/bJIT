@@ -1,6 +1,7 @@
 #pragma once
 
 #include "memory/AddressReservation.hpp"
+#include "memory/WriteWatch.hpp"
 
 #include <bjit/Error.hpp>
 #include <bjit/Memory.hpp>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <vector>
 
 namespace bjit
 {
@@ -35,6 +37,10 @@ namespace bjit
         // Releases the whole reservation that starts at base.
         Result<void> release(Address base);
 
+        // See Recompiler::trackTitleWrites and Recompiler::takeTitleWrites.
+        Result<void> trackWrites(Address address, std::uint32_t size);
+        Result<void> takeWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written);
+
     private:
         struct PageRange
         {
@@ -50,5 +56,6 @@ namespace bjit
         std::map<Address, AddressReservation> m_Reservations;
         // The mirrors of mirrored reservations, to the bases they mirror.
         std::map<Address, Address> m_Mirrors;
+        WriteWatch m_Writes;
     };
 }
