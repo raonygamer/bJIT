@@ -47,3 +47,7 @@ The parent project must target 32-bit x86. When embedded, only the static librar
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) and [CONVENTIONS.md](CONVENTIONS.md).
+
+## License
+
+bJIT is released under the [MIT License](LICENSE). Its vendored dependencies keep their own licenses: [Zydis](vendor/zydis/LICENSE) and Zycore are MIT, [AsmJit](vendor/asmjit/LICENSE.md) is Zlib.
