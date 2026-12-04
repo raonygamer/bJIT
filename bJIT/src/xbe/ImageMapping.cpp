@@ -1,0 +1,139 @@
+#include "xbe/ImageMapping.hpp"
+
+#include <cstring>
+#include <format>
+
+namespace bjit
+{
+    namespace
+    {
+        std::size_t alignUp(std::size_t value, std::size_t alignment) noexcept
+        {
+            return (value + alignment - 1) / alignment * alignment;
+        }
+    }
+
+    Result<ImageMapping> ImageMapping::map(const XBEImage& image)
+    {
+        const std::size_t granularity = AddressReservation::granularity();
+        if (s_PageSize % granularity != 0 && granularity % s_PageSize != 0)
+        {
+            return fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is incompatible with 4 KB pages", granularity));
+        }
+        auto reservation = AddressReservation::reserve(image.baseAddress(), alignUp(image.imageSize(), std::max<std::size_t>(granularity, s_PageSize)));
+        if (!reservation)
+        {
+            return std::unexpected(std::move(reservation.error()));
+        }
+
+        ImageMapping mapping(image, std::move(*reservation));
+        const std::span<const std::byte> headers = image.headerData();
+        if (auto result = mapping.retainPages(image.baseAddress(), headers.size()); !result)
+        {
+            return std::unexpected(std::move(result.error()));
+        }
+        std::memcpy(toPointer<void>(image.baseAddress()), headers.data(), headers.size());
+
+        for (std::size_t i = 0; i < image.sections().size(); i++)
+        {
+            if (image.sections()[i].has(XBESectionFlags::Preload))
+            {
+                if (auto result = mapping.loadSection(i); !result)
+                {
+                    return std::unexpected(std::move(result.error()));
+                }
+            }
+        }
+        return mapping;
+    }
+
+    ImageMapping::ImageMapping(const XBEImage& image, AddressReservation reservation) :
+        m_Image(&image),
+        m_Reservation(std::move(reservation)),
+        m_PageReferences(alignUp(image.imageSize(), s_PageSize) / s_PageSize),
+        m_SectionLoaded(image.sections().size())
+    {
+    }
+
+    Result<void> ImageMapping::loadSection(std::size_t index)
+    {
+        if (m_SectionLoaded[index])
+        {
+            return {};
+        }
+        const XBESection& section = m_Image->sections()[index];
+        if (auto result = retainPages(section.VirtualAddress, section.VirtualSize); !result)
+        {
+            return result;
+        }
+        // A shared page may still hold an earlier load of this section, so clear the tail too.
+        const std::span<const std::byte> data = m_Image->sectionData(index);
+        std::memcpy(toPointer<void>(section.VirtualAddress), data.data(), data.size());
+        std::memset(toPointer<std::byte>(section.VirtualAddress) + data.size(), 0, section.VirtualSize - data.size());
+        m_SectionLoaded[index] = true;
+        return {};
+    }
+
+    void ImageMapping::unloadSection(std::size_t index)
+    {
+        if (!m_SectionLoaded[index])
+        {
+            return;
+        }
+        const XBESection& section = m_Image->sections()[index];
+        releasePages(section.VirtualAddress, section.VirtualSize);
+        m_SectionLoaded[index] = false;
+    }
+
+    Result<void> ImageMapping::retainPages(Address address, std::size_t size)
+    {
+        if (size == 0)
+        {
+            return {};
+        }
+        const std::size_t first = (address - m_Image->baseAddress()) / s_PageSize;
+        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / s_PageSize;
+        // Commit runs of pages that nothing references yet.
+        for (std::size_t page = first; page <= last;)
+        {
+            if (m_PageReferences[page] != 0)
+            {
+                page++;
+                continue;
+            }
+            std::size_t end = page;
+            while (end <= last && m_PageReferences[end] == 0)
+            {
+                end++;
+            }
+            const Address start = m_Image->baseAddress() + Address(page * s_PageSize);
+            if (auto result = m_Reservation.commit(start, (end - page) * s_PageSize); !result)
+            {
+                return result;
+            }
+            page = end;
+        }
+        for (std::size_t page = first; page <= last; page++)
+        {
+            m_PageReferences[page]++;
+        }
+        return {};
+    }
+
+    void ImageMapping::releasePages(Address address, std::size_t size)
+    {
+        if (size == 0)
+        {
+            return;
+        }
+        const std::size_t first = (address - m_Image->baseAddress()) / s_PageSize;
+        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / s_PageSize;
+        for (std::size_t page = first; page <= last; page++)
+        {
+            if (--m_PageReferences[page] == 0)
+            {
+                m_Reservation.decommit(m_Image->baseAddress() + Address(page * s_PageSize), s_PageSize);
+            }
+        }
+    }
+}

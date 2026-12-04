@@ -1,7 +1,8 @@
 add_executable(bJITRunner src/Main.cpp)
 target_compile_features(bJITRunner PRIVATE cxx_std_23)
 target_link_libraries(bJITRunner PRIVATE bJIT::bJIT)
-set_target_properties(bJITRunner PROPERTIES CXX_EXTENSIONS OFF FOLDER Runner)
+# A position-dependent executable would load inside the title's address range.
+set_target_properties(bJITRunner PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Runner)
 if(MSVC)
     target_compile_options(bJITRunner PRIVATE /W4 /permissive-)
 else()

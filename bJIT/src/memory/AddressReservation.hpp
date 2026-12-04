@@ -1,0 +1,54 @@
+#pragma once
+
+#include <bjit/Error.hpp>
+#include <bjit/Memory.hpp>
+
+#include <cstddef>
+
+namespace bjit
+{
+    // Owns a range of the process address space at a fixed title address. Pages start
+    // inaccessible; committed pages read and write, never execute, and start zeroed.
+    class AddressReservation
+    {
+    public:
+        // Fails with AddressInUse when any part of the range is already mapped.
+        static Result<AddressReservation> reserve(Address base, std::size_t size);
+
+        // The granularity a reservation's base and size must be aligned to.
+        static std::size_t granularity() noexcept;
+
+        AddressReservation() = default;
+        AddressReservation(AddressReservation&& other) noexcept;
+        AddressReservation& operator=(AddressReservation&& other) noexcept;
+        AddressReservation(const AddressReservation&) = delete;
+        AddressReservation& operator=(const AddressReservation&) = delete;
+        ~AddressReservation();
+
+        // Committing pages that are already committed keeps their contents.
+        Result<void> commit(Address address, std::size_t size);
+        void decommit(Address address, std::size_t size) noexcept;
+
+        Address base() const noexcept
+        {
+            return m_Base;
+        }
+
+        std::size_t size() const noexcept
+        {
+            return m_Size;
+        }
+
+    private:
+        AddressReservation(Address base, std::size_t size) noexcept :
+            m_Base(base),
+            m_Size(size)
+        {
+        }
+
+        void release() noexcept;
+
+        Address m_Base = 0;
+        std::size_t m_Size = 0;
+    };
+}

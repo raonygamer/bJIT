@@ -2,18 +2,19 @@
 
 A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK (2006) and usable with other titles.
 
-This is a scaffold: it builds and links Zydis and AsmJit, and does not translate code yet.
-
 ## Target
 
-bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title data addresses are process addresses at fixed locations; translated code lives between 0x90000000 and 0xF0000000, which the Xbox leaves unused. The process is x86-64; the switch into and out of 32-bit mode is not written yet. Metadata-driven widening of title code to x86-64 is planned.
+bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
+
+It currently loads an XBE: parses its headers and maps the image at its base address. Nothing is translated yet.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
-| [runner/](runner/) | `bJITRunner`, linked statically against the library |
+| [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 
@@ -42,7 +43,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target x86-64. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64 and build position-independent executables, so that nothing of its own loads below 4 GB. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 

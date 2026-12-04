@@ -1,26 +1,35 @@
 #include <bjit/Recompiler.hpp>
 
+#include "xbe/ImageMapping.hpp"
+
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 namespace bjit
 {
     namespace
     {
-        // Translated code is i386, so it executes below 4 GB. Its location is independent of the
-        // title's code addresses, which dispatch maps to it, but must avoid every address the title
-        // may use as is: its image and user memory below 0x80000000, the physical memory windows at
-        // 0x80000000 (up to 128 MB on development kits) and 0xF0000000, and the hardware registers
-        // from 0xFD000000. The gap between the windows is unused on the Xbox.
-        constexpr asmjit::VirtMem::AddressRange s_CodeRange{ 0x90000000, 0xF0000000 };
+        constexpr std::uint64_t s_TitleSpaceEnd = 0x100000000;
+        // Leaves room for bJIT's own code around the anchor within rel32 reach.
+        constexpr std::uint64_t s_CodeReach = 0x60000000;
 
+        // Translated code is x86-64, so it may live anywhere except where the title expects its
+        // own memory: everything below 4 GB is the title's. Within that constraint it is placed
+        // near bJIT's helpers so it can call them directly. In a process that loads bJIT below
+        // 4 GB the range is still kept above it, and calls go through absolute addresses.
         asmjit::JitAllocator::CreateParams codeAllocatorParams() noexcept
         {
+            const auto anchor = reinterpret_cast<std::uintptr_t>(&codeAllocatorParams);
+            const std::uint64_t start = anchor > s_TitleSpaceEnd + s_CodeReach ? anchor - s_CodeReach : s_TitleSpaceEnd;
+            const std::uint64_t end = anchor + s_CodeReach > start + s_CodeReach ? anchor + s_CodeReach : start + 2 * s_CodeReach;
+
             asmjit::JitAllocator::CreateParams params;
             params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
-            params.address_range = s_CodeRange;
+            params.address_range = { static_cast<std::uintptr_t>(start), static_cast<std::uintptr_t>(end) };
             return params;
         }
     }
@@ -30,6 +39,9 @@ namespace bjit
         ZydisDecoder Decoder{};
         asmjit::JitAllocator::CreateParams AllocatorParams = codeAllocatorParams();
         asmjit::JitRuntime Runtime{ &AllocatorParams };
+        // Declared before the mapping, which refers to it.
+        std::optional<XBEImage> Image;
+        std::optional<ImageMapping> Mapping;
     };
 
     std::string_view version() noexcept
@@ -49,4 +61,40 @@ namespace bjit
     Recompiler::~Recompiler() = default;
     Recompiler::Recompiler(Recompiler&&) noexcept = default;
     Recompiler& Recompiler::operator=(Recompiler&&) noexcept = default;
+
+    Result<void> Recompiler::loadXBE(const std::filesystem::path& path)
+    {
+        if (m_State->Image)
+        {
+            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+        }
+        auto image = XBEImage::open(path);
+        if (!image)
+        {
+            return std::unexpected(std::move(image.error()));
+        }
+        return loadXBE(std::move(*image));
+    }
+
+    Result<void> Recompiler::loadXBE(XBEImage image)
+    {
+        if (m_State->Image)
+        {
+            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+        }
+        const XBEImage& loaded = m_State->Image.emplace(std::move(image));
+        auto mapping = ImageMapping::map(loaded);
+        if (!mapping)
+        {
+            m_State->Image.reset();
+            return std::unexpected(std::move(mapping.error()));
+        }
+        m_State->Mapping.emplace(std::move(*mapping));
+        return {};
+    }
+
+    const XBEImage* Recompiler::image() const noexcept
+    {
+        return m_State->Image ? &*m_State->Image : nullptr;
+    }
 }

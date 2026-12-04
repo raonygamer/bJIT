@@ -1,0 +1,51 @@
+#include "Check.hpp"
+
+#include <cstdio>
+#include <print>
+#include <string>
+#include <vector>
+
+namespace bjit::tests
+{
+    namespace
+    {
+        struct Registered
+        {
+            std::string Name;
+            std::function<void()> Body;
+        };
+
+        std::vector<Registered>& registry()
+        {
+            static std::vector<Registered> s_Registry;
+            return s_Registry;
+        }
+
+        int s_Failures = 0;
+    }
+
+    void check(bool condition, std::string_view expression, std::source_location location)
+    {
+        if (!condition)
+        {
+            s_Failures++;
+            std::println(stderr, "{}:{}: check failed: {}", location.file_name(), location.line(), expression);
+        }
+    }
+
+    TestCase::TestCase(std::string_view name, std::function<void()> body)
+    {
+        registry().push_back({ std::string(name), std::move(body) });
+    }
+}
+
+int main()
+{
+    for (const auto& test : bjit::tests::registry())
+    {
+        const int before = bjit::tests::s_Failures;
+        test.Body();
+        std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);
+    }
+    return bjit::tests::s_Failures == 0 ? 0 : 1;
+}

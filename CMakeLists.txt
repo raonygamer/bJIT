@@ -19,6 +19,10 @@ if(BJIT_BUILD_TESTS)
     enable_testing()
 endif()
 
+# Executables must be position independent so that they load above the title's addresses.
+include(CheckPIESupported)
+check_pie_supported()
+
 add_subdirectory(bJIT)
 
 if(BJIT_BUILD_RUNNER)
@@ -29,5 +33,6 @@ if(BJIT_BUILD_RUNNER)
 endif()
 
 if(BJIT_BUILD_TESTS)
+    add_subdirectory(tests)
     include(cmake/FormatCheck.cmake)
 endif()

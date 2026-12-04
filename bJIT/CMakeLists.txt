@@ -8,17 +8,29 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
     src/Recompiler.cpp
+    src/memory/AddressReservation.cpp
+    src/xbe/ImageMapping.cpp
+    src/xbe/XBEImage.cpp
 )
+if(WIN32)
+    list(APPEND BJIT_SOURCES src/memory/AddressReservationWindows.cpp)
+else()
+    list(APPEND BJIT_SOURCES src/memory/AddressReservationPOSIX.cpp)
+endif()
 
 # The static and shared libraries compile separately because their export decoration differs.
 function(bjit_configure_library target)
     target_sources(${target}
         PRIVATE ${BJIT_SOURCES}
         PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
+            include/bjit/Error.hpp
             include/bjit/Export.hpp
+            include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
+            include/bjit/xbe/XBEImage.hpp
     )
     target_compile_features(${target} PUBLIC cxx_std_23)
+    target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}")
     target_link_libraries(${target} PRIVATE Zydis::Zydis asmjit::asmjit)
     set_target_properties(${target} PROPERTIES

@@ -121,13 +121,15 @@ bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2
 
 ### Execution model
 
-bJIT does not isolate a guest from a host. It translates the title's code at run time into i386 code that the CPU runs natively in the embedding process: one address space, the same memory, the title's absolute addresses fixed as assumptions, so an address in the title is that same address in the process.
+bJIT does not isolate a guest from a host. It translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process: one address space, the same memory, the title's absolute addresses fixed as assumptions, so an address in the title is that same address in the process.
 
-The process is x86-64; 32-bit builds are not supported. Translated code is i386, so everything it addresses, including title memory, translated code and its stacks, lives below 4 GB. It runs in the CPU's 32-bit compatibility mode, and control passing between it and 64-bit code crosses a mode switch owned by bJIT.
+The process is x86-64; 32-bit builds are not supported. Translated code operates on 32-bit values and addresses: 32-bit operations zero-extend as i386 code expects, memory operands use 32-bit address size so that address arithmetic wraps at 4 GB, and stack operations move 4 bytes. Title memory, including its image, heaps and stacks, lives below 4 GB at the title's own addresses, so everything below 4 GB belongs to the title. Translated code and bJIT's own memory live above 4 GB. There is no mode switch: translated code calls bJIT directly.
+
+Every routine the title runs is translated; branches, calls and returns go through translation to their translated targets.
 
 Do not add address translation, sandboxing or an emulated CPU state that stands between translated code and the process.
 
-Metadata-driven widening of the title's code to x86-64 is planned: do not implement or prepare for it without being asked.
+Metadata-driven widening of the title's code to 64-bit pointers is planned: do not implement or prepare for it without being asked.
 
 `bJIT/` is the library and must keep building both as a shared library and as a static library embedded into another CMake project. `runner/` is a thin executable that links it statically; recompiler logic belongs in the library.
 
