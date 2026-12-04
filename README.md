@@ -6,7 +6,7 @@ This is a scaffold: it builds and links Zydis and AsmJit, and does not translate
 
 ## Target
 
-bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title data addresses are process addresses at fixed locations; translated code lives between 0x90000000 and 0xF0000000, which the Xbox leaves unused. The process itself may be x86-64 or 32-bit x86; the mode switch an x86-64 process needs is not written yet. Metadata-driven widening of title code to x86-64 is planned.
+bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title data addresses are process addresses at fixed locations; translated code lives between 0x90000000 and 0xF0000000, which the Xbox leaves unused. The process is x86-64; the switch into and out of 32-bit mode is not written yet. Metadata-driven widening of title code to x86-64 is planned.
 
 ## Layout
 
@@ -23,19 +23,17 @@ bJIT translates the title's code at run time into i386 code that runs natively i
 git submodule update --init --recursive
 git config core.hooksPath .githooks
 
-cmake --preset linux-x64-release
-cmake --build --preset linux-x64-release
-ctest --preset linux-x64-release
+cmake --preset linux-release
+cmake --build --preset linux-release
+ctest --preset linux-release
 ```
-
-Presets exist for `x64` and `x86`.
 
 | Preset | Runs on | Needs |
 | --- | --- | --- |
-| `linux-<arch>-debug`, `linux-<arch>-release` | Linux | Ninja, GCC 14 or newer; multilib runtimes for `x86` |
-| `windows-<arch>-debug`, `windows-<arch>-release` | Windows | Ninja, developer prompt for that architecture |
-| `windows-<arch>-vs` | Windows | Visual Studio 2022 |
-| `windows-<arch>-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an xwin splat with that architecture |
+| `linux-debug`, `linux-release` | Linux | Ninja, GCC 14 or newer |
+| `windows-debug`, `windows-release` | Windows | Ninja, x64 developer prompt |
+| `windows-vs` | Windows | Visual Studio 2022 |
+| `windows-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an `xwin splat` output |
 
 ## Embedding
 
@@ -44,7 +42,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target x86-64 or x86; a 32-bit Windows executable must be linked large address aware. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 

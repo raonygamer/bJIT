@@ -123,7 +123,7 @@ bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2
 
 bJIT does not isolate a guest from a host. It translates the title's code at run time into i386 code that the CPU runs natively in the embedding process: one address space, the same memory, the title's absolute addresses fixed as assumptions, so an address in the title is that same address in the process.
 
-The process may be x86-64 or 32-bit x86. Translated code is i386 either way, so everything it addresses, including title memory, translated code and its stacks, lives below 4 GB. In an x86-64 process it runs in the CPU's 32-bit compatibility mode, and control passing between it and 64-bit code crosses a mode switch owned by bJIT.
+The process is x86-64; 32-bit builds are not supported. Translated code is i386, so everything it addresses, including title memory, translated code and its stacks, lives below 4 GB. It runs in the CPU's 32-bit compatibility mode, and control passing between it and 64-bit code crosses a mode switch owned by bJIT.
 
 Do not add address translation, sandboxing or an emulated CPU state that stands between translated code and the process.
 

@@ -42,7 +42,7 @@ namespace bjit
     {
         if (!ZYAN_SUCCESS(ZydisDecoderInit(&m_State->Decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32)))
         {
-            throw std::runtime_error("failed to initialize the x86 decoder");
+            throw std::runtime_error("failed to initialize the i386 decoder");
         }
     }
 
