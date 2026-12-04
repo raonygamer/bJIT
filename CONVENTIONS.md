@@ -33,7 +33,7 @@ Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>
 
 ## Memory layouts and addresses
 
-The title shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). Use native pointers and function pointers for title memory and code.
+The title shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). A title address converts to a process pointer unchanged. Pointer fields in title layouts are 32 bits wide in every build, because native pointers are 64 bits wide in x86-64 ones.
 
 Model title state and image formats with named types, using fixed-width members and explicit padding. Give every title function, global or fixed address that code refers to a descriptive name, define it once on its owning type with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
 

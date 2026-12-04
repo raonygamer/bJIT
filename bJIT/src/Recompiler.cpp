@@ -7,10 +7,26 @@
 
 namespace bjit
 {
+    namespace
+    {
+        // Above the title's low image and RAM addresses, below the Xbox physical memory window.
+        constexpr asmjit::VirtMem::AddressRange s_CodeRange{ 0x10000000, 0x80000000 };
+
+        // Translated code is i386 in every build, so it must be reachable with 32-bit addresses.
+        asmjit::JitAllocator::CreateParams codeAllocatorParams() noexcept
+        {
+            asmjit::JitAllocator::CreateParams params;
+            params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
+            params.address_range = s_CodeRange;
+            return params;
+        }
+    }
+
     struct Recompiler::State
     {
         ZydisDecoder Decoder{};
-        asmjit::JitRuntime Runtime;
+        asmjit::JitAllocator::CreateParams AllocatorParams = codeAllocatorParams();
+        asmjit::JitRuntime Runtime{ &AllocatorParams };
     };
 
     std::string_view version() noexcept

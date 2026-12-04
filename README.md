@@ -6,7 +6,7 @@ This is a scaffold: it builds and links Zydis and AsmJit, and does not translate
 
 ## Target
 
-bJIT translates the title's code at run time and executes it as ordinary code of the embedding process, without isolating a guest from a host. Title addresses are process addresses at fixed locations, within a 32-bit process's 4 GB address space, so every build is 32-bit x86. Metadata-driven widening to x86-64 is planned.
+bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title addresses are process addresses at fixed locations below 4 GB. The process itself may be x86-64 or 32-bit x86; the mode switch an x86-64 process needs is not written yet. Metadata-driven widening of title code to x86-64 is planned.
 
 ## Layout
 
@@ -23,17 +23,19 @@ bJIT translates the title's code at run time and executes it as ordinary code of
 git submodule update --init --recursive
 git config core.hooksPath .githooks
 
-cmake --preset linux-x86-release
-cmake --build --preset linux-x86-release
-ctest --preset linux-x86-release
+cmake --preset linux-x64-release
+cmake --build --preset linux-x64-release
+ctest --preset linux-x64-release
 ```
 
-| Preset | Host | Needs |
+Presets exist for `x64` and `x86`.
+
+| Preset | Runs on | Needs |
 | --- | --- | --- |
-| `linux-x86-debug`, `linux-x86-release` | Linux | Ninja, 32-bit C and C++ runtimes (multilib), GCC 14 or newer |
-| `windows-x86-debug`, `windows-x86-release` | Windows | Ninja, x86 developer prompt |
-| `windows-x86-vs` | Windows | Visual Studio 2022 |
-| `windows-x86-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an `xwin --arch x86 splat` output |
+| `linux-<arch>-debug`, `linux-<arch>-release` | Linux | Ninja, GCC 14 or newer; multilib runtimes for `x86` |
+| `windows-<arch>-debug`, `windows-<arch>-release` | Windows | Ninja, developer prompt for that architecture |
+| `windows-<arch>-vs` | Windows | Visual Studio 2022 |
+| `windows-<arch>-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an xwin splat with that architecture |
 
 ## Embedding
 
@@ -42,7 +44,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target 32-bit x86. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64 or x86. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 

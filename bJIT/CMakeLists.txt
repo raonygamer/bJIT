@@ -3,7 +3,7 @@ project(bJIT VERSION 0.1.0 LANGUAGES C CXX)
 
 option(BJIT_BUILD_SHARED "Also build bJIT as a .so or .dll" ${PROJECT_IS_TOP_LEVEL})
 
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/RequireX86.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/RequireX86Family.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
