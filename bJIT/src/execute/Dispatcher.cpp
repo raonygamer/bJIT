@@ -96,6 +96,7 @@ namespace bjit
             if (exitLink != 0)
             {
                 m_Environment.Links.link(exitLink, next);
+                m_Environment.Diagnostics.print(LogCategory::Linking, "linked the exit at host {:#x} → 0x{:08X}", exitLink, next.Entry);
             }
             m_Environment.Links.remember(next);
             context.Target = next.HostStart;
@@ -230,6 +231,7 @@ namespace bjit
         {
             // Another thread translated the same block first.
             m_Environment.BlockTranslator.discard(hostStart);
+            m_Environment.Diagnostics.print(LogCategory::Translation, "dropped a duplicate translation of 0x{:08X} · another thread finished it first", address);
         }
         return &cached;
     }

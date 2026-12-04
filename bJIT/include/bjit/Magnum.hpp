@@ -1,0 +1,40 @@
+#pragma once
+
+#include <bjit/Export.hpp>
+
+#include <cstdint>
+
+// Magnum, bJIT's optimizer: rewrites of translated code that keep the title's semantics
+// and make it run faster on the host.
+//
+// Its first rewrite repairs store forwarding on the title's stack. Code built for the
+// console's CPU often writes a vector's lanes to the stack one at a time and reads them
+// back with one 16-byte load, which the host cannot forward from the narrower stores and
+// stalls on until they reach the cache. The rewrite keeps the stores, also copies each
+// stored value into a host register the title does not have, and builds the load's value
+// from those registers, reading from memory only the lanes the block did not store.
+namespace bjit::magnum
+{
+    enum class Mode
+    {
+        // Blocks are translated as they are.
+        Off,
+        // Blocks are optimized when they are first translated.
+        AtTranslation
+    };
+
+    // Chooses how translations made from now on are optimized, for the whole process.
+    BJIT_API void setMode(Mode mode) noexcept;
+    BJIT_API Mode mode() noexcept;
+
+    // What the translations made so far were given, for the whole process.
+    struct Statistics
+    {
+        // Stack stores whose value was also kept in a register.
+        std::uint64_t StashedStores = 0;
+        // Stack loads built from those registers.
+        std::uint64_t RebuiltLoads = 0;
+    };
+
+    BJIT_API Statistics statistics() noexcept;
+}

@@ -2,9 +2,14 @@
 
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
+#include "magnum/Counters.hpp"
+#include "magnum/StackForwarding.hpp"
+#include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionWatches.hpp"
 #include "xbe/ImageMapping.hpp"
+
+#include <bjit/Magnum.hpp>
 
 #include <asmjit/x86.h>
 
@@ -13,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <vector>
 
 namespace bjit
 {
@@ -103,6 +109,30 @@ namespace bjit
             return result;
         }
 
+        // Whether BlockBuilder::translate always ends the block at the instruction.
+        bool endsBlock(const ZydisDecodedInstruction& instruction)
+        {
+            if (instruction.mnemonic == ZYDIS_MNEMONIC_RDTSC || (instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
+            {
+                return true;
+            }
+            switch (instruction.meta.category)
+            {
+            case ZYDIS_CATEGORY_COND_BR:
+            case ZYDIS_CATEGORY_UNCOND_BR:
+            case ZYDIS_CATEGORY_CALL:
+            case ZYDIS_CATEGORY_RET:
+            case ZYDIS_CATEGORY_INTERRUPT:
+            case ZYDIS_CATEGORY_SYSCALL:
+            case ZYDIS_CATEGORY_SYSTEM:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        using magnum::StackForwarding;
+
         enum class Outcome
         {
             Continue,
@@ -120,12 +150,16 @@ namespace bjit
             {
             }
 
-            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address)
+            // rewrite is what Magnum planned for the instruction, the block's index'th, or
+            // null.
+            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite)
             {
                 m_Instruction = &instruction;
                 m_Operands = operands;
                 m_Address = address;
                 m_Next = address + instruction.length;
+                m_Index = index;
+                m_Rewrite = rewrite;
 
                 // Titles run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
@@ -181,8 +215,18 @@ namespace bjit
                 case ZYDIS_MNEMONIC_POPA:
                     return unsupported();
                 default:
-                    return reencode();
+                    return rewritten();
                 }
+            }
+
+            std::uint32_t stashedStores() const noexcept
+            {
+                return m_StashedStores;
+            }
+
+            std::uint32_t rebuiltLoads() const noexcept
+            {
+                return m_RebuiltLoads;
             }
 
             // Leaves the block for the dispatcher, which goes on at address.
@@ -675,6 +719,104 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
+            // The instruction with what Magnum planned for it.
+            Outcome rewritten()
+            {
+                if (m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Rebuild && rebuildLoad())
+                {
+                    return Outcome::Continue;
+                }
+                const Outcome outcome = reencode();
+                if (outcome == Outcome::Continue && m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Stash)
+                {
+                    stashStore();
+                }
+                return outcome;
+            }
+
+            static x86::Vec stashRegister(std::int32_t stash)
+            {
+                return x86::xmm(static_cast<std::uint32_t>(StackForwarding::FirstStash + stash));
+            }
+
+            static x86::Vec titleXMM(ZydisRegister reg)
+            {
+                return x86::xmm(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_XMM0));
+            }
+
+            // Copies the value the store just wrote into its stash register. Moves between
+            // registers leave the title's flags alone.
+            void stashStore()
+            {
+                const x86::Vec stash = stashRegister(m_Rewrite->Stash);
+                const ZydisDecodedOperand& source = m_Operands[1];
+                if (source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    m_Assembler.mov(x86::r14d, static_cast<std::uint32_t>(source.imm.value.u));
+                    m_Assembler.movd(stash, x86::r14d);
+                }
+                else if (isGPR32(source.reg.value))
+                {
+                    m_Assembler.movd(stash, hostGPR32(source.reg.value));
+                }
+                else
+                {
+                    m_Assembler.movaps(stash, titleXMM(source.reg.value));
+                }
+                m_StashedBy[m_Rewrite->Stash] = m_Index;
+                m_Stashed[m_Rewrite->Stash] = true;
+                m_StashedStores++;
+            }
+
+            // Builds the 16-byte load from the stash registers and 4-byte loads of the other
+            // lanes, which the host forwards from any store: lanes 0 and 1 are interleaved
+            // into the destination, lanes 2 and 3 into XMM10, which then fills its high
+            // half. Fails, before emitting anything, unless this translation stashed every
+            // lane the plan takes from a stash register.
+            bool rebuildLoad()
+            {
+                for (std::uint8_t lane = 0; lane < StackForwarding::LaneCount; lane++)
+                {
+                    const std::int8_t stash = m_Rewrite->Lanes[lane];
+                    if (stash != StackForwarding::FromMemory && (!m_Stashed[stash] || m_StashedBy[stash] != m_Rewrite->StashedBy[lane]))
+                    {
+                        return false;
+                    }
+                }
+                const x86::Vec destination = titleXMM(m_Operands[0].reg.value);
+                const auto displacement = static_cast<std::int32_t>(m_Operands[1].mem.disp.value);
+                // Lane's value: its stash register, or temporary loaded from memory.
+                const auto lane = [&](std::uint8_t index, x86::Vec temporary)
+                {
+                    const std::int8_t stash = m_Rewrite->Lanes[index];
+                    if (stash != StackForwarding::FromMemory)
+                    {
+                        return stashRegister(stash);
+                    }
+                    m_Assembler.movss(temporary, stackSlot(displacement + index * 4));
+                    return temporary;
+                };
+                const auto first = [&](std::uint8_t index, x86::Vec target)
+                {
+                    const std::int8_t stash = m_Rewrite->Lanes[index];
+                    if (stash != StackForwarding::FromMemory)
+                    {
+                        m_Assembler.movaps(target, stashRegister(stash));
+                    }
+                    else
+                    {
+                        m_Assembler.movss(target, stackSlot(displacement + index * 4));
+                    }
+                };
+                first(0, destination);
+                m_Assembler.unpcklps(destination, lane(1, x86::xmm9));
+                first(2, x86::xmm10);
+                m_Assembler.unpcklps(x86::xmm10, lane(3, x86::xmm11));
+                m_Assembler.movlhps(destination, x86::xmm10);
+                m_RebuiltLoads++;
+                return true;
+            }
+
             Outcome reencode()
             {
                 ZydisEncoderRequest encoderRequest;
@@ -856,19 +998,57 @@ namespace bjit
             const ZydisDecodedOperand* m_Operands = nullptr;
             Address m_Address = 0;
             Address m_Next = 0;
+            std::uint32_t m_Index = 0;
+            const StackForwarding::Action* m_Rewrite = nullptr;
+            // Which instruction last stashed into each stash register, in this translation.
+            std::array<std::uint32_t, StackForwarding::StashRegisters> m_StashedBy{};
+            std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
+            std::uint32_t m_StashedStores = 0;
+            std::uint32_t m_RebuiltLoads = 0;
         };
+
+        // The block's instructions, decoded, reused by each thread's translations.
+        thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, void* exitStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, const Log& log, void* exitStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
         m_Bindings(bindings),
         m_Watches(watches),
+        m_Log(log),
         m_ExitStub(exitStub),
         m_Based(based)
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
+    }
+
+    Translator::BlockEnd Translator::decode(Address entry, std::vector<DecodedInstruction>& decoded) const
+    {
+        decoded.clear();
+        Address address = entry;
+        for (std::uint32_t count = 0;; count++)
+        {
+            const std::size_t readable = m_Mapping.readableBytes(address);
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
+            {
+                return { address, false };
+            }
+            DecodedInstruction& instruction = decoded.emplace_back();
+            instruction.Address = address;
+            instruction.Watched = m_Watches.contains(address);
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
+            {
+                decoded.pop_back();
+                return { address, true };
+            }
+            address += instruction.Instruction.length;
+            if (endsBlock(instruction.Instruction))
+            {
+                return { address, false };
+            }
+        }
     }
 
     Result<std::optional<TranslatedBlock>> Translator::translate(Address entry) const
@@ -876,6 +1056,13 @@ namespace bjit
         if (m_Mapping.readableBytes(entry) == 0)
         {
             return std::nullopt;
+        }
+        std::vector<DecodedInstruction>& decoded = s_Decoded;
+        const BlockEnd end = decode(entry, decoded);
+        std::vector<StackForwarding::Action> plan;
+        if (magnum::mode() == magnum::Mode::AtTranslation)
+        {
+            plan = StackForwarding::plan(decoded);
         }
 
         CodeHolder code;
@@ -887,37 +1074,37 @@ namespace bjit
         assembler.embed_uint32(0);
 
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {}, .PatchPoints = {} };
-        Address address = entry;
-        for (std::uint32_t count = 0;; count++)
+        // A five-byte no-op, which a hook's jump replaces whole.
+        static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+        const auto begin = [&](Address address, bool watched)
         {
-            const std::size_t readable = m_Mapping.readableBytes(address);
-            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
-            {
-                builder.linkableExit(address);
-                break;
-            }
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - BlockHeaderSize);
             block.Instructions.emplace_back(offset, address);
-            if (m_Watches.contains(address))
+            if (watched)
             {
-                // A five-byte no-op, which a hook's jump replaces whole.
-                static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
                 block.PatchPoints.emplace_back(offset, address);
             }
-
-            ZydisDecodedInstruction instruction;
-            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        };
+        bool ended = false;
+        for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
+        {
+            const DecodedInstruction& instruction = decoded[index];
+            begin(instruction.Address, instruction.Watched);
+            const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
+            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite) == Outcome::EndBlock;
+        }
+        if (!ended)
+        {
+            if (end.Undecodable)
             {
-                builder.stop(StopReason::UndecodableInstruction, address);
-                break;
+                begin(end.Address, m_Watches.contains(end.Address));
+                builder.stop(StopReason::UndecodableInstruction, end.Address);
             }
-            if (builder.translate(instruction, operands, address) == Outcome::EndBlock)
+            else
             {
-                break;
+                builder.linkableExit(end.Address);
             }
-            address += instruction.length;
         }
 
         void* host = nullptr;
@@ -927,6 +1114,12 @@ namespace bjit
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + BlockHeaderSize;
         block.HostSize = code.code_size() - BlockHeaderSize;
+        m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instructions in {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+        if (builder.stashedStores() != 0 || builder.rebuiltLoads() != 0)
+        {
+            magnum::countRewrites(builder.stashedStores(), builder.rebuiltLoads());
+            m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} stores stashed, {} loads rebuilt", entry, builder.stashedStores(), builder.rebuiltLoads());
+        }
         return block;
     }
 

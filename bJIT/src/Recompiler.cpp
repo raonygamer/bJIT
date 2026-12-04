@@ -8,6 +8,7 @@
 #include "execute/ThreadTable.hpp"
 #include "memory/TitleArena.hpp"
 #include "memory/TitleMemory.hpp"
+#include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/InstructionWatches.hpp"
@@ -76,6 +77,7 @@ namespace bjit
         TitleMemory Memory;
         HostBindings Bindings;
         InstructionWatches Watches;
+        Log Diagnostics;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
         std::atomic<bool> StopRequested = false;
@@ -118,7 +120,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Stubs->exitAddress(), TitleArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Diagnostics, Stubs->exitAddress(), TitleArena::based());
         return &Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
@@ -126,6 +128,7 @@ namespace bjit
             .Stubs = *Stubs,
             .Bindings = Bindings,
             .Watches = Watches,
+            .Diagnostics = Diagnostics,
             .StopRequested = StopRequested,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
@@ -237,6 +240,10 @@ namespace bjit
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
         state.Links.forget(removed);
+        if (!removed.empty())
+        {
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations over 0x{:08X} · a host function was bound there", removed.size(), address);
+        }
     }
 
     Result<void> Recompiler::unbindFunction(Address address)
@@ -363,11 +370,20 @@ namespace bjit
         // Translations made before have no patch point.
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
         state.Links.forget(removed);
+        if (!removed.empty())
+        {
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations over 0x{:08X} · the instruction is watched now", removed.size(), address);
+        }
     }
 
     std::vector<void*> Recompiler::patchPointsOf(Address address) const
     {
         return m_State->Cache.patchPointsOf(address);
+    }
+
+    void Recompiler::setLog(LogSink sink, LogCategories categories)
+    {
+        m_State->Diagnostics.set(std::move(sink), categories);
     }
 
     Result<void> Recompiler::setCodeMap(const std::filesystem::path& path)
@@ -412,6 +428,10 @@ namespace bjit
             state.Mapping->unloadSection(index);
             const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
             state.Links.forget(removed);
+            if (!removed.empty())
+            {
+                state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations in section {} · it was unloaded", removed.size(), section.Name);
+            }
         }
         return {};
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "translate/CodeCache.hpp"
+#include "translate/DecodedInstruction.hpp"
 
 #include <bjit/Error.hpp>
 
@@ -9,18 +10,21 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace bjit
 {
     class HostBindings;
     class ImageMapping;
     class InstructionWatches;
+    class Log;
 
     // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
     //
     // Translated code keeps the title's eight registers in the host's 32-bit registers and
     // the title's ESP in RSP. 32-bit operations zero-extend, and stack operations move 4
-    // bytes. R15 holds the ThreadContext; R11, R13, R14 and XMM8 to XMM11 are scratch.
+    // bytes. R15 holds the ThreadContext; R11, R13, R14 and XMM8 to XMM11 are scratch,
+    // and XMM12 to XMM15 hold Magnum's stashes within a block.
     //
     // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
     // too. With based addressing, R12 holds the title's base, RSP is the title's ESP plus the
@@ -36,7 +40,7 @@ namespace bjit
     {
     public:
         // based translates for based title addressing; see ExecutionStubs.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, void* exitStub, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, const Log& log, void* exitStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded title code.
         Result<std::optional<TranslatedBlock>> translate(Address entry) const;
@@ -48,11 +52,23 @@ namespace bjit
         std::string describe(Address address) const;
 
     private:
+        // Where decoding stopped: the address the block goes on at, or the undecodable
+        // instruction there.
+        struct BlockEnd
+        {
+            bjit::Address Address;
+            bool Undecodable;
+        };
+
+        // Decodes the block at entry, up to the first instruction that always ends it.
+        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
+
         const ZydisDecoder& m_Decoder;
         asmjit::JitRuntime& m_Runtime;
         const ImageMapping& m_Mapping;
         const HostBindings& m_Bindings;
         const InstructionWatches& m_Watches;
+        const Log& m_Log;
         void* m_ExitStub;
         bool m_Based;
         ZydisFormatter m_Formatter{};

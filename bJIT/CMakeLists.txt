@@ -15,9 +15,12 @@ set(BJIT_SOURCES
     src/execute/HostBindings.cpp
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
+    src/magnum/Magnum.cpp
+    src/magnum/StackForwarding.cpp
     src/memory/AddressReservation.cpp
     src/memory/TitleArena.cpp
     src/memory/TitleMemory.cpp
+    src/support/Log.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
     src/translate/InstructionWatches.cpp

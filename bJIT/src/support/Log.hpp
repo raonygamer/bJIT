@@ -1,0 +1,43 @@
+#pragma once
+
+#include <bjit/Log.hpp>
+
+#include <atomic>
+#include <format>
+#include <memory>
+#include <string_view>
+#include <utility>
+
+namespace bjit
+{
+    // Where bJIT's lines go. A category that is off costs one relaxed load: lines are only
+    // formatted for categories that are on.
+    //
+    // Thread-safe, also while title threads write: a line being written when the sink
+    // changes goes to the one before.
+    class Log
+    {
+    public:
+        void set(LogSink sink, LogCategories categories);
+
+        bool enabled(LogCategory category) const noexcept
+        {
+            return (m_Categories.load(std::memory_order_relaxed) & static_cast<LogCategories>(category)) != 0;
+        }
+
+        void write(LogCategory category, std::string_view line) const;
+
+        template <typename... Arguments>
+        void print(LogCategory category, std::format_string<Arguments...> format, Arguments&&... arguments) const
+        {
+            if (enabled(category))
+            {
+                write(category, std::format(format, std::forward<Arguments>(arguments)...));
+            }
+        }
+
+    private:
+        std::atomic<std::shared_ptr<const LogSink>> m_Sink;
+        std::atomic<LogCategories> m_Categories = 0;
+    };
+}

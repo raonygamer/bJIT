@@ -21,6 +21,10 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 
 For an embedder that changes the title's own behaviour, a watched title instruction's translations start with a five-byte patch point, and bJIT reports each one before any thread runs it. A hooking library such as safetyhook can place a mid-function hook there. At the patch point, the title's registers are in the host's registers. For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read.
 
+Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that it runs faster on the host while keeping the title's semantics. Its first rewrite repairs store forwarding on the title's stack: code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the title does not have, and builds the load from them. It is off by default; `magnum::setMode(Mode::AtTranslation)` optimizes blocks as they are first translated. Re-optimizing hot blocks on a thread of their own is planned.
+
+`Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits. A category that is off costs nothing but a check.
+
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [Blackout](https://github.com/raonygamer/blackout), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
 The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.
@@ -31,7 +35,7 @@ The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based` and `--magnum` rerun them with based addressing and with Magnum |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 

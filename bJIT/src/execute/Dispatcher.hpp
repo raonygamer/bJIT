@@ -3,6 +3,7 @@
 #include "execute/ExecutionStubs.hpp"
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
+#include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/InstructionWatches.hpp"
@@ -29,6 +30,7 @@ namespace bjit
         const ExecutionStubs& Stubs;
         const HostBindings& Bindings;
         const InstructionWatches& Watches;
+        const Log& Diagnostics;
         const std::atomic<bool>& StopRequested;
         // When the title's time-stamp counter was zero, for all its threads.
         std::chrono::steady_clock::time_point TimeStampEpoch;

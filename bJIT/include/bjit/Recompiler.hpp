@@ -4,6 +4,7 @@
 #include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
 #include <bjit/HostCall.hpp>
+#include <bjit/Log.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
 #include <cstddef>
@@ -128,6 +129,12 @@ namespace bjit
         // The patch points of the translations of a watched instruction that threads may
         // enter now. A thread may still run in a translation that was dropped before.
         BJIT_API std::vector<void*> patchPointsOf(Address address) const;
+
+        // Diagnostics
+
+        // Sends the lines of the categories given to sink, from now on; an empty sink or no
+        // categories turn the log off, as it starts. May be called while the title runs.
+        BJIT_API void setLog(LogSink sink, LogCategories categories);
 
         // Profiling
         // Describes the code translated from now on in a perf map at path, a line for each

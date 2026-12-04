@@ -1,5 +1,6 @@
 #include "Check.hpp"
 
+#include <bjit/Magnum.hpp>
 #include <bjit/Memory.hpp>
 
 #include <cstdio>
@@ -41,14 +42,28 @@ namespace bjit::tests
     }
 }
 
-// --based runs every test with based title addressing.
+// --based runs every test with based title addressing, --magnum with blocks optimized as
+// they are translated.
 int main(int argc, char** argv)
 {
-    if (argc > 1 && std::string_view(argv[1]) == "--based")
+    for (int i = 1; i < argc; i++)
     {
-        if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
+        const std::string_view argument = argv[i];
+        if (argument == "--based")
         {
-            std::println(stderr, "cannot use based addressing: {}", set.error().Message);
+            if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
+            {
+                std::println(stderr, "cannot use based addressing: {}", set.error().Message);
+                return 1;
+            }
+        }
+        else if (argument == "--magnum")
+        {
+            bjit::magnum::setMode(bjit::magnum::Mode::AtTranslation);
+        }
+        else
+        {
+            std::println(stderr, "unknown option {}", argument);
             return 1;
         }
     }
