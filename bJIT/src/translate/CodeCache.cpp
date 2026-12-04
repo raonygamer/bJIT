@@ -24,7 +24,32 @@ namespace bjit
         m_Index.insert(stored);
         m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
         m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
+        if (m_Map)
+        {
+            describe(stored);
+        }
         return { stored, true };
+    }
+
+    bool CodeCache::describeTo(const std::filesystem::path& path)
+    {
+        std::unique_lock lock(m_Mutex);
+        m_Map.reset(std::fopen(path.string().c_str(), "w"));
+        return m_Map != nullptr;
+    }
+
+    void CodeCache::describe(const TranslatedBlock& block)
+    {
+        // Each instruction's code runs to the next one's; the last one's takes the block's
+        // exit too.
+        for (std::size_t i = 0; i < block.Instructions.size(); i++)
+        {
+            const auto [offset, address] = block.Instructions[i];
+            const std::size_t end = i + 1 < block.Instructions.size() ? block.Instructions[i + 1].first : block.HostSize;
+            std::fprintf(m_Map.get(), "%zx %zx title_%08x\n", static_cast<std::size_t>(block.HostStart + offset), end - offset, address);
+        }
+        // Read while the title still runs.
+        std::fflush(m_Map.get());
     }
 
     std::optional<Address> CodeCache::titleAddressAt(std::uintptr_t pc) const

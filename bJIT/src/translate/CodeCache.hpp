@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -45,11 +47,17 @@ namespace bjit
         // The title instruction whose translation contains host address pc, if any.
         std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
 
+        // Describes the blocks added from now on in a perf map at path, as profilers read
+        // /tmp/perf-<pid>.map: a line per instruction, with its host code and title address.
+        bool describeTo(const std::filesystem::path& path);
+
         // Stops finding blocks with instructions in [begin, end), so that they are translated
         // again, and returns them. Their code stays, since a thread may still be leaving it.
         std::vector<const TranslatedBlock*> invalidate(Address begin, Address end);
 
     private:
+        void describe(const TranslatedBlock& block);
+
         static Address entryOf(const TranslatedBlock& block) noexcept
         {
             return block.Entry;
@@ -62,5 +70,7 @@ namespace bjit
         std::vector<std::unique_ptr<TranslatedBlock>> m_Retired;
         std::atomic<std::uintptr_t> m_LowestHost = UINTPTR_MAX;
         std::atomic<std::uintptr_t> m_HighestHost = 0;
+        // The perf map, written as blocks are added.
+        std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_Map{ nullptr, &std::fclose };
     };
 }

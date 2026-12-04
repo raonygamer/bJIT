@@ -95,6 +95,12 @@ namespace bjit
         // The title thread the calling host thread runs, or zero.
         BJIT_API static ThreadID currentThread() noexcept;
 
+        // Profiling
+        // Describes the code translated from now on in a perf map at path, a line for each
+        // title instruction with its host code and title address, as perf and other
+        // profilers read /tmp/perf-<pid>.map. Fails with FileNotWritable where path cannot be written.
+        BJIT_API Result<void> setCodeMap(const std::filesystem::path& path);
+
         // Title memory
 
         // Reserves size bytes at the lowest free address within [low, high), or at base.

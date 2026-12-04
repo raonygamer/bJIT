@@ -337,6 +337,15 @@ namespace bjit
         return m_State->Memory.release(base);
     }
 
+    Result<void> Recompiler::setCodeMap(const std::filesystem::path& path)
+    {
+        if (!m_State->Cache.describeTo(path))
+        {
+            return fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
+        }
+        return {};
+    }
+
     Result<void> Recompiler::loadSection(std::size_t index)
     {
         State& state = *m_State;

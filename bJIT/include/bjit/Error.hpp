@@ -8,6 +8,7 @@ namespace bjit
     enum class ErrorCode
     {
         FileNotReadable,
+        FileNotWritable,
         InvalidImage,
         UnsupportedImage,
         AddressInUse,
