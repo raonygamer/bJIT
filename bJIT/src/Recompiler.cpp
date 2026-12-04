@@ -3,21 +3,24 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <cstdint>
 #include <stdexcept>
 
 namespace bjit
 {
     namespace
     {
-        // Above the title's low image and RAM addresses, below the Xbox physical memory window.
-        constexpr asmjit::VirtMem::AddressRange s_CodeRange{ 0x10000000, 0x80000000 };
-
-        // Translated code is i386 in every build, so it must be reachable with 32-bit addresses.
+        // Where translated code lives is independent of the title's code addresses, which dispatch
+        // maps to it. Only the CPU constrains it: i386 code executes below 4 GB. Memory the title
+        // owns at fixed addresses is reserved beforehand, so the allocator places code around it.
         asmjit::JitAllocator::CreateParams codeAllocatorParams() noexcept
         {
             asmjit::JitAllocator::CreateParams params;
-            params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
-            params.address_range = s_CodeRange;
+            if constexpr (sizeof(void*) > 4)
+            {
+                params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
+                params.address_range = { 0x10000, uintptr_t(0x100000000) };
+            }
             return params;
         }
     }
