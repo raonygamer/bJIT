@@ -3,7 +3,7 @@
 A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK (2006) and usable with other titles.
 
 > [!WARNING]
-> bJIT is in early development and experimental. It runs only a small part of a title so far, its API changes without notice, and it is not ready for use outside its own development. Builds are tested on Linux.
+> bJIT is in early development and experimental. Its translation covers what one title needs so far, its API changes without notice, and it is not ready for use outside its own development. Builds are tested on Linux.
 
 ## Target
 
@@ -11,7 +11,14 @@ bJIT translates the title's i386 code at run time into x86-64 code that keeps i3
 
 It loads an XBE at its base address and runs the title's threads, each on a host thread of its own, block by block, until they exit or one of them faults or reaches something not implemented yet.
 
-bJIT does not implement the Xbox kernel. It gives a kernel what it needs to build on: binding kernel exports and title functions to host functions (stdcall, cdecl and fastcall), resolving kernel data exports, starting and stopping title threads with stacks and processor control regions the kernel lays out, and reserving and committing title memory. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
+bJIT does not implement the Xbox kernel. It gives a kernel what it needs to build on:
+
+- binding kernel exports and title functions to host functions (stdcall, cdecl and fastcall), and resolving kernel data exports;
+- calling title code from a host function on the same thread, for callbacks such as APCs, DPCs and exception handlers, including code that unwinds past the host function;
+- starting and stopping title threads, with stacks and processor control regions the kernel lays out;
+- reserving and committing title memory, and loading and unloading the image's sections.
+
+[bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it; with bKRNL, BLACK runs through its startup to the point where its Direct3D library starts the GPU. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
 The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.
 
