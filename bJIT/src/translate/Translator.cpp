@@ -54,6 +54,16 @@ namespace bjit
             return ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR64;
         }
 
+        bool isHighByte(ZydisRegister reg)
+        {
+            return reg == ZYDIS_REGISTER_AH || reg == ZYDIS_REGISTER_CH || reg == ZYDIS_REGISTER_DH || reg == ZYDIS_REGISTER_BH;
+        }
+
+        bool isExtended(ZydisRegister reg)
+        {
+            return reg >= ZYDIS_REGISTER_R8 && reg <= ZYDIS_REGISTER_R15;
+        }
+
         // Whether the stack pointer is written in any of its sizes.
         bool writesStackPointer(const ZydisDecodedOperand& operand)
         {
@@ -738,6 +748,39 @@ namespace bjit
                 {
                     return unsupported();
                 }
+                // AH, CH, DH and BH cannot be encoded along R12 and R13, which need a REX
+                // prefix: the address goes through a title register the instruction does not
+                // use, kept meanwhile in R14.
+                std::optional<x86::Gp> borrowed;
+                for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
+                {
+                    ZydisEncoderOperand& operand = encoderRequest.operands[i];
+                    if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || !(isExtended(operand.mem.base) || isExtended(operand.mem.index)) || !usesHighByte())
+                    {
+                        continue;
+                    }
+                    if (stackWritten || implicitCount != 0)
+                    {
+                        return unsupported();
+                    }
+                    const std::optional<ZydisRegister> free = unusedRegister();
+                    if (!free)
+                    {
+                        return unsupported();
+                    }
+                    borrowed = hostGPR32(*free).r64();
+                    m_Assembler.mov(x86::r14, *borrowed);
+                    ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(widened(*free)), operand });
+                    lea.operands[1].mem.size = 8;
+                    if (!emit(lea))
+                    {
+                        return unsupported();
+                    }
+                    operand.mem.base = widened(*free);
+                    operand.mem.index = ZYDIS_REGISTER_NONE;
+                    operand.mem.scale = 0;
+                    operand.mem.displacement = 0;
+                }
                 for (std::size_t i = 0; i < implicitCount; i++)
                 {
                     const x86::Gp reg = hostGPR32(implicitBases[i]).r64();
@@ -757,11 +800,53 @@ namespace bjit
                     const x86::Gp reg = hostGPR32(implicitBases[i]);
                     m_Assembler.mov(reg, reg);
                 }
+                if (borrowed)
+                {
+                    m_Assembler.mov(*borrowed, x86::r14);
+                }
                 if (stackWritten)
                 {
                     setStack(x86::r14d);
                 }
                 return Outcome::Continue;
+            }
+
+            bool usesHighByte() const
+            {
+                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                {
+                    if (m_Operands[i].type == ZYDIS_OPERAND_TYPE_REGISTER && isHighByte(m_Operands[i].reg.value))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // A title register, other than ESP, that none of the instruction's operands use.
+            std::optional<ZydisRegister> unusedRegister() const
+            {
+                for (const ZydisRegister candidate : { ZYDIS_REGISTER_EBP, ZYDIS_REGISTER_ESI, ZYDIS_REGISTER_EDI, ZYDIS_REGISTER_EDX, ZYDIS_REGISTER_ECX, ZYDIS_REGISTER_EBX, ZYDIS_REGISTER_EAX })
+                {
+                    bool used = false;
+                    for (std::uint8_t i = 0; i < m_Instruction->operand_count && !used; i++)
+                    {
+                        const ZydisDecodedOperand& operand = m_Operands[i];
+                        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                        {
+                            used = widened(operand.reg.value) == widened(candidate);
+                        }
+                        else if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY)
+                        {
+                            used = widened(operand.mem.base) == widened(candidate) || widened(operand.mem.index) == widened(candidate);
+                        }
+                    }
+                    if (!used)
+                    {
+                        return candidate;
+                    }
+                }
+                return std::nullopt;
             }
 
             x86::Assembler& m_Assembler;

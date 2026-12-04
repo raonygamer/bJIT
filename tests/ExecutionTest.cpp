@@ -100,7 +100,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 0xC1C1C1C1);
         });
 
-        const TestCase s_ImplicitAndStack("String instructions, XLAT and ESP writes address title memory", []
+        const TestCase s_ImplicitAndStack("String instructions, XLAT, high bytes and ESP writes address title memory", []
         {
             constexpr std::uint8_t code[] = {
                 0xBF, 0x00, 0x12, 0x01, 0x00,       // mov edi, 0x11200
@@ -118,6 +118,8 @@ namespace bjit::tests
                 0x8B, 0x34, 0x24,                   // mov esi, [esp]
                 0xB9, 0xFC, 0xFF, 0xFF, 0xFF,       // mov ecx, -4
                 0x8B, 0x91, 0x04, 0x12, 0x01, 0x00, // mov edx, [ecx+0x11204] (0x11200)
+                0x8A, 0x3D, 0x02, 0x12, 0x01, 0x00, // mov bh, [0x11202] (0x33)
+                0x8A, 0xA9, 0x05, 0x12, 0x01, 0x00, // mov ch, [ecx+0x11205] (0x22 at 0x11201)
                 0xC9,                               // leave
                 0xC3,                               // ret
             };
@@ -131,7 +133,8 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 0x44332233);
             BJIT_CHECK(stop->Registers.ESI == 0x44332233);
             BJIT_CHECK(stop->Registers.EDX == 0x44332211);
-            BJIT_CHECK(stop->Registers.ECX == 0xFFFFFFFC);
+            BJIT_CHECK(stop->Registers.ECX == 0xFFFF22FC);
+            BJIT_CHECK(stop->Registers.EBX == 0x13300);
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
