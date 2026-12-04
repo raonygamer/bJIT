@@ -1,5 +1,7 @@
 #include "Check.hpp"
 
+#include <bjit/Memory.hpp>
+
 #include <cstdio>
 #include <print>
 #include <string>
@@ -39,8 +41,17 @@ namespace bjit::tests
     }
 }
 
-int main()
+// --based runs every test with based title addressing.
+int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string_view(argv[1]) == "--based")
+    {
+        if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
+        {
+            std::println(stderr, "cannot use based addressing: {}", set.error().Message);
+            return 1;
+        }
+    }
     for (const auto& test : bjit::tests::registry())
     {
         const int before = bjit::tests::s_Failures;

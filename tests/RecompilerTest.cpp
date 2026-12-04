@@ -21,6 +21,16 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(recompiler.image() && recompiler.image()->entryPoint() == SyntheticXBE::TextAddress);
+            // Loading decides the addressing; based addressing puts title memory 4 GB-aligned.
+            BJIT_CHECK(titleAddressing() != TitleAddressing::Automatic);
+            if (titleAddressing() == TitleAddressing::Based)
+            {
+                BJIT_CHECK(TitleSpace::base() != 0 && TitleSpace::base() % (std::uint64_t{ 1 } << 32) == 0);
+            }
+            else
+            {
+                BJIT_CHECK(TitleSpace::base() == 0);
+            }
             // The headers are mapped at the base address, as titles expect.
             BJIT_CHECK(std::memcmp(toPointer<void>(SyntheticXBE::BaseAddress), "XBEH", 4) == 0);
             BJIT_CHECK(load<std::uint32_t>(SyntheticXBE::BaseAddress + 0x104) == SyntheticXBE::BaseAddress);

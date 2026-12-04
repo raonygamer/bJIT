@@ -7,7 +7,7 @@ A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK
 
 ## Target
 
-bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
+bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz. The title's memory sits at its own fixed addresses below 4 GB where they are free, and otherwise, as under Wine, in 4 GB reserved anywhere in the process, which translated code adds as a base; translated code lives above 4 GB. `setTitleAddressing` forces either. Metadata-driven widening of title code to 64-bit pointers is planned.
 
 It loads an XBE at its base address and runs the title's threads, each on a host thread of its own, until they exit or one of them faults or reaches something not implemented yet. Translated blocks jump straight to each other once the first pass has linked them, and indirect branches find their target in a lock-free table, so title code returns to bJIT's dispatcher only for host calls, new code and stops. With BLACK, its video playback went from 5 to 17 fps to a steady 30, and its threads from most of a core to a few percent of one.
 
@@ -60,7 +60,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target x86-64 and build position-independent executables, so that nothing of its own loads below 4 GB. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64 and build position-independent executables, so that nothing of its own loads below 4 GB, where titles run at their own addresses. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 

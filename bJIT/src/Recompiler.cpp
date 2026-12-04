@@ -6,6 +6,7 @@
 #include "execute/HostBindings.hpp"
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
+#include "memory/TitleArena.hpp"
 #include "memory/TitleMemory.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -29,7 +30,7 @@ namespace bjit
     {
         constexpr std::uint64_t s_TitleSpaceEnd = 0x100000000;
         // Leaves room for bJIT's own code around the anchor within rel32 reach.
-        constexpr std::uint64_t s_CodeReach = 0x60000000;
+        constexpr std::uint64_t s_CodeReach = TitleArena::CodeReach;
 
         // Translated code is x86-64, so it may live anywhere except where the title expects its
         // own memory: everything below 4 GB is the title's. Within that constraint it is placed
@@ -104,7 +105,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubs::create(Runtime);
+        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base());
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -117,7 +118,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Stubs->exitAddress());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Stubs->exitAddress(), TitleArena::based());
         return &Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
@@ -189,6 +190,11 @@ namespace bjit
         if (m_State->Image)
         {
             return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+        }
+        // Identity addressing where the image's range is free, based otherwise.
+        if (auto decided = TitleArena::decide(image.baseAddress(), image.imageSize()); !decided)
+        {
+            return decided;
         }
         const XBEImage& loaded = m_State->Image.emplace(std::move(image));
         auto mapping = ImageMapping::map(loaded);

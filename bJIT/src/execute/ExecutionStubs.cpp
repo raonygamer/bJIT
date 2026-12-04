@@ -28,7 +28,7 @@ namespace bjit
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
     }
 
-    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime)
+    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase)
     {
         CodeHolder code;
         code.init(runtime.environment());
@@ -65,6 +65,12 @@ namespace bjit
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
+        }
+        if (titleBase != 0)
+        {
+            // LEA leaves the flags as loaded.
+            a.mov(x86::r12, titleBase);
+            a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
         }
         a.jmp(field(offsetof(ThreadContext, Target), 8));
 

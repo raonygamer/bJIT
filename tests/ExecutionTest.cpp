@@ -100,6 +100,41 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 0xC1C1C1C1);
         });
 
+        const TestCase s_ImplicitAndStack("String instructions, XLAT and ESP writes address title memory", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xBF, 0x00, 0x12, 0x01, 0x00,       // mov edi, 0x11200
+                0xB8, 0x11, 0x22, 0x33, 0x44,       // mov eax, 0x44332211
+                0xB9, 0x02, 0x00, 0x00, 0x00,       // mov ecx, 2
+                0xF3, 0xAB,                         // rep stosd
+                0xBB, 0x00, 0x12, 0x01, 0x00,       // mov ebx, 0x11200
+                0xB0, 0x06,                         // mov al, 6
+                0xD7,                               // xlatb (0x33)
+                0x55,                               // push ebp
+                0x89, 0xE5,                         // mov ebp, esp
+                0x81, 0xEC, 0x00, 0x01, 0x00, 0x00, // sub esp, 0x100
+                0x83, 0xE4, 0xF0,                   // and esp, -16
+                0x89, 0x04, 0x24,                   // mov [esp], eax
+                0x8B, 0x34, 0x24,                   // mov esi, [esp]
+                0xB9, 0xFC, 0xFF, 0xFF, 0xFF,       // mov ecx, -4
+                0x8B, 0x91, 0x04, 0x12, 0x01, 0x00, // mov edx, [ecx+0x11204] (0x11200)
+                0xC9,                               // leave
+                0xC3,                               // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EDI == 0x11208);
+            BJIT_CHECK(stop->Registers.EAX == 0x44332233);
+            BJIT_CHECK(stop->Registers.ESI == 0x44332233);
+            BJIT_CHECK(stop->Registers.EDX == 0x44332211);
+            BJIT_CHECK(stop->Registers.ECX == 0xFFFFFFFC);
+            BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
+        });
+
         const TestCase s_Stack("PUSH, POP, PUSHFD, POPFD, PUSHAD and POPAD keep i386 semantics", []
         {
             constexpr std::uint8_t code[] = {

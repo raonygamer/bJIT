@@ -48,14 +48,15 @@ namespace bjit
         std::size_t Pages = 0;
         std::unique_ptr<std::atomic<std::uint8_t>[]> States;
 
-        // The page index of address in either view, or Pages.
+        // The page index of a host address in either view, or Pages.
         std::size_t pageAt(std::uintptr_t address) const noexcept
         {
             for (const Address view : { Base, Mirror })
             {
-                if (view && address >= view && address - view < Pages * s_PageSize)
+                const auto host = reinterpret_cast<std::uintptr_t>(toPointer<void>(view));
+                if (view && address >= host && address - host < Pages * s_PageSize)
                 {
-                    return (address - view) / s_PageSize;
+                    return (address - host) / s_PageSize;
                 }
             }
             return Pages;
@@ -178,7 +179,8 @@ namespace bjit
                 break;
             }
             const std::uintptr_t runEnd = reinterpret_cast<std::uintptr_t>(information.BaseAddress) + information.RegionSize;
-            const std::size_t last = std::min<std::size_t>(tracked.Pages, (runEnd - start) / s_PageSize);
+            const auto hostStart = reinterpret_cast<std::uintptr_t>(toPointer<void>(start));
+            const std::size_t last = std::min<std::size_t>(tracked.Pages, (runEnd - hostStart) / s_PageSize);
             if (information.State == MEM_COMMIT && tracked.protect(page, last - page, PAGE_READONLY))
             {
                 for (std::size_t armed = page; armed < last; armed++)

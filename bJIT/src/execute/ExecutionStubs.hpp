@@ -4,6 +4,8 @@
 
 #include <asmjit/core.h>
 
+#include <cstdint>
+
 namespace bjit
 {
     struct ThreadContext;
@@ -11,15 +13,17 @@ namespace bjit
     // The host code that switches between bJIT and translated code.
     //
     // enter saves the host's callee-saved state, loads the title's registers from the
-    // context and jumps to its Target, with R15 holding the context. Translated code leaves
-    // through exit, which stores the title's registers back, restores the host state and
-    // returns from enter. Neither touches the title's stack.
+    // context and jumps to its Target, with R15 holding the context. With based addressing,
+    // R12 holds the title's base and RSP the title's ESP plus that base. Translated code
+    // leaves through exit, which stores the title's registers back, restores the host state
+    // and returns from enter. Neither touches the title's stack.
     class ExecutionStubs
     {
     public:
         using EnterFunction = void (*)(ThreadContext*);
 
-        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime);
+        // titleBase is TitleSpace::base(), which is zero with identity addressing.
+        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase);
 
         void enter(ThreadContext& context) const
         {

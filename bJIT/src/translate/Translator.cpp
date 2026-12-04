@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 
 namespace bjit
@@ -24,6 +25,12 @@ namespace bjit
         constexpr x86::Gp s_Context = x86::r15;
         constexpr ZydisRegister s_Scratch = ZYDIS_REGISTER_R14D;
         constexpr ZydisRegister s_Address = ZYDIS_REGISTER_R13D;
+        // With based addressing.
+        constexpr ZydisRegister s_Base = ZYDIS_REGISTER_R12;
+        // A displacement this short off a register is taken as a field of what the register
+        // points to, never as an address the register offsets, so that adding them does not
+        // wrap around 4 GB. Title addresses are all above it.
+        constexpr std::int64_t s_ShortDisplacement = 0x10000;
 
         constexpr ZyanU64 s_SegmentPrefixes = ZYDIS_ATTRIB_HAS_SEGMENT | ZYDIS_ATTRIB_HAS_SEGMENT_CS | ZYDIS_ATTRIB_HAS_SEGMENT_SS | ZYDIS_ATTRIB_HAS_SEGMENT_DS | ZYDIS_ATTRIB_HAS_SEGMENT_ES | ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS;
 
@@ -35,6 +42,22 @@ namespace bjit
         bool isGPR32(ZydisRegister reg)
         {
             return reg >= ZYDIS_REGISTER_EAX && reg <= ZYDIS_REGISTER_EDI;
+        }
+
+        ZydisRegister widened(ZydisRegister reg)
+        {
+            return ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, reg);
+        }
+
+        bool isGPR64(ZydisRegister reg)
+        {
+            return ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR64;
+        }
+
+        // Whether the stack pointer is written in any of its sizes.
+        bool writesStackPointer(const ZydisDecodedOperand& operand)
+        {
+            return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && widened(operand.reg.value) == ZYDIS_REGISTER_RSP;
         }
 
         x86::Gp hostGPR32(ZydisRegister reg)
@@ -80,9 +103,10 @@ namespace bjit
         class BlockBuilder
         {
         public:
-            BlockBuilder(x86::Assembler& assembler, void* exitStub) :
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based) :
                 m_Assembler(assembler),
-                m_ExitStub(exitStub)
+                m_ExitStub(exitStub),
+                m_Based(based)
             {
             }
 
@@ -209,13 +233,13 @@ namespace bjit
                 {
                     return x86::qword_ptr(s_Context, static_cast<std::int32_t>(offset));
                 };
-                m_Assembler.mov(x86::r12, field(offsetof(ThreadContext, IndirectTable)));
+                m_Assembler.mov(x86::r11, field(offsetof(ThreadContext, IndirectTable)));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
                 static_assert(BlockLinker::IndirectIndexBits == 16);
-                m_Assembler.mov(x86::r13, x86::qword_ptr(x86::r12, x86::r13, 3));
-                m_Assembler.mov(x86::r12d, x86::dword_ptr(x86::r13, -static_cast<std::int32_t>(BlockHeaderSize)));
+                m_Assembler.mov(x86::r13, x86::qword_ptr(x86::r11, x86::r13, 3));
+                m_Assembler.mov(x86::r11d, x86::dword_ptr(x86::r13, -static_cast<std::int32_t>(BlockHeaderSize)));
                 m_Assembler.movd(x86::xmm8, x86::r14d);
-                m_Assembler.movd(x86::xmm9, x86::r12d);
+                m_Assembler.movd(x86::xmm9, x86::r11d);
                 m_Assembler.pcmpeqd(x86::xmm9, x86::xmm8);
                 m_Assembler.pshufd(x86::xmm9, x86::xmm9, 0);
                 m_Assembler.movq(x86::xmm10, x86::r13);
@@ -231,11 +255,14 @@ namespace bjit
             {
                 std::array<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes;
                 ZyanUSize length = bytes.size();
+                // 32-bit addressing, but for operands rebase made 64-bit.
                 for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                 {
-                    if (encoderRequest.operands[i].type == ZYDIS_OPERAND_TYPE_MEMORY)
+                    const ZydisEncoderOperand& operand = encoderRequest.operands[i];
+                    if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY)
                     {
-                        encoderRequest.address_size_hint = ZYDIS_ADDRESS_SIZE_HINT_32;
+                        const bool wide = isGPR64(operand.mem.base) || isGPR64(operand.mem.index);
+                        encoderRequest.address_size_hint = wide ? ZYDIS_ADDRESS_SIZE_HINT_64 : ZYDIS_ADDRESS_SIZE_HINT_32;
                     }
                 }
                 if (!ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&encoderRequest, bytes.data(), &length)))
@@ -296,6 +323,97 @@ namespace bjit
                 return true;
             }
 
+            // With based addressing, makes operand, if it is a memory access, one that reaches
+            // the title's memory: the title's base plus its 32-bit address. The
+            // address is computed into R13D where it may wrap around 4 GB, and LEA's operand,
+            // which accesses nothing, keeps 32 bits. Emits what that needs, so it comes right
+            // before the instruction, where the registers it uses have their values.
+            // decoded is the instruction's operand it was made from.
+            bool rebase(ZydisEncoderOperand& operand, const ZydisDecodedOperand& decoded)
+            {
+                if (!m_Based || operand.type != ZYDIS_OPERAND_TYPE_MEMORY || decoded.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                {
+                    return true;
+                }
+                auto& memory = operand.mem;
+                const bool shortDisplacement = memory.displacement > -s_ShortDisplacement && memory.displacement < s_ShortDisplacement;
+                if (memory.index == ZYDIS_REGISTER_NONE)
+                {
+                    // RSP already is ESP plus the base, and stack addresses never wrap.
+                    if (memory.base == ZYDIS_REGISTER_ESP)
+                    {
+                        memory.base = ZYDIS_REGISTER_RSP;
+                        return true;
+                    }
+                    // The title's registers are zero-extended.
+                    if (memory.base != ZYDIS_REGISTER_NONE && shortDisplacement)
+                    {
+                        memory.index = widened(memory.base);
+                        memory.scale = 1;
+                        memory.base = s_Base;
+                        return true;
+                    }
+                    if (memory.base == ZYDIS_REGISTER_NONE && memory.displacement >= 0 && memory.displacement <= INT32_MAX)
+                    {
+                        memory.base = s_Base;
+                        return true;
+                    }
+                }
+                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), operand });
+                lea.operands[1].mem.size = 4;
+                if (!emit(lea))
+                {
+                    return false;
+                }
+                memory.base = s_Base;
+                memory.index = widened(s_Address);
+                memory.scale = 1;
+                memory.displacement = 0;
+                return true;
+            }
+
+            bool rebaseAll(ZydisEncoderRequest& out)
+            {
+                for (std::uint8_t i = 0; i < out.operand_count; i++)
+                {
+                    if (!rebase(out.operands[i], m_Operands[i]))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // The stack pointer as translated code addresses the title's stack with it.
+            x86::Gp stackPointer() const
+            {
+                return m_Based ? x86::rsp : x86::esp;
+            }
+
+            x86::Mem stackSlot(std::int32_t displacement) const
+            {
+                return x86::dword_ptr(stackPointer(), displacement);
+            }
+
+            // Moves ESP; LEA keeps the title's flags intact.
+            void moveStack(std::int32_t delta)
+            {
+                m_Assembler.lea(stackPointer(), x86::ptr(stackPointer(), delta));
+            }
+
+            // Sets ESP to the title address in value.
+            void setStack(x86::Gp value)
+            {
+                if (m_Based)
+                {
+                    m_Assembler.lea(x86::rsp, x86::ptr(x86::r12, value.r64()));
+                }
+                else
+                {
+                    m_Assembler.mov(x86::esp, value);
+                }
+            }
+
             // Loads the instruction's first operand into the scratch register.
             bool loadFirstOperand(ZydisRegister destination)
             {
@@ -320,13 +438,13 @@ namespace bjit
                     return false;
                 }
                 ZydisEncoderRequest mov = request(ZYDIS_MNEMONIC_MOV, { registerOperand(destination), original.operands[0] });
-                return emit(mov);
+                return rebase(mov.operands[1], operand) && emit(mov);
             }
 
             Outcome pushValue(x86::Gp value)
             {
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, -4));
-                m_Assembler.mov(x86::dword_ptr(x86::esp), value);
+                moveStack(-4);
+                m_Assembler.mov(stackSlot(0), value);
                 return Outcome::Continue;
             }
 
@@ -353,9 +471,16 @@ namespace bjit
                     {
                         return unsupported();
                     }
-                    m_Assembler.mov(x86::r14d, x86::dword_ptr(x86::esp));
-                    m_Assembler.lea(x86::esp, x86::ptr(x86::esp, 4));
-                    m_Assembler.mov(hostGPR32(operand.reg.value), x86::r14d);
+                    m_Assembler.mov(x86::r14d, stackSlot(0));
+                    moveStack(4);
+                    if (operand.reg.value == ZYDIS_REGISTER_ESP)
+                    {
+                        setStack(x86::r14d);
+                    }
+                    else
+                    {
+                        m_Assembler.mov(hostGPR32(operand.reg.value), x86::r14d);
+                    }
                     return Outcome::Continue;
                 }
                 // A memory destination is addressed with the incremented ESP.
@@ -364,10 +489,10 @@ namespace bjit
                 {
                     return unsupported();
                 }
-                m_Assembler.mov(x86::r14d, x86::dword_ptr(x86::esp));
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, 4));
+                m_Assembler.mov(x86::r14d, stackSlot(0));
+                moveStack(4);
                 ZydisEncoderRequest store = request(ZYDIS_MNEMONIC_MOV, { original.operands[0], registerOperand(s_Scratch) });
-                return emit(store) ? Outcome::Continue : unsupported();
+                return rebase(store.operands[0], operand) && emit(store) ? Outcome::Continue : unsupported();
             }
 
             Outcome pushFlags()
@@ -379,8 +504,8 @@ namespace bjit
 
             Outcome popFlags()
             {
-                m_Assembler.mov(x86::r14d, x86::dword_ptr(x86::esp));
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, 4));
+                m_Assembler.mov(x86::r14d, stackSlot(0));
+                moveStack(4);
                 m_Assembler.push(x86::r14);
                 m_Assembler.popfq();
                 return Outcome::Continue;
@@ -389,13 +514,13 @@ namespace bjit
             // EAX, ECX, EDX, EBX, the original ESP, EBP, ESI, EDI, from the top down.
             Outcome pushAll()
             {
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, -32));
+                moveStack(-32);
                 for (std::uint32_t i = 0; i < 8; i++)
                 {
-                    const x86::Mem slot = x86::dword_ptr(x86::esp, std::int32_t(28 - i * 4));
+                    const x86::Mem slot = stackSlot(std::int32_t(28 - i * 4));
                     if (i == 4)
                     {
-                        m_Assembler.lea(x86::r14d, x86::ptr(x86::esp, 32));
+                        m_Assembler.lea(x86::r14d, x86::ptr(stackPointer(), 32));
                         m_Assembler.mov(slot, x86::r14d);
                     }
                     else
@@ -412,18 +537,18 @@ namespace bjit
                 {
                     if (i != 4)
                     {
-                        m_Assembler.mov(x86::gpd(i), x86::dword_ptr(x86::esp, std::int32_t(28 - i * 4)));
+                        m_Assembler.mov(x86::gpd(i), stackSlot(std::int32_t(28 - i * 4)));
                     }
                 }
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, 32));
+                moveStack(32);
                 return Outcome::Continue;
             }
 
             Outcome leave()
             {
-                m_Assembler.mov(x86::esp, x86::ebp);
-                m_Assembler.mov(x86::ebp, x86::dword_ptr(x86::esp));
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, 4));
+                setStack(x86::ebp);
+                m_Assembler.mov(x86::ebp, stackSlot(0));
+                moveStack(4);
                 return Outcome::Continue;
             }
 
@@ -514,8 +639,8 @@ namespace bjit
                 {
                     return unsupported();
                 }
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, -4));
-                m_Assembler.mov(x86::dword_ptr(x86::esp), m_Next);
+                moveStack(-4);
+                m_Assembler.mov(stackSlot(0), m_Next);
                 if (target)
                 {
                     linkableExit(*target);
@@ -534,8 +659,8 @@ namespace bjit
                 {
                     release += static_cast<std::int32_t>(m_Operands[0].imm.value.u);
                 }
-                m_Assembler.mov(x86::r14d, x86::dword_ptr(x86::esp));
-                m_Assembler.lea(x86::esp, x86::ptr(x86::esp, release));
+                m_Assembler.mov(x86::r14d, stackSlot(0));
+                moveStack(release);
                 indirectExit();
                 return Outcome::EndBlock;
             }
@@ -543,15 +668,105 @@ namespace bjit
             Outcome reencode()
             {
                 ZydisEncoderRequest encoderRequest;
-                if (!originalRequest(encoderRequest) || !emit(encoderRequest))
+                if (!originalRequest(encoderRequest))
                 {
                     return unsupported();
+                }
+                if (m_Based)
+                {
+                    return reencodeBased(encoderRequest);
+                }
+                return emit(encoderRequest) ? Outcome::Continue : unsupported();
+            }
+
+            // With based addressing: memory operands are rebased; an ESP the instruction
+            // writes is computed in R14D and set from there; and the registers that implicit
+            // memory operands such as string instructions' use get the base added for the
+            // instruction, which then uses 64-bit addressing, and taken off again.
+            Outcome reencodeBased(ZydisEncoderRequest& encoderRequest)
+            {
+                bool stackWritten = false;
+                std::array<ZydisRegister, 2> implicitBases{};
+                std::size_t implicitCount = 0;
+                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                {
+                    const ZydisDecodedOperand& operand = m_Operands[i];
+                    const bool visible = i < m_Instruction->operand_count_visible;
+                    if (writesStackPointer(operand))
+                    {
+                        if (!visible || operand.reg.value != ZYDIS_REGISTER_ESP)
+                        {
+                            return unsupported();
+                        }
+                        stackWritten = true;
+                    }
+                    if (visible || operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                    {
+                        continue;
+                    }
+                    const ZydisRegister base = operand.mem.base;
+                    if (!isGPR32(base) || base == ZYDIS_REGISTER_ESP)
+                    {
+                        return unsupported();
+                    }
+                    if (std::find(implicitBases.begin(), implicitBases.begin() + implicitCount, base) == implicitBases.begin() + implicitCount)
+                    {
+                        if (implicitCount == implicitBases.size())
+                        {
+                            return unsupported();
+                        }
+                        implicitBases[implicitCount++] = base;
+                    }
+                }
+                if (stackWritten)
+                {
+                    if (implicitCount != 0)
+                    {
+                        return unsupported();
+                    }
+                    m_Assembler.mov(x86::r14d, x86::esp);
+                    for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
+                    {
+                        ZydisEncoderOperand& operand = encoderRequest.operands[i];
+                        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value == ZYDIS_REGISTER_ESP)
+                        {
+                            operand.reg.value = s_Scratch;
+                        }
+                    }
+                }
+                if (!rebaseAll(encoderRequest))
+                {
+                    return unsupported();
+                }
+                for (std::size_t i = 0; i < implicitCount; i++)
+                {
+                    const x86::Gp reg = hostGPR32(implicitBases[i]).r64();
+                    m_Assembler.lea(reg, x86::ptr(reg, x86::r12));
+                }
+                if (implicitCount != 0)
+                {
+                    encoderRequest.address_size_hint = ZYDIS_ADDRESS_SIZE_HINT_64;
+                }
+                if (!emit(encoderRequest))
+                {
+                    return unsupported();
+                }
+                // The base's low half is zero, so the low half is the title's address.
+                for (std::size_t i = 0; i < implicitCount; i++)
+                {
+                    const x86::Gp reg = hostGPR32(implicitBases[i]);
+                    m_Assembler.mov(reg, reg);
+                }
+                if (stackWritten)
+                {
+                    setStack(x86::r14d);
                 }
                 return Outcome::Continue;
             }
 
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
+            bool m_Based;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
             Address m_Address = 0;
@@ -559,13 +774,14 @@ namespace bjit
         };
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, void* exitStub) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, void* exitStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
         m_Bindings(bindings),
         m_Watches(watches),
-        m_ExitStub(exitStub)
+        m_ExitStub(exitStub),
+        m_Based(based)
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
@@ -580,7 +796,7 @@ namespace bjit
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
-        BlockBuilder builder(assembler, m_ExitStub);
+        BlockBuilder builder(assembler, m_ExitStub, m_Based);
         // The header that indirect branches check.
         assembler.embed_uint32(entry);
         assembler.embed_uint32(0);

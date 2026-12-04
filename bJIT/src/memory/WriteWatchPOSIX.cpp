@@ -124,7 +124,7 @@ namespace bjit
             {
                 continue;
             }
-            const uffdio_range range{ .start = view, .len = size };
+            const uffdio_range range{ .start = reinterpret_cast<std::uint64_t>(toPointer<void>(view)), .len = size };
             uffdio_register registration{ .range = range, .mode = UFFDIO_REGISTER_MODE_WP, .ioctls = 0 };
             uffdio_writeprotect protection{ .range = range, .mode = UFFDIO_WRITEPROTECT_MODE_WP };
             if (ioctl(static_cast<int>(m_Faults), UFFDIO_REGISTER, &registration) != 0 || ioctl(static_cast<int>(m_Faults), UFFDIO_WRITEPROTECT, &protection) != 0)
@@ -174,8 +174,10 @@ namespace bjit
             }
             // Reports written pages and write-protects them again, a batch at a time.
             std::array<page_region, 32> regions;
-            std::uint64_t from = view;
-            const std::uint64_t viewEnd = std::uint64_t(view) + size;
+            // The scan is in host addresses.
+            const auto host = reinterpret_cast<std::uint64_t>(toPointer<void>(view));
+            std::uint64_t from = host;
+            const std::uint64_t viewEnd = host + size;
             while (from < viewEnd)
             {
                 pm_scan_arg scan{};
@@ -195,7 +197,7 @@ namespace bjit
                 for (long i = 0; i < found; i++)
                 {
                     // At the reservation's own addresses, whichever view was written.
-                    const Address at = static_cast<Address>(regions[i].start) - view + start;
+                    const Address at = static_cast<Address>(regions[i].start - host) + start;
                     written.push_back({ at, static_cast<std::uint32_t>(regions[i].end - regions[i].start) });
                 }
                 // A full batch stops the walk early, where the next one resumes.
