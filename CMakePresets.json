@@ -1,0 +1,176 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}"
+        },
+        {
+            "name": "linux-x86-debug",
+            "displayName": "Linux x86 Debug",
+            "inherits": "base",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/linux-x86.cmake"
+        },
+        {
+            "name": "linux-x86-release",
+            "displayName": "Linux x86 Release",
+            "inherits": "base",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/linux-x86.cmake"
+        },
+        {
+            "name": "windows-x86-debug",
+            "displayName": "Windows x86 Debug (x86 developer prompt)",
+            "inherits": "base",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            },
+            "architecture": {
+                "value": "x86",
+                "strategy": "external"
+            }
+        },
+        {
+            "name": "windows-x86-release",
+            "displayName": "Windows x86 Release (x86 developer prompt)",
+            "inherits": "base",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            },
+            "architecture": {
+                "value": "x86",
+                "strategy": "external"
+            }
+        },
+        {
+            "name": "windows-x86-vs",
+            "displayName": "Windows x86 Visual Studio solution",
+            "generator": "Visual Studio 17 2022",
+            "architecture": "Win32",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "windows-x86-cross",
+            "displayName": "Linux to Windows x86 (xwin)",
+            "inherits": "base",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            },
+            "toolchainFile": "${sourceDir}/cmake/toolchains/xwin-x86.cmake"
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "linux-x86-debug",
+            "configurePreset": "linux-x86-debug"
+        },
+        {
+            "name": "linux-x86-release",
+            "configurePreset": "linux-x86-release"
+        },
+        {
+            "name": "windows-x86-debug",
+            "configurePreset": "windows-x86-debug"
+        },
+        {
+            "name": "windows-x86-release",
+            "configurePreset": "windows-x86-release"
+        },
+        {
+            "name": "windows-x86-vs",
+            "configurePreset": "windows-x86-vs",
+            "configuration": "Release"
+        },
+        {
+            "name": "windows-x86-cross",
+            "configurePreset": "windows-x86-cross"
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "linux-x86-debug",
+            "configurePreset": "linux-x86-debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "linux-x86-release",
+            "configurePreset": "linux-x86-release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "windows-x86-debug",
+            "configurePreset": "windows-x86-debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "windows-x86-release",
+            "configurePreset": "windows-x86-release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "windows-x86-vs",
+            "configurePreset": "windows-x86-vs",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "windows-x86-cross",
+            "configurePreset": "windows-x86-cross",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ]
+}

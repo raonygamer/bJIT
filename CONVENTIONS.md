@@ -1,0 +1,69 @@
+# C++ conventions
+
+Use C++23 for bJIT and its runner.
+
+| Construct | Convention | Example |
+| --- | --- | --- |
+| Namespace | Lowercase letters, no separators within a name | `bjit` |
+| Class, struct, enum | PascalCase | `Recompiler`, `CodeCache` |
+| Freestanding function with a plain, unqualified name declared directly in the global namespace | PascalCase | `::LoadImage` |
+| Free function in a named or anonymous namespace, including helpers with internal linkage | camelCase | `bjit::version`, `findBlock` |
+| Member function, including static member functions | camelCase | `translateBlock`, `getAddress` |
+| Public data member, including static members and function-pointer fields | PascalCase | `EntryPoint`, `Decoder` |
+| Non-public instance data | `m_` followed by PascalCase | `m_State` |
+| Non-public static members and internal variables with static storage | `s_` followed by PascalCase | `s_ActiveRecompiler` |
+
+Reserve PascalCase function names for plain freestanding functions in the global namespace. Determine scope at the declaration, even when a call site uses an unqualified name. Constructors, destructors, operators and externally mandated entry point spellings such as `main` retain their language or ABI names.
+
+Keep acronyms fully uppercase wherever they appear in identifiers and filenames. Examples include API, ABI, CPU, GPU, JIT, XBE and ID. The project is spelled bJIT. Namespace names and the `<bjit/...>` include directory stay lowercase, and macros use the `BJIT_` prefix. Preserve externally specified spellings in third-party interfaces, serialized keys and generated code.
+
+## JSON
+
+Use lowercase `snake_case` for project-defined JSON property names, including acronyms. For example, use `entry_point` and `image_sha1`. Preserve published field names when reading existing schemas and follow the required spelling in third-party schemas.
+
+## Organization
+
+The root `CMakeLists.txt` is the solution. Each project has its own directory: `bJIT/` for the library and `runner/` for the executable. Shared CMake modules and toolchains live in `cmake/`, third-party submodules in `vendor/`, scripts in `tools/`.
+
+Design around objects with clear responsibilities and ownership. Keep invariants, resource lifetimes and cleanup with the class that owns the state. Group related types in feature subfolders. Split independently changing responsibilities such as image loading, decoding, translation, code caching and guest memory into separate files.
+
+Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
+
+Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers.
+
+## Guest layouts and addresses
+
+Model guest state and image formats with named types. Represent fields with fixed-width members, guest addresses and explicit padding. Keep address calculations and fixed-address assumptions inside the type or adapter that owns them; call sites use the named field or accessor. Do not use a host pointer type where a guest address is meant.
+
+Give every guest function or global that code refers to a descriptive name, define it once with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
+
+## Dependencies
+
+Dependencies are git submodules under `vendor/`, pinned to a release tag where upstream publishes one. Do not edit them. Adding a dependency is an architectural decision that needs approval.
+
+## Formatting
+
+Format project C and C++ sources with clang-format 23.1.5 and the repository's [.clang-format](.clang-format). Formatting is enforced:
+
+- `bash tools/format.sh --write` formats the working tree, `--check` verifies it.
+- The [pre-commit hook](.githooks/pre-commit) rejects unformatted staged files. Enable it once per clone with `git config core.hooksPath .githooks`.
+- `ctest` runs the check as the `format` test, and CI runs it on every push and pull request.
+
+Separate adjacent definition blocks, including struct and class definitions, with one blank line.
+
+## File references in agent sessions
+
+When an agent or session message refers to a file, folder or line, write it as a Markdown link with a path relative to the repository root, so it opens from the editor:
+
+| Reference | Form |
+| --- | --- |
+| File | `[Recompiler.hpp](bJIT/include/bjit/Recompiler.hpp)` |
+| Line | `[Recompiler.cpp:20](bJIT/src/Recompiler.cpp#L20)` |
+| Line range | `[Recompiler.cpp:20-27](bJIT/src/Recompiler.cpp#L20-L27)` |
+| Folder | `[runner/](runner/)` |
+
+Do not use backticks or HTML tags in place of a link. Link documents in the repository to each other the same way, relative to the document. Name a file outside the repository by its complete absolute path.
+
+## Commits
+
+Author commits as `contact@raony.dev`.

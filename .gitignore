@@ -1,0 +1,17 @@
+# build
+/out/
+/build/
+
+# editors
+.vs/
+.vscode/
+.idea/
+/CMakeUserPresets.json
+
+# local agent permissions
+.claude/settings.local.json
+
+# retail game media
+*.[xX][bB][eE]
+*.[iI][sS][oO]
+*.[xX][iI][sS][oO]
