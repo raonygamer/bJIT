@@ -2,8 +2,8 @@
 
 A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK (2006) and usable with other titles.
 
-> [!WARNING]
-> bJIT is in early development and experimental. Its translation covers what one title needs so far, its API changes without notice, and it is not ready for use outside its own development. Builds are tested on Linux.
+> [!NOTE]
+> bJIT is incomplete, and is not expected to become a complete Xbox recompiler. It already does what it was built for: running BLACK under Blackout. Its translation covers what that title needs, and further work is expected to focus mainly on performance rather than on coverage. Its API may change without notice. Builds are tested on Linux.
 
 ## Target
 
