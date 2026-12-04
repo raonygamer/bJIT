@@ -6,7 +6,7 @@ This is a scaffold: it builds and links Zydis and AsmJit, and does not translate
 
 ## Target
 
-bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title data addresses are process addresses at fixed locations; translated code goes anywhere else below 4 GB. The process itself may be x86-64 or 32-bit x86; the mode switch an x86-64 process needs is not written yet. Metadata-driven widening of title code to x86-64 is planned.
+bJIT translates the title's code at run time into i386 code that runs natively in the embedding process, without isolating a guest from a host. Title data addresses are process addresses at fixed locations; translated code lives between 0x90000000 and 0xF0000000, which the Xbox leaves unused. The process itself may be x86-64 or 32-bit x86; the mode switch an x86-64 process needs is not written yet. Metadata-driven widening of title code to x86-64 is planned.
 
 ## Layout
 
@@ -44,7 +44,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target x86-64 or x86. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64 or x86; a 32-bit Windows executable must be linked large address aware. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 
