@@ -7,6 +7,14 @@
 
 namespace bjit
 {
+    // Work translated code leaves to the dispatcher, which does it and goes on at EIP.
+    enum class ServiceRequest : std::uint32_t
+    {
+        None,
+        // RDTSC: EDX:EAX becomes the title's time-stamp counter.
+        ReadTimeStampCounter
+    };
+
     // The state of one title thread while it is not running translated code. Translated code
     // and the execution stubs address it through R15, so its layout is part of their ABI.
     struct ThreadContext
@@ -29,6 +37,7 @@ namespace bjit
         StopReason Stop;
         Address FaultAddress;
         FaultKind Fault;
+        ServiceRequest Service;
         alignas(16) std::uint8_t XMM[8][16];
     };
 

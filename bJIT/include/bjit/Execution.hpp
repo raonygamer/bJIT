@@ -15,6 +15,10 @@ namespace bjit
     // which titles never execute, so a start routine may be given it as its return address.
     constexpr Address ThreadExitAddress = 0xFFFFFFF0;
 
+    // The rate of the title's time-stamp counter, which RDTSC reads: the Xbox CPU's
+    // 733.33 MHz clock, kept from the host's steady clock whatever the host CPU runs at.
+    constexpr std::uint64_t TimeStampFrequency = 733'333'333;
+
     enum class StopReason : std::uint32_t
     {
         None,

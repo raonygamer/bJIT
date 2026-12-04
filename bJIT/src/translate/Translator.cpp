@@ -97,6 +97,10 @@ namespace bjit
                 {
                     return Outcome::Continue;
                 }
+                if (instruction.mnemonic == ZYDIS_MNEMONIC_RDTSC)
+                {
+                    return readTimeStampCounter();
+                }
                 if ((instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
                 {
                     return unsupported();
@@ -159,6 +163,14 @@ namespace bjit
             }
 
         private:
+            // The dispatcher keeps the counter at the Xbox CPU's rate, and goes on past it.
+            Outcome readTimeStampCounter()
+            {
+                m_Assembler.mov(contextField(offsetof(ThreadContext, Service)), static_cast<std::uint32_t>(ServiceRequest::ReadTimeStampCounter));
+                exitTo(m_Next);
+                return Outcome::EndBlock;
+            }
+
             Outcome unsupported()
             {
                 stop(StopReason::UnsupportedInstruction, m_Address);

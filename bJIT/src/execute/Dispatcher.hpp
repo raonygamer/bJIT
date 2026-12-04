@@ -10,6 +10,7 @@
 #include <bjit/HostCall.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <optional>
 
 namespace bjit
@@ -25,6 +26,8 @@ namespace bjit
         const ExecutionStubs& Stubs;
         const HostBindings& Bindings;
         const std::atomic<bool>& StopRequested;
+        // When the title's time-stamp counter was zero, for all its threads.
+        std::chrono::steady_clock::time_point TimeStampEpoch;
     };
 
     // Runs one title thread: calls the host function bound at its EIP, or finds or translates
@@ -55,6 +58,7 @@ namespace bjit
         // NestedReturnAddress or unwinds its stack above escapeESP.
         LoopEnd loop(std::optional<Address> escapeESP);
         void callHost(const HostBinding& binding);
+        void serve(ServiceRequest request);
         Result<const TranslatedBlock*> blockAt(Address address) const;
         void stop(StopReason reason);
 

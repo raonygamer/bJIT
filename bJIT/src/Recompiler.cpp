@@ -116,6 +116,7 @@ namespace bjit
             .Stubs = *Stubs,
             .Bindings = Bindings,
             .StopRequested = StopRequested,
+            .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
     }
 

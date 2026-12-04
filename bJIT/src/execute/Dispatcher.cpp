@@ -92,11 +92,16 @@ namespace bjit
             }
             context.Target = (*block)->HostStart;
             context.Stop = StopReason::None;
+            context.Service = ServiceRequest::None;
             m_Environment.Stubs.enter(context);
             if (context.Stop != StopReason::None)
             {
                 stop(context.Stop);
                 return LoopEnd::Stopped;
+            }
+            if (context.Service != ServiceRequest::None)
+            {
+                serve(context.Service);
             }
         }
     }
@@ -126,6 +131,26 @@ namespace bjit
         // cleanup, the stack arguments.
         context.EIP = returnAddress;
         context.GPR[static_cast<std::size_t>(Register::ESP)] += 4 + calleeCleanupBytes(binding);
+    }
+
+    void Dispatcher::serve(ServiceRequest request)
+    {
+        ThreadContext& context = *m_Context;
+        switch (request)
+        {
+        case ServiceRequest::ReadTimeStampCounter: {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - m_Environment.TimeStampEpoch).count();
+            // In whole seconds and the rest, so that the product cannot overflow.
+            constexpr std::uint64_t second = 1'000'000'000;
+            const auto nanoseconds = static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed, 0));
+            const std::uint64_t ticks = nanoseconds / second * TimeStampFrequency + nanoseconds % second * TimeStampFrequency / second;
+            context.GPR[static_cast<std::size_t>(Register::EAX)] = static_cast<std::uint32_t>(ticks);
+            context.GPR[static_cast<std::size_t>(Register::EDX)] = static_cast<std::uint32_t>(ticks >> 32);
+            break;
+        }
+        case ServiceRequest::None:
+            break;
+        }
     }
 
     TitleCallResult Dispatcher::callTitle(Address function, std::span<const std::uint32_t> arguments)

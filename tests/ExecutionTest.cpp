@@ -198,6 +198,28 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 1);
         });
 
+        const TestCase s_TimeStampCounter("RDTSC counts forward at the Xbox CPU's rate", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x0F, 0x31, // rdtsc
+                0x89, 0xC3, // mov ebx, eax
+                0x89, 0xD6, // mov esi, edx
+                0x0F, 0x31, // rdtsc
+                0xC3,       // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            const std::uint64_t first = std::uint64_t(stop->Registers.ESI) << 32 | stop->Registers.EBX;
+            const std::uint64_t second = std::uint64_t(stop->Registers.EDX) << 32 | stop->Registers.EAX;
+            BJIT_CHECK(second >= first);
+            // The two reads are microseconds apart, not seconds.
+            BJIT_CHECK(second - first < TimeStampFrequency);
+        });
+
         const TestCase s_CacheWriteBack("Writing back the caches does nothing", []
         {
             constexpr std::uint8_t code[] = {
