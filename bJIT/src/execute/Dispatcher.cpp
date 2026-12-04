@@ -95,8 +95,14 @@ namespace bjit
             const TranslatedBlock& next = **block;
             if (exitLink != 0)
             {
-                m_Environment.Links.link(exitLink, next);
-                m_Environment.Diagnostics.print(LogCategory::Linking, "linked the exit at host {:#x} → 0x{:08X}", exitLink, next.Entry);
+                if (m_Environment.Links.link(exitLink, next))
+                {
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "linked the exit at host {:#x} → 0x{:08X}", exitLink, next.Entry);
+                }
+                else
+                {
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "could not link the exit at host {:#x} → 0x{:08X} · it goes through the dispatcher", exitLink, next.Entry);
+                }
             }
             m_Environment.Links.remember(next);
             context.Target = next.HostStart;

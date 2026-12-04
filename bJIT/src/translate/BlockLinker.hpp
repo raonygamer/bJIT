@@ -67,8 +67,9 @@ namespace bjit
             return reinterpret_cast<std::uintptr_t>(m_MissTable.get());
         }
 
-        // Points the linkable jump at host address jump to target's code.
-        void link(std::uintptr_t jump, const TranslatedBlock& target);
+        // Points the linkable jump at host address jump to target's code. Fails where the
+        // title is stopping, target was invalidated, or its code is out of the jump's reach.
+        bool link(std::uintptr_t jump, const TranslatedBlock& target);
         // Adds block to the indirect branch table.
         void remember(const TranslatedBlock& block) noexcept;
         // Unlinks every jump and empties the table. Called once a stop is requested.

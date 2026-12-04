@@ -24,19 +24,21 @@ namespace bjit
         }
     }
 
-    void BlockLinker::link(std::uintptr_t jump, const TranslatedBlock& target)
+    bool BlockLinker::link(std::uintptr_t jump, const TranslatedBlock& target)
     {
         std::scoped_lock lock(m_Mutex);
         // Neither a stopping title nor an invalidated block gets new links: unlinkAll and
         // forget run under the same lock, after the stop or the invalidation.
         if (m_StopRequested.load() || m_Cache.find(target.Entry) != &target)
         {
-            return;
+            return false;
         }
-        if (patch(jump, target.HostStart))
+        if (!patch(jump, target.HostStart))
         {
-            m_Incoming[target.HostStart].push_back(jump);
+            return false;
         }
+        m_Incoming[target.HostStart].push_back(jump);
+        return true;
     }
 
     void BlockLinker::remember(const TranslatedBlock& block) noexcept

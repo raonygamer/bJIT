@@ -1114,11 +1114,11 @@ namespace bjit
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + BlockHeaderSize;
         block.HostSize = code.code_size() - BlockHeaderSize;
-        m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instructions in {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+        m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize);
         if (builder.stashedStores() != 0 || builder.rebuiltLoads() != 0)
         {
             magnum::countRewrites(builder.stashedStores(), builder.rebuiltLoads());
-            m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} stores stashed, {} loads rebuilt", entry, builder.stashedStores(), builder.rebuiltLoads());
+            m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, builder.stashedStores(), builder.stashedStores() == 1 ? "" : "s", builder.rebuiltLoads(), builder.rebuiltLoads() == 1 ? "" : "s");
         }
         return block;
     }

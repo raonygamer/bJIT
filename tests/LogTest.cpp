@@ -53,7 +53,7 @@ namespace bjit::tests
                 });
             };
             BJIT_CHECK(has(LogCategory::Translation, "jitted 0x00011000"));
-            BJIT_CHECK(has(LogCategory::Optimization, "1 loads rebuilt"));
+            BJIT_CHECK(has(LogCategory::Optimization, "1 load rebuilt"));
             BJIT_CHECK(std::ranges::none_of(lines, [](const Line& line)
             {
                 return line.Category == LogCategory::Linking || line.Category == LogCategory::Invalidation;

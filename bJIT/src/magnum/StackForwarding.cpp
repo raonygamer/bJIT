@@ -242,6 +242,29 @@ namespace bjit::magnum
                 }
             }
         }
+        // A stash no rebuilt load reads only costs.
+        std::vector<bool> read(block.size(), false);
+        for (const Action& action : actions)
+        {
+            if (action.Kind != Rewrite::Rebuild)
+            {
+                continue;
+            }
+            for (std::uint8_t lane = 0; lane < LaneCount; lane++)
+            {
+                if (action.Lanes[lane] != FromMemory)
+                {
+                    read[action.StashedBy[lane]] = true;
+                }
+            }
+        }
+        for (std::uint32_t index = 0; index < actions.size(); index++)
+        {
+            if (actions[index].Kind == Rewrite::Stash && !read[index])
+            {
+                actions[index] = {};
+            }
+        }
         return actions;
     }
 }

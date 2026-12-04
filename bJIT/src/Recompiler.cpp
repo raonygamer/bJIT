@@ -35,13 +35,18 @@ namespace bjit
 
         // Translated code is x86-64, so it may live anywhere except where the title expects its
         // own memory: everything below 4 GB is the title's. Within that constraint it is placed
-        // near bJIT's helpers so it can call them directly. In a process that loads bJIT below
-        // 4 GB the range is still kept above it, and calls go through absolute addresses.
+        // around bJIT's helpers, in a range shorter than 2 GB, so that blocks reach each other
+        // and the helpers with rel32 jumps; BlockLinker links blocks only that way. In a
+        // process that loads bJIT below 4 GB the range is kept above it, and calls to the
+        // helpers go through absolute addresses.
+        static_assert(s_CodeReach < 0x80000000);
+
         asmjit::JitAllocator::CreateParams codeAllocatorParams() noexcept
         {
             const auto anchor = reinterpret_cast<std::uintptr_t>(&codeAllocatorParams);
-            const std::uint64_t start = anchor > s_TitleSpaceEnd + s_CodeReach ? anchor - s_CodeReach : s_TitleSpaceEnd;
-            const std::uint64_t end = anchor + s_CodeReach > start + s_CodeReach ? anchor + s_CodeReach : start + 2 * s_CodeReach;
+            const std::uint64_t half = s_CodeReach / 2;
+            const std::uint64_t start = anchor > s_TitleSpaceEnd + half ? anchor - half : s_TitleSpaceEnd;
+            const std::uint64_t end = start + s_CodeReach;
 
             asmjit::JitAllocator::CreateParams params;
             params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
@@ -242,7 +247,7 @@ namespace bjit
         state.Links.forget(removed);
         if (!removed.empty())
         {
-            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations over 0x{:08X} · a host function was bound there", removed.size(), address);
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X} · a host function was bound there", removed.size(), removed.size() == 1 ? "" : "s", address);
         }
     }
 
@@ -372,7 +377,7 @@ namespace bjit
         state.Links.forget(removed);
         if (!removed.empty())
         {
-            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations over 0x{:08X} · the instruction is watched now", removed.size(), address);
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X} · the instruction is watched now", removed.size(), removed.size() == 1 ? "" : "s", address);
         }
     }
 
@@ -430,7 +435,7 @@ namespace bjit
             state.Links.forget(removed);
             if (!removed.empty())
             {
-                state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translations in section {} · it was unloaded", removed.size(), section.Name);
+                state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} in section {} · it was unloaded", removed.size(), removed.size() == 1 ? "" : "s", section.Name);
             }
         }
         return {};
