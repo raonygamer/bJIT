@@ -101,6 +101,10 @@ namespace bjit
         // Reservations are rounded up to the host's allocation granularity.
         BJIT_API Result<Address> reserveTitleMemory(Address low, Address high, std::uint32_t size);
         BJIT_API Result<Address> reserveTitleMemoryAt(Address base, std::uint32_t size);
+        // Reserves size bytes at base whose pages are also seen at mirror, as one memory
+        // seen at two addresses: what is committed, written or decommitted at one is so at
+        // the other. Commits and decommits may name either range; release names base.
+        BJIT_API Result<Address> reserveMirroredTitleMemoryAt(Address base, Address mirror, std::uint32_t size);
         // Commits or decommits the 4 KB pages covering the range, which must lie in one
         // reservation. Committed pages read and write and start zeroed.
         BJIT_API Result<void> commitTitleMemory(Address address, std::uint32_t size);

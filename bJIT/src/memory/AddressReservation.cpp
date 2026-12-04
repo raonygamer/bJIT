@@ -23,7 +23,9 @@ namespace bjit
 
     AddressReservation::AddressReservation(AddressReservation&& other) noexcept :
         m_Base(std::exchange(other.m_Base, 0)),
-        m_Size(std::exchange(other.m_Size, 0))
+        m_Size(std::exchange(other.m_Size, 0)),
+        m_Mirror(std::exchange(other.m_Mirror, 0)),
+        m_Backing(std::exchange(other.m_Backing, NoBacking))
     {
     }
 
@@ -34,6 +36,8 @@ namespace bjit
             release();
             m_Base = std::exchange(other.m_Base, 0);
             m_Size = std::exchange(other.m_Size, 0);
+            m_Mirror = std::exchange(other.m_Mirror, 0);
+            m_Backing = std::exchange(other.m_Backing, NoBacking);
         }
         return *this;
     }

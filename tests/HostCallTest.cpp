@@ -300,6 +300,34 @@ namespace bjit::tests
             auto again = recompiler.reserveTitleMemoryAt(*base, 0x1000);
             BJIT_CHECK(again && *again == *base);
         });
+
+        const TestCase s_MirroredMemory("Mirrored title memory is one memory at two addresses", []
+        {
+            Recompiler recompiler;
+            constexpr Address base = 0x40000000;
+            constexpr Address mirror = 0x50000000;
+            auto reserved = recompiler.reserveMirroredTitleMemoryAt(base, mirror, 0x20000);
+            BJIT_CHECK(reserved && *reserved == base);
+            if (!reserved)
+            {
+                return;
+            }
+            BJIT_CHECK(recompiler.reserveTitleMemoryAt(mirror, 0x10000).error().Code == ErrorCode::AddressInUse);
+            // Committed through the mirror, written through the base, read through both.
+            BJIT_CHECK(recompiler.commitTitleMemory(mirror + 0x1000, 0x1000));
+            store<std::uint32_t>(base + 0x1004, 0xCAFEF00D);
+            BJIT_CHECK(load<std::uint32_t>(mirror + 0x1004) == 0xCAFEF00D);
+            store<std::uint32_t>(mirror + 0x1008, 0x12345678);
+            BJIT_CHECK(load<std::uint32_t>(base + 0x1008) == 0x12345678);
+            // Decommitted pages come back zeroed at both addresses.
+            BJIT_CHECK(recompiler.decommitTitleMemory(base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.commitTitleMemory(base + 0x1000, 0x1000));
+            BJIT_CHECK(load<std::uint32_t>(base + 0x1004) == 0);
+            BJIT_CHECK(load<std::uint32_t>(mirror + 0x1008) == 0);
+            BJIT_CHECK(recompiler.releaseTitleMemory(base));
+            auto again = recompiler.reserveTitleMemoryAt(mirror, 0x10000);
+            BJIT_CHECK(again && *again == mirror);
+        });
     }
 }
 

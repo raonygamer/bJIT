@@ -306,6 +306,11 @@ namespace bjit
         return m_State->Memory.reserveAt(base, size);
     }
 
+    Result<Address> Recompiler::reserveMirroredTitleMemoryAt(Address base, Address mirror, std::uint32_t size)
+    {
+        return m_State->Memory.reserveMirroredAt(base, mirror, size);
+    }
+
     Result<void> Recompiler::commitTitleMemory(Address address, std::uint32_t size)
     {
         return m_State->Memory.commit(address, size);

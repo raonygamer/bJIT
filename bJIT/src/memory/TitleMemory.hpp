@@ -24,6 +24,9 @@ namespace bjit
         Result<Address> reserve(Address low, Address high, std::uint32_t size);
         // Fails with AddressInUse when any part of the range is taken.
         Result<Address> reserveAt(Address base, std::uint32_t size);
+        // Reserves a range at base whose pages are also seen at mirror. Commits and decommits
+        // may name either address; release names base.
+        Result<Address> reserveMirroredAt(Address base, Address mirror, std::uint32_t size);
 
         // The pages covering [address, address + size) must lie in one reservation.
         Result<void> commit(Address address, std::uint32_t size);
@@ -45,5 +48,7 @@ namespace bjit
 
         std::mutex m_Mutex;
         std::map<Address, AddressReservation> m_Reservations;
+        // The mirrors of mirrored reservations, to the bases they mirror.
+        std::map<Address, Address> m_Mirrors;
     };
 }

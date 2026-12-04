@@ -4,6 +4,7 @@
 #include <bjit/Memory.hpp>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace bjit
 {
@@ -18,6 +19,11 @@ namespace bjit
         // Reserves the first free range of the given size within [low, high).
         static Result<AddressReservation> reserveWithin(Address low, Address high, std::size_t size);
 
+        // Reserves a range whose pages are also seen at mirror: one memory object mapped at
+        // both, so that a page committed, written or decommitted at one address is so at the
+        // other. Fails with AddressInUse when any part of either range is already mapped.
+        static Result<AddressReservation> reserveMirrored(Address base, Address mirror, std::size_t size);
+
         // The granularity a reservation's base and size must be aligned to.
         static std::size_t granularity() noexcept;
 
@@ -28,9 +34,17 @@ namespace bjit
         AddressReservation& operator=(const AddressReservation&) = delete;
         ~AddressReservation();
 
-        // Committing pages that are already committed keeps their contents.
+        // Addresses are in the reservation's range, not its mirror's; a mirrored reservation
+        // commits and decommits both. Committing pages that are already committed keeps their
+        // contents.
         Result<void> commit(Address address, std::size_t size);
         void decommit(Address address, std::size_t size) noexcept;
+
+        // Where the reservation's pages are also seen, or zero.
+        Address mirror() const noexcept
+        {
+            return m_Mirror;
+        }
 
         Address base() const noexcept
         {
@@ -43,15 +57,22 @@ namespace bjit
         }
 
     private:
-        AddressReservation(Address base, std::size_t size) noexcept :
+        AddressReservation(Address base, std::size_t size, Address mirror = 0, std::intptr_t backing = NoBacking) noexcept :
             m_Base(base),
-            m_Size(size)
+            m_Size(size),
+            m_Mirror(mirror),
+            m_Backing(backing)
         {
         }
 
         void release() noexcept;
 
+        // A mirrored reservation's memory object: a file descriptor, or a section handle.
+        static constexpr std::intptr_t NoBacking = -1;
+
         Address m_Base = 0;
         std::size_t m_Size = 0;
+        Address m_Mirror = 0;
+        std::intptr_t m_Backing = NoBacking;
     };
 }

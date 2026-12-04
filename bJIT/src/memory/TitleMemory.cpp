@@ -30,6 +30,22 @@ namespace bjit
         return track(AddressReservation::reserve(base, roundUp(size, AddressReservation::granularity())));
     }
 
+    Result<Address> TitleMemory::reserveMirroredAt(Address base, Address mirror, std::uint32_t size)
+    {
+        const std::size_t rounded = roundUp(size, AddressReservation::granularity());
+        if (size == 0 || std::uint64_t(base) + rounded > 0x100000000 || std::uint64_t(mirror) + rounded > 0x100000000)
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
+        }
+        auto tracked = track(AddressReservation::reserveMirrored(base, mirror, rounded));
+        if (tracked)
+        {
+            std::scoped_lock lock(m_Mutex);
+            m_Mirrors.emplace(mirror, base);
+        }
+        return tracked;
+    }
+
     Result<Address> TitleMemory::track(Result<AddressReservation> reservation)
     {
         if (!reservation)
@@ -44,6 +60,16 @@ namespace bjit
 
     Result<std::pair<AddressReservation*, TitleMemory::PageRange>> TitleMemory::locate(Address address, std::uint32_t size)
     {
+        // An address in a mirror stands for the same page of the range it mirrors.
+        if (auto mirror = m_Mirrors.upper_bound(address); mirror != m_Mirrors.begin())
+        {
+            --mirror;
+            const auto reservation = m_Reservations.find(mirror->second);
+            if (reservation != m_Reservations.end() && address - mirror->first < reservation->second.size())
+            {
+                address = address - mirror->first + mirror->second;
+            }
+        }
         const Address start = address / PageSize * PageSize;
         const std::uint64_t end = roundUp(std::uint64_t(address) + size, PageSize);
         auto it = m_Reservations.upper_bound(address);
@@ -95,6 +121,10 @@ namespace bjit
         }
         released = std::move(it->second);
         m_Reservations.erase(it);
+        if (released.mirror())
+        {
+            m_Mirrors.erase(released.mirror());
+        }
         return {};
     }
 }

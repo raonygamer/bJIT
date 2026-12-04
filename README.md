@@ -7,7 +7,7 @@ A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK
 
 ## Target
 
-bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
+bJIT translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz. The title's memory sits at its own fixed addresses below 4 GB; translated code lives above 4 GB. Metadata-driven widening of title code to 64-bit pointers is planned.
 
 It loads an XBE at its base address and runs the title's threads, each on a host thread of its own, block by block, until they exit or one of them faults or reaches something not implemented yet.
 
@@ -16,7 +16,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 - binding kernel exports and title functions to host functions (stdcall, cdecl and fastcall), and resolving kernel data exports;
 - calling title code from a host function on the same thread, for callbacks such as APCs, DPCs and exception handlers, including code that unwinds past the host function;
 - starting and stopping title threads, with stacks and processor control regions the kernel lays out;
-- reserving and committing title memory, and loading and unloading the image's sections.
+- reserving and committing title memory, including memory seen at two addresses, as a kernel maps physical memory twice, and loading and unloading the image's sections.
 
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it; with bKRNL, BLACK runs through its startup to the point where its Direct3D library starts the GPU. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
