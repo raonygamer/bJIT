@@ -278,7 +278,8 @@ namespace bjit::tests
         const TestCase s_TitleMemory("Title memory is reserved, committed and released at title addresses", []
         {
             Recompiler recompiler;
-            auto base = recompiler.reserveTitleMemory(0x200000, 0x80000000, 0x3000);
+            // 64 KB, a multiple of every host's reservation granularity, so the end is exact.
+            auto base = recompiler.reserveTitleMemory(0x200000, 0x80000000, 0x10000);
             BJIT_CHECK(base);
             if (!base)
             {
@@ -293,7 +294,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.decommitTitleMemory(*base + 0x1000, 0x1000));
             BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x1000, 0x1000));
             BJIT_CHECK(load<std::uint32_t>(*base + 0x1800) == 0);
-            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x2000, 0x2000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0xF000, 0x2000).error().Code == ErrorCode::NotFound);
             BJIT_CHECK(recompiler.releaseTitleMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
             BJIT_CHECK(recompiler.releaseTitleMemory(*base));
             auto again = recompiler.reserveTitleMemoryAt(*base, 0x1000);
