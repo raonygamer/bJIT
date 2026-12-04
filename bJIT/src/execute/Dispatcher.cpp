@@ -225,7 +225,7 @@ namespace bjit
             return nullptr;
         }
         const std::uintptr_t hostStart = (*translated)->HostStart;
-        const auto [cached, inserted] = m_Environment.Cache.insert(std::move(**translated));
+        const auto [cached, inserted] = m_Environment.Cache.insert(std::move(**translated), m_Environment.Watches);
         if (!inserted)
         {
             // Another thread translated the same block first.

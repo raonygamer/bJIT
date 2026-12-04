@@ -3,6 +3,7 @@
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/InstructionWatches.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <asmjit/x86.h>
@@ -558,11 +559,12 @@ namespace bjit
         };
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, void* exitStub) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, void* exitStub) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
         m_Bindings(bindings),
+        m_Watches(watches),
         m_ExitStub(exitStub)
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
@@ -583,7 +585,7 @@ namespace bjit
         assembler.embed_uint32(entry);
         assembler.embed_uint32(0);
 
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {}, .PatchPoints = {} };
         Address address = entry;
         for (std::uint32_t count = 0;; count++)
         {
@@ -593,7 +595,15 @@ namespace bjit
                 builder.linkableExit(address);
                 break;
             }
-            block.Instructions.emplace_back(static_cast<std::uint32_t>(assembler.offset() - BlockHeaderSize), address);
+            const auto offset = static_cast<std::uint32_t>(assembler.offset() - BlockHeaderSize);
+            block.Instructions.emplace_back(offset, address);
+            if (m_Watches.contains(address))
+            {
+                // A five-byte no-op, which a hook's jump replaces whole.
+                static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+                assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
+                block.PatchPoints.emplace_back(offset, address);
+            }
 
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];

@@ -1,5 +1,7 @@
 #include "translate/CodeCache.hpp"
 
+#include "translate/InstructionWatches.hpp"
+
 #include <algorithm>
 #include <mutex>
 
@@ -10,7 +12,7 @@ namespace bjit
         return m_Index.find(entry);
     }
 
-    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block)
+    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block, const InstructionWatches& watches)
     {
         std::unique_lock lock(m_Mutex);
         if (const auto it = m_Blocks.find(block.Entry); it != m_Blocks.end())
@@ -21,6 +23,12 @@ namespace bjit
         const TranslatedBlock& stored = *owned;
         m_ByHostAddress[stored.HostStart] = &stored;
         m_Blocks[stored.Entry] = std::move(owned);
+        // Another thread translating the same entry waits on the lock, so none runs the
+        // block before its hooks are in.
+        for (const auto& [offset, address] : stored.PatchPoints)
+        {
+            watches.notify(address, reinterpret_cast<void*>(stored.HostStart + offset));
+        }
         m_Index.insert(stored);
         m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
         m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
@@ -105,5 +113,22 @@ namespace bjit
             }
         }
         return removed;
+    }
+
+    std::vector<void*> CodeCache::patchPointsOf(Address address) const
+    {
+        std::vector<void*> points;
+        std::shared_lock lock(m_Mutex);
+        for (const auto& [entry, block] : m_Blocks)
+        {
+            for (const auto& [offset, watched] : block->PatchPoints)
+            {
+                if (watched == address)
+                {
+                    points.push_back(reinterpret_cast<void*>(block->HostStart + offset));
+                }
+            }
+        }
+        return points;
     }
 }

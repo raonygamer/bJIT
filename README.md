@@ -18,6 +18,8 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 - starting and stopping title threads, with stacks and processor control regions the kernel lays out;
 - reserving and committing title memory, including memory seen at two addresses, as a kernel maps physical memory twice, and loading and unloading the image's sections.
 
+For an embedder that changes the title's own behaviour, a watched title instruction's translations start with a five-byte patch point, and bJIT reports each one before any thread runs it. A hooking library such as safetyhook can place a mid-function hook there. At the patch point, the title's registers are in the host's registers. For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read.
+
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [Blackout](https://github.com/raonygamer/blackout), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
 The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.

@@ -19,6 +19,7 @@ set(BJIT_SOURCES
     src/memory/TitleMemory.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
+    src/translate/InstructionWatches.cpp
     src/translate/Translator.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp

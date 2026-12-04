@@ -6,13 +6,23 @@
 #include <bjit/HostCall.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
+#include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace bjit
 {
     BJIT_API std::string_view version() noexcept;
+
+    // The size of the no-op that starts each translation of a watched instruction.
+    inline constexpr std::size_t PatchPointSize = 5;
+
+    // Told of a translation of a watched title instruction: its address and the host code
+    // of the translation's patch point. See Recompiler::watchInstruction.
+    using TranslationListener = std::move_only_function<void(Address address, void* patchPoint) const>;
 
     // Runs one title in this process. The title's memory occupies its own fixed addresses,
     // so a process holds one loaded title at a time.
@@ -94,6 +104,30 @@ namespace bjit
 
         // The title thread the calling host thread runs, or zero.
         BJIT_API static ThreadID currentThread() noexcept;
+
+        // Translations
+
+        // Asks to be told of every translation of the title instruction at address from now
+        // on, before any thread runs it; translations made before are dropped, so that the
+        // instruction is translated again. Each translation of a watched instruction starts
+        // with a patch point: PatchPointSize bytes of no-op that host code may overwrite with
+        // a jump to a hook of its own, as a mid-function hook does, and that never move.
+        //
+        // At the patch point the title's state is in the host's: EAX to EDI in the low halves
+        // of RAX to RDI, which hold them zero-extended, ESP in RSP, EFLAGS in RFLAGS, and the
+        // title's memory at the host addresses equal to its own. The stack is the title's,
+        // and MXCSR and the x87 control word are the title's. A hook may read and change the
+        // title's registers and memory, and must leave every other register as it found it,
+        // R15 above all; RSP must stay below 4 GB. The host's FS is the host's own.
+        //
+        // The listener runs on the thread that translated the instruction, with the
+        // translation cache locked: it must not call into the Recompiler. The patch point
+        // stays valid for the life of the Recompiler, also once its block is dropped.
+        BJIT_API void watchInstruction(Address address, TranslationListener listener);
+
+        // The patch points of the translations of a watched instruction that threads may
+        // enter now. A thread may still run in a translation that was dropped before.
+        BJIT_API std::vector<void*> patchPointsOf(Address address) const;
 
         // Profiling
         // Describes the code translated from now on in a perf map at path, a line for each

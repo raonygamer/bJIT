@@ -9,6 +9,7 @@
 #include "memory/TitleMemory.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
+#include "translate/InstructionWatches.hpp"
 #include "translate/Translator.hpp"
 #include "xbe/ImageMapping.hpp"
 
@@ -73,6 +74,7 @@ namespace bjit
         std::mutex SectionMutex;
         TitleMemory Memory;
         HostBindings Bindings;
+        InstructionWatches Watches;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
         std::atomic<bool> StopRequested = false;
@@ -115,13 +117,14 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Stubs->exitAddress());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Stubs->exitAddress());
         return &Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
             .Links = Links,
             .Stubs = *Stubs,
             .Bindings = Bindings,
+            .Watches = Watches,
             .StopRequested = StopRequested,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
@@ -335,6 +338,20 @@ namespace bjit
     Result<void> Recompiler::releaseTitleMemory(Address base)
     {
         return m_State->Memory.release(base);
+    }
+
+    void Recompiler::watchInstruction(Address address, TranslationListener listener)
+    {
+        State& state = *m_State;
+        state.Watches.watch(address, std::move(listener));
+        // Translations made before have no patch point.
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
+        state.Links.forget(removed);
+    }
+
+    std::vector<void*> Recompiler::patchPointsOf(Address address) const
+    {
+        return m_State->Cache.patchPointsOf(address);
     }
 
     Result<void> Recompiler::setCodeMap(const std::filesystem::path& path)

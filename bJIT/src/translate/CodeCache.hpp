@@ -27,7 +27,11 @@ namespace bjit
         std::size_t HostSize;
         // Host code offset and title address of each translated instruction, in order.
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
+        // Host code offset and title address of each watched instruction's patch point.
+        std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
     };
+
+    class InstructionWatches;
 
     // Maps title addresses to their translations, and host code back to title addresses.
     //
@@ -41,8 +45,12 @@ namespace bjit
         const TranslatedBlock* find(Address entry) const;
 
         // Adds block unless its entry already has one, which another thread translated
-        // first. Returns the cached block and whether it is the one given.
-        std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block);
+        // first. Returns the cached block and whether it is the one given. Tells watches of
+        // the block's patch points before any thread can find it.
+        std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block, const InstructionWatches& watches);
+
+        // The patch points of address in the blocks threads can find.
+        std::vector<void*> patchPointsOf(Address address) const;
 
         // The title instruction whose translation contains host address pc, if any.
         std::optional<Address> titleAddressAt(std::uintptr_t pc) const;

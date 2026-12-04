@@ -5,6 +5,7 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
+#include "translate/InstructionWatches.hpp"
 #include "translate/Translator.hpp"
 
 #include <bjit/Execution.hpp>
@@ -27,6 +28,7 @@ namespace bjit
         BlockLinker& Links;
         const ExecutionStubs& Stubs;
         const HostBindings& Bindings;
+        const InstructionWatches& Watches;
         const std::atomic<bool>& StopRequested;
         // When the title's time-stamp counter was zero, for all its threads.
         std::chrono::steady_clock::time_point TimeStampEpoch;
