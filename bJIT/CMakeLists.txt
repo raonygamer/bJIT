@@ -58,12 +58,12 @@ add_library(bJIT STATIC)
 add_library(bJIT::bJIT ALIAS bJIT)
 bjit_configure_library(bJIT)
 target_compile_definitions(bJIT PUBLIC BJIT_STATIC)
-# Binaries are named bJIT.dll on Windows and libjit.so on other platforms.
+# Binaries are named bJIT.dll on Windows and libbjit.so on other platforms.
 if(WIN32)
     # bJIT.lib is the import library of bJIT.dll.
     set_target_properties(bJIT PROPERTIES OUTPUT_NAME bJITStatic)
 else()
-    set_target_properties(bJIT PROPERTIES OUTPUT_NAME jit)
+    set_target_properties(bJIT PROPERTIES OUTPUT_NAME bjit)
 endif()
 
 if(BJIT_BUILD_SHARED)
@@ -72,7 +72,7 @@ if(BJIT_BUILD_SHARED)
     bjit_configure_library(bJITShared)
     target_compile_definitions(bJITShared PRIVATE BJIT_BUILDING)
     set_target_properties(bJITShared PROPERTIES
-        OUTPUT_NAME $<IF:$<BOOL:${WIN32}>,bJIT,jit>
+        OUTPUT_NAME $<IF:$<BOOL:${WIN32}>,bJIT,bjit>
         VERSION ${PROJECT_VERSION}
         SOVERSION ${PROJECT_VERSION_MAJOR}
     )
