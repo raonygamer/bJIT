@@ -197,6 +197,23 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 1);
             BJIT_CHECK(stop->Registers.EBX == 1);
         });
+
+        const TestCase s_CacheWriteBack("Writing back the caches does nothing", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x43,       // inc ebx
+                0x0F, 0x09, // wbinvd
+                0x43,       // inc ebx
+                0xC3,       // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 2);
+        });
     }
 }
 

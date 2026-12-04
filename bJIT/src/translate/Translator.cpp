@@ -91,6 +91,12 @@ namespace bjit
                 m_Address = address;
                 m_Next = address + instruction.length;
 
+                // Titles run at ring 0 and write back the CPU's caches before a device reads
+                // what they wrote, but the host's memory is already what any reader sees.
+                if (instruction.mnemonic == ZYDIS_MNEMONIC_WBINVD)
+                {
+                    return Outcome::Continue;
+                }
                 if ((instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
                 {
                     return unsupported();
