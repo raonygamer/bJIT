@@ -10,8 +10,8 @@ namespace bjit
     // fault in the thread's context (R15) and resumes at the exit stub, which returns to the
     // dispatcher. Exceptions elsewhere go to the handlers installed before.
     //
-    // Process-wide, so one may be installed at a time. On POSIX it also gives the installing
-    // thread an alternate signal stack, since the title's stack may be the one that failed.
+    // Process-wide, so one may be installed at a time. Each thread that runs title code also
+    // needs a FaultStack.
     class FaultHandler
     {
     public:

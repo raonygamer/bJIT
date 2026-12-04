@@ -3,7 +3,10 @@
 #include "execute/Dispatcher.hpp"
 #include "execute/ExecutionStubs.hpp"
 #include "execute/FaultHandler.hpp"
-#include "execute/TitleThread.hpp"
+#include "execute/HostBindings.hpp"
+#include "execute/StandaloneThread.hpp"
+#include "execute/ThreadTable.hpp"
+#include "memory/TitleMemory.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/Translator.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -11,7 +14,9 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <atomic>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <stdexcept>
 
@@ -38,8 +43,22 @@ namespace bjit
             params.address_range = { static_cast<std::uintptr_t>(start), static_cast<std::uintptr_t>(end) };
             return params;
         }
+
+        // Kernel ordinals the dispatcher recognizes in unbound thunk values.
+        constexpr std::uint32_t s_KernelOrdinalCount = 0x200;
+        constexpr Address s_KernelThunkBase = 0x80000000;
+
+        Result<void> checkOrdinal(std::uint32_t ordinal)
+        {
+            if (ordinal == 0 || ordinal >= s_KernelOrdinalCount)
+            {
+                return fail(ErrorCode::InvalidArgument, std::format("kernel ordinal {} is out of range", ordinal));
+            }
+            return {};
+        }
     }
 
+    // Members are destroyed in reverse order: the threads first, then what they run with.
     struct Recompiler::State
     {
         ZydisDecoder Decoder{};
@@ -48,12 +67,76 @@ namespace bjit
         // Declared before the mapping, which refers to it.
         std::optional<XBEImage> Image;
         std::optional<ImageMapping> Mapping;
+        TitleMemory Memory;
+        HostBindings Bindings;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
         std::optional<Translator> BlockTranslator;
+        std::optional<FaultHandler> Faults;
+        std::atomic<bool> StopRequested = false;
+        std::optional<ExecutionEnvironment> Environment;
         // Kept after it stops, so that its memory stays inspectable.
-        std::optional<TitleThread> MainThread;
+        std::optional<StandaloneThread> MainThread;
+        ThreadTable Threads{ StopRequested };
+
+        // Creates what title threads run with, once an image is loaded.
+        Result<const ExecutionEnvironment*> environment();
+        Result<void> setThunks(std::uint32_t ordinal, Address value);
     };
+
+    Result<const ExecutionEnvironment*> Recompiler::State::environment()
+    {
+        if (Environment)
+        {
+            return &*Environment;
+        }
+        if (!Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        auto stubs = ExecutionStubs::create(Runtime);
+        if (!stubs)
+        {
+            return std::unexpected(std::move(stubs.error()));
+        }
+        Stubs.emplace(*stubs);
+        auto faults = FaultHandler::install(Cache, Stubs->exitAddress());
+        if (!faults)
+        {
+            return std::unexpected(std::move(faults.error()));
+        }
+        Faults.emplace(std::move(*faults));
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Stubs->exitAddress());
+        return &Environment.emplace(ExecutionEnvironment{
+            .BlockTranslator = *BlockTranslator,
+            .Cache = Cache,
+            .Stubs = *Stubs,
+            .Bindings = Bindings,
+            .StopRequested = StopRequested,
+        });
+    }
+
+    Result<void> Recompiler::State::setThunks(std::uint32_t ordinal, Address value)
+    {
+        if (!Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        bool found = false;
+        for (const XBEKernelImport& import : Image->kernelImports())
+        {
+            if (import.Ordinal == ordinal)
+            {
+                std::atomic_ref(*toPointer<std::uint32_t>(import.Slot)).store(value);
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            return fail(ErrorCode::NotFound, std::format("the image does not import kernel ordinal {}", ordinal));
+        }
+        return {};
+    }
 
     std::string_view version() noexcept
     {
@@ -107,36 +190,131 @@ namespace bjit
     Result<StopInfo> Recompiler::run()
     {
         State& state = *m_State;
-        if (!state.Image)
+        auto environment = state.environment();
+        if (!environment)
         {
-            return fail(ErrorCode::InvalidImage, "no image is loaded");
+            return std::unexpected(std::move(environment.error()));
         }
-        if (!state.Stubs)
-        {
-            auto stubs = ExecutionStubs::create(state.Runtime);
-            if (!stubs)
-            {
-                return std::unexpected(std::move(stubs.error()));
-            }
-            state.Stubs.emplace(*stubs);
-            state.BlockTranslator.emplace(state.Decoder, state.Runtime, *state.Mapping, state.Stubs->exitAddress());
-        }
-
         const XBEImage& image = *state.Image;
         state.MainThread.reset();
-        auto thread = TitleThread::create(image.entryPoint(), image.stackCommit(), image.baseAddress() + image.imageSize());
+        auto thread = StandaloneThread::create(image.entryPoint(), image.stackCommit(), image.baseAddress() + image.imageSize());
         if (!thread)
         {
             return std::unexpected(std::move(thread.error()));
         }
         state.MainThread.emplace(std::move(*thread));
-        auto faultHandler = FaultHandler::install(state.Cache, state.Stubs->exitAddress());
-        if (!faultHandler)
+        if (auto started = state.Threads.start(state.MainThread->start(), **environment); !started)
         {
-            return std::unexpected(std::move(faultHandler.error()));
+            return std::unexpected(std::move(started.error()));
         }
-        Dispatcher dispatcher(*state.BlockTranslator, state.Cache, *state.Stubs);
-        return dispatcher.run(state.MainThread->context());
+        return state.Threads.wait();
+    }
+
+    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    {
+        m_State->Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+    }
+
+    Result<void> Recompiler::unbindFunction(Address address)
+    {
+        if (!m_State->Bindings.unbind(address))
+        {
+            return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
+        }
+        return {};
+    }
+
+    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    {
+        if (auto valid = checkOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        // Undo a data binding, so that the thunks lead to the function again.
+        if (m_State->Image)
+        {
+            static_cast<void>(m_State->setThunks(ordinal, s_KernelThunkBase | ordinal));
+        }
+        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
+        return {};
+    }
+
+    Result<void> Recompiler::unbindKernelExport(std::uint32_t ordinal)
+    {
+        if (auto valid = checkOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        return unbindFunction(s_KernelThunkBase | ordinal);
+    }
+
+    Result<void> Recompiler::bindKernelData(std::uint32_t ordinal, Address address)
+    {
+        if (auto valid = checkOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        return m_State->setThunks(ordinal, address);
+    }
+
+    Result<void> Recompiler::setExecutionCallbacks(ExecutionCallbacks callbacks)
+    {
+        return m_State->Threads.setCallbacks(std::move(callbacks));
+    }
+
+    Result<ThreadID> Recompiler::startThread(const ThreadStart& start)
+    {
+        auto environment = m_State->environment();
+        if (!environment)
+        {
+            return std::unexpected(std::move(environment.error()));
+        }
+        return m_State->Threads.start(start, **environment);
+    }
+
+    Result<StopInfo> Recompiler::waitForStop()
+    {
+        return m_State->Threads.wait();
+    }
+
+    void Recompiler::requestStop()
+    {
+        m_State->Threads.requestStop();
+    }
+
+    bool Recompiler::stopRequested() const noexcept
+    {
+        return m_State->StopRequested.load();
+    }
+
+    ThreadID Recompiler::currentThread() noexcept
+    {
+        return ThreadTable::current();
+    }
+
+    Result<Address> Recompiler::reserveTitleMemory(Address low, Address high, std::uint32_t size)
+    {
+        return m_State->Memory.reserve(low, high, size);
+    }
+
+    Result<Address> Recompiler::reserveTitleMemoryAt(Address base, std::uint32_t size)
+    {
+        return m_State->Memory.reserveAt(base, size);
+    }
+
+    Result<void> Recompiler::commitTitleMemory(Address address, std::uint32_t size)
+    {
+        return m_State->Memory.commit(address, size);
+    }
+
+    Result<void> Recompiler::decommitTitleMemory(Address address, std::uint32_t size)
+    {
+        return m_State->Memory.decommit(address, size);
+    }
+
+    Result<void> Recompiler::releaseTitleMemory(Address base)
+    {
+        return m_State->Memory.release(base);
     }
 
     const XBEImage* Recompiler::image() const noexcept

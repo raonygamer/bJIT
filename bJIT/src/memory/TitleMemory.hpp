@@ -1,0 +1,49 @@
+#pragma once
+
+#include "memory/AddressReservation.hpp"
+
+#include <bjit/Error.hpp>
+#include <bjit/Memory.hpp>
+
+#include <cstdint>
+#include <map>
+#include <mutex>
+
+namespace bjit
+{
+    // Memory a kernel allocates for the title at title addresses. Ranges are reserved first,
+    // then committed in pages, which read and write and start zeroed. Thread-safe.
+    class TitleMemory
+    {
+    public:
+        // The granularity of commits and decommits.
+        static constexpr std::uint32_t PageSize = 0x1000;
+
+        // Reserves size bytes, rounded up to the reservation granularity, at the lowest free
+        // address within [low, high).
+        Result<Address> reserve(Address low, Address high, std::uint32_t size);
+        // Fails with AddressInUse when any part of the range is taken.
+        Result<Address> reserveAt(Address base, std::uint32_t size);
+
+        // The pages covering [address, address + size) must lie in one reservation.
+        Result<void> commit(Address address, std::uint32_t size);
+        Result<void> decommit(Address address, std::uint32_t size);
+
+        // Releases the whole reservation that starts at base.
+        Result<void> release(Address base);
+
+    private:
+        struct PageRange
+        {
+            Address Start;
+            std::size_t Size;
+        };
+
+        // The reservation holding the pages of [address, address + size). Called locked.
+        Result<std::pair<AddressReservation*, PageRange>> locate(Address address, std::uint32_t size);
+        Result<Address> track(Result<AddressReservation> reservation);
+
+        std::mutex m_Mutex;
+        std::map<Address, AddressReservation> m_Reservations;
+    };
+}

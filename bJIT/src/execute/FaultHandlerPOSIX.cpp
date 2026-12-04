@@ -7,7 +7,6 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <ucontext.h>
@@ -17,13 +16,10 @@ namespace bjit
     namespace
     {
         constexpr std::array<int, 4> s_Signals = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
-        constexpr std::size_t s_AlternateStackSize = 64 * 1024;
 
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
         std::array<struct sigaction, s_Signals.size()> s_Previous{};
-        stack_t s_PreviousStack{};
-        void* s_AlternateStack = nullptr;
 
         FaultKind faultKind(int signal)
         {
@@ -73,16 +69,6 @@ namespace bjit
         {
             return fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
         }
-        s_AlternateStack = std::malloc(s_AlternateStackSize);
-        if (!s_AlternateStack)
-        {
-            return fail(ErrorCode::OutOfMemory, "cannot allocate the signal stack");
-        }
-        stack_t alternate{};
-        alternate.ss_sp = s_AlternateStack;
-        alternate.ss_size = s_AlternateStackSize;
-        sigaltstack(&alternate, &s_PreviousStack);
-
         s_Cache = &cache;
         s_ExitStub = exitStub;
         struct sigaction action{};
@@ -98,9 +84,6 @@ namespace bjit
                 {
                     sigaction(s_Signals[j], &s_Previous[j], nullptr);
                 }
-                sigaltstack(&s_PreviousStack, nullptr);
-                std::free(s_AlternateStack);
-                s_AlternateStack = nullptr;
                 s_Cache = nullptr;
                 s_ExitStub = nullptr;
                 return fail(ErrorCode::OutOfMemory, std::format("cannot install the fault handler: {}", std::strerror(error)));
@@ -121,9 +104,6 @@ namespace bjit
         {
             sigaction(s_Signals[i], &s_Previous[i], nullptr);
         }
-        sigaltstack(&s_PreviousStack, nullptr);
-        std::free(s_AlternateStack);
-        s_AlternateStack = nullptr;
         s_Cache = nullptr;
         s_ExitStub = nullptr;
         m_Installed = false;

@@ -1,5 +1,6 @@
 #include "translate/Translator.hpp"
 
+#include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
 #include "xbe/ImageMapping.hpp"
 
@@ -496,16 +497,17 @@ namespace bjit
         };
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, void* exitStub) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, void* exitStub) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
+        m_Bindings(bindings),
         m_ExitStub(exitStub)
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translate(Address entry)
+    Result<std::optional<TranslatedBlock>> Translator::translate(Address entry) const
     {
         if (m_Mapping.readableBytes(entry) == 0)
         {
@@ -522,7 +524,7 @@ namespace bjit
         for (std::uint32_t count = 0;; count++)
         {
             const std::size_t readable = m_Mapping.readableBytes(address);
-            if (count == s_MaxBlockInstructions || readable == 0)
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
             {
                 builder.exitTo(address);
                 break;
@@ -551,6 +553,11 @@ namespace bjit
         block.HostStart = reinterpret_cast<std::uintptr_t>(host);
         block.HostSize = code.code_size();
         return block;
+    }
+
+    void Translator::discard(std::uintptr_t hostStart) const noexcept
+    {
+        m_Runtime.release(reinterpret_cast<void*>(hostStart));
     }
 
     std::string Translator::describe(Address address) const

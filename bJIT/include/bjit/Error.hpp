@@ -12,7 +12,14 @@ namespace bjit
         UnsupportedImage,
         AddressInUse,
         OutOfMemory,
-        AlreadyLoaded
+        AlreadyLoaded,
+        // The operation needs a loaded image.
+        NotLoaded,
+        InvalidArgument,
+        // No binding, reservation or other object exists at the given address.
+        NotFound,
+        // The operation needs the title's threads to have stopped, or cannot be made from one.
+        Running
     };
 
     struct Error

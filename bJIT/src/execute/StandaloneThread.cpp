@@ -1,6 +1,7 @@
-#include "execute/TitleThread.hpp"
+#include "execute/StandaloneThread.hpp"
 
 #include <algorithm>
+#include <cstddef>
 
 namespace bjit
 {
@@ -36,17 +37,14 @@ namespace bjit
         constexpr std::uint32_t s_ThreadObjectOffset = 0x1000;
         constexpr std::uint32_t s_ControlRegionSize = 0x2000;
         constexpr Address s_EndOfExceptionList = 0xFFFFFFFF;
-        constexpr std::uint32_t s_InitialEFLAGS = 0x202;
-        constexpr std::uint32_t s_InitialMXCSR = 0x1F80;
-        constexpr std::uint16_t s_InitialFPUControl = 0x027F;
     }
 
-    Result<TitleThread> TitleThread::create(Address startAddress, std::uint32_t stackSize, Address searchFrom)
+    Result<StandaloneThread> StandaloneThread::create(Address startAddress, std::uint32_t stackSize, Address searchFrom)
     {
         const std::size_t granularity = AddressReservation::granularity();
         const std::size_t stackBytes = (std::max<std::size_t>(stackSize, granularity) + granularity - 1) / granularity * granularity;
 
-        TitleThread thread;
+        StandaloneThread thread;
         auto stack = AddressReservation::reserveWithin(searchFrom, s_TitleSpaceEnd, stackBytes);
         if (!stack)
         {
@@ -90,14 +88,7 @@ namespace bjit
         const Address stackPointer = stackBase - 4;
         store(stackPointer, ThreadExitAddress);
 
-        thread.m_Context = std::make_unique<ThreadContext>();
-        ThreadContext& context = *thread.m_Context;
-        context.GPR[4] = stackPointer;
-        context.EIP = startAddress;
-        context.EFLAGS = s_InitialEFLAGS;
-        context.MXCSR = s_InitialMXCSR;
-        context.FPUControl = s_InitialFPUControl;
-        context.KPCR = kpcr;
+        thread.m_Start = ThreadStart{ .EntryPoint = startAddress, .StackPointer = stackPointer, .FSBase = kpcr };
         return thread;
     }
 }

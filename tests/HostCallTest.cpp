@@ -1,0 +1,305 @@
+#include "Check.hpp"
+#include "SyntheticXBE.hpp"
+
+#include <bjit/Recompiler.hpp>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <vector>
+
+// Machine code is laid out one instruction per line, which the formatter would reflow.
+// clang-format off
+
+namespace bjit::tests
+{
+    namespace
+    {
+        constexpr Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
+        constexpr std::uint32_t s_ThreadMemorySize = 0x10000;
+
+        Recompiler loadCode(std::span<const std::uint8_t> code)
+        {
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+            return recompiler;
+        }
+
+        std::optional<StopInfo> run(Recompiler& recompiler)
+        {
+            auto stop = recompiler.run();
+            BJIT_CHECK(stop);
+            return stop ? std::optional(*stop) : std::nullopt;
+        }
+
+        // Lays out a stack that returns to ThreadExitAddress, as a kernel would, with the
+        // FS base at the bottom of the same reservation.
+        std::optional<ThreadStart> threadAt(Recompiler& recompiler, Address entry)
+        {
+            auto base = recompiler.reserveTitleMemory(0x100000, 0x80000000, s_ThreadMemorySize);
+            BJIT_CHECK(base);
+            if (!base || !recompiler.commitTitleMemory(*base, s_ThreadMemorySize))
+            {
+                return std::nullopt;
+            }
+            const Address stackPointer = *base + s_ThreadMemorySize - 4;
+            store(stackPointer, ThreadExitAddress);
+            return ThreadStart{ .EntryPoint = entry, .StackPointer = stackPointer, .FSBase = *base };
+        }
+
+        const TestCase s_Stdcall("A kernel export runs a host function and removes its arguments", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x6A, 0x03,                         // push 3
+                0x6A, 0x04,                         // push 4
+                0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+                0x89, 0xC3,                         // mov ebx, eax
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                frame.returns(frame.argument(0) * 10 + frame.argument(1));
+            }, CallingConvention::Stdcall, 2));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 43);
+            BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
+        });
+
+        const TestCase s_Cdecl("A bound title function leaves cdecl arguments to the caller", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x6A, 0x05,                         // push 5
+                0xE8, 0x39, 0x00, 0x00, 0x00,       // call function
+                0x83, 0xC4, 0x04,                   // add esp, 4
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            recompiler.bindFunction(s_FunctionAddress, [](CallFrame& frame)
+            {
+                frame.returns(frame.argument(0) * 2);
+                frame.registerValue(Register::ESI) = 0x1234;
+            }, CallingConvention::Cdecl, 1);
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 10);
+            BJIT_CHECK(stop->Registers.ESI == 0x1234);
+            BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
+        });
+
+        const TestCase s_Fastcall("Fastcall arguments come from ECX, EDX and then the stack", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xB9, 0x02, 0x00, 0x00, 0x00,       // mov ecx, 2
+                0xBA, 0x03, 0x00, 0x00, 0x00,       // mov edx, 3
+                0x6A, 0x04,                         // push 4
+                0xE8, 0x2F, 0x00, 0x00, 0x00,       // call function
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            recompiler.bindFunction(s_FunctionAddress, [](CallFrame& frame)
+            {
+                frame.returns64((std::uint64_t(frame.argument(0)) << 32) | (frame.argument(1) * 10 + frame.argument(2)));
+            }, CallingConvention::Fastcall, 3);
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 34);
+            BJIT_CHECK(stop->Registers.EDX == 2);
+            BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
+        });
+
+        const TestCase s_FallThrough("Code that runs straight into a bound address calls the host", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x90,                               // nop
+                0x90,                               // nop
+                0xF4,                               // bound: hlt, never run
+            };
+            Recompiler recompiler = loadCode(code);
+            recompiler.bindFunction(SyntheticXBE::TextAddress + 2, [](CallFrame& frame)
+            {
+                frame.returns(42);
+            }, CallingConvention::Stdcall, 0);
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 42);
+        });
+
+        const TestCase s_ExitThread("A host function can end the calling thread", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+                0xF4,                               // hlt, never run
+            };
+            Recompiler recompiler = loadCode(code);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                frame.exitThread();
+            }, CallingConvention::Stdcall, 0));
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+
+            BJIT_CHECK(recompiler.unbindKernelExport(1));
+            const auto unbound = run(recompiler);
+            BJIT_CHECK(unbound && unbound->Reason == StopReason::KernelCall && unbound->KernelOrdinal == 1);
+            BJIT_CHECK(recompiler.unbindKernelExport(1).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.bindKernelExport(0x200, {}, CallingConvention::Stdcall, 0).error().Code == ErrorCode::InvalidArgument);
+        });
+
+        const TestCase s_KernelData("A kernel data export resolves to the bound address", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xA1, 0x14, 0x11, 0x01, 0x00,       // mov eax, [thunk of ordinal 49]
+                0x8B, 0x00,                         // mov eax, [eax]
+                0xC3,                               // ret
+            };
+            constexpr Address data = SyntheticXBE::DataAddress + 0x80;
+            Recompiler recompiler = loadCode(code);
+            store<std::uint32_t>(data, 0xCAFE);
+            BJIT_CHECK(recompiler.bindKernelData(49, data));
+            BJIT_CHECK(recompiler.bindKernelData(2, data).error().Code == ErrorCode::NotFound);
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit && stop->Registers.EAX == 0xCAFE);
+        });
+
+        const TestCase s_Threads("Title threads run on host threads of their own", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            std::atomic<std::uint32_t> calls = 0;
+            std::mutex mutex;
+            std::vector<StopInfo> stops;
+            BJIT_CHECK(recompiler.setExecutionCallbacks({
+                .StopRequested = {},
+                .ThreadStopped = [&](const StopInfo& stop)
+                {
+                    std::scoped_lock lock(mutex);
+                    stops.push_back(stop);
+                },
+            }));
+            BJIT_CHECK(recompiler.bindKernelExport(1, [&](CallFrame& frame)
+            {
+                BJIT_CHECK(Recompiler::currentThread() == frame.thread());
+                calls++;
+            }, CallingConvention::Stdcall, 0));
+
+            const auto first = threadAt(recompiler, SyntheticXBE::TextAddress);
+            const auto second = threadAt(recompiler, SyntheticXBE::TextAddress);
+            if (!first || !second)
+            {
+                return;
+            }
+            const auto firstID = recompiler.startThread(*first);
+            const auto secondID = recompiler.startThread(*second);
+            BJIT_CHECK(firstID && secondID && *firstID != *secondID);
+            const auto stop = recompiler.waitForStop();
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(calls == 2);
+            BJIT_CHECK(stops.size() == 2);
+            BJIT_CHECK(Recompiler::currentThread() == 0);
+            BJIT_CHECK(recompiler.waitForStop().error().Code == ErrorCode::NotFound);
+        });
+
+        const TestCase s_AbnormalStop("An abnormal stop ends the other threads", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xEB, 0xFE,                         // spin: jmp spin
+                0xF4,                               // hlt
+            };
+            Recompiler recompiler = loadCode(code);
+            std::atomic<std::uint32_t> stopRequests = 0;
+            std::atomic<std::uint32_t> terminated = 0;
+            BJIT_CHECK(recompiler.setExecutionCallbacks({
+                .StopRequested = [&] { stopRequests++; },
+                .ThreadStopped = [&](const StopInfo& stop)
+                {
+                    terminated += stop.Reason == StopReason::Terminated;
+                },
+            }));
+            const auto spinning = threadAt(recompiler, SyntheticXBE::TextAddress);
+            const auto halting = threadAt(recompiler, SyntheticXBE::TextAddress + 2);
+            if (!spinning || !halting)
+            {
+                return;
+            }
+            BJIT_CHECK(recompiler.startThread(*spinning));
+            const auto haltingID = recompiler.startThread(*halting);
+            const auto stop = recompiler.waitForStop();
+            BJIT_CHECK(stop && stop->Reason == StopReason::UnsupportedInstruction);
+            BJIT_CHECK(stop && haltingID && stop->Thread == *haltingID);
+            BJIT_CHECK(terminated == 1);
+            BJIT_CHECK(stopRequests == 1);
+            BJIT_CHECK(!recompiler.stopRequested());
+        });
+
+        const TestCase s_RequestStop("A host function can stop the title", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+                0xEB, 0xFE,                         // spin: jmp spin
+            };
+            Recompiler recompiler = loadCode(code);
+            std::optional<ErrorCode> startError;
+            std::optional<ErrorCode> waitError;
+            BJIT_CHECK(recompiler.bindKernelExport(1, [&](CallFrame&)
+            {
+                recompiler.requestStop();
+                startError = recompiler.startThread({ .EntryPoint = SyntheticXBE::TextAddress, .StackPointer = 0, .FSBase = 0 }).error().Code;
+                waitError = recompiler.waitForStop().error().Code;
+            }, CallingConvention::Stdcall, 0));
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::Terminated);
+            BJIT_CHECK(startError == ErrorCode::Running);
+            BJIT_CHECK(waitError == ErrorCode::Running);
+        });
+
+        const TestCase s_TitleMemory("Title memory is reserved, committed and released at title addresses", []
+        {
+            Recompiler recompiler;
+            auto base = recompiler.reserveTitleMemory(0x200000, 0x80000000, 0x3000);
+            BJIT_CHECK(base);
+            if (!base)
+            {
+                return;
+            }
+            BJIT_CHECK(*base >= 0x200000);
+            BJIT_CHECK(recompiler.reserveTitleMemoryAt(*base, 0x1000).error().Code == ErrorCode::AddressInUse);
+            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x1800, 0x10));
+            store<std::uint32_t>(*base + 0x1800, 0x11223344);
+            BJIT_CHECK(load<std::uint32_t>(*base + 0x1800) == 0x11223344);
+            BJIT_CHECK(load<std::uint32_t>(*base + 0x1000) == 0);
+            BJIT_CHECK(recompiler.decommitTitleMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(load<std::uint32_t>(*base + 0x1800) == 0);
+            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x2000, 0x2000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.releaseTitleMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.releaseTitleMemory(*base));
+            auto again = recompiler.reserveTitleMemoryAt(*base, 0x1000);
+            BJIT_CHECK(again && *again == *base);
+        });
+    }
+}
+
+// clang-format on

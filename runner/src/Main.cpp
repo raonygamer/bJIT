@@ -65,6 +65,8 @@ namespace
             return "jump outside loaded code";
         case bjit::StopReason::ThreadExit:
             return "thread exit";
+        case bjit::StopReason::Terminated:
+            return "terminated";
         }
         return "unknown";
     }

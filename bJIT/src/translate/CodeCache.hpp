@@ -2,11 +2,13 @@
 
 #include <bjit/Memory.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -25,19 +27,26 @@ namespace bjit
 
     // Maps title addresses to their translations, and host code back to title addresses.
     //
-    // The fault handler reads it, so it must not change while translated code runs: blocks
-    // are only added between executions.
+    // Thread-safe. Blocks are never removed, so returned references stay valid. The fault
+    // handler calls titleAddressAt from signal context; it takes the lock only for program
+    // counters within the range of translated code, which no thread faults in while holding it.
     class CodeCache
     {
     public:
-        const TranslatedBlock* find(Address entry) const noexcept;
-        const TranslatedBlock& insert(TranslatedBlock block);
+        const TranslatedBlock* find(Address entry) const;
+
+        // Adds block unless its entry already has one, which another thread translated
+        // first. Returns the cached block and whether it is the one given.
+        std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block);
 
         // The title instruction whose translation contains host address pc, if any.
-        std::optional<Address> titleAddressAt(std::uintptr_t pc) const noexcept;
+        std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
 
     private:
+        mutable std::shared_mutex m_Mutex;
         std::unordered_map<Address, std::unique_ptr<TranslatedBlock>> m_Blocks;
         std::map<std::uintptr_t, const TranslatedBlock*> m_ByHostAddress;
+        std::atomic<std::uintptr_t> m_LowestHost = UINTPTR_MAX;
+        std::atomic<std::uintptr_t> m_HighestHost = 0;
     };
 }

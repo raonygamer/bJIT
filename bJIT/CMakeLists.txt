@@ -8,20 +8,24 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
     src/Recompiler.cpp
+    src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
     src/execute/ExecutionStubs.cpp
     src/execute/FaultHandler.cpp
-    src/execute/TitleThread.cpp
+    src/execute/HostBindings.cpp
+    src/execute/StandaloneThread.cpp
+    src/execute/ThreadTable.cpp
     src/memory/AddressReservation.cpp
+    src/memory/TitleMemory.cpp
     src/translate/CodeCache.cpp
     src/translate/Translator.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )
 if(WIN32)
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/memory/AddressReservationWindows.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp)
 else()
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/memory/AddressReservationPOSIX.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.
@@ -32,6 +36,7 @@ function(bjit_configure_library target)
             include/bjit/Error.hpp
             include/bjit/Execution.hpp
             include/bjit/Export.hpp
+            include/bjit/HostCall.hpp
             include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
             include/bjit/xbe/XBEImage.hpp

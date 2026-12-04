@@ -3,6 +3,7 @@
 #include <bjit/Error.hpp>
 #include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
+#include <bjit/HostCall.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
 #include <filesystem>
@@ -15,6 +16,14 @@ namespace bjit
 
     // Runs one title in this process. The title's memory occupies its own fixed addresses,
     // so a process holds one loaded title at a time.
+    //
+    // bJIT runs the title's code; it does not implement the Xbox kernel. A kernel built on
+    // this class binds its exports to host functions, starts the title's threads with the
+    // stacks and processor control regions it lays out, and allocates title memory.
+    //
+    // The binding, thread and memory functions are thread-safe and may be called from host
+    // functions while the title runs. Destroying the Recompiler stops the title's threads
+    // first, so whatever their host functions use must outlive it.
     class Recompiler
     {
     public:
@@ -32,10 +41,63 @@ namespace bjit
         // The loaded image, or null.
         BJIT_API const XBEImage* image() const noexcept;
 
-        // Runs the loaded image's entry point on a new main thread until the thread stops:
-        // it returns, faults, or reaches code bJIT cannot run yet. The thread's memory stays
-        // mapped until the next run or until the Recompiler is destroyed.
+        // Runs the loaded image's entry point on a new main thread, with a minimal stack and
+        // processor control region, until the title stops: see waitForStop. For running a
+        // title without a kernel. The thread's memory stays mapped until the next run or
+        // until the Recompiler is destroyed.
         BJIT_API Result<StopInfo> run();
+
+        // Host functions
+
+        // Calls function instead of title code whenever control reaches address. A block
+        // that was translated before the binding and runs straight into address does not
+        // see it, so bind before the title runs. argumentCount is the number of 32-bit
+        // stack and register arguments, which callee-cleanup conventions remove.
+        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API Result<void> unbindFunction(Address address);
+
+        // Binds a kernel function export. Calls through the image's kernel thunk table reach
+        // it, as ordinals below 512 stay at their thunk value, 0x80000000 | ordinal.
+        BJIT_API Result<void> bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API Result<void> unbindKernelExport(std::uint32_t ordinal);
+
+        // Resolves a kernel data export: its thunk table entries are set to address, where
+        // the title will read the data. Needs a loaded image.
+        BJIT_API Result<void> bindKernelData(std::uint32_t ordinal, Address address);
+
+        // Threads
+
+        // Set before starting threads; fails with Running while threads run.
+        BJIT_API Result<void> setExecutionCallbacks(ExecutionCallbacks callbacks);
+
+        // Starts a title thread on a host thread of its own. Needs a loaded image. Fails with
+        // Running after a stop was requested and until waitForStop returns.
+        BJIT_API Result<ThreadID> startThread(const ThreadStart& start);
+
+        // Waits until no title thread runs. Returns how the title stopped: the first thread
+        // to stop abnormally, which stops the others, or the last thread to exit. Fails with
+        // Running when called from a title thread.
+        BJIT_API Result<StopInfo> waitForStop();
+
+        // Makes every title thread end as Terminated when it next reaches the dispatcher,
+        // and calls the StopRequested callback so that blocked host functions return.
+        BJIT_API void requestStop();
+        BJIT_API bool stopRequested() const noexcept;
+
+        // The title thread the calling host thread runs, or zero.
+        BJIT_API static ThreadID currentThread() noexcept;
+
+        // Title memory
+
+        // Reserves size bytes at the lowest free address within [low, high), or at base.
+        // Reservations are rounded up to the host's allocation granularity.
+        BJIT_API Result<Address> reserveTitleMemory(Address low, Address high, std::uint32_t size);
+        BJIT_API Result<Address> reserveTitleMemoryAt(Address base, std::uint32_t size);
+        // Commits or decommits the 4 KB pages covering the range, which must lie in one
+        // reservation. Committed pages read and write and start zeroed.
+        BJIT_API Result<void> commitTitleMemory(Address address, std::uint32_t size);
+        BJIT_API Result<void> decommitTitleMemory(Address address, std::uint32_t size);
+        BJIT_API Result<void> releaseTitleMemory(Address base);
 
     private:
         struct State;

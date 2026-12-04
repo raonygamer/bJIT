@@ -1,33 +1,47 @@
 #pragma once
 
 #include "execute/ExecutionStubs.hpp"
+#include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/Translator.hpp"
 
 #include <bjit/Execution.hpp>
 
+#include <atomic>
+
 namespace bjit
 {
-    // Runs a title thread: finds or translates the block at its EIP, enters it, and repeats
-    // until the thread stops.
+    // What a dispatcher runs title code with. Shared by all title threads.
+    struct ExecutionEnvironment
+    {
+        const Translator& BlockTranslator;
+        CodeCache& Cache;
+        const ExecutionStubs& Stubs;
+        const HostBindings& Bindings;
+        const std::atomic<bool>& StopRequested;
+    };
+
+    // Runs one title thread: calls the host function bound at its EIP, or finds or translates
+    // the block there and enters it, and repeats until the thread stops.
     class Dispatcher
     {
     public:
-        Dispatcher(Translator& translator, CodeCache& cache, const ExecutionStubs& stubs) :
-            m_Translator(translator),
-            m_Cache(cache),
-            m_Stubs(stubs)
+        Dispatcher(const ExecutionEnvironment& environment, ThreadID thread) :
+            m_Environment(environment),
+            m_Thread(thread)
         {
         }
 
         Result<StopInfo> run(ThreadContext& context);
 
     private:
+        // Returns false when the call ended the thread.
+        bool callHost(ThreadContext& context, const HostBinding& binding) const;
+        Result<const TranslatedBlock*> blockAt(Address address) const;
         StopInfo stopInfo(const ThreadContext& context, StopReason reason) const;
 
-        Translator& m_Translator;
-        CodeCache& m_Cache;
-        const ExecutionStubs& m_Stubs;
+        const ExecutionEnvironment& m_Environment;
+        ThreadID m_Thread;
     };
 }

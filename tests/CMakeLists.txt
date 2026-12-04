@@ -1,4 +1,4 @@
-add_executable(bJITTests Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp)
+add_executable(bJITTests Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp)
 target_compile_features(bJITTests PRIVATE cxx_std_23)
 target_link_libraries(bJITTests PRIVATE bJIT::bJIT)
 set_target_properties(bJITTests PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Tests)

@@ -3,10 +3,18 @@
 #include <bjit/Memory.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace bjit
 {
+    // Identifies a title thread for as long as bJIT runs it. IDs are not reused.
+    using ThreadID = std::uint32_t;
+
+    // Returning to this address ends the thread. It lies in the Xbox flash ROM window,
+    // which titles never execute, so a start routine may be given it as its return address.
+    constexpr Address ThreadExitAddress = 0xFFFFFFF0;
+
     enum class StopReason : std::uint32_t
     {
         None,
@@ -15,12 +23,14 @@ namespace bjit
         // The instruction at EIP has no translation yet.
         UnsupportedInstruction,
         UndecodableInstruction,
-        // Control reached a kernel export, which bJIT does not implement yet.
+        // Control reached a kernel export that nothing is bound to.
         KernelCall,
         // Control reached an address outside the title's loaded code.
         InvalidTarget,
-        // The thread returned from its start routine.
-        ThreadExit
+        // The thread returned to ThreadExitAddress, or a host function ended it.
+        ThreadExit,
+        // The thread ended because a stop was requested.
+        Terminated
     };
 
     enum class FaultKind : std::uint32_t
@@ -48,6 +58,7 @@ namespace bjit
     struct StopInfo
     {
         StopReason Reason;
+        ThreadID Thread;
         RegisterState Registers;
         FaultKind Fault;
         // The address an access violation touched.
@@ -55,5 +66,27 @@ namespace bjit
         std::uint32_t KernelOrdinal;
         // The instruction at EIP, disassembled, when it is readable.
         std::string Instruction;
+    };
+
+    // Where a new title thread starts. The caller owns the stack and the memory FS points
+    // at, and lays out whatever the start routine expects on its stack, including the
+    // return address.
+    struct ThreadStart
+    {
+        Address EntryPoint;
+        Address StackPointer;
+        // The thread's FS base, at which titles expect the kernel's KPCR.
+        Address FSBase;
+    };
+
+    // Notifications from running title threads. Each is called on the thread it concerns,
+    // or on the thread that requested the stop, and must not block on other title threads.
+    struct ExecutionCallbacks
+    {
+        // A stop was requested, by the host or because a thread stopped abnormally. Host
+        // functions that block, such as kernel waits, must return when this is called.
+        std::function<void()> StopRequested;
+        // A thread ended, for any reason.
+        std::function<void(const StopInfo&)> ThreadStopped;
     };
 }

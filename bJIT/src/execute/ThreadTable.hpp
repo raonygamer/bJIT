@@ -1,0 +1,74 @@
+#pragma once
+
+#include "execute/Dispatcher.hpp"
+#include "execute/ThreadContext.hpp"
+
+#include <bjit/Execution.hpp>
+
+#include <atomic>
+#include <condition_variable>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace bjit
+{
+    // Runs each title thread on a host thread of its own, and collects how they stop.
+    //
+    // The first thread to stop abnormally, or to fail, ends the run: it requests a stop, and
+    // the other threads end as Terminated when they next reach the dispatcher. A run ends when
+    // no thread is left; wait then reports that first stop, or the last thread's exit.
+    class ThreadTable
+    {
+    public:
+        explicit ThreadTable(std::atomic<bool>& stopRequested) :
+            m_StopRequested(stopRequested)
+        {
+        }
+
+        ThreadTable(const ThreadTable&) = delete;
+        ThreadTable& operator=(const ThreadTable&) = delete;
+        // Requests a stop and waits for the threads.
+        ~ThreadTable();
+
+        // Fails with Running while threads run.
+        Result<void> setCallbacks(ExecutionCallbacks callbacks);
+
+        // The environment must outlive the thread.
+        Result<ThreadID> start(const ThreadStart& start, const ExecutionEnvironment& environment);
+        // Fails with Running when called from a title thread.
+        Result<StopInfo> wait();
+        void requestStop();
+
+        // The title thread the calling host thread runs, or zero.
+        static ThreadID current() noexcept;
+
+    private:
+        struct Thread
+        {
+            ThreadID ID;
+            std::unique_ptr<ThreadContext> Context;
+            std::thread Host;
+            bool Finished = false;
+        };
+
+        void runThread(Thread& thread, const ExecutionEnvironment& environment);
+        void finish(Thread& thread, Result<StopInfo> result);
+        // Joins threads that have finished. Called without the lock held.
+        void reapFinished();
+
+        std::atomic<bool>& m_StopRequested;
+        ExecutionCallbacks m_Callbacks;
+
+        std::mutex m_Mutex;
+        std::condition_variable m_Changed;
+        std::list<Thread> m_Threads;
+        std::size_t m_Running = 0;
+        ThreadID m_NextID = 1;
+        // How the current run ends: its first abnormal stop or failure, else the last exit.
+        std::optional<Result<StopInfo>> m_Outcome;
+        bool m_OutcomeFinal = false;
+    };
+}

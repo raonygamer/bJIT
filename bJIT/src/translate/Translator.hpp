@@ -12,6 +12,7 @@
 
 namespace bjit
 {
+    class HostBindings;
     class ImageMapping;
 
     // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
@@ -20,14 +21,21 @@ namespace bjit
     // the title's ESP in RSP. 32-bit operations zero-extend, memory operands use 32-bit
     // address size, and stack operations move 4 bytes. R15 holds the ThreadContext; R13
     // and R14 are scratch. A block ends at a control transfer, storing the next title
-    // address in the context and leaving through the exit stub.
+    // address in the context and leaving through the exit stub. A block also ends before a
+    // bound address, so that reaching it goes through the dispatcher.
+    //
+    // Thread-safe: each translation assembles independently, and the runtime's allocator
+    // serializes placement.
     class Translator
     {
     public:
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, void* exitStub);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, void* exitStub);
 
         // Translates the block at entry; empty when entry is not loaded title code.
-        Result<std::optional<TranslatedBlock>> translate(Address entry);
+        Result<std::optional<TranslatedBlock>> translate(Address entry) const;
+
+        // Frees the code of a block that was never published to the cache.
+        void discard(std::uintptr_t hostStart) const noexcept;
 
         // The instruction at address, disassembled, or empty when it is not readable.
         std::string describe(Address address) const;
@@ -36,6 +44,7 @@ namespace bjit
         const ZydisDecoder& m_Decoder;
         asmjit::JitRuntime& m_Runtime;
         const ImageMapping& m_Mapping;
+        const HostBindings& m_Bindings;
         void* m_ExitStub;
         ZydisFormatter m_Formatter{};
     };

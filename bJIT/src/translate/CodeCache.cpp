@@ -1,26 +1,40 @@
 #include "translate/CodeCache.hpp"
 
 #include <algorithm>
+#include <mutex>
 
 namespace bjit
 {
-    const TranslatedBlock* CodeCache::find(Address entry) const noexcept
+    const TranslatedBlock* CodeCache::find(Address entry) const
     {
+        std::shared_lock lock(m_Mutex);
         const auto it = m_Blocks.find(entry);
         return it == m_Blocks.end() ? nullptr : it->second.get();
     }
 
-    const TranslatedBlock& CodeCache::insert(TranslatedBlock block)
+    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block)
     {
+        std::unique_lock lock(m_Mutex);
+        if (const auto it = m_Blocks.find(block.Entry); it != m_Blocks.end())
+        {
+            return { *it->second, false };
+        }
         auto owned = std::make_unique<TranslatedBlock>(std::move(block));
         const TranslatedBlock& stored = *owned;
         m_ByHostAddress[stored.HostStart] = &stored;
         m_Blocks[stored.Entry] = std::move(owned);
-        return stored;
+        m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
+        m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
+        return { stored, true };
     }
 
-    std::optional<Address> CodeCache::titleAddressAt(std::uintptr_t pc) const noexcept
+    std::optional<Address> CodeCache::titleAddressAt(std::uintptr_t pc) const
     {
+        if (pc < m_LowestHost.load(std::memory_order_acquire) || pc >= m_HighestHost.load(std::memory_order_acquire))
+        {
+            return std::nullopt;
+        }
+        std::shared_lock lock(m_Mutex);
         auto it = m_ByHostAddress.upper_bound(pc);
         if (it == m_ByHostAddress.begin())
         {
