@@ -3,7 +3,7 @@
 A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK (2006) and usable with other titles.
 
 > [!NOTE]
-> bJIT is incomplete, and is not expected to become a complete Xbox recompiler. It already does what it was built for: running BLACK under Blackout. Its translation covers what that title needs, and further work is expected to focus mainly on performance rather than on coverage. Its API may change without notice. Builds are tested on Linux.
+> bJIT is incomplete, and is not expected to become a complete Xbox recompiler. It already does what it was built for: running BLACK under bRunner. Its translation covers what that title needs, and further work is expected to focus mainly on performance rather than on coverage. Its API may change without notice. Builds are tested on Linux.
 
 ## Target
 
@@ -25,7 +25,7 @@ Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that
 
 `Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits. A category that is off costs nothing but a check.
 
-[bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [Blackout](https://github.com/raonygamer/blackout), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
+[bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [bRunner](https://github.com/raonygamer/bRunner), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
 The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.
 
