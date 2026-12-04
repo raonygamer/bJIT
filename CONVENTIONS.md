@@ -25,17 +25,17 @@ Use lowercase `snake_case` for project-defined JSON property names, including ac
 
 The root `CMakeLists.txt` is the solution. Each project has its own directory: `bJIT/` for the library and `runner/` for the executable. Shared CMake modules and toolchains live in `cmake/`, third-party submodules in `vendor/`, scripts in `tools/`.
 
-Design around objects with clear responsibilities and ownership. Keep invariants, resource lifetimes and cleanup with the class that owns the state. Group related types in feature subfolders. Split independently changing responsibilities such as image loading, decoding, translation, code caching and guest memory into separate files.
+Design around objects with clear responsibilities and ownership. Keep invariants, resource lifetimes and cleanup with the class that owns the state. Group related types in feature subfolders. Split independently changing responsibilities such as image loading, decoding, translation, code caching and address space reservation into separate files.
 
 Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
 
 Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers.
 
-## Guest layouts and addresses
+## Memory layouts and addresses
 
-Model guest state and image formats with named types. Represent fields with fixed-width members, guest addresses and explicit padding. Keep address calculations and fixed-address assumptions inside the type or adapter that owns them; call sites use the named field or accessor. Do not use a host pointer type where a guest address is meant.
+The title shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). Use native pointers and function pointers for title memory and code.
 
-Give every guest function or global that code refers to a descriptive name, define it once with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
+Model title state and image formats with named types, using fixed-width members and explicit padding. Give every title function, global or fixed address that code refers to a descriptive name, define it once on its owning type with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
 
 ## Dependencies
 

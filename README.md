@@ -6,7 +6,7 @@ This is a scaffold: it builds and links Zydis and AsmJit, and does not translate
 
 ## Target
 
-Guest code runs natively as 32-bit x86 with fixed guest physical address assumptions, so every build is 32-bit x86. Metadata-driven widening to x86-64 is planned.
+bJIT translates the title's code at run time and executes it as ordinary code of the embedding process, without isolating a guest from a host. Title addresses are process addresses at fixed locations, within a 32-bit process's 4 GB address space, so every build is 32-bit x86. Metadata-driven widening to x86-64 is planned.
 
 ## Layout
 

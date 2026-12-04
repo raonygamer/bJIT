@@ -119,7 +119,13 @@ Track the processes each test starts, including launchers, workers, and child pr
 
 bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2006) and usable with other titles. Keep title-specific knowledge out of the generic recompiler; express it as data or metadata supplied by the embedder.
 
-Guest code currently runs natively as 32-bit x86, with fixed guest physical address assumptions. Widening to x86-64 driven by metadata is planned: do not implement it without being asked, and do not spread host pointer width or address assumptions beyond the code that owns them.
+### Execution model
+
+bJIT does not isolate a guest from a host. It translates the title's code at run time and executes the result as ordinary code of the process that embeds it: one address space, the same memory, direct calls. Until metadata-driven widening works, that is a 32-bit x86 process limited to a 4 GB address space, where the title's absolute addresses are fixed assumptions: an address in the title is that same address in the process.
+
+Do not add guest memory abstractions, address translation, a separate guest address type, sandboxing or an emulated CPU state that stands between translated code and the process. Dereference title addresses directly.
+
+Widening to x86-64 driven by metadata is planned: do not implement or prepare for it without being asked.
 
 `bJIT/` is the library and must keep building both as a shared library and as a static library embedded into another CMake project. `runner/` is a thin executable that links it statically; recompiler logic belongs in the library.
 

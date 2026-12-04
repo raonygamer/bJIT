@@ -9,7 +9,7 @@ namespace bjit
 {
     BJIT_API std::string_view version() noexcept;
 
-    // Owns the guest instruction decoder and the executable memory of translated code.
+    // Owns the instruction decoder and the executable memory of translated code.
     class Recompiler
     {
     public:

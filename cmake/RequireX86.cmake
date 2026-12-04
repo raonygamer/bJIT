@@ -1,4 +1,4 @@
-# Guest code runs natively, so every binary holding bJIT must be a 32-bit x86 one.
+# Title code runs in this process at its own addresses, so every binary holding bJIT must be 32-bit x86.
 include_guard(GLOBAL)
 include(CheckCXXSourceCompiles)
 
