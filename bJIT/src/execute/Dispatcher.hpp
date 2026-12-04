@@ -3,6 +3,7 @@
 #include "execute/ExecutionStubs.hpp"
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
+#include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/Translator.hpp"
 
@@ -23,6 +24,7 @@ namespace bjit
     {
         const Translator& BlockTranslator;
         CodeCache& Cache;
+        BlockLinker& Links;
         const ExecutionStubs& Stubs;
         const HostBindings& Bindings;
         const std::atomic<bool>& StopRequested;
@@ -33,6 +35,10 @@ namespace bjit
     // Runs one title thread: calls the host function bound at its EIP, or finds or translates
     // the block there and enters it, and repeats until the thread stops. Host functions can
     // call title code in turn, which runs a nested loop on the same thread.
+    //
+    // Translated code comes back only when it reaches something not linked yet: each time
+    // it does, the dispatcher links the exit it took to the block it found and remembers
+    // that block for indirect branches, so that the next pass stays in translated code.
     class Dispatcher final : public TitleCaller
     {
     public:

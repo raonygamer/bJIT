@@ -99,6 +99,16 @@ namespace bjit
         }
         a.ret();
 
+        // miss: an indirect branch whose target is not in the table, with the target in R14D.
+        // Its header holds an address no block has, so that a lookup never takes it for one.
+        Label miss = a.new_label();
+        a.align(AlignMode::kZero, 8);
+        a.embed_uint32(0xFFFFFFFF);
+        a.embed_uint32(0);
+        a.bind(miss);
+        a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
+        a.jmp(exit);
+
         void* base = nullptr;
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
@@ -107,6 +117,7 @@ namespace bjit
         ExecutionStubs stubs;
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
+        stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
         return stubs;
     }
 }

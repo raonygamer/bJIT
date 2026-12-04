@@ -1,0 +1,117 @@
+#include "translate/BlockLinker.hpp"
+
+#include <algorithm>
+#include <limits>
+
+namespace bjit
+{
+    BlockLinker::BlockLinker(asmjit::JitAllocator& allocator, const CodeCache& cache, const std::atomic<bool>& stopRequested) :
+        m_Allocator(allocator),
+        m_Cache(cache),
+        m_StopRequested(stopRequested),
+        m_Table(std::make_unique<std::atomic<std::uint64_t>[]>(IndirectEntries)),
+        m_MissTable(std::make_unique<std::uint64_t[]>(IndirectEntries))
+    {
+    }
+
+    void BlockLinker::setMissTarget(std::uintptr_t missTarget)
+    {
+        m_MissTarget = missTarget;
+        std::fill_n(m_MissTable.get(), IndirectEntries, missTarget);
+        for (std::size_t i = 0; i < IndirectEntries; i++)
+        {
+            m_Table[i].store(missTarget, std::memory_order_relaxed);
+        }
+    }
+
+    void BlockLinker::link(std::uintptr_t jump, const TranslatedBlock& target)
+    {
+        std::scoped_lock lock(m_Mutex);
+        // Neither a stopping title nor an invalidated block gets new links: unlinkAll and
+        // forget run under the same lock, after the stop or the invalidation.
+        if (m_StopRequested.load() || m_Cache.find(target.Entry) != &target)
+        {
+            return;
+        }
+        if (patch(jump, target.HostStart))
+        {
+            m_Incoming[target.HostStart].push_back(jump);
+        }
+    }
+
+    void BlockLinker::remember(const TranslatedBlock& block) noexcept
+    {
+        std::atomic<std::uint64_t>& entry = m_Table[indexOf(block.Entry)];
+        if (entry.load(std::memory_order_relaxed) == block.HostStart)
+        {
+            return;
+        }
+        entry.store(block.HostStart, std::memory_order_relaxed);
+        // A stop or an invalidation that the lookups below miss empties the entry after this
+        // store; one they see takes the entry back here. The fences order the store before
+        // the loads, as the stopping or invalidating thread's own fence orders its side.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (m_StopRequested.load(std::memory_order_relaxed) || m_Cache.find(block.Entry) != &block)
+        {
+            std::uint64_t expected = block.HostStart;
+            entry.compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
+        }
+    }
+
+    void BlockLinker::unlinkAll()
+    {
+        std::scoped_lock lock(m_Mutex);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        for (const auto& [destination, jumps] : m_Incoming)
+        {
+            for (const std::uintptr_t jump : jumps)
+            {
+                clear(jump);
+            }
+        }
+        m_Incoming.clear();
+        for (std::size_t i = 0; i < IndirectEntries; i++)
+        {
+            m_Table[i].store(m_MissTarget, std::memory_order_relaxed);
+        }
+    }
+
+    void BlockLinker::forget(std::span<const TranslatedBlock* const> blocks)
+    {
+        std::scoped_lock lock(m_Mutex);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        for (const TranslatedBlock* block : blocks)
+        {
+            if (const auto it = m_Incoming.find(block->HostStart); it != m_Incoming.end())
+            {
+                for (const std::uintptr_t jump : it->second)
+                {
+                    clear(jump);
+                }
+                m_Incoming.erase(it);
+            }
+            std::uint64_t expected = block->HostStart;
+            m_Table[indexOf(block->Entry)].compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
+        }
+    }
+
+    bool BlockLinker::patch(std::uintptr_t jump, std::uintptr_t destination)
+    {
+        const auto displacement = static_cast<std::int64_t>(destination) - static_cast<std::int64_t>(jump + JumpSize);
+        if (displacement < std::numeric_limits<std::int32_t>::min() || displacement > std::numeric_limits<std::int32_t>::max())
+        {
+            return false;
+        }
+        asmjit::JitAllocator::Span span;
+        if (m_Allocator.query(asmjit::Out(span), reinterpret_cast<void*>(jump)) != asmjit::Error::kOk)
+        {
+            return false;
+        }
+        // Written through the allocator's writable view, which is the executable one unless
+        // the allocator maps code twice. The displacement is 4-byte aligned, so threads
+        // running the jump see the old or the new one whole.
+        auto* writable = static_cast<std::uint8_t*>(span.rw()) + (jump + 1 - reinterpret_cast<std::uintptr_t>(span.rx()));
+        std::atomic_ref(*reinterpret_cast<std::int32_t*>(writable)).store(static_cast<std::int32_t>(displacement), std::memory_order_release);
+        return true;
+    }
+}

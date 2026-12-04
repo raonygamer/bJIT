@@ -172,7 +172,15 @@ namespace bjit
 
     void ThreadTable::requestStop()
     {
-        if (!m_StopRequested.exchange(true) && m_Callbacks.StopRequested)
+        if (m_StopRequested.exchange(true))
+        {
+            return;
+        }
+        if (m_Stopping)
+        {
+            m_Stopping();
+        }
+        if (m_Callbacks.StopRequested)
         {
             m_Callbacks.StopRequested();
         }

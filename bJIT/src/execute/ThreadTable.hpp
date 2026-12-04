@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -23,8 +24,10 @@ namespace bjit
     class ThreadTable
     {
     public:
-        explicit ThreadTable(std::atomic<bool>& stopRequested) :
-            m_StopRequested(stopRequested)
+        // stopping runs once a stop is requested, before the embedder's callback.
+        ThreadTable(std::atomic<bool>& stopRequested, std::function<void()> stopping) :
+            m_StopRequested(stopRequested),
+            m_Stopping(std::move(stopping))
         {
         }
 
@@ -60,6 +63,7 @@ namespace bjit
         void reapFinished();
 
         std::atomic<bool>& m_StopRequested;
+        std::function<void()> m_Stopping;
         ExecutionCallbacks m_Callbacks;
 
         std::mutex m_Mutex;

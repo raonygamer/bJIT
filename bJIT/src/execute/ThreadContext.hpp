@@ -32,6 +32,13 @@ namespace bjit
         std::uint64_t HostRSP;
         // The translated code that the enter stub jumps to.
         std::uint64_t Target;
+        // The linkable jump the last exit left through, for the dispatcher to point at the
+        // block it went on to; zero when the exit was not a linkable one.
+        std::uint64_t ExitLink;
+        // The indirect branch table translated code looks targets up in, and the host code
+        // a target not in it goes to; see BlockLinker.
+        std::uint64_t IndirectTable;
+        std::uint64_t IndirectMiss;
         // The title's FS base: this thread's KPCR.
         Address KPCR;
         StopReason Stop;
@@ -44,4 +51,5 @@ namespace bjit
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
     static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
+    static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
 }

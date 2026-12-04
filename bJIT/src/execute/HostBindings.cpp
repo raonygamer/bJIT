@@ -1,42 +1,25 @@
 #include "execute/HostBindings.hpp"
 
-#include <mutex>
-
 namespace bjit
 {
     void HostBindings::bind(Address address, HostBinding binding)
     {
-        auto shared = std::make_shared<const HostBinding>(std::move(binding));
-        std::unique_lock lock(m_Mutex);
-        m_Bindings[address] = std::move(shared);
+        std::scoped_lock lock(m_Mutex);
+        const Entry& entry = *m_Entries.emplace_back(std::make_unique<Entry>(Entry{ address, std::move(binding) }));
+        // A new binding replaces the old one, which stays alive for its callers.
+        m_Index.erase(address);
+        m_Index.insert(entry);
     }
 
     bool HostBindings::unbind(Address address)
     {
-        std::shared_ptr<const HostBinding> removed;
-        std::unique_lock lock(m_Mutex);
-        const auto it = m_Bindings.find(address);
-        if (it == m_Bindings.end())
-        {
-            return false;
-        }
-        // Released after the lock, in case the function's captures take long to destroy.
-        removed = std::move(it->second);
-        m_Bindings.erase(it);
-        lock.unlock();
-        return true;
+        std::scoped_lock lock(m_Mutex);
+        return m_Index.erase(address) != nullptr;
     }
 
-    std::shared_ptr<const HostBinding> HostBindings::find(Address address) const
+    const HostBinding* HostBindings::find(Address address) const noexcept
     {
-        std::shared_lock lock(m_Mutex);
-        const auto it = m_Bindings.find(address);
-        return it == m_Bindings.end() ? nullptr : it->second;
-    }
-
-    bool HostBindings::contains(Address address) const
-    {
-        std::shared_lock lock(m_Mutex);
-        return m_Bindings.contains(address);
+        const Entry* entry = m_Index.find(address);
+        return entry ? &entry->Binding : nullptr;
     }
 }

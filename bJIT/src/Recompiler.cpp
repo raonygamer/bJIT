@@ -7,6 +7,7 @@
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
 #include "memory/TitleMemory.hpp"
+#include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/Translator.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -74,13 +75,17 @@ namespace bjit
         HostBindings Bindings;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
+        std::atomic<bool> StopRequested = false;
+        BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
         std::optional<Translator> BlockTranslator;
         std::optional<FaultHandler> Faults;
-        std::atomic<bool> StopRequested = false;
         std::optional<ExecutionEnvironment> Environment;
         // Kept after it stops, so that its memory stays inspectable.
         std::optional<StandaloneThread> MainThread;
-        ThreadTable Threads{ StopRequested };
+        ThreadTable Threads{ StopRequested, [this]
+        {
+            Links.unlinkAll();
+        } };
 
         // Creates what title threads run with, once an image is loaded.
         Result<const ExecutionEnvironment*> environment();
@@ -109,10 +114,12 @@ namespace bjit
             return std::unexpected(std::move(faults.error()));
         }
         Faults.emplace(std::move(*faults));
+        Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
         BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Stubs->exitAddress());
         return &Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
+            .Links = Links,
             .Stubs = *Stubs,
             .Bindings = Bindings,
             .StopRequested = StopRequested,
@@ -216,7 +223,11 @@ namespace bjit
 
     void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
-        m_State->Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        State& state = *m_State;
+        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        // Translated code that reaches the address must now come to the dispatcher.
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
+        state.Links.forget(removed);
     }
 
     Result<void> Recompiler::unbindFunction(Address address)
@@ -357,7 +368,8 @@ namespace bjit
         {
             const XBESection& section = state.Image->sections()[index];
             state.Mapping->unloadSection(index);
-            state.Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
+            const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
+            state.Links.forget(removed);
         }
         return {};
     }

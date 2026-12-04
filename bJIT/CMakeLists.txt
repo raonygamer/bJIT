@@ -17,6 +17,7 @@ set(BJIT_SOURCES
     src/execute/ThreadTable.cpp
     src/memory/AddressReservation.cpp
     src/memory/TitleMemory.cpp
+    src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
     src/translate/Translator.cpp
     src/xbe/ImageMapping.cpp

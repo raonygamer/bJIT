@@ -32,8 +32,15 @@ namespace bjit
             return m_Exit;
         }
 
+        // Where indirect branches go when the target is not in the table: see BlockLinker.
+        void* missAddress() const noexcept
+        {
+            return m_Miss;
+        }
+
     private:
         EnterFunction m_Enter = nullptr;
         void* m_Exit = nullptr;
+        void* m_Miss = nullptr;
     };
 }

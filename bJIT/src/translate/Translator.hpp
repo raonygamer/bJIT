@@ -19,10 +19,11 @@ namespace bjit
     //
     // Translated code keeps the title's eight registers in the host's 32-bit registers and
     // the title's ESP in RSP. 32-bit operations zero-extend, memory operands use 32-bit
-    // address size, and stack operations move 4 bytes. R15 holds the ThreadContext; R13
-    // and R14 are scratch. A block ends at a control transfer, storing the next title
-    // address in the context and leaving through the exit stub. A block also ends before a
-    // bound address, so that reaching it goes through the dispatcher.
+    // address size, and stack operations move 4 bytes. R15 holds the ThreadContext; R12 to
+    // R14 and XMM8 to XMM11 are scratch. A block ends at a control transfer: a direct one
+    // leaves through a jump that BlockLinker links to the next block, an indirect one looks
+    // its target up in BlockLinker's table. A block also ends before a bound address, so
+    // that reaching it goes through the dispatcher.
     //
     // Thread-safe: each translation assembles independently, and the runtime's allocator
     // serializes placement.

@@ -2,6 +2,7 @@
 
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
+#include "translate/BlockLinker.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <asmjit/x86.h>
@@ -149,10 +150,30 @@ namespace bjit
                 }
             }
 
-            // Leaves the block for the next title address when the block runs out.
+            // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(Address address)
             {
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
+                m_Assembler.jmp(imm(m_ExitStub));
+            }
+
+            // Goes on to the block at address: through the dispatcher until it links the jump
+            // to that block. See BlockLinker.
+            void linkableExit(Address address)
+            {
+                // The displacement, after the opcode, is aligned so that one store replaces it.
+                while ((m_Assembler.offset() + 1) % 4 != 0)
+                {
+                    m_Assembler.embed_uint8(0x90);
+                }
+                Label jump = m_Assembler.new_label();
+                m_Assembler.bind(jump);
+                // JMP rel32 to the code right after it, until linked.
+                m_Assembler.embed_uint8(0xE9);
+                m_Assembler.embed_uint32(0);
+                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
+                m_Assembler.lea(x86::r14, x86::ptr(jump));
+                m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, ExitLink))), x86::r14);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
 
@@ -177,10 +198,32 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
-            void exitToRegister(x86::Gp target)
+            // Goes on to the title address in R14D: to the block the indirect branch table
+            // has for it, or to the table's miss code, which leaves for the dispatcher. The
+            // check of the block's header uses SSE registers the title does not have, so that
+            // the title's flags stay as they are.
+            void indirectExit()
             {
-                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), target);
-                m_Assembler.jmp(imm(m_ExitStub));
+                const auto field = [](std::size_t offset)
+                {
+                    return x86::qword_ptr(s_Context, static_cast<std::int32_t>(offset));
+                };
+                m_Assembler.mov(x86::r12, field(offsetof(ThreadContext, IndirectTable)));
+                m_Assembler.movzx(x86::r13d, x86::r14w);
+                static_assert(BlockLinker::IndirectIndexBits == 16);
+                m_Assembler.mov(x86::r13, x86::qword_ptr(x86::r12, x86::r13, 3));
+                m_Assembler.mov(x86::r12d, x86::dword_ptr(x86::r13, -static_cast<std::int32_t>(BlockHeaderSize)));
+                m_Assembler.movd(x86::xmm8, x86::r14d);
+                m_Assembler.movd(x86::xmm9, x86::r12d);
+                m_Assembler.pcmpeqd(x86::xmm9, x86::xmm8);
+                m_Assembler.pshufd(x86::xmm9, x86::xmm9, 0);
+                m_Assembler.movq(x86::xmm10, x86::r13);
+                m_Assembler.movq(x86::xmm11, field(offsetof(ThreadContext, IndirectMiss)));
+                m_Assembler.pand(x86::xmm10, x86::xmm9);
+                m_Assembler.pandn(x86::xmm9, x86::xmm11);
+                m_Assembler.por(x86::xmm9, x86::xmm10);
+                m_Assembler.movq(x86::r13, x86::xmm9);
+                m_Assembler.jmp(x86::r13);
             }
 
             bool emit(ZydisEncoderRequest& encoderRequest)
@@ -441,9 +484,9 @@ namespace bjit
                     m_Assembler.j(static_cast<x86::CondCode>(m_Instruction->opcode & 0x0F), taken);
                     break;
                 }
-                exitTo(m_Next);
+                linkableExit(m_Next);
                 m_Assembler.bind(taken);
-                exitTo(*target);
+                linkableExit(*target);
                 return Outcome::EndBlock;
             }
 
@@ -451,14 +494,14 @@ namespace bjit
             {
                 if (const std::optional<Address> target = branchTarget())
                 {
-                    exitTo(*target);
+                    linkableExit(*target);
                     return Outcome::EndBlock;
                 }
                 if (!loadFirstOperand(s_Scratch))
                 {
                     return unsupported();
                 }
-                exitToRegister(x86::r14d);
+                indirectExit();
                 return Outcome::EndBlock;
             }
 
@@ -474,11 +517,11 @@ namespace bjit
                 m_Assembler.mov(x86::dword_ptr(x86::esp), m_Next);
                 if (target)
                 {
-                    exitTo(*target);
+                    linkableExit(*target);
                 }
                 else
                 {
-                    exitToRegister(x86::r14d);
+                    indirectExit();
                 }
                 return Outcome::EndBlock;
             }
@@ -492,7 +535,7 @@ namespace bjit
                 }
                 m_Assembler.mov(x86::r14d, x86::dword_ptr(x86::esp));
                 m_Assembler.lea(x86::esp, x86::ptr(x86::esp, release));
-                exitToRegister(x86::r14d);
+                indirectExit();
                 return Outcome::EndBlock;
             }
 
@@ -536,6 +579,9 @@ namespace bjit
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
         BlockBuilder builder(assembler, m_ExitStub);
+        // The header that indirect branches check.
+        assembler.embed_uint32(entry);
+        assembler.embed_uint32(0);
 
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {} };
         Address address = entry;
@@ -544,10 +590,10 @@ namespace bjit
             const std::size_t readable = m_Mapping.readableBytes(address);
             if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
             {
-                builder.exitTo(address);
+                builder.linkableExit(address);
                 break;
             }
-            block.Instructions.emplace_back(static_cast<std::uint32_t>(assembler.offset()), address);
+            block.Instructions.emplace_back(static_cast<std::uint32_t>(assembler.offset() - BlockHeaderSize), address);
 
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -568,14 +614,14 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        block.HostStart = reinterpret_cast<std::uintptr_t>(host);
-        block.HostSize = code.code_size();
+        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + BlockHeaderSize;
+        block.HostSize = code.code_size() - BlockHeaderSize;
         return block;
     }
 
     void Translator::discard(std::uintptr_t hostStart) const noexcept
     {
-        m_Runtime.release(reinterpret_cast<void*>(hostStart));
+        m_Runtime.release(reinterpret_cast<void*>(hostStart - BlockHeaderSize));
     }
 
     std::string Translator::describe(Address address) const

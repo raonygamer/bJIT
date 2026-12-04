@@ -7,9 +7,7 @@ namespace bjit
 {
     const TranslatedBlock* CodeCache::find(Address entry) const
     {
-        std::shared_lock lock(m_Mutex);
-        const auto it = m_Blocks.find(entry);
-        return it == m_Blocks.end() ? nullptr : it->second.get();
+        return m_Index.find(entry);
     }
 
     std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block)
@@ -23,6 +21,7 @@ namespace bjit
         const TranslatedBlock& stored = *owned;
         m_ByHostAddress[stored.HostStart] = &stored;
         m_Blocks[stored.Entry] = std::move(owned);
+        m_Index.insert(stored);
         m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
         m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
         return { stored, true };
@@ -57,8 +56,9 @@ namespace bjit
         return std::prev(instruction)->second;
     }
 
-    void CodeCache::invalidate(Address begin, Address end)
+    std::vector<const TranslatedBlock*> CodeCache::invalidate(Address begin, Address end)
     {
+        std::vector<const TranslatedBlock*> removed;
         std::unique_lock lock(m_Mutex);
         for (auto it = m_Blocks.begin(); it != m_Blocks.end();)
         {
@@ -69,6 +69,8 @@ namespace bjit
             });
             if (overlaps)
             {
+                m_Index.erase(it->first);
+                removed.push_back(it->second.get());
                 m_Retired.push_back(std::move(it->second));
                 it = m_Blocks.erase(it);
             }
@@ -77,5 +79,6 @@ namespace bjit
                 ++it;
             }
         }
+        return removed;
     }
 }

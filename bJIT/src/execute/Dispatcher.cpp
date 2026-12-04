@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <span>
+#include <utility>
 
 namespace bjit
 {
@@ -45,13 +46,14 @@ namespace bjit
             {
                 return LoopEnd::Stopped;
             }
-            // Blocks are not chained yet, so every block returns here and sees a stop request.
+            // A stop request unlinks every block, so that each thread comes back here.
             if (m_Environment.StopRequested.load(std::memory_order_relaxed))
             {
                 stop(StopReason::Terminated);
                 return LoopEnd::Stopped;
             }
             const Address address = context.EIP;
+            const std::uintptr_t exitLink = std::exchange(context.ExitLink, 0);
             if (escapeESP)
             {
                 if (address == NestedReturnAddress)
@@ -90,7 +92,17 @@ namespace bjit
                 stop(StopReason::InvalidTarget);
                 return LoopEnd::Stopped;
             }
-            context.Target = (*block)->HostStart;
+            const TranslatedBlock& next = **block;
+            if (exitLink != 0)
+            {
+                m_Environment.Links.link(exitLink, next);
+            }
+            m_Environment.Links.remember(next);
+            context.Target = next.HostStart;
+            // A nested call sees every indirect branch here, as its return and any unwinding
+            // past the host function that made it are indirect branches.
+            context.IndirectTable = escapeESP ? m_Environment.Links.missTable() : m_Environment.Links.table();
+            context.IndirectMiss = m_Environment.Links.missTarget();
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
             m_Environment.Stubs.enter(context);

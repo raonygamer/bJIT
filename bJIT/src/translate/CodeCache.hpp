@@ -1,5 +1,7 @@
 #pragma once
 
+#include "support/AddressMap.hpp"
+
 #include <bjit/Memory.hpp>
 
 #include <atomic>
@@ -27,7 +29,8 @@ namespace bjit
 
     // Maps title addresses to their translations, and host code back to title addresses.
     //
-    // Thread-safe. Blocks are never freed, so returned references stay valid. The fault
+    // Thread-safe; find takes no lock. Blocks are never freed, so returned references stay
+    // valid, also after invalidation. The fault
     // handler calls titleAddressAt from signal context; it takes the lock only for program
     // counters within the range of translated code, which no thread faults in while holding it.
     class CodeCache
@@ -43,10 +46,16 @@ namespace bjit
         std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
 
         // Stops finding blocks with instructions in [begin, end), so that they are translated
-        // again. Their code stays, since a thread may still be leaving it.
-        void invalidate(Address begin, Address end);
+        // again, and returns them. Their code stays, since a thread may still be leaving it.
+        std::vector<const TranslatedBlock*> invalidate(Address begin, Address end);
 
     private:
+        static Address entryOf(const TranslatedBlock& block) noexcept
+        {
+            return block.Entry;
+        }
+
+        AddressMap<TranslatedBlock, &CodeCache::entryOf> m_Index;
         mutable std::shared_mutex m_Mutex;
         std::unordered_map<Address, std::unique_ptr<TranslatedBlock>> m_Blocks;
         std::map<std::uintptr_t, const TranslatedBlock*> m_ByHostAddress;
