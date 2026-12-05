@@ -72,32 +72,28 @@ namespace bjit::tests
             Recompiler second;
             BJIT_CHECK(second.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
         });
-        const TestCase s_CodeMap("A code map names instructions apart from their marks and lookups, and the stubs", []
+        // Machine code is laid out one instruction per line, which the formatter would reflow.
+        // clang-format off
+        const TestCase s_CodeMap("A Code map names instructions apart from their marks and lookups, and the stubs", []
         {
-            constexpr Address stored = SyntheticXBE::DataAddress + 0x80;
-            constexpr std::array<std::uint8_t, 17> code = {
-                0xC7,
-                0x05, // mov dword [stored], 1
-                static_cast<std::uint8_t>(stored),
-                static_cast<std::uint8_t>(stored >> 8),
-                static_cast<std::uint8_t>(stored >> 16),
-                static_cast<std::uint8_t>(stored >> 24),
-                0x01,
-                0x00,
-                0x00,
-                0x00,
-                0xE8,
-                0x01,
-                0x00,
-                0x00,
-                0x00, // call function
-                0xC3, // ret
-                0xC3, // function: ret
+            constexpr Address Stored = SyntheticXBE::DataAddress + 0x80;
+            constexpr Address Function = SyntheticXBE::TextAddress + 18;
+            constexpr auto Byte = [](Address value, int shift)
+            {
+                return static_cast<std::uint8_t>(value >> shift);
             };
-            const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
+            constexpr std::array<std::uint8_t, 19> Code = {
+                0xC7, 0x05, Byte(Stored, 0), Byte(Stored, 8), Byte(Stored, 16), Byte(Stored, 24), 0x01, 0x00, 0x00, 0x00, // mov dword [Stored], 1
+                0xB8, Byte(Function, 0), Byte(Function, 8), Byte(Function, 16), Byte(Function, 24),                         // mov eax, Function
+                0xFF, 0xD0,                                                                                                 // call eax
+                0xC3,                                                                                                       // ret
+                0xC3,                                                                                                       // Function: ret
+            };
+            // clang-format on
+            const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-Code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
             {
                 Recompiler recompiler;
-                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
                 BJIT_CHECK(recompiler.setCodeMap(path));
                 const auto stop = recompiler.run();
                 BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
@@ -110,13 +106,13 @@ namespace bjit::tests
             {
                 return text.find(std::format(" {}\n", name)) != std::string::npos;
             };
-            constexpr Address entry = SyntheticXBE::TextAddress;
-            BJIT_CHECK(named(std::format("title_{:08x}", entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.marks", entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.indirect", entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.lookup", entry + 15)));
-            BJIT_CHECK(named(std::format("title_{:08x}.lookup", entry + 16)));
+            constexpr Address Entry = SyntheticXBE::TextAddress;
+            BJIT_CHECK(named(std::format("title_{:08x}", Entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.marks", Entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.indirect", Entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.lookup", Entry + 15)));
             BJIT_CHECK(named("bjit_exit"));
+            BJIT_CHECK(named("bjit_sentinel"));
             BJIT_CHECK(named("bjit_indirect_miss"));
         });
     }

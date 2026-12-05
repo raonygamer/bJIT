@@ -51,6 +51,12 @@ namespace bjit
         std::uint64_t HookResume;
         // The dispatcher running the thread, which runs its instruction hooks.
         void* Owner;
+        // Translated code's RSP while host code runs from a stub, which runs it below the
+        // return frames there.
+        std::uint64_t ReturnStack;
+        // How far the return frames may grow: a stub that finds RSP below drops them, down
+        // to the enter stub's sentinel. See ExecutionStubs.
+        std::uint64_t StackLimit;
         alignas(16) std::uint8_t XMM[8][16];
     };
 

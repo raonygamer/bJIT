@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <thread>
@@ -70,7 +71,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
-        const TestCase s_FlagsAcrossReturn("A return found in the indirect branch table keeps the flags", []
+        const TestCase s_FlagsAcrossReturn("A call's return keeps the flags the function left", []
         {
             constexpr std::uint8_t code[] = {
                 0x31, 0xDB,                   // xor ebx, ebx
@@ -98,7 +99,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
-        const TestCase s_ReturnWritingFlags("A return to a block that writes the flags first finds it in the table", []
+        const TestCase s_ReturnWritingFlags("A call followed by code that writes the flags first returns into its block", []
         {
             constexpr std::uint8_t code[] = {
                 0x31, 0xC0,                   // xor eax, eax
@@ -151,6 +152,150 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(stop->Reason == StopReason::Terminated);
+        });
+        const TestCase s_CallsThatDoNotReturn("Calls that never return run out of host stack and go on", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x80, 0x84, 0x1E, 0x00, // mov ecx, 2000000
+                0xE8, 0x09, 0x00, 0x00, 0x00, // again: call leak
+                0x49,                         // back: dec ecx
+                0x75, 0xF8,                   // jnz again
+                0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+                0xC3,                         // ret
+                0x83, 0xC4, 0x04,             // leak: add esp, 4
+                0xEB, 0xF2,                   // jmp back
+            };
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 1);
+            BJIT_CHECK(stop->Registers.ECX == 0);
+        });
+
+        const TestCase s_RewrittenReturn("A Function that changes its return address returns there", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xE8, 0x0C, 0x00, 0x00, 0x00,                   // call Function
+                0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1
+                0xC3,                                           // ret
+                0xB8, 0x02, 0x00, 0x00, 0x00,                   // other: mov eax, 2
+                0xC3,                                           // ret
+                0xC7, 0x04, 0x24, 0x0B, 0x10, 0x01, 0x00,       // Function: mov dword [esp], other
+                0xC3,                                           // ret
+            };
+            static_assert(SyntheticXBE::TextAddress == 0x11000);
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 2);
+        });
+
+        const TestCase s_CallToNext("A call to the next instruction pushes its address", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xE8, 0x00, 0x00, 0x00, 0x00, // call next
+                0x58,                         // next: pop eax
+                0xC3,                         // ret
+            };
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == SyntheticXBE::TextAddress + 5);
+        });
+        const TestCase s_HighByteOnStack("A high byte register loads from and stores to the stack", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x68, 0x44, 0x33, 0x22, 0x11, // push 0x11223344
+                0x31, 0xC9,                   // xor ecx, ecx
+                0x8A, 0x6C, 0x24, 0x03,       // mov ch, [esp+3]
+                0x88, 0x6C, 0x24, 0x00,       // mov [esp+0], ch
+                0x8B, 0x04, 0x24,             // mov eax, [esp]
+                0x83, 0xC4, 0x04,             // add esp, 4
+                0xC3,                         // ret
+            };
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.ECX == 0x1100);
+            BJIT_CHECK(stop->Registers.EAX == 0x11223311);
+        });
+        const TestCase s_IndirectCalls("Indirect calls reach each target and return into their block", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0xB9, 0x64, 0x00, 0x00, 0x00, // mov ecx, 100
+                0xBA, 0x1F, 0x10, 0x01, 0x00, // again: mov edx, one
+                0xFF, 0xD2,                   // call edx
+                0xBA, 0x23, 0x10, 0x01, 0x00, // mov edx, ten
+                0xFF, 0xD2,                   // call edx
+                0x49,                         // dec ecx
+                0x75, 0xEF,                   // jnz again
+                0xC3,                         // ret
+                0x90, 0x90, 0x90, 0x90, 0x90, // nop
+                0x90,
+                0x83, 0xC0, 0x01,             // one: add eax, 1
+                0xC3,                         // ret
+                0x83, 0xC0, 0x0A,             // ten: add eax, 10
+                0xC3,                         // ret
+            };
+            static_assert(SyntheticXBE::TextAddress == 0x11000);
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 1100);
+            BJIT_CHECK(stop->Registers.ECX == 0);
+        });
+
+        const TestCase s_CodeRewrittenByCall("A call whose Function rewrites the Code after it returns to the new code", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+                0x31, 0xDB,                   // xor ebx, ebx
+                0xE8, 0x34, 0x00, 0x00, 0x00, // again: call Function
+                0xB8, 0x01, 0x00, 0x00, 0x00, // Value: mov eax, 1
+                0x01, 0xC3,                   // add ebx, eax
+                0x49,                         // dec ecx
+                0x75, 0xF1,                   // jnz again
+                0xC3,                         // ret
+            };
+            constexpr Address Function = SyntheticXBE::TextAddress + 0x40;
+            constexpr Address Value = SyntheticXBE::TextAddress + 0x0C;
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
+            // On the third call, which the second linked, so that it returns into the block
+            // that called it.
+            recompiler.bindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            {
+                if (++*calls == 3)
+                {
+                    constexpr std::uint8_t Two[] = { 0x02 };
+                    BJIT_CHECK(recompiler.writeCode(Value + 1, Two));
+                }
+            }, CallingConvention::Cdecl, 0);
+            const auto stop = recompiler.run();
+            BJIT_CHECK(stop);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 2);
+            BJIT_CHECK(stop->Registers.EBX == 4);
         });
     }
 }

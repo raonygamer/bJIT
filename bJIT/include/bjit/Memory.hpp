@@ -99,18 +99,27 @@ namespace bjit
             const std::uint64_t last = std::min<std::uint64_t>((std::uint64_t(address) + size - 1) >> PageShift, MapSize - 1);
             for (std::uint64_t page = first; page <= last; page++)
             {
-                std::atomic_ref(s_Map[page]).store(Written, std::memory_order_release);
+                std::atomic_ref(s_Marks.Pages[page]).store(Written, std::memory_order_release);
             }
         }
+
+        // A written page's mark.
+        static constexpr std::uint8_t Written = 1;
 
     private:
         friend class WriteWatch;
         friend class ExecutionStubs;
         friend class magnum::EntryCounts;
 
-        static constexpr std::uint8_t Written = 1;
+        // The map, placed so that its address is PageShift modulo 32: translated code
+        // holds it in a register that SHRX also takes its count from. See WriteMarks.hpp.
+        struct Map
+        {
+            std::uint8_t Lead[PageShift];
+            std::uint8_t Pages[MapSize];
+        };
 
-        alignas(64) BJIT_API static std::uint8_t s_Map[MapSize];
+        alignas(64) BJIT_API static Map s_Marks;
     };
 
     // Title data is not necessarily aligned for the host type.

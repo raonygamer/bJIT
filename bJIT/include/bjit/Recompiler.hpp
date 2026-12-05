@@ -169,7 +169,8 @@ namespace bjit
         // Drops the translations of the title's code in [address, address + size), so that
         // threads translate it again when they next reach it: for host code that changed
         // the title's code, or what its translation depends on. A thread already in a
-        // dropped block runs it out.
+        // dropped block runs it out, but a call it made there returns to the new
+        // translation.
         BJIT_API void retranslate(Address address, std::uint32_t size);
 
         // Writes bytes over the title's loaded code at address and retranslates it.

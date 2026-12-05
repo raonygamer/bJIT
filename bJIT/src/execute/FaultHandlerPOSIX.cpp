@@ -17,6 +17,10 @@ namespace bjit
     {
         constexpr std::array<int, 4> s_Signals = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
 
+        // How far below RSP a write of translated code's own reaches: a call's return frame,
+        // or flags pushed.
+        constexpr std::uintptr_t HostStackReach = 64;
+
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
         std::array<struct sigaction, s_Signals.size()> s_Previous{};
@@ -44,6 +48,16 @@ namespace bjit
                 if (const auto address = s_Cache->titleAddressAt(pc))
                 {
                     auto* context = reinterpret_cast<ThreadContext*>(registers[REG_R15]);
+                    // Return frames left by title code that did not return ran out of host
+                    // stack: they are dropped, down to the sentinel, and the write is made
+                    // again. See ExecutionStubs.
+                    const auto stackPointer = static_cast<std::uintptr_t>(registers[REG_RSP]);
+                    const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
+                    if (signal == SIGSEGV && written < stackPointer && stackPointer - written <= HostStackReach)
+                    {
+                        registers[REG_RSP] = static_cast<greg_t>(context->HostRSP - 8);
+                        return;
+                    }
                     context->EIP = *address;
                     context->Stop = StopReason::Fault;
                     context->Fault = faultKind(signal);

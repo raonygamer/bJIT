@@ -42,16 +42,18 @@ namespace bjit
 
         constexpr std::size_t s_EAX = static_cast<std::size_t>(Register::EAX);
         constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
-        constexpr std::size_t s_ESP = static_cast<std::size_t>(Register::ESP);
+        constexpr std::size_t ESP = static_cast<std::size_t>(Register::ESP);
 
         // What a nested loop changes in the context besides the title's state: kept so that
         // the stub that ran the host code making the call, inside translated code, goes on
         // as it was. HostRSP is the frame of the enter stub that the stub leaves through,
-        // also when the call does not return.
+        // also when the call does not return; ReturnStack, where its return frames are.
         struct HostState
         {
             explicit HostState(const ThreadContext& context) :
                 HostRSP(context.HostRSP),
+                ReturnStack(context.ReturnStack),
+                StackLimit(context.StackLimit),
                 Target(context.Target),
                 ExitLink(context.ExitLink),
                 IndirectTable(context.IndirectTable),
@@ -66,6 +68,8 @@ namespace bjit
             void restore(ThreadContext& context) const noexcept
             {
                 context.HostRSP = HostRSP;
+                context.ReturnStack = ReturnStack;
+                context.StackLimit = StackLimit;
                 context.Target = Target;
                 context.ExitLink = ExitLink;
                 context.IndirectTable = IndirectTable;
@@ -77,6 +81,8 @@ namespace bjit
             }
 
             std::uint64_t HostRSP;
+            std::uint64_t ReturnStack;
+            std::uint64_t StackLimit;
             std::uint64_t Target;
             std::uint64_t ExitLink;
             std::uint64_t IndirectTable;
@@ -336,13 +342,13 @@ namespace bjit
         // Return as the called function would: pop the return address and, for callee
         // cleanup, the stack arguments.
         context.EIP = returnAddress;
-        context.GPR[s_ESP] += 4 + calleeCleanupBytes(binding);
+        context.GPR[ESP] += 4 + calleeCleanupBytes(binding);
         return 0;
     }
 
     bool Dispatcher::escaped() const noexcept
     {
-        return m_EscapeESP && m_Context->GPR[s_ESP] > *m_EscapeESP;
+        return m_EscapeESP && m_Context->GPR[ESP] > *m_EscapeESP;
     }
 
     std::uint32_t Dispatcher::leave() noexcept
@@ -385,7 +391,7 @@ namespace bjit
         const TitleState title(context);
         const std::uint32_t savedEFLAGS = context.EFLAGS;
 
-        const Address escapeESP = context.GPR[s_ESP];
+        const Address escapeESP = context.GPR[ESP];
         Address stackPointer = escapeESP;
         for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
         {
@@ -394,7 +400,7 @@ namespace bjit
         }
         stackPointer -= 4;
         store(stackPointer, NestedReturnAddress);
-        context.GPR[s_ESP] = stackPointer;
+        context.GPR[ESP] = stackPointer;
         context.EIP = function;
         // Title functions expect the direction flag clear.
         context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
@@ -445,7 +451,7 @@ namespace bjit
 
         // The title's own code, on the caller's stack: only the return address changes, to
         // come back here, and is put back afterwards.
-        const Address stackPointer = context.GPR[s_ESP];
+        const Address stackPointer = context.GPR[ESP];
         const Address returnAddress = load<Address>(stackPointer);
         const Address savedEIP = context.EIP;
         const HostState host(context);
@@ -458,7 +464,7 @@ namespace bjit
         {
         case LoopEnd::Returned:
             store(stackPointer, returnAddress);
-            context.GPR[s_ESP] = stackPointer;
+            context.GPR[ESP] = stackPointer;
             context.EIP = savedEIP;
             return { TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
         case LoopEnd::Escaped:

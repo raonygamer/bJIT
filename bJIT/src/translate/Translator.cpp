@@ -35,6 +35,8 @@ namespace bjit
         constexpr x86::Gp s_Context = x86::r15;
         constexpr ZydisRegister s_Scratch = ZYDIS_REGISTER_R14D;
         constexpr ZydisRegister s_Address = ZYDIS_REGISTER_R13D;
+        // The title's ESP; with based addressing, plus the base.
+        constexpr ZydisRegister StackPointer = ZYDIS_REGISTER_R9D;
         // With based addressing.
         constexpr ZydisRegister s_Base = ZYDIS_REGISTER_R12;
         // A displacement this short off a register is taken as a field of what the register
@@ -80,9 +82,33 @@ namespace bjit
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && widened(operand.reg.value) == ZYDIS_REGISTER_RSP;
         }
 
+        // The host register a title register is in: its own, but ESP's, which is R9's low
+        // half.
         x86::Gp hostGPR32(ZydisRegister reg)
         {
-            return x86::gpd(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
+            return reg == ZYDIS_REGISTER_ESP ? x86::r9d : x86::gpd(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
+        }
+
+        // Puts the title's stack pointer where translated code keeps it, in R9: as a
+        // register in its sizes, and as a memory operand's base, whose low half is ESP.
+        void renameStackPointer(ZydisEncoderRequest& encoderRequest)
+        {
+            for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
+            {
+                ZydisEncoderOperand& operand = encoderRequest.operands[i];
+                if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value == ZYDIS_REGISTER_ESP)
+                {
+                    operand.reg.value = ZYDIS_REGISTER_R9D;
+                }
+                else if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value == ZYDIS_REGISTER_SP)
+                {
+                    operand.reg.value = ZYDIS_REGISTER_R9W;
+                }
+                else if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.base == ZYDIS_REGISTER_ESP)
+                {
+                    operand.mem.base = ZYDIS_REGISTER_R9D;
+                }
+            }
         }
 
         ZydisEncoderOperand registerOperand(ZydisRegister reg)
@@ -126,19 +152,22 @@ namespace bjit
         {
         public:
             // shrx is whether the host has BMI2's SHRX, which marks writes without the flags.
-            // spans, where not null, gets the spans of what the translation adds.
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx, std::vector<CodeSpan>* spans) :
+            // spans, where not null, gets the spans of what the translation adds; returnChecks
+            // gets the calls' checks where they return.
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
                 m_Assembler(assembler),
                 m_ExitStub(exitStub),
                 m_Based(based),
                 m_Shrx(shrx),
-                m_Spans(spans)
+                m_Spans(spans),
+                m_ReturnChecks(returnChecks)
             {
             }
 
             // rewrite is what Magnum planned for the instruction, the block's index'th, or
-            // null; marks, how its store marks the pages it writes.
-            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks)
+            // null; marks, how its store marks the pages it writes. flagsLiveAfter is, for a
+            // call, whether the flags a return comes back with may be read.
+            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks, bool flagsLiveAfter)
             {
                 m_Instruction = &instruction;
                 m_Operands = operands;
@@ -147,6 +176,7 @@ namespace bjit
                 m_Index = index;
                 m_Rewrite = rewrite;
                 m_Marks = marks;
+                m_FlagsLiveAfter = flagsLiveAfter;
 
                 // Titles run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
@@ -227,11 +257,7 @@ namespace bjit
             // to that block. See BlockLinker.
             void linkableExit(Address address)
             {
-                // The displacement, after the opcode, is aligned so that one store replaces it.
-                while ((m_Assembler.offset() + 1) % 4 != 0)
-                {
-                    m_Assembler.embed_uint8(0x90);
-                }
+                alignLinkable();
                 Label jump = m_Assembler.new_label();
                 m_Assembler.bind(jump);
                 // JMP rel32 to the code right after it, until linked.
@@ -249,7 +275,70 @@ namespace bjit
                 exitTo(address);
             }
 
+            // Emits the code the block runs only on its uncommon paths, after all the rest, so
+            // that the common ones fall through.
+            void finish()
+            {
+                for (const ColdPath& cold : m_Cold)
+                {
+                    m_Assembler.bind(cold.Entry);
+                    switch (cold.Kind)
+                    {
+                    case ColdKind::UnlinkedCall:
+                        // The return frame the call pushed is dropped with the others.
+                        m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), cold.Target);
+                        m_Assembler.lea(x86::r14, x86::ptr(cold.Site));
+                        m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, ExitLink))), x86::r14);
+                        m_Assembler.jmp(imm(m_ExitStub));
+                        break;
+                    case ColdKind::ReturnMissKeepingFlags:
+                        m_Assembler.mov(x86::rcx, x86::r13);
+                        indirectExit();
+                        break;
+                    case ColdKind::ReturnMiss:
+                        indirectExit();
+                        break;
+                    }
+                }
+                m_Cold.clear();
+            }
+
         private:
+            enum class ColdKind : std::uint8_t
+            {
+                // A direct call not linked yet: leaves for the dispatcher, which links it.
+                UnlinkedCall,
+                // A return to another address than the one after the call: looks it up.
+                ReturnMiss,
+                // The same, with RCX saved in R13 to restore first.
+                ReturnMissKeepingFlags,
+            };
+
+            struct ColdPath
+            {
+                Label Entry;
+                ColdKind Kind;
+                Address Target = 0;
+                Label Site;
+            };
+
+            Label cold(ColdKind kind, Address target = 0, Label site = {})
+            {
+                Label label = m_Assembler.new_label();
+                m_Cold.push_back({ label, kind, target, site });
+                return label;
+            }
+
+            // Pads so that the displacement of a linkable jump emitted next, after its opcode,
+            // is aligned, so that one store replaces it.
+            void alignLinkable()
+            {
+                while ((m_Assembler.offset() + 1) % 4 != 0)
+                {
+                    m_Assembler.embed_uint8(0x90);
+                }
+            }
+
             // The dispatcher keeps the counter at the Xbox CPU's rate, and goes on past it.
             Outcome readTimeStampCounter()
             {
@@ -280,6 +369,7 @@ namespace bjit
             {
                 std::array<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes;
                 ZyanUSize length = bytes.size();
+                renameStackPointer(encoderRequest);
                 // 32-bit addressing, but for operands rebase made 64-bit.
                 for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                 {
@@ -364,10 +454,10 @@ namespace bjit
                 const bool shortDisplacement = memory.displacement > -s_ShortDisplacement && memory.displacement < s_ShortDisplacement;
                 if (memory.index == ZYDIS_REGISTER_NONE)
                 {
-                    // RSP already is ESP plus the base, and stack addresses never wrap.
+                    // R9 already is ESP plus the base, and stack addresses never wrap.
                     if (memory.base == ZYDIS_REGISTER_ESP)
                     {
-                        memory.base = ZYDIS_REGISTER_RSP;
+                        memory.base = ZYDIS_REGISTER_R9;
                         return true;
                     }
                     // The title's registers are zero-extended.
@@ -409,10 +499,12 @@ namespace bjit
                 return true;
             }
 
-            // The stack pointer as translated code addresses the title's stack with it.
-            x86::Gp stackPointer() const
+            // The stack pointer as translated code addresses the title's stack with it: ESP,
+            // zero-extended, or with based addressing, ESP plus the base. Stack addresses
+            // never wrap around 4 GB.
+            static x86::Gp stackPointer()
             {
-                return m_Based ? x86::rsp : x86::esp;
+                return x86::r9;
             }
 
             x86::Mem stackSlot(std::int32_t displacement) const
@@ -423,7 +515,7 @@ namespace bjit
             // Moves ESP; LEA keeps the title's flags intact.
             void moveStack(std::int32_t delta)
             {
-                m_Assembler.lea(stackPointer(), x86::ptr(stackPointer(), delta));
+                m_Assembler.lea(m_Based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, delta));
             }
 
             // Sets ESP to the title address in value.
@@ -431,11 +523,11 @@ namespace bjit
             {
                 if (m_Based)
                 {
-                    m_Assembler.lea(x86::rsp, x86::ptr(x86::r12, value.r64()));
+                    m_Assembler.lea(x86::r9, x86::ptr(x86::r12, value.r64()));
                 }
                 else
                 {
-                    m_Assembler.mov(x86::esp, value);
+                    m_Assembler.mov(x86::r9d, value);
                 }
             }
 
@@ -685,6 +777,10 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
+            // A host call too, so that the title's return is a host return, which the
+            // processor predicts. The block goes on after it, where the return lands: see
+            // returnCheck. A direct call is linkable, as a jump is, though its unlinked path
+            // is cold; an indirect one calls what the table has for its target.
             Outcome call()
             {
                 const std::optional<Address> target = branchTarget();
@@ -695,17 +791,81 @@ namespace bjit
                 }
                 moveStack(-4);
                 m_Assembler.mov(stackSlot(0), m_Next);
+                // A call to the next instruction, which pops its own address rather than
+                // returning, only pushes it.
+                if (target == m_Next)
+                {
+                    return Outcome::Continue;
+                }
                 if (target)
                 {
-                    linkableExit(*target);
+                    alignLinkable();
+                    Label site = m_Assembler.new_label();
+                    m_Assembler.bind(site);
+                    // CALL rel32, to the unlinked path until linked.
+                    m_Assembler.call(cold(ColdKind::UnlinkedCall, *target, site));
                 }
                 else
                 {
-                    indirectExit();
+                    const SpanScope scope(*this, CodePart::IndirectLookup);
+                    m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
+                    m_Assembler.movzx(x86::r13d, x86::r14w);
+                    static_assert(BlockLinker::IndirectIndexBits == 16);
+                    m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
-                return Outcome::EndBlock;
+                returnCheck();
+                return Outcome::Continue;
             }
 
+            // Where a call returns, with the title address the return came back to in R14D:
+            // on in the block where it is the one after the call, else to what the table has
+            // for it. Where the flags may be read after the call, the check leaves them as
+            // they are, borrowing RCX, at the cost of a taken branch.
+            void returnCheck()
+            {
+                const SpanScope scope(*this, CodePart::ReturnCheck);
+                // The checked value's offset in its instruction, after REX, opcode and ModRM.
+                constexpr std::size_t ValueOffset = 3;
+                const auto pad = [&]
+                {
+                    while ((m_Assembler.offset() + ValueOffset) % 4 != 0)
+                    {
+                        m_Assembler.embed_uint8(0x90);
+                    }
+                };
+                const auto record = [&](std::uint32_t retired)
+                {
+                    m_ReturnChecks.push_back({ static_cast<std::uint32_t>(m_Assembler.offset() + ValueOffset - IndirectEntrySize), retired });
+                };
+                // No title code lies at the address a retired check accepts.
+                constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
+                if (m_FlagsLiveAfter)
+                {
+                    m_Assembler.mov(x86::r13, x86::rcx);
+                    pad();
+                    record(0u - Nowhere);
+                    // LEA ECX, [R14 + disp32]: ECX is zero where R14D is m_Next.
+                    static constexpr std::uint8_t Lea[] = { 0x41, 0x8D, 0x8E };
+                    m_Assembler.embed(Lea, sizeof(Lea));
+                    m_Assembler.embed_uint32(0u - m_Next);
+                    Label hit = m_Assembler.new_label();
+                    m_Assembler.short_().jecxz(x86::ecx, hit);
+                    m_Assembler.jmp(cold(ColdKind::ReturnMissKeepingFlags));
+                    m_Assembler.bind(hit);
+                    m_Assembler.mov(x86::rcx, x86::r13);
+                    return;
+                }
+                pad();
+                record(Nowhere);
+                // CMP R14D, imm32.
+                static constexpr std::uint8_t Cmp[] = { 0x41, 0x81, 0xFE };
+                m_Assembler.embed(Cmp, sizeof(Cmp));
+                m_Assembler.embed_uint32(m_Next);
+                m_Assembler.jne(cold(ColdKind::ReturnMiss));
+            }
+
+            // Returns as the host does, to the return check of the call that made the return
+            // frame, or to the sentinel, with the return address in R14D.
             Outcome ret()
             {
                 std::int32_t release = 4;
@@ -715,7 +875,7 @@ namespace bjit
                 }
                 m_Assembler.mov(x86::r14d, stackSlot(0));
                 moveStack(release);
-                indirectExit();
+                m_Assembler.ret();
                 return Outcome::EndBlock;
             }
 
@@ -838,9 +998,17 @@ namespace bjit
                 {
                     outcome = reencodeBased(encoderRequest);
                 }
-                else if (!emit(encoderRequest))
+                else
                 {
-                    outcome = unsupported();
+                    std::optional<x86::Gp> borrowed;
+                    if (!borrowAddress(encoderRequest, borrowed) || !emit(encoderRequest))
+                    {
+                        outcome = unsupported();
+                    }
+                    else if (borrowed)
+                    {
+                        m_Assembler.mov(*borrowed, x86::r14);
+                    }
                 }
                 if (outcome == Outcome::Continue && own)
                 {
@@ -969,7 +1137,7 @@ namespace bjit
 
             // From the address of a store of size bytes in marks::Page, the pages of its first
             // and last bytes; a byte store has no last. SHR changes the flags, which stay on
-            // the title's stack meanwhile, below ESP.
+            // the host's stack meanwhile.
             void toPages(std::int32_t size)
             {
                 const bool last = size > 1;
@@ -979,10 +1147,10 @@ namespace bjit
                 }
                 if (m_Shrx)
                 {
-                    m_Assembler.shrx(marks::Page, marks::Page, marks::Shift);
+                    m_Assembler.shrx(marks::Page, marks::Page, marks::Count);
                     if (last)
                     {
-                        m_Assembler.shrx(marks::Last, marks::Last, marks::Shift);
+                        m_Assembler.shrx(marks::Last, marks::Last, marks::Count);
                     }
                     return;
                 }
@@ -998,10 +1166,10 @@ namespace bjit
             // After the store: the same page twice, unless it crossed into the next.
             void markPages(std::int32_t size)
             {
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), marks::Shift.r8());
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), TitleWrites::Written);
                 if (size > 1)
                 {
-                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), marks::Shift.r8());
+                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), TitleWrites::Written);
                 }
             }
 
@@ -1029,7 +1197,7 @@ namespace bjit
                 m_Assembler.shr(marks::Page, TitleWrites::PageShift);
                 m_Assembler.shr(x86::r13d, TitleWrites::PageShift);
                 m_Assembler.bind(next);
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), marks::Shift.r8());
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), TitleWrites::Written);
                 m_Assembler.inc(marks::Page);
                 m_Assembler.cmp(marks::Page, x86::r13d);
                 m_Assembler.jbe(next);
@@ -1081,7 +1249,7 @@ namespace bjit
                     {
                         return unsupported();
                     }
-                    m_Assembler.mov(x86::r14d, x86::esp);
+                    m_Assembler.mov(x86::r14d, x86::r9d);
                     for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                     {
                         ZydisEncoderOperand& operand = encoderRequest.operands[i];
@@ -1095,38 +1263,14 @@ namespace bjit
                 {
                     return unsupported();
                 }
-                // AH, CH, DH and BH cannot be encoded along R12 and R13, which need a REX
-                // prefix: the address goes through a title register the instruction does not
-                // use, kept meanwhile in R14.
-                std::optional<x86::Gp> borrowed;
-                for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
+                if (borrowedAddress(encoderRequest) && (stackWritten || implicitCount != 0))
                 {
-                    ZydisEncoderOperand& operand = encoderRequest.operands[i];
-                    if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || !(isExtended(operand.mem.base) || isExtended(operand.mem.index)) || !usesHighByte())
-                    {
-                        continue;
-                    }
-                    if (stackWritten || implicitCount != 0)
-                    {
-                        return unsupported();
-                    }
-                    const std::optional<ZydisRegister> free = unusedRegister();
-                    if (!free)
-                    {
-                        return unsupported();
-                    }
-                    borrowed = hostGPR32(*free).r64();
-                    m_Assembler.mov(x86::r14, *borrowed);
-                    ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(widened(*free)), operand });
-                    lea.operands[1].mem.size = 8;
-                    if (!emit(lea))
-                    {
-                        return unsupported();
-                    }
-                    operand.mem.base = widened(*free);
-                    operand.mem.index = ZYDIS_REGISTER_NONE;
-                    operand.mem.scale = 0;
-                    operand.mem.displacement = 0;
+                    return unsupported();
+                }
+                std::optional<x86::Gp> borrowed;
+                if (!borrowAddress(encoderRequest, borrowed))
+                {
+                    return unsupported();
                 }
                 for (std::size_t i = 0; i < implicitCount; i++)
                 {
@@ -1156,6 +1300,55 @@ namespace bjit
                     setStack(x86::r14d);
                 }
                 return Outcome::Continue;
+            }
+
+            // The memory operand whose address needs a REX prefix, which AH, CH, DH and BH
+            // cannot be encoded along: one through R9, R12 or R13, or ESP, which becomes R9.
+            ZydisEncoderOperand* borrowedAddress(ZydisEncoderRequest& encoderRequest) const
+            {
+                if (!usesHighByte())
+                {
+                    return nullptr;
+                }
+                for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
+                {
+                    ZydisEncoderOperand& operand = encoderRequest.operands[i];
+                    if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && (isExtended(operand.mem.base) || isExtended(operand.mem.index) || operand.mem.base == ZYDIS_REGISTER_ESP))
+                    {
+                        return &operand;
+                    }
+                }
+                return nullptr;
+            }
+
+            // Puts borrowedAddress's address in a title register the instruction does not
+            // use, kept meanwhile in R14, for the caller to put back after the instruction.
+            bool borrowAddress(ZydisEncoderRequest& encoderRequest, std::optional<x86::Gp>& borrowed)
+            {
+                ZydisEncoderOperand* const operand = borrowedAddress(encoderRequest);
+                if (!operand)
+                {
+                    return true;
+                }
+                const std::optional<ZydisRegister> free = unusedRegister();
+                if (!free)
+                {
+                    return false;
+                }
+                borrowed = hostGPR32(*free).r64();
+                m_Assembler.mov(x86::r14, *borrowed);
+                // The title's 32-bit address, zero-extended, or with the base, the host's.
+                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(m_Based ? widened(*free) : *free), *operand });
+                lea.operands[1].mem.size = m_Based ? 8 : 4;
+                if (!emit(lea))
+                {
+                    return false;
+                }
+                operand->mem.base = widened(*free);
+                operand->mem.index = ZYDIS_REGISTER_NONE;
+                operand->mem.scale = 0;
+                operand->mem.displacement = 0;
+                return true;
             }
 
             bool usesHighByte() const
@@ -1237,6 +1430,9 @@ namespace bjit
             bool m_Based;
             bool m_Shrx;
             std::vector<CodeSpan>* m_Spans;
+            std::vector<ReturnCheck>& m_ReturnChecks;
+            std::vector<ColdPath> m_Cold;
+            bool m_FlagsLiveAfter = true;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
             Address m_Address = 0;
@@ -1251,9 +1447,9 @@ namespace bjit
             std::uint32_t m_RebuiltLoads = 0;
         };
 
-        // Whether the block may read a flag of the arithmetic ones before writing it, so
-        // that the flags it is entered with matter: where it reads one first, does not write
-        // them all, or a hook may see them first.
+        // Whether the block may read a flag of the arithmetic ones before writing it or
+        // calling, so that the flags it is entered with matter: where it reads one first,
+        // does not write them all, or a hook may see them first.
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block)
         {
             constexpr ZydisAccessedFlagsMask arithmetic = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
@@ -1264,6 +1460,11 @@ namespace bjit
                 if (decoded.barrier() || flags == nullptr || (flags->tested & arithmetic & ~written) != 0)
                 {
                     return true;
+                }
+                // Title functions are entered with their flags dead, see translateCall.
+                if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+                {
+                    return false;
                 }
                 written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & arithmetic;
                 if (written == arithmetic)
@@ -1354,7 +1555,8 @@ namespace bjit
                 return { address, true };
             }
             address += instruction.Instruction.length;
-            if (endsBlock(instruction.Instruction))
+            // A call's return lands back in the block, see BlockBuilder::call.
+            if (endsBlock(instruction.Instruction) && instruction.Instruction.meta.category != ZYDIS_CATEGORY_CALL)
             {
                 return { address, false };
             }
@@ -1375,7 +1577,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
         block.HostStart = block.IndirectStart + IndirectEntrySize;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -1405,8 +1607,8 @@ namespace bjit
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
-        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
+        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
         emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
 
         if (options.Counter)
@@ -1449,7 +1651,8 @@ namespace bjit
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
-            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index]) == Outcome::EndBlock;
+            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)
         {
@@ -1463,6 +1666,7 @@ namespace bjit
                 builder.linkableExit(end.Address);
             }
         }
+        builder.finish();
 
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)

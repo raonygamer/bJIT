@@ -7,7 +7,7 @@
 
 namespace bjit
 {
-    alignas(64) std::uint8_t TitleWrites::s_Map[TitleWrites::MapSize];
+    alignas(64) TitleWrites::Map TitleWrites::s_Marks;
 
     namespace
     {
@@ -37,7 +37,7 @@ namespace bjit
             const auto [first, last] = pagesOf(view, size);
             for (std::size_t page = first; page <= last; page++)
             {
-                std::atomic_ref(TitleWrites::s_Map[page]).store(0, std::memory_order_relaxed);
+                std::atomic_ref(TitleWrites::s_Marks.Pages[page]).store(0, std::memory_order_relaxed);
             }
         }
         reservation.setTracked();
@@ -76,7 +76,7 @@ namespace bjit
             };
             for (std::size_t page = first; page <= last; page++)
             {
-                std::atomic_ref mark(TitleWrites::s_Map[page]);
+                std::atomic_ref mark(TitleWrites::s_Marks.Pages[page]);
                 // Acquire: what the write wrote before marking is seen once its mark is.
                 if (mark.load(std::memory_order_relaxed) != 0 && mark.exchange(0, std::memory_order_acquire) != 0)
                 {

@@ -31,11 +31,20 @@ namespace bjit
         {
             return false;
         }
+        // Unlinked, as a jump that leaves for the dispatcher leads only there.
+        const auto displacement = std::atomic_ref(*reinterpret_cast<std::int32_t*>(jump + 1)).load(std::memory_order_relaxed);
+        const std::uintptr_t unlinked = jump + JumpSize + static_cast<std::intptr_t>(displacement);
+        // Another thread that left through the same jump linked it first. A jump leads to
+        // one block only: links to another are cleared when it is forgotten.
+        if (unlinked == target.HostStart)
+        {
+            return true;
+        }
         if (!patch(jump, target.HostStart))
         {
             return false;
         }
-        m_Incoming[target.HostStart].push_back(jump);
+        m_Incoming[target.HostStart].push_back({ jump, unlinked });
         return true;
     }
 
@@ -64,9 +73,9 @@ namespace bjit
         std::atomic_thread_fence(std::memory_order_seq_cst);
         for (const auto& [destination, jumps] : m_Incoming)
         {
-            for (const std::uintptr_t jump : jumps)
+            for (const Link& link : jumps)
             {
-                clear(jump);
+                clear(link);
             }
         }
         m_Incoming.clear();
@@ -84,14 +93,18 @@ namespace bjit
         {
             if (const auto it = m_Incoming.find(block->HostStart); it != m_Incoming.end())
             {
-                for (const std::uintptr_t jump : it->second)
+                for (const Link& link : it->second)
                 {
-                    clear(jump);
+                    clear(link);
                 }
                 m_Incoming.erase(it);
             }
             std::uint64_t expected = block->IndirectStart;
             m_Table[indexOf(block->Entry)].compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
+            for (const ReturnCheck& check : block->ReturnChecks)
+            {
+                store(block->HostStart + check.Offset, static_cast<std::int32_t>(check.Retired));
+            }
         }
     }
 
@@ -102,16 +115,20 @@ namespace bjit
         {
             return false;
         }
+        return store(jump + 1, static_cast<std::int32_t>(displacement));
+    }
+
+    bool BlockLinker::store(std::uintptr_t code, std::int32_t value)
+    {
         asmjit::JitAllocator::Span span;
-        if (m_Allocator.query(asmjit::Out(span), reinterpret_cast<void*>(jump)) != asmjit::Error::kOk)
+        if (m_Allocator.query(asmjit::Out(span), reinterpret_cast<void*>(code)) != asmjit::Error::kOk)
         {
             return false;
         }
         // Written through the allocator's writable view, which is the executable one unless
-        // the allocator maps code twice. The displacement is 4-byte aligned, so threads
-        // running the jump see the old or the new one whole.
-        auto* writable = static_cast<std::uint8_t*>(span.rw()) + (jump + 1 - reinterpret_cast<std::uintptr_t>(span.rx()));
-        std::atomic_ref(*reinterpret_cast<std::int32_t*>(writable)).store(static_cast<std::int32_t>(displacement), std::memory_order_release);
+        // the allocator maps code twice.
+        auto* writable = static_cast<std::uint8_t*>(span.rw()) + (code - reinterpret_cast<std::uintptr_t>(span.rx()));
+        std::atomic_ref(*reinterpret_cast<std::int32_t*>(writable)).store(value, std::memory_order_release);
         return true;
     }
 }

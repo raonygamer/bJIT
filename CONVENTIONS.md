@@ -12,6 +12,9 @@ Use C++23 for bJIT and its runner.
 | Public data member, including static members and function-pointer fields | PascalCase | `EntryPoint`, `Decoder` |
 | Non-public instance data | `m_` followed by PascalCase | `m_State` |
 | Non-public static members and internal variables with static storage | `s_` followed by PascalCase | `s_ActiveRecompiler` |
+| `constexpr` variable, at any scope: namespace, class, function or template | PascalCase, without `s_` | `MaxBlockInstructions`, `IndirectEntrySize` |
+
+A `constexpr` variable is named in PascalCase wherever it is declared, as a value fixed at compile time, rather than by the rules for its scope.
 
 Reserve PascalCase function names for plain freestanding functions in the global namespace. Determine scope at the declaration, even when a call site uses an unqualified name. Constructors, destructors, operators and externally mandated entry point spellings such as `main` retain their language or ABI names.
 

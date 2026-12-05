@@ -15,11 +15,20 @@ namespace bjit
     // The host code that switches between bJIT and translated code.
     //
     // enter saves the host's callee-saved state, loads the title's registers from the
-    // context and jumps to its Target, with R15 holding the context and R9 and R10 what
-    // translated code marks its writes with, see WriteMarks.hpp. With based addressing,
-    // R12 holds the title's base and RSP the title's ESP plus that base. Translated code
-    // leaves through exit, which stores the title's registers back, restores the host state
-    // and returns from enter. Neither touches the title's stack.
+    // context and jumps to its Target, with R15 holding the context, R9 the title's ESP and
+    // R10 what translated code marks its writes with, see WriteMarks.hpp. With based
+    // addressing, R12 holds the title's base and R9 the title's ESP plus that base.
+    // Translated code leaves through exit, which stores the title's registers back,
+    // restores the host state and returns from enter. Neither touches the title's stack.
+    //
+    // RSP stays the host's: translated code runs below enter's frame, and a title call is
+    // a host call, so that its return is a host return, which the processor predicts. Each
+    // return frame holds the host code that goes on after a call; a return lands there,
+    // with the title address it returned to in R14D, which that code checks. Below enter's
+    // frame lies the sentinel, a frame for returns with no host call to return to, which
+    // looks R14D up in the indirect branch table and stays in place. Frames left by title
+    // code that does not return, such as a longjmp, are dropped whenever a stub finds them
+    // past StackLimit, and whenever the title leaves for the dispatcher.
     class ExecutionStubs
     {
     public:
@@ -51,16 +60,16 @@ namespace bjit
 
         // Where a hooked instruction's translation goes first, with R15 holding the context,
         // the title's registers live and EIP, HookNext and HookResume stored. It stores the
-        // title's state in the context, runs the hooks on the host's stack, loads the state
-        // back and goes on at HookResume, or leaves as exit does.
+        // title's state in the context, runs the hooks below the return frames, loads the
+        // state back and goes on at HookResume, or leaves as exit does.
         void* hookAddress() const noexcept
         {
             return m_Hook;
         }
 
         // Where a bound address's translation goes, with R15 holding the context, the title's
-        // registers live and EIP stored: as the hook stub, but it then goes on at the EIP the
-        // host functions left, through the indirect branch table, as a return does.
+        // registers live and EIP stored: as the hook stub, but it then returns to the EIP the
+        // host functions left, as the title's return does.
         void* callAddress() const noexcept
         {
             return m_Call;
@@ -75,7 +84,7 @@ namespace bjit
         };
 
         // The stubs' code, by part.
-        std::array<Part, 5> parts() const noexcept;
+        std::array<Part, 6> parts() const noexcept;
 
     private:
         EnterFunction m_Enter = nullptr;
@@ -83,6 +92,7 @@ namespace bjit
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
         void* m_Call = nullptr;
+        void* m_Sentinel = nullptr;
         // Where the stubs' code ends.
         void* m_End = nullptr;
     };

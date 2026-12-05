@@ -37,14 +37,18 @@ namespace bjit
 
     // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
     //
-    // Translated code keeps the title's eight registers in the host's 32-bit registers and
-    // the title's ESP in RSP. 32-bit operations zero-extend, and stack operations move 4
-    // bytes. R15 holds the ThreadContext; R11, R13, R14 and XMM8 to XMM11 are scratch,
-    // and XMM12 to XMM15 hold Magnum's stashes within a block.
+    // Translated code keeps the title's registers in the host's 32-bit registers, but for
+    // ESP, which is in R9. 32-bit operations zero-extend, and stack operations move 4
+    // bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark the pages they
+    // write with, see WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are scratch, and
+    // XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a title
+    // call is a host call too, and a return a host return, see ExecutionStubs.
     //
     // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
-    // too. With based addressing, R12 holds the title's base, RSP is the title's ESP plus the
-    // base, and memory operands add the base to the title's 32-bit address: see rebase. A block ends at a control transfer: a direct one
+    // too. With based addressing, R12 holds the title's base, R9 is the title's ESP plus the
+    // base, and memory operands add the base to the title's 32-bit address: see rebase.
+    //
+    // A block ends at a control transfer: a direct one
     // leaves through a jump that BlockLinker links to the next block, an indirect one looks
     // its target up in BlockLinker's table. A block also ends before a bound address, so
     // that reaching it goes through the dispatcher. A block that counts its entries starts

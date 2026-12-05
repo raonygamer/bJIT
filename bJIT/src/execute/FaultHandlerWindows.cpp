@@ -41,6 +41,16 @@ namespace bjit
 
         LONG CALLBACK handleException(EXCEPTION_POINTERS* exception)
         {
+            // Return frames left by title code that did not return ran out of host stack:
+            // they are dropped, down to the sentinel, and the write is made again. See
+            // ExecutionStubs. The stack's guard page is not set again, so a thread recovers
+            // from this once.
+            if (s_Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && s_Cache->titleAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
+            {
+                CONTEXT* registers = exception->ContextRecord;
+                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             FaultKind kind;
             if (!s_Cache || !faultKind(exception->ExceptionRecord->ExceptionCode, kind))
             {

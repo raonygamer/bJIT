@@ -27,6 +27,19 @@ namespace bjit
         WriteMarks,
         // An indirect branch's or a return's lookup of its target in the table.
         IndirectLookup,
+        // A call's check, where it returns, that the return came back to the instruction
+        // after it.
+        ReturnCheck,
+    };
+
+    // Where a call's translation checks the title address a return came back with, in
+    // R14D, against the address after the call: a 32-bit value, 4-byte aligned, at Offset
+    // from the block's HostStart. Storing Retired there fails every check, so that once the
+    // block is invalidated, returns into it look their address up rather than go on in it.
+    struct ReturnCheck
+    {
+        std::uint32_t Offset;
+        std::uint32_t Retired;
     };
 
     // Host code, in offsets from a block's HostStart, that is part of an instruction's
@@ -51,6 +64,8 @@ namespace bjit
         // What the instructions' code does besides their own work, in order: recorded only
         // while a code map is written.
         std::vector<CodeSpan> Spans;
+        // The calls' checks where they return, see ReturnCheck.
+        std::vector<ReturnCheck> ReturnChecks;
         // Host code offset and title address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
         // The slot in magnum::EntryCounts that the block counts its entries in, if any.
@@ -107,7 +122,7 @@ namespace bjit
         // Names host code that is no block's in the perf map, such as the execution stubs.
         void describe(std::string_view name, std::uintptr_t start, std::size_t size);
 
-        // Stops finding blocks with instructions in [begin, end), so that they are translated
+        // Stops finding blocks with instruction bytes in [begin, end), so that they are translated
         // again, and returns them. Their code stays, since a thread may still be leaving it.
         std::vector<const TranslatedBlock*> invalidate(Address begin, Address end);
 

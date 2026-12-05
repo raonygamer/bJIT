@@ -7,6 +7,26 @@
 
 namespace bjit
 {
+    namespace
+    {
+        // The longest x86 instruction, in bytes.
+        constexpr std::uint64_t MaxInstructionLength = 15;
+
+        const char* partName(CodePart part) noexcept
+        {
+            switch (part)
+            {
+            case CodePart::WriteMarks:
+                return ".marks";
+            case CodePart::IndirectLookup:
+                return ".lookup";
+            case CodePart::ReturnCheck:
+                return ".return";
+            }
+            return "";
+        }
+    }
+
     const TranslatedBlock* CodeCache::find(Address entry) const
     {
         return m_Index.find(entry);
@@ -108,7 +128,7 @@ namespace bjit
             for (; span != block.Spans.end() && span->Start < end; ++span)
             {
                 line(at, span->Start, address, "");
-                line(span->Start, span->End, address, span->Part == CodePart::WriteMarks ? ".marks" : ".lookup");
+                line(span->Start, span->End, address, partName(span->Part));
                 at = span->End;
             }
             line(at, end, address, "");
@@ -152,11 +172,16 @@ namespace bjit
         std::unique_lock lock(m_Mutex);
         for (auto it = m_Blocks.begin(); it != m_Blocks.end();)
         {
+            // Each instruction's bytes run to the next one's; the last one's, at most as long
+            // as an instruction can be.
             const auto& instructions = it->second->Instructions;
-            const bool overlaps = std::any_of(instructions.begin(), instructions.end(), [&](const auto& instruction)
+            bool overlaps = false;
+            for (std::size_t i = 0; i < instructions.size() && !overlaps; i++)
             {
-                return instruction.second >= begin && instruction.second < end;
-            });
+                const std::uint64_t first = instructions[i].second;
+                const std::uint64_t last = i + 1 < instructions.size() ? instructions[i + 1].second : first + MaxInstructionLength;
+                overlaps = first < end && last > begin;
+            }
             if (overlaps)
             {
                 indexOf(*it->second).erase(it->second->Entry);

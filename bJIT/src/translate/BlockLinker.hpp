@@ -25,10 +25,10 @@ namespace bjit
 
     // Lets translated code go on to the next block without returning to the dispatcher.
     //
-    // A direct exit is a linkable jump: E9 and a 32-bit displacement, aligned so that one
-    // atomic store replaces it, which first leads to the code after it that leaves for the
-    // dispatcher. Once the dispatcher has found the block it leads to, link points the jump
-    // at that block's code. Indirect branches look their target up in a table of indirect
+    // A direct exit is a linkable jump: E9, or E8 for a call, and a 32-bit displacement,
+    // aligned so that one atomic store replaces it, which first leads to code that leaves
+    // for the dispatcher: a jump's, right after it. Once the dispatcher has found the block
+    // it leads to, link points the jump at that block's code; unlinking points it back. Indirect branches look their target up in a table of indirect
     // entries by the target's low address bits, and jump there; the entry checks that it
     // is the target's. A miss leaves for the dispatcher, which remembers the block it then
     // finds.
@@ -71,8 +71,8 @@ namespace bjit
         void remember(const TranslatedBlock& block) noexcept;
         // Unlinks every jump and empties the table. Called once a stop is requested.
         void unlinkAll();
-        // Unlinks the jumps into blocks and removes them from the table. Called once the
-        // cache no longer finds them.
+        // Unlinks the jumps into blocks, removes them from the table and fails their return
+        // checks. Called once the cache no longer finds them.
         void forget(std::span<const TranslatedBlock* const> blocks);
 
     private:
@@ -81,12 +81,22 @@ namespace bjit
             return address & (IndirectEntries - 1);
         }
 
+        // A linked jump, and where it led before it was linked.
+        struct Link
+        {
+            std::uintptr_t Jump;
+            std::uintptr_t Unlinked;
+        };
+
         // Points the jump at destination, when it is within reach.
         bool patch(std::uintptr_t jump, std::uintptr_t destination);
+        // Stores the aligned 32-bit value at host address code through the code's writable
+        // view, so that threads running it see the old or the new one whole.
+        bool store(std::uintptr_t code, std::int32_t value);
 
-        void clear(std::uintptr_t jump)
+        void clear(const Link& link)
         {
-            patch(jump, jump + JumpSize);
+            patch(link.Jump, link.Unlinked);
         }
 
         asmjit::JitAllocator& m_Allocator;
@@ -97,6 +107,6 @@ namespace bjit
 
         std::mutex m_Mutex;
         // The linked jumps, by the host code they lead to.
-        std::unordered_map<std::uintptr_t, std::vector<std::uintptr_t>> m_Incoming;
+        std::unordered_map<std::uintptr_t, std::vector<Link>> m_Incoming;
     };
 }

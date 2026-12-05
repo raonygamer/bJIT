@@ -28,8 +28,48 @@ namespace bjit
         constexpr std::uint32_t s_SavedXMMCount = 10;
         // After 8 pushes the stack is 8 bytes off alignment.
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
-        // FXSAVE's area, which keeps the 16-byte alignment HostRSP has.
+        // FXSAVE's area, which keeps the 16-byte alignment host code runs with.
         constexpr std::int32_t s_FloatingStateSize = 512;
+        // How far below enter's frame return frames may reach: 16384 of them.
+        constexpr std::int32_t ReturnStackBudget = 128 * 1024;
+        constexpr std::size_t ESP = 4;
+
+        // The title's registers from the context, ESP into R9, plus the base where there
+        // is one; MOV and LEA leave the flags alone.
+        void loadRegisters(x86::Assembler& a, std::uintptr_t titleBase)
+        {
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                if (i != ESP)
+                {
+                    a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
+                }
+            }
+            a.mov(x86::r9d, field(offsetof(ThreadContext, GPR) + ESP * 4, 4));
+            if (titleBase != 0)
+            {
+                a.lea(x86::r9, x86::ptr(x86::r9, x86::r12));
+            }
+        }
+
+        // The title's registers into the context; with a base, R9's low half is ESP.
+        void storeRegisters(x86::Assembler& a)
+        {
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), i == ESP ? x86::r9d : x86::gpd(i));
+            }
+        }
+
+        // Goes on at the title address in R14D through the indirect branch table, as
+        // Translator's indirectExit does.
+        void lookUp(x86::Assembler& a)
+        {
+            a.mov(x86::r11, field(offsetof(ThreadContext, IndirectTable), 8));
+            a.movzx(x86::r13d, x86::r14w);
+            static_assert(BlockLinker::IndirectIndexBits == 16);
+            a.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+        }
     }
 
     Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
@@ -39,6 +79,7 @@ namespace bjit
         x86::Assembler a(&code);
         Label exit = a.new_label();
         Label unwind = a.new_label();
+        Label sentinel = a.new_label();
 
         // enter(ThreadContext*)
         for (const x86::Gp& reg : s_SavedRegisters)
@@ -56,6 +97,11 @@ namespace bjit
         a.mov(s_Context, x86::rdi);
 #endif
         a.mov(field(offsetof(ThreadContext, HostRSP), 8), x86::rsp);
+        // The sentinel frame, right below, and how far return frames may go.
+        a.lea(x86::rax, x86::ptr(sentinel));
+        a.push(x86::rax);
+        a.lea(x86::rax, x86::ptr(x86::rsp, -ReturnStackBudget));
+        a.mov(field(offsetof(ThreadContext, StackLimit), 8), x86::rax);
         a.stmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
@@ -64,30 +110,20 @@ namespace bjit
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
         }
-        // Flags go through the host stack, before switching to the title's.
-        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
-        a.popfq();
-        for (std::uint32_t i = 0; i < 8; i++)
-        {
-            a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
-        }
-        // What translated code marks its writes with; MOV leaves the flags as loaded.
-        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
-        a.mov(marks::Shift, marks::ShiftValue);
         if (titleBase != 0)
         {
-            // LEA leaves the flags as loaded.
             a.mov(x86::r12, titleBase);
-            a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
         }
+        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Marks.Pages));
+        // Flags last, as MOV and LEA leave them.
+        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+        a.popfq();
+        loadRegisters(a, titleBase);
         a.jmp(field(offsetof(ThreadContext, Target), 8));
 
         // exit: R15 is the context, the title's registers are live.
         a.bind(exit);
-        for (std::uint32_t i = 0; i < 8; i++)
-        {
-            a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
-        }
+        storeRegisters(a);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.pushfq();
         a.pop(x86::rax);
@@ -121,22 +157,33 @@ namespace bjit
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
 
-        // hook and call: as exit, but host code runs on the host's stack below enter's
-        // frame, which HostRSP keeps 16-byte aligned, and the title's state is loaded back
-        // after it. A hook may run anywhere in the title's code, where the x87 stack and
-        // XMM8-15, which hold stack values, may be live: those stay on the host stack. A
-        // call runs where the title calls a function, with none of them live.
+        // sentinel: a return with no host call to return to, the title address in R14D.
+        // The frame stays for the next one.
+        a.bind(sentinel);
+        a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
+        lookUp(a);
+
+        // hook and call: as exit, but host code runs below the return frames, 16-byte
+        // aligned, and the title's state is loaded back after it. Frames past StackLimit
+        // are dropped first, down to the sentinel. A hook may run anywhere in the title's
+        // code, where the x87 stack and XMM8-15, which hold stack values, may be live:
+        // those stay on the host stack. A call runs where the title calls a function, with
+        // none of them live.
         Label leave = a.new_label();
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
         {
-            for (std::uint32_t i = 0; i < 8; i++)
-            {
-                a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
-            }
-            a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+            storeRegisters(a);
             a.pushfq();
             a.pop(x86::rax);
             a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            Label within = a.new_label();
+            a.cmp(x86::rsp, field(offsetof(ThreadContext, StackLimit), 8));
+            a.jae(within);
+            a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+            a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
+            a.bind(within);
+            a.mov(field(offsetof(ThreadContext, ReturnStack), 8), x86::rsp);
+            a.and_(x86::rsp, -16);
             a.cld();
             for (std::uint32_t i = 0; i < 8; i++)
             {
@@ -175,21 +222,13 @@ namespace bjit
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
             }
+            a.mov(x86::rsp, field(offsetof(ThreadContext, ReturnStack), 8));
+            // The host code may have changed what translated code marks its writes with.
+            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Marks.Pages));
             a.push(field(offsetof(ThreadContext, EFLAGS), 8));
             a.popfq();
-            // From here on RSP is the title's ESP. MOV, MOVZX, LEA and JMP leave the flags as
-            // loaded.
-            for (std::uint32_t i = 0; i < 8; i++)
-            {
-                a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
-            }
-            // The host code may have changed what translated code marks its writes with.
-            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
-            a.mov(marks::Shift, marks::ShiftValue);
-            if (titleBase != 0)
-            {
-                a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
-            }
+            // From here on, MOV, LEA, RET and JMP leave the flags as loaded.
+            loadRegisters(a, titleBase);
             a.jmp(resume);
         };
 
@@ -200,18 +239,15 @@ namespace bjit
         a.bind(hookResume);
         a.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))));
 
-        // On at EIP through the indirect branch table, as translated code does: see
-        // BlockLinker and Translator's indirectExit.
+        // Back to the return frame at RSP, with the EIP the host functions left in R14D, as
+        // the title's return goes.
         Label call = a.new_label();
         Label callResume = a.new_label();
         a.bind(call);
         runHost(callHost, false, callResume);
         a.bind(callResume);
         a.mov(x86::r14d, field(offsetof(ThreadContext, EIP), 4));
-        a.mov(x86::r11, field(offsetof(ThreadContext, IndirectTable), 8));
-        a.movzx(x86::r13d, x86::r14w);
-        static_assert(BlockLinker::IndirectIndexBits == 16);
-        a.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+        a.ret();
 
         // The title's state is in the context, with EIP where it goes on.
         a.bind(leave);
@@ -227,13 +263,14 @@ namespace bjit
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
+        stubs.m_Sentinel = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(sentinel);
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
 
-    std::array<ExecutionStubs::Part, 5> ExecutionStubs::parts() const noexcept
+    std::array<ExecutionStubs::Part, 6> ExecutionStubs::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -244,7 +281,8 @@ namespace bjit
         return {
             part("bjit_enter", reinterpret_cast<const void*>(m_Enter), m_Exit),
             part("bjit_exit", m_Exit, m_Miss),
-            part("bjit_indirect_miss", m_Miss, m_Hook),
+            part("bjit_indirect_miss", m_Miss, m_Sentinel),
+            part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
             part("bjit_call_stub", m_Call, m_End),
         };
