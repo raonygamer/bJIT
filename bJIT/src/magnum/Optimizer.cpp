@@ -2,6 +2,7 @@
 
 #include "magnum/Counters.hpp"
 #include "support/Log.hpp"
+#include "support/ThreadName.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/Translator.hpp"
@@ -22,6 +23,7 @@ namespace bjit::magnum
         EntryCounts::reset();
         m_Thread = std::jthread([this](std::stop_token stop)
         {
+            nameThisThread("Magnum Thread");
             run(std::move(stop));
         });
     }

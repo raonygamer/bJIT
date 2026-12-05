@@ -43,9 +43,9 @@ set(BJIT_SOURCES
     src/xbe/XBEImage.cpp
 )
 if(WIN32)
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp src/support/ThreadNameWindows.cpp)
 else()
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp src/support/ThreadNamePOSIX.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.
