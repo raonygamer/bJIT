@@ -57,7 +57,7 @@ namespace bjit
         Address Entry;
         std::uintptr_t HostStart;
         std::size_t HostSize;
-        // Where indirect branches enter it, IndirectEntrySize bytes before HostStart.
+        // Where indirect branches enter it, at most IndirectEntrySize bytes before HostStart.
         std::uintptr_t IndirectStart;
         // Host code offset and title address of each translated instruction, in order.
         std::vector<std::pair<std::uint32_t, Address>> Instructions;

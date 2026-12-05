@@ -1473,42 +1473,77 @@ namespace bjit
             return true;
         }
 
-        // The block's indirect entry, IndirectEntrySize bytes long: on to the block's code,
-        // right after it, where R14D is entry, else through the context's IndirectMiss.
-        // Where the flags it is entered with matter, the check leaves them as they are, at
-        // the cost of a taken branch and of borrowing ECX meanwhile; elsewhere it compares.
-        // Bytes not run are INT3.
-        void emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags)
+        // The code before the block's own, IndirectEntrySize bytes long: the indirect entry,
+        // which falls through to the block's code where R14D is entry, after the code that
+        // leaves through the context's IndirectMiss where it is not. Returns the entry's
+        // offset, or nothing where they do not fit, which no encoding should make. Where the
+        // flags the block is entered with matter, the check leaves them as they are, at the
+        // cost of a taken branch and of borrowing RCX meanwhile, in R13; elsewhere it
+        // compares. Bytes not run are INT3.
+        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags)
         {
             const std::size_t start = assembler.offset();
-            const x86::Mem miss = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
-            Label body = assembler.new_label();
-            if (keepFlags)
+            const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
+            const auto padTo = [&](std::size_t offset)
             {
-                Label hit = assembler.new_label();
-                assembler.mov(x86::r13, x86::rcx);
-                assembler.lea(x86::ecx, x86::ptr(x86::r14, static_cast<std::int32_t>(0u - entry)));
-                assembler.short_().jecxz(x86::rcx, hit);
-                assembler.mov(x86::rcx, x86::r13);
-                assembler.jmp(miss);
-                while (assembler.offset() - start < IndirectEntrySize - 3)
+                if (assembler.offset() - start > offset)
+                {
+                    return false;
+                }
+                while (assembler.offset() - start < offset)
                 {
                     assembler.embed_uint8(0xCC);
                 }
+                return true;
+            };
+            // The checks take the address as a 32-bit value, also where it would fit in eight
+            // bits, as bound addresses at the top of the 4 GB do, so that they have one size.
+            Label miss = assembler.new_label();
+            assembler.bind(miss);
+            std::size_t check = 0;
+            if (keepFlags)
+            {
+                // MOV, LEA, JRCXZ and a short JMP, then the hit's MOV.
+                constexpr std::size_t CheckSize = 3 + 7 + 2 + 2 + 3;
+                assembler.mov(x86::rcx, x86::r13);
+                assembler.jmp(missTarget);
+                check = IndirectEntrySize - CheckSize;
+                if (!padTo(check))
+                {
+                    return std::nullopt;
+                }
+                Label hit = assembler.new_label();
+                assembler.mov(x86::r13, x86::rcx);
+                // LEA ECX, [R14 + disp32]: ECX is zero where R14D is entry.
+                static constexpr std::uint8_t Lea[] = { 0x41, 0x8D, 0x8E };
+                assembler.embed(Lea, sizeof(Lea));
+                assembler.embed_uint32(0u - entry);
+                assembler.short_().jecxz(x86::rcx, hit);
+                assembler.short_().jmp(miss);
                 assembler.bind(hit);
                 assembler.mov(x86::rcx, x86::r13);
             }
             else
             {
-                assembler.cmp(x86::r14d, static_cast<std::int32_t>(entry));
-                assembler.short_().je(body);
-                assembler.jmp(miss);
-                while (assembler.offset() - start < IndirectEntrySize)
+                // CMP and a short JNE.
+                constexpr std::size_t CheckSize = 7 + 2;
+                assembler.jmp(missTarget);
+                check = IndirectEntrySize - CheckSize;
+                if (!padTo(check))
                 {
-                    assembler.embed_uint8(0xCC);
+                    return std::nullopt;
                 }
+                // CMP R14D, imm32.
+                static constexpr std::uint8_t Cmp[] = { 0x41, 0x81, 0xFE };
+                assembler.embed(Cmp, sizeof(Cmp));
+                assembler.embed_uint32(entry);
+                assembler.short_().jne(miss);
             }
-            assembler.bind(body);
+            if (assembler.offset() - start != IndirectEntrySize)
+            {
+                return std::nullopt;
+            }
+            return check;
         }
 
         // The block's instructions, decoded, reused by each thread's translations.
@@ -1567,7 +1602,11 @@ namespace bjit
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
         // A title function's flags are dead at its entry.
-        emitIndirectEntry(assembler, entry, false);
+        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, false);
+        if (!check)
+        {
+            return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
+        }
         assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
         assembler.jmp(imm(m_CallStub));
         void* host = nullptr;
@@ -1576,8 +1615,8 @@ namespace bjit
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
-        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
-        block.HostStart = block.IndirectStart + IndirectEntrySize;
+        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
+        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
         m_Log.print(LogCategory::Translation, "jitted the call at 0x{:08X} → host {:#x}", entry, block.HostStart);
         return block;
@@ -1607,7 +1646,11 @@ namespace bjit
         x86::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
-        emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
+        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
+        if (!check)
+        {
+            return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
+        }
 
         if (options.Counter)
         {
@@ -1671,8 +1714,8 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
-        block.HostStart = block.IndirectStart + IndirectEntrySize;
+        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
+        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
         const std::uint64_t stashed = builder.stashedStores();
         const std::uint64_t rebuilt = builder.rebuiltLoads();

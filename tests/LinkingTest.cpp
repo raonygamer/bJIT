@@ -261,6 +261,107 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
+        const TestCase s_PolymorphicCall("One indirect call reaches each of its targets", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0xB9, 0x64, 0x00, 0x00, 0x00, // mov ecx, 100
+                0xBA, 0x1C, 0x10, 0x01, 0x00, // again: mov edx, one
+                0xF6, 0xC1, 0x01,             // test cl, 1
+                0x74, 0x05,                   // jz go
+                0xBA, 0x20, 0x10, 0x01, 0x00, // mov edx, ten
+                0xFF, 0xD2,                   // go: call edx
+                0x49,                         // dec ecx
+                0x75, 0xEC,                   // jnz again
+                0xC3,                         // ret
+                0x83, 0xC0, 0x01,             // one: add eax, 1
+                0xC3,                         // ret
+                0x83, 0xC0, 0x0A,             // ten: add eax, 10
+                0xC3,                         // ret
+            };
+            static_assert(SyntheticXBE::TextAddress == 0x11000);
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 550);
+        });
+
+        const TestCase s_PolymorphicJumpKeepingFlags("One indirect jump reaches each of its targets with the flags they read", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0xB9, 0x64, 0x00, 0x00, 0x00, // mov ecx, 100
+                0xBA, 0x1D, 0x10, 0x01, 0x00, // again: mov edx, one
+                0xF6, 0xC1, 0x01,             // test cl, 1
+                0x74, 0x05,                   // jz go
+                0xBA, 0x22, 0x10, 0x01, 0x00, // mov edx, ten
+                0xF9,                         // go: stc
+                0xFF, 0xE2,                   // jmp edx
+                0x49,                         // back: dec ecx
+                0x75, 0xEB,                   // jnz again
+                0xC3,                         // ret
+                0x83, 0xD0, 0x00,             // one: adc eax, 0
+                0xEB, 0xF7,                   // jmp back
+                0x83, 0xD0, 0x09,             // ten: adc eax, 9
+                0xEB, 0xF2,                   // jmp back
+            };
+            static_assert(SyntheticXBE::TextAddress == 0x11000);
+            const auto stop = run(Code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 550);
+        });
+
+        const TestCase s_IndirectTargetRewritten("An indirect call whose target is rewritten runs the new code", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+                0x31, 0xDB,                   // xor ebx, ebx
+                0xBA, 0x30, 0x10, 0x01, 0x00, // again: mov edx, Function
+                0xFF, 0xD2,                   // call edx
+                0x01, 0xC3,                   // add ebx, eax
+                0xE8, 0x2B, 0x00, 0x00, 0x00, // call Writer
+                0x49,                         // dec ecx
+                0x75, 0xEF,                   // jnz again
+                0xC3,                         // ret
+                0x90, 0x90, 0x90, 0x90, 0x90, // nop, so that no block of the loop's
+                0x90, 0x90, 0x90, 0x90, 0x90, // reaches Function, as invalidation sees
+                0x90, 0x90, 0x90, 0x90, 0x90, // them
+                0x90, 0x90, 0x90, 0x90, 0x90,
+                0x90, 0x90, 0x90,
+                0xB8, 0x01, 0x00, 0x00, 0x00, // Function: mov eax, 1
+                0xC3,                         // ret
+            };
+            constexpr Address Function = SyntheticXBE::TextAddress + 0x30;
+            constexpr Address Writer = SyntheticXBE::TextAddress + 0x40;
+            static_assert(sizeof(Code) == Function - SyntheticXBE::TextAddress + 6);
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
+            // After the second call, once the first put Function in the table.
+            recompiler.bindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            {
+                if (++*calls == 2)
+                {
+                    constexpr std::uint8_t Two[] = { 0x02 };
+                    BJIT_CHECK(recompiler.writeCode(Function + 1, Two));
+                }
+            }, CallingConvention::Cdecl, 0);
+            const auto stop = recompiler.run();
+            BJIT_CHECK(stop);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 4);
+        });
+
         const TestCase s_CodeRewrittenByCall("A call whose Function rewrites the Code after it returns to the new code", []
         {
             constexpr std::uint8_t Code[] = {

@@ -100,6 +100,28 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
+        const TestCase s_TopAddress("A function bound near the top of the 4 GB is called indirectly", []
+        {
+            constexpr Address Function = 0xFFFFFFC0;
+            constexpr std::uint8_t code[] = {
+                0xB8, 0xC0, 0xFF, 0xFF, 0xFF,       // mov eax, Function
+                0xFF, 0xD0,                         // call eax
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            recompiler.bindFunction(Function, [](CallFrame& frame)
+            {
+                frame.returns(7);
+            }, CallingConvention::Cdecl, 0);
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 7);
+        });
+
         const TestCase s_Fastcall("Fastcall arguments come from ECX, EDX and then the stack", []
         {
             constexpr std::uint8_t code[] = {

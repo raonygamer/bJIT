@@ -17,10 +17,11 @@
 
 namespace bjit
 {
-    // Every translated block starts with its indirect entry, this many bytes before its
-    // HostStart, where indirect branches enter it: code that checks the title address in
-    // R14D against the block's, and goes on to HostStart where they match or leaves through
-    // the context's IndirectMiss where they do not.
+    // Every translated block's code comes this many bytes after the start of its own, which
+    // ends with its indirect entry, at IndirectStart, where indirect branches enter it: code
+    // that checks the title address in R14D against the block's, and falls through to
+    // HostStart where they match, or leaves through the context's IndirectMiss where they
+    // do not.
     constexpr std::size_t IndirectEntrySize = 32;
 
     // Lets translated code go on to the next block without returning to the dispatcher.
