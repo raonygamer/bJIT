@@ -110,11 +110,7 @@ namespace bjit
         a.ret();
 
         // miss: an indirect branch whose target is not in the table, with the target in R14D.
-        // Its header holds an address no block has, so that a lookup never takes it for one.
         Label miss = a.new_label();
-        a.align(AlignMode::kZero, 8);
-        a.embed_uint32(0xFFFFFFFF);
-        a.embed_uint32(0);
         a.bind(miss);
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);

@@ -98,6 +98,31 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
+        const TestCase s_ReturnWritingFlags("A return to a block that writes the flags first finds it in the table", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0x31, 0xF6,                   // xor esi, esi
+                0xB9, 0xE8, 0x03, 0x00, 0x00, // mov ecx, 1000
+                0xE8, 0x07, 0x00, 0x00, 0x00, // again: call add
+                0x83, 0xC6, 0x01,             // add esi, 1, which writes every flag
+                0x49,                         // dec ecx
+                0x75, 0xF5,                   // jnz again
+                0xC3,                         // ret
+                0x83, 0xC0, 0x01,             // add: add eax, 1
+                0xC3,                         // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EAX == 1000);
+            BJIT_CHECK(stop->Registers.ESI == 1000);
+            BJIT_CHECK(stop->Registers.ECX == 0);
+        });
+
         const TestCase s_StopLinkedLoop("A stop request ends a thread looping in a linked block", []
         {
             constexpr std::uint8_t code[] = {

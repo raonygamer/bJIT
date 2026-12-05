@@ -464,6 +464,51 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
             BJIT_CHECK(written.empty());
         });
+
+        const TestCase s_StoresShareMarks("Stores through registers the block keeps share their marks, still exactly", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xB8, 0x44, 0x33, 0x22, 0x11,       // mov eax, 0x11223344
+                0xBE, 0x00, 0x10, 0x00, 0x40,       // mov esi, 0x40001000
+                0x89, 0x06,                         // mov [esi], eax
+                0x89, 0x86, 0xFC, 0x0F, 0x00, 0x00, // mov [esi + 0xFFC], eax, a page's ends
+                0xBF, 0xF8, 0x2F, 0x00, 0x40,       // mov edi, 0x40002FF8
+                0x89, 0x07,                         // mov [edi], eax
+                0xC6, 0x47, 0x08, 0x01,             // mov byte [edi + 8], 1, into the next page
+                0xBB, 0x00, 0x50, 0x00, 0x40,       // mov ebx, 0x40005000
+                0x89, 0x03,                         // mov [ebx], eax
+                0x81, 0xC3, 0x00, 0x20, 0x00, 0x00, // add ebx, 0x2000
+                0x89, 0x43, 0x04,                   // mov [ebx + 4], eax, through another EBX
+                0xA3, 0x00, 0x90, 0x00, 0x40,       // mov [0x40009000], eax
+                0xA3, 0x10, 0x90, 0x00, 0x40,       // mov [0x40009010], eax
+                0xB9, 0x00, 0xD0, 0x00, 0x40,       // mov ecx, 0x4000D000
+                0xBE, 0x00, 0xB0, 0x00, 0x40,       // mov esi, 0x4000B000
+                0xC7, 0x01, 0x00, 0xF0, 0x00, 0x40, // mov dword [ecx], 0x4000F000
+                0x89, 0x06,                         // mov [esi], eax
+                0x87, 0x31,                         // xchg [ecx], esi, a store that moves ESI
+                0x89, 0x46, 0x04,                   // mov [esi + 4], eax, at 0x4000F004
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            constexpr Address base = 0x40000000;
+            BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
+            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
+            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(load<std::uint32_t>(base + 0x1FFC) == 0x11223344);
+            BJIT_CHECK(load<std::uint8_t>(base + 0x3000) == 1);
+            BJIT_CHECK(load<std::uint32_t>(base + 0xD000) == base + 0xB000);
+            BJIT_CHECK(load<std::uint32_t>(base + 0xF004) == 0x11223344);
+            std::vector<AddressRange> written;
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            std::vector<Address> expected;
+            for (const Address page : { 0x1000u, 0x2000u, 0x3000u, 0x5000u, 0x7000u, 0x9000u, 0xB000u, 0xD000u, 0xF000u })
+            {
+                expected.push_back(base + page);
+            }
+            BJIT_CHECK(pagesOf(written) == expected);
+        });
     }
 }
 

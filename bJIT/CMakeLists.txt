@@ -34,6 +34,7 @@ set(BJIT_SOURCES
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
     src/translate/InstructionWatches.cpp
+    src/translate/MarkPlan.cpp
     src/translate/Translator.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp

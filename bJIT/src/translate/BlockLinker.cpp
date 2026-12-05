@@ -44,18 +44,18 @@ namespace bjit
     void BlockLinker::remember(const TranslatedBlock& block) noexcept
     {
         std::atomic<std::uint64_t>& entry = m_Table[indexOf(block.Entry)];
-        if (entry.load(std::memory_order_relaxed) == block.HostStart)
+        if (entry.load(std::memory_order_relaxed) == block.IndirectStart)
         {
             return;
         }
-        entry.store(block.HostStart, std::memory_order_relaxed);
+        entry.store(block.IndirectStart, std::memory_order_relaxed);
         // A stop or an invalidation that the lookups below miss empties the entry after this
         // store; one they see takes the entry back here. The fences order the store before
         // the loads, as the stopping or invalidating thread's own fence orders its side.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (m_StopRequested.load(std::memory_order_relaxed) || m_Cache.find(block.Entry) != &block)
         {
-            std::uint64_t expected = block.HostStart;
+            std::uint64_t expected = block.IndirectStart;
             entry.compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
         }
     }
@@ -92,7 +92,7 @@ namespace bjit
                 }
                 m_Incoming.erase(it);
             }
-            std::uint64_t expected = block->HostStart;
+            std::uint64_t expected = block->IndirectStart;
             m_Table[indexOf(block->Entry)].compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
         }
     }

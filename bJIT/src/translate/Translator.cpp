@@ -7,6 +7,7 @@
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionWatches.hpp"
+#include "translate/MarkPlan.hpp"
 #include "translate/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
@@ -19,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <vector>
 
 namespace bjit
@@ -110,28 +112,6 @@ namespace bjit
             return result;
         }
 
-        // Whether BlockBuilder::translate always ends the block at the instruction.
-        bool endsBlock(const ZydisDecodedInstruction& instruction)
-        {
-            if (instruction.mnemonic == ZYDIS_MNEMONIC_RDTSC || (instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
-            {
-                return true;
-            }
-            switch (instruction.meta.category)
-            {
-            case ZYDIS_CATEGORY_COND_BR:
-            case ZYDIS_CATEGORY_UNCOND_BR:
-            case ZYDIS_CATEGORY_CALL:
-            case ZYDIS_CATEGORY_RET:
-            case ZYDIS_CATEGORY_INTERRUPT:
-            case ZYDIS_CATEGORY_SYSCALL:
-            case ZYDIS_CATEGORY_SYSTEM:
-                return true;
-            default:
-                return false;
-            }
-        }
-
         using magnum::StackForwarding;
 
         enum class Outcome
@@ -154,8 +134,8 @@ namespace bjit
             }
 
             // rewrite is what Magnum planned for the instruction, the block's index'th, or
-            // null.
-            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite)
+            // null; marks, how its store marks the pages it writes.
+            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks)
             {
                 m_Instruction = &instruction;
                 m_Operands = operands;
@@ -163,6 +143,7 @@ namespace bjit
                 m_Next = address + instruction.length;
                 m_Index = index;
                 m_Rewrite = rewrite;
+                m_Marks = marks;
 
                 // Titles run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
@@ -280,32 +261,15 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
-            // Goes on to the title address in R14D: to the block the indirect branch table
-            // has for it, or to the table's miss code, which leaves for the dispatcher. The
-            // check of the block's header uses SSE registers the title does not have, so that
-            // the title's flags stay as they are.
+            // Goes on to the title address in R14D: to the indirect entry the table has for it,
+            // which checks that it is the target's, or to the table's miss code, which leaves
+            // for the dispatcher. See BlockLinker.
             void indirectExit()
             {
-                const auto field = [](std::size_t offset)
-                {
-                    return x86::qword_ptr(s_Context, static_cast<std::int32_t>(offset));
-                };
-                m_Assembler.mov(x86::r11, field(offsetof(ThreadContext, IndirectTable)));
+                m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
                 static_assert(BlockLinker::IndirectIndexBits == 16);
-                m_Assembler.mov(x86::r13, x86::qword_ptr(x86::r11, x86::r13, 3));
-                m_Assembler.mov(x86::r11d, x86::dword_ptr(x86::r13, -static_cast<std::int32_t>(BlockHeaderSize)));
-                m_Assembler.movd(x86::xmm8, x86::r14d);
-                m_Assembler.movd(x86::xmm9, x86::r11d);
-                m_Assembler.pcmpeqd(x86::xmm9, x86::xmm8);
-                m_Assembler.pshufd(x86::xmm9, x86::xmm9, 0);
-                m_Assembler.movq(x86::xmm10, x86::r13);
-                m_Assembler.movq(x86::xmm11, field(offsetof(ThreadContext, IndirectMiss)));
-                m_Assembler.pand(x86::xmm10, x86::xmm9);
-                m_Assembler.pandn(x86::xmm9, x86::xmm11);
-                m_Assembler.por(x86::xmm9, x86::xmm10);
-                m_Assembler.movq(x86::r13, x86::xmm9);
-                m_Assembler.jmp(x86::r13);
+                m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
             }
 
             bool emit(ZydisEncoderRequest& encoderRequest)
@@ -507,8 +471,24 @@ namespace bjit
 
             Outcome push()
             {
-                // The operand is evaluated before ESP changes.
-                if (m_Instruction->operand_width != 32 || !loadFirstOperand(s_Scratch))
+                if (m_Instruction->operand_width != 32)
+                {
+                    return unsupported();
+                }
+                // A register other than ESP, or an immediate, is stored as it is; anything else
+                // is evaluated before ESP changes.
+                const ZydisDecodedOperand& operand = m_Operands[0];
+                if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && isGPR32(operand.reg.value) && operand.reg.value != ZYDIS_REGISTER_ESP)
+                {
+                    return pushValue(hostGPR32(operand.reg.value));
+                }
+                if (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    moveStack(-4);
+                    m_Assembler.mov(stackSlot(0), static_cast<std::int32_t>(operand.imm.value.s));
+                    return Outcome::Continue;
+                }
+                if (!loadFirstOperand(s_Scratch))
                 {
                     return unsupported();
                 }
@@ -528,15 +508,15 @@ namespace bjit
                     {
                         return unsupported();
                     }
-                    m_Assembler.mov(x86::r14d, stackSlot(0));
-                    moveStack(4);
                     if (operand.reg.value == ZYDIS_REGISTER_ESP)
                     {
+                        m_Assembler.mov(x86::r14d, stackSlot(0));
                         setStack(x86::r14d);
                     }
                     else
                     {
-                        m_Assembler.mov(hostGPR32(operand.reg.value), x86::r14d);
+                        m_Assembler.mov(hostGPR32(operand.reg.value), stackSlot(0));
+                        moveStack(4);
                     }
                     return Outcome::Continue;
                 }
@@ -841,7 +821,8 @@ namespace bjit
                     return unsupported();
                 }
                 const Writes written = writes();
-                if (!prepareMarks(written, encoderRequest))
+                const bool own = m_Marks.Mark == MarkPlan::Kind::Own || written.Operand < 0;
+                if (own && !prepareMarks(written, encoderRequest))
                 {
                     return unsupported();
                 }
@@ -854,9 +835,13 @@ namespace bjit
                 {
                     outcome = unsupported();
                 }
-                if (outcome == Outcome::Continue)
+                if (outcome == Outcome::Continue && own)
                 {
                     finishMarks(written);
+                }
+                else if (outcome == Outcome::Continue && m_Marks.Mark == MarkPlan::Kind::Span && !markSpan(written))
+                {
+                    return unsupported();
                 }
                 return outcome;
             }
@@ -936,6 +921,25 @@ namespace bjit
                 {
                     markPages(written.Size);
                 }
+            }
+
+            // After the last of the stores that share their marks, those of the span MarkPlan
+            // gathered, through the registers they all used.
+            bool markSpan(const Writes& written)
+            {
+                const ZydisDecodedOperand& store = m_Operands[written.Operand];
+                ZydisEncoderOperand memory{};
+                memory.type = ZYDIS_OPERAND_TYPE_MEMORY;
+                memory.mem.base = store.mem.base;
+                memory.mem.index = store.mem.index;
+                memory.mem.scale = store.mem.index == ZYDIS_REGISTER_NONE ? 0 : store.mem.scale;
+                memory.mem.displacement = m_Marks.First;
+                if (!preparePage(memory, m_Marks.Size))
+                {
+                    return false;
+                }
+                markPages(m_Marks.Size);
+                return true;
             }
 
             // marks::Page and marks::Last = the pages of the first and last bytes of a store
@@ -1191,12 +1195,74 @@ namespace bjit
             Address m_Next = 0;
             std::uint32_t m_Index = 0;
             const StackForwarding::Action* m_Rewrite = nullptr;
+            MarkPlan m_Marks;
             // Which instruction last stashed into each stash register, in this translation.
             std::array<std::uint32_t, StackForwarding::StashRegisters> m_StashedBy{};
             std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
             std::uint32_t m_StashedStores = 0;
             std::uint32_t m_RebuiltLoads = 0;
         };
+
+        // Whether the block may read a flag of the arithmetic ones before writing it, so
+        // that the flags it is entered with matter: where it reads one first, does not write
+        // them all, or a hook may see them first.
+        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block)
+        {
+            constexpr ZydisAccessedFlagsMask arithmetic = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
+            ZydisAccessedFlagsMask written = 0;
+            for (const DecodedInstruction& decoded : block)
+            {
+                const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
+                if (decoded.Watched || flags == nullptr || (flags->tested & arithmetic & ~written) != 0)
+                {
+                    return true;
+                }
+                written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & arithmetic;
+                if (written == arithmetic)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The block's indirect entry, IndirectEntrySize bytes long: on to the block's code,
+        // right after it, where R14D is entry, else through the context's IndirectMiss.
+        // Where the flags it is entered with matter, the check leaves them as they are, at
+        // the cost of a taken branch and of borrowing ECX meanwhile; elsewhere it compares.
+        // Bytes not run are INT3.
+        void emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags)
+        {
+            const std::size_t start = assembler.offset();
+            const x86::Mem miss = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
+            Label body = assembler.new_label();
+            if (keepFlags)
+            {
+                Label hit = assembler.new_label();
+                assembler.mov(x86::r13, x86::rcx);
+                assembler.lea(x86::ecx, x86::ptr(x86::r14, static_cast<std::int32_t>(0u - entry)));
+                assembler.short_().jecxz(x86::rcx, hit);
+                assembler.mov(x86::rcx, x86::r13);
+                assembler.jmp(miss);
+                while (assembler.offset() - start < IndirectEntrySize - 3)
+                {
+                    assembler.embed_uint8(0xCC);
+                }
+                assembler.bind(hit);
+                assembler.mov(x86::rcx, x86::r13);
+            }
+            else
+            {
+                assembler.cmp(x86::r14d, static_cast<std::int32_t>(entry));
+                assembler.short_().je(body);
+                assembler.jmp(miss);
+                while (assembler.offset() - start < IndirectEntrySize)
+                {
+                    assembler.embed_uint8(0xCC);
+                }
+            }
+            assembler.bind(body);
+        }
 
         // The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<DecodedInstruction> s_Decoded;
@@ -1256,16 +1322,15 @@ namespace bjit
         {
             plan = StackForwarding::plan(decoded);
         }
+        const std::vector<MarkPlan> marks = MarkPlan::plan(decoded);
 
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx);
-        // The header that indirect branches check.
-        assembler.embed_uint32(entry);
-        assembler.embed_uint32(0);
+        emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
 
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {} };
         if (options.Counter)
         {
             // One more entry, without the flags: load, LEA and store.
@@ -1279,7 +1344,7 @@ namespace bjit
         static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
         const auto begin = [&](Address address, bool watched)
         {
-            const auto offset = static_cast<std::uint32_t>(assembler.offset() - BlockHeaderSize);
+            const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
             block.Instructions.emplace_back(offset, address);
             if (watched)
             {
@@ -1293,7 +1358,7 @@ namespace bjit
             const DecodedInstruction& instruction = decoded[index];
             begin(instruction.Address, instruction.Watched);
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
-            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite) == Outcome::EndBlock;
+            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index]) == Outcome::EndBlock;
         }
         if (!ended)
         {
@@ -1313,8 +1378,9 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + BlockHeaderSize;
-        block.HostSize = code.code_size() - BlockHeaderSize;
+        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
+        block.HostStart = block.IndirectStart + IndirectEntrySize;
+        block.HostSize = code.code_size() - IndirectEntrySize;
         const std::uint64_t stashed = builder.stashedStores();
         const std::uint64_t rebuilt = builder.rebuiltLoads();
         if (options.Again)
@@ -1338,7 +1404,7 @@ namespace bjit
 
     void Translator::discard(std::uintptr_t hostStart) const noexcept
     {
-        m_Runtime.release(reinterpret_cast<void*>(hostStart - BlockHeaderSize));
+        m_Runtime.release(reinterpret_cast<void*>(hostStart - IndirectEntrySize));
     }
 
     std::string Translator::describe(Address address) const

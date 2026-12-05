@@ -17,18 +17,21 @@
 
 namespace bjit
 {
-    // Every translated block starts with its title address, before its HostStart, so that
-    // an indirect branch can check the block it found.
-    constexpr std::size_t BlockHeaderSize = 8;
+    // Every translated block starts with its indirect entry, this many bytes before its
+    // HostStart, where indirect branches enter it: code that checks the title address in
+    // R14D against the block's, and goes on to HostStart where they match or leaves through
+    // the context's IndirectMiss where they do not.
+    constexpr std::size_t IndirectEntrySize = 32;
 
     // Lets translated code go on to the next block without returning to the dispatcher.
     //
     // A direct exit is a linkable jump: E9 and a 32-bit displacement, aligned so that one
     // atomic store replaces it, which first leads to the code after it that leaves for the
     // dispatcher. Once the dispatcher has found the block it leads to, link points the jump
-    // at that block's code. Indirect branches look their target up in a table of host
-    // code by the target's low address bits, and check the header of what they find; a
-    // miss leaves for the dispatcher, which remembers the block it then finds.
+    // at that block's code. Indirect branches look their target up in a table of indirect
+    // entries by the target's low address bits, and jump there; the entry checks that it
+    // is the target's. A miss leaves for the dispatcher, which remembers the block it then
+    // finds.
     //
     // A stop request unlinks every jump and empties the table, so that threads come back
     // to the dispatcher at their next block's end; links resume once no stop is requested.
@@ -46,8 +49,8 @@ namespace bjit
         BlockLinker(const BlockLinker&) = delete;
         BlockLinker& operator=(const BlockLinker&) = delete;
 
-        // Sets where indirect branches go when their target is not in the table: code with a
-        // header no title address matches. Called once, before any title code runs.
+        // Sets where indirect branches go when their target is not in the table: code that
+        // leaves for the dispatcher. Called once, before any title code runs.
         void setMissTarget(std::uintptr_t missTarget);
 
         std::uintptr_t missTarget() const noexcept
