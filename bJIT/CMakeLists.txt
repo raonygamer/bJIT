@@ -22,7 +22,9 @@ set(BJIT_SOURCES
     src/execute/HostBindings.cpp
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
+    src/magnum/EntryCounts.cpp
     src/magnum/Magnum.cpp
+    src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp
     src/memory/AddressReservation.cpp
     src/memory/TitleArena.cpp

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "magnum/EntryCounts.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
 
@@ -19,6 +20,17 @@ namespace bjit
     class InstructionWatches;
     class Log;
 
+    // How a block is translated.
+    struct TranslationOptions
+    {
+        // With Magnum's rewrites.
+        bool Optimize = false;
+        // Again, for Magnum, in place of a translation that ran: told of as re-jitted.
+        bool Again = false;
+        // Counting its entries there, for Magnum to find it hot.
+        std::optional<magnum::EntryCounter> Counter;
+    };
+
     // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
     //
     // Translated code keeps the title's eight registers in the host's 32-bit registers and
@@ -31,7 +43,8 @@ namespace bjit
     // base, and memory operands add the base to the title's 32-bit address: see rebase. A block ends at a control transfer: a direct one
     // leaves through a jump that BlockLinker links to the next block, an indirect one looks
     // its target up in BlockLinker's table. A block also ends before a bound address, so
-    // that reaching it goes through the dispatcher. A watched instruction's translation starts
+    // that reaching it goes through the dispatcher. A block that counts its entries starts
+    // by adding one to its counter, through R13, before its first instruction. A watched instruction's translation starts
     // with a patch point; see Recompiler::watchInstruction.
     //
     // Thread-safe: each translation assembles independently, and the runtime's allocator
@@ -43,7 +56,7 @@ namespace bjit
         Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, const Log& log, void* exitStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded title code.
-        Result<std::optional<TranslatedBlock>> translate(Address entry) const;
+        Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
 
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;

@@ -69,6 +69,27 @@ namespace bjit
             return &value;
         }
 
+        // Puts value in place of the one its key has, which a reader may still be holding,
+        // with no moment in which the key has none. Returns the value replaced, if any.
+        const T* replace(const T& value)
+        {
+            std::scoped_lock lock(m_Mutex);
+            Table& table = *m_Current;
+            for (std::size_t i = hashOf(KeyOf(value)) & table.Mask;; i = (i + 1) & table.Mask)
+            {
+                const T* current = table.Slots[i].load(std::memory_order_relaxed);
+                if (current == nullptr)
+                {
+                    return nullptr;
+                }
+                if (current != erased() && KeyOf(*current) == KeyOf(value))
+                {
+                    table.Slots[i].store(&value, std::memory_order_release);
+                    return current;
+                }
+            }
+        }
+
         // Returns the value removed, if any. A reader may still be holding it.
         const T* erase(Address key)
         {

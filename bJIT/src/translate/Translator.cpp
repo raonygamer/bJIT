@@ -1243,7 +1243,7 @@ namespace bjit
         }
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translate(Address entry) const
+    Result<std::optional<TranslatedBlock>> Translator::translate(Address entry, const TranslationOptions& options) const
     {
         if (m_Mapping.readableBytes(entry) == 0)
         {
@@ -1252,7 +1252,7 @@ namespace bjit
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         const BlockEnd end = decode(entry, decoded);
         std::vector<StackForwarding::Action> plan;
-        if (magnum::mode() == magnum::Mode::AtTranslation)
+        if (options.Optimize)
         {
             plan = StackForwarding::plan(decoded);
         }
@@ -1265,7 +1265,16 @@ namespace bjit
         assembler.embed_uint32(entry);
         assembler.embed_uint32(0);
 
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {}, .PatchPoints = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {} };
+        if (options.Counter)
+        {
+            // One more entry, without the flags: load, LEA and store.
+            const x86::Mem counter = x86::dword_ptr(marks::Map, options.Counter->Displacement);
+            assembler.mov(x86::r13d, counter);
+            assembler.lea(x86::r13d, x86::ptr(x86::r13, 1));
+            assembler.mov(counter, x86::r13d);
+            block.CounterSlot = options.Counter->Slot;
+        }
         // A five-byte no-op, which a hook's jump replaces whole.
         static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
         const auto begin = [&](Address address, bool watched)
@@ -1306,11 +1315,23 @@ namespace bjit
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + BlockHeaderSize;
         block.HostSize = code.code_size() - BlockHeaderSize;
-        m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize);
-        if (builder.stashedStores() != 0 || builder.rebuiltLoads() != 0)
+        const std::uint64_t stashed = builder.stashedStores();
+        const std::uint64_t rebuilt = builder.rebuiltLoads();
+        if (options.Again)
         {
-            magnum::countRewrites(builder.stashedStores(), builder.rebuiltLoads());
-            m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, builder.stashedStores(), builder.stashedStores() == 1 ? "" : "s", builder.rebuiltLoads(), builder.rebuiltLoads() == 1 ? "" : "s");
+            m_Log.print(LogCategory::Optimization, "magnum re-jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize, stashed, stashed == 1 ? "" : "s", rebuilt, rebuilt == 1 ? "" : "s");
+        }
+        else
+        {
+            m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize);
+            if (stashed != 0 || rebuilt != 0)
+            {
+                m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, stashed, stashed == 1 ? "" : "s", rebuilt, rebuilt == 1 ? "" : "s");
+            }
+        }
+        if (stashed != 0 || rebuilt != 0)
+        {
+            magnum::countRewrites(stashed, rebuilt);
         }
         return block;
     }

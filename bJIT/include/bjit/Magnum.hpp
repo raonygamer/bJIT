@@ -20,7 +20,12 @@ namespace bjit::magnum
         // Blocks are translated as they are.
         Off,
         // Blocks are optimized when they are first translated.
-        AtTranslation
+        AtTranslation,
+        // Blocks are translated as they are and count how often they are entered; a
+        // thread of the Recompiler's translates the hot ones again, optimized, and puts
+        // them in place of the first translations while the title runs. Takes effect for
+        // a Recompiler whose title starts with it set.
+        InBackground
     };
 
     // Chooses how translations made from now on are optimized, for the whole process.
@@ -34,6 +39,8 @@ namespace bjit::magnum
         std::uint64_t StashedStores = 0;
         // Stack loads built from those registers.
         std::uint64_t RebuiltLoads = 0;
+        // Hot blocks translated again, optimized, in place of their first translations.
+        std::uint64_t ReoptimizedBlocks = 0;
     };
 
     BJIT_API Statistics statistics() noexcept;

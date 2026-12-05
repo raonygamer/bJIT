@@ -21,22 +21,44 @@ namespace bjit
         }
         auto owned = std::make_unique<TranslatedBlock>(std::move(block));
         const TranslatedBlock& stored = *owned;
-        m_ByHostAddress[stored.HostStart] = &stored;
         m_Blocks[stored.Entry] = std::move(owned);
+        publish(stored, watches);
+        m_Index.insert(stored);
+        return { stored, true };
+    }
+
+    const TranslatedBlock* CodeCache::replace(const TranslatedBlock& old, TranslatedBlock block, const InstructionWatches& watches)
+    {
+        std::unique_lock lock(m_Mutex);
+        const auto it = m_Blocks.find(old.Entry);
+        if (it == m_Blocks.end() || it->second.get() != &old || block.Entry != old.Entry)
+        {
+            return nullptr;
+        }
+        auto owned = std::make_unique<TranslatedBlock>(std::move(block));
+        const TranslatedBlock& stored = *owned;
+        // The old block stays known by its host code, for faults in threads still in it.
+        m_Retired.push_back(std::exchange(it->second, std::move(owned)));
+        publish(stored, watches);
+        m_Index.replace(stored);
+        return &stored;
+    }
+
+    void CodeCache::publish(const TranslatedBlock& stored, const InstructionWatches& watches)
+    {
+        m_ByHostAddress[stored.HostStart] = &stored;
         // Another thread translating the same entry waits on the lock, so none runs the
         // block before its hooks are in.
         for (const auto& [offset, address] : stored.PatchPoints)
         {
             watches.notify(address, reinterpret_cast<void*>(stored.HostStart + offset));
         }
-        m_Index.insert(stored);
         m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
         m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
         if (m_Map)
         {
             describe(stored);
         }
-        return { stored, true };
     }
 
     bool CodeCache::describeTo(const std::filesystem::path& path)

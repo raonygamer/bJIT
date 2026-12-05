@@ -29,6 +29,8 @@ namespace bjit
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
         // Host code offset and title address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
+        // The slot in magnum::EntryCounts that the block counts its entries in, if any.
+        std::optional<std::uint32_t> CounterSlot;
     };
 
     class InstructionWatches;
@@ -49,6 +51,12 @@ namespace bjit
         // the block's patch points before any thread can find it.
         std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block, const InstructionWatches& watches);
 
+        // Puts block in place of old, which threads stop finding; its code stays, as threads
+        // may still be in it. Fails with null where old is no longer the one found for its
+        // entry, as it was invalidated or replaced meanwhile. Tells watches of the block's
+        // patch points before any thread can find it.
+        const TranslatedBlock* replace(const TranslatedBlock& old, TranslatedBlock block, const InstructionWatches& watches);
+
         // The patch points of address in the blocks threads can find.
         std::vector<void*> patchPointsOf(Address address) const;
 
@@ -65,6 +73,8 @@ namespace bjit
 
     private:
         void describe(const TranslatedBlock& block);
+        // Makes a block just stored known by its host code and to watches. Holds the lock.
+        void publish(const TranslatedBlock& stored, const InstructionWatches& watches);
 
         static Address entryOf(const TranslatedBlock& block) noexcept
         {

@@ -6,6 +6,7 @@
 #include "execute/HostBindings.hpp"
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
+#include "magnum/Optimizer.hpp"
 #include "memory/TitleArena.hpp"
 #include "memory/TitleMemory.hpp"
 #include "support/Log.hpp"
@@ -14,6 +15,8 @@
 #include "translate/InstructionWatches.hpp"
 #include "translate/Translator.hpp"
 #include "xbe/ImageMapping.hpp"
+
+#include <bjit/Magnum.hpp>
 
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
@@ -89,6 +92,8 @@ namespace bjit
         BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
         std::optional<Translator> BlockTranslator;
         std::optional<FaultHandler> Faults;
+        // Stopped once the title threads have, which tell it of their blocks.
+        std::optional<magnum::Optimizer> Optimizer;
         std::optional<ExecutionEnvironment> Environment;
         // Kept after it stops, so that its memory stays inspectable.
         std::optional<StandaloneThread> MainThread;
@@ -126,6 +131,10 @@ namespace bjit
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
         BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Diagnostics, Stubs->exitAddress(), TitleArena::based());
+        if (magnum::mode() == magnum::Mode::InBackground)
+        {
+            Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
+        }
         return &Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
@@ -135,6 +144,7 @@ namespace bjit
             .Watches = Watches,
             .Diagnostics = Diagnostics,
             .StopRequested = StopRequested,
+            .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
     }

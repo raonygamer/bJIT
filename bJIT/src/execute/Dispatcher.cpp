@@ -1,5 +1,7 @@
 #include "execute/Dispatcher.hpp"
 
+#include <bjit/Magnum.hpp>
+
 #include <algorithm>
 #include <span>
 #include <utility>
@@ -222,7 +224,23 @@ namespace bjit
         {
             return cached;
         }
-        auto translated = m_Environment.BlockTranslator.translate(address);
+        TranslationOptions options;
+        magnum::Optimizer* optimizer = m_Environment.Optimizer;
+        switch (magnum::mode())
+        {
+        case magnum::Mode::AtTranslation:
+            options.Optimize = true;
+            break;
+        case magnum::Mode::InBackground:
+            if (optimizer)
+            {
+                options.Counter = optimizer->counter();
+            }
+            break;
+        case magnum::Mode::Off:
+            break;
+        }
+        auto translated = m_Environment.BlockTranslator.translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));
@@ -238,6 +256,10 @@ namespace bjit
             // Another thread translated the same block first.
             m_Environment.BlockTranslator.discard(hostStart);
             m_Environment.Diagnostics.print(LogCategory::Translation, "dropped a duplicate translation of 0x{:08X} · another thread finished it first", address);
+        }
+        else if (cached.CounterSlot && optimizer)
+        {
+            optimizer->track(cached);
         }
         return &cached;
     }

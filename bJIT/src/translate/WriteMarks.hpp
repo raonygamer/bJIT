@@ -17,7 +17,8 @@ namespace bjit
     // whoever sees a mark also sees what was written.
     //
     // ExecutionStubs set Map and Shift where translated code is entered, and nothing else
-    // uses them. Stores through ESP are not marked: the stack is not tracked.
+    // changes them. Magnum's entry counters are reached from Map too, at the displacement
+    // EntryCounts gives. Stores through ESP are not marked: the stack is not tracked.
     namespace marks
     {
         inline constexpr asmjit::x86::Gp Map = asmjit::x86::r10;

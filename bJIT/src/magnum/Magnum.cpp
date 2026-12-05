@@ -11,6 +11,7 @@ namespace bjit::magnum
         std::atomic<Mode> s_Mode = Mode::Off;
         std::atomic<std::uint64_t> s_StashedStores = 0;
         std::atomic<std::uint64_t> s_RebuiltLoads = 0;
+        std::atomic<std::uint64_t> s_ReoptimizedBlocks = 0;
     }
 
     void setMode(Mode mode) noexcept
@@ -25,7 +26,16 @@ namespace bjit::magnum
 
     Statistics statistics() noexcept
     {
-        return { .StashedStores = s_StashedStores.load(std::memory_order_relaxed), .RebuiltLoads = s_RebuiltLoads.load(std::memory_order_relaxed) };
+        return {
+            .StashedStores = s_StashedStores.load(std::memory_order_relaxed),
+            .RebuiltLoads = s_RebuiltLoads.load(std::memory_order_relaxed),
+            .ReoptimizedBlocks = s_ReoptimizedBlocks.load(std::memory_order_relaxed),
+        };
+    }
+
+    void countReoptimized() noexcept
+    {
+        s_ReoptimizedBlocks.fetch_add(1, std::memory_order_relaxed);
     }
 
     void countRewrites(std::uint64_t stashedStores, std::uint64_t rebuiltLoads) noexcept

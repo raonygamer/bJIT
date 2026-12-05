@@ -3,6 +3,7 @@
 #include "execute/ExecutionStubs.hpp"
 #include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
+#include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -32,6 +33,8 @@ namespace bjit
         const InstructionWatches& Watches;
         const Log& Diagnostics;
         const std::atomic<bool>& StopRequested;
+        // Magnum's optimizer, where blocks are optimized in the background.
+        magnum::Optimizer* Optimizer;
         // When the title's time-stamp counter was zero, for all its threads.
         std::chrono::steady_clock::time_point TimeStampEpoch;
     };

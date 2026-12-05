@@ -10,6 +10,11 @@
 #include <cstring>
 #include <type_traits>
 
+namespace bjit::magnum
+{
+    class EntryCounts;
+}
+
 namespace bjit
 {
     // A title address.
@@ -78,9 +83,8 @@ namespace bjit
     {
     public:
         static constexpr std::uint32_t PageShift = 12;
-        // A byte for each page, and one past the last, which a store to that page marks as
-        // the next.
-        static constexpr std::size_t MapSize = (std::size_t{ 1 } << (32 - PageShift)) + 1;
+        // A byte for each page.
+        static constexpr std::size_t MapSize = std::size_t{ 1 } << (32 - PageShift);
 
         // Reports that host code wrote [address, address + size) other than through store:
         // copied into title memory, or had the host's kernel read a file into it. Called
@@ -102,6 +106,7 @@ namespace bjit
     private:
         friend class WriteWatch;
         friend class ExecutionStubs;
+        friend class magnum::EntryCounts;
 
         static constexpr std::uint8_t Written = 1;
 
