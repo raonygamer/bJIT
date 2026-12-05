@@ -34,7 +34,7 @@ Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that
 
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [bRunner](https://github.com/raonygamer/bRunner), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
-The shared library is `libbjit.so` on Linux and `bJIT.dll` on Windows.
+The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 
 ## Layout
 
