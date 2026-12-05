@@ -119,6 +119,25 @@ namespace bjit
         // The title thread the calling host thread runs, or zero.
         BJIT_API static ThreadID currentThread() noexcept;
 
+        // Calls the title function at function from any host thread, and returns when it
+        // returns. The stack arguments are pushed as stdcall and cdecl expect, the register
+        // arguments set for the call, and the result is in EAX and EDX.
+        //
+        // On a title thread, from a host function or a hook, the call runs on the thread as
+        // CallFrame::call does, and the thread's registers are as they were afterwards, EAX
+        // and EDX among them. Any other host thread is attached the first time it calls: it
+        // gets a title thread ID, a context and a stack in title memory, from the
+        // ThreadAttached callback where a kernel lays them out, and keeps them until it
+        // exits, when ThreadDetached is called on it. The title's code runs on the calling
+        // host thread itself; whatever it shares with the title's own threads, the caller
+        // keeps safe from them.
+        //
+        // Needs a loaded image. Returns Stopped where a stop was requested, the thread
+        // stopped, or it could not be attached, and Escaped where the title unwound past the
+        // call; a thread that stops abnormally in it stops the title, as its own threads do.
+        // Calls end before the Recompiler is destroyed.
+        BJIT_API TitleCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers = {});
+
         // Translations
 
         // Asks to be told of every translation of the title instruction at address from now

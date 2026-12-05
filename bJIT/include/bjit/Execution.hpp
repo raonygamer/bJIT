@@ -92,5 +92,12 @@ namespace bjit
         std::function<void()> StopRequested;
         // A thread ended, for any reason.
         std::function<void(const StopInfo&)> ThreadStopped;
+        // A host thread that is no title thread calls title code for the first time, with the
+        // title thread ID it is given: lays out its stack and FS base as for a thread that is
+        // started, without a start routine. Without it, bJIT lays out a standalone stack and
+        // control region.
+        std::function<Result<ThreadStart>(ThreadID)> ThreadAttached;
+        // The attached thread exited, or the Recompiler is destroyed.
+        std::function<void(ThreadID)> ThreadDetached;
     };
 }

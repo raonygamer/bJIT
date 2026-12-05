@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 #include <vector>
 
 // Machine code is laid out one instruction per line, which the formatter would reflow.
@@ -508,6 +509,127 @@ namespace bjit::tests
                 expected.push_back(base + page);
             }
             BJIT_CHECK(pagesOf(written) == expected);
+        });
+
+        // A title function at s_FunctionAddress, after padding: EAX = [esp + 4] + [esp + 8] + ECX.
+        std::vector<std::uint8_t> withSumFunction(std::span<const std::uint8_t> entry)
+        {
+            std::vector<std::uint8_t> code(entry.begin(), entry.end());
+            code.resize(s_FunctionAddress - SyntheticXBE::TextAddress, 0x90);
+            constexpr std::uint8_t function[] = {
+                0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp + 4]
+                0x03, 0x44, 0x24, 0x08,             // add eax, [esp + 8]
+                0x01, 0xC8,                         // add eax, ecx
+                0xBA, 0x99, 0x00, 0x00, 0x00,       // mov edx, 0x99
+                0xC3,                               // ret
+            };
+            code.insert(code.end(), std::begin(function), std::end(function));
+            return code;
+        }
+
+        const TestCase s_CallFromHost("A host thread that is no title thread calls a title function", []
+        {
+            constexpr std::uint8_t entry[] = { 0xC3 }; // ret
+            const std::vector<std::uint8_t> code = withSumFunction(entry);
+            Recompiler recompiler = loadCode(code);
+            constexpr std::uint32_t stack[] = { 3, 4 };
+            constexpr RegisterValue registers[] = { { Register::ECX, 10 } };
+            BJIT_CHECK(Recompiler::currentThread() == 0);
+            const TitleCallResult first = recompiler.call(s_FunctionAddress, stack, registers);
+            BJIT_CHECK(first.Status == TitleCallStatus::Returned && first.EAX == 17 && first.EDX == 0x99);
+            const ThreadID attached = Recompiler::currentThread();
+            BJIT_CHECK(attached != 0);
+            // The thread stays attached for its later calls.
+            const TitleCallResult second = recompiler.call(s_FunctionAddress, stack);
+            BJIT_CHECK(second.Status == TitleCallStatus::Returned && second.EAX == 7);
+            BJIT_CHECK(Recompiler::currentThread() == attached);
+        });
+
+        const TestCase s_CallFromOtherThreads("Host threads are attached by the kernel and detached as they exit", []
+        {
+            constexpr std::uint8_t entry[] = { 0xC3 }; // ret
+            const std::vector<std::uint8_t> code = withSumFunction(entry);
+            Recompiler recompiler = loadCode(code);
+            std::mutex mutex;
+            std::vector<ThreadID> attached;
+            std::vector<ThreadID> detached;
+            BJIT_CHECK(recompiler.setExecutionCallbacks({
+                .ThreadAttached = [&](ThreadID id) -> Result<ThreadStart>
+            {
+                {
+                    std::scoped_lock lock(mutex);
+                    attached.push_back(id);
+                }
+                auto start = threadAt(recompiler, 0);
+                if (!start)
+                {
+                    return fail(ErrorCode::OutOfMemory, "no stack");
+                }
+                return *start;
+            },
+                .ThreadDetached = [&](ThreadID id)
+            {
+                std::scoped_lock lock(mutex);
+                detached.push_back(id);
+            },
+            }));
+            std::atomic<std::uint32_t> sums = 0;
+            std::vector<std::thread> threads;
+            for (std::uint32_t index = 0; index < 4; index++)
+            {
+                threads.emplace_back([&, index]
+                {
+                    const std::uint32_t stack[] = { index, 1 };
+                    for (int call = 0; call < 100; call++)
+                    {
+                        const TitleCallResult result = recompiler.call(s_FunctionAddress, stack);
+                        if (result.Status == TitleCallStatus::Returned && result.EAX == index + 1)
+                        {
+                            sums++;
+                        }
+                    }
+                });
+            }
+            for (std::thread& thread : threads)
+            {
+                thread.join();
+            }
+            BJIT_CHECK(sums == 400);
+            std::scoped_lock lock(mutex);
+            BJIT_CHECK(attached.size() == 4);
+            std::ranges::sort(attached);
+            std::ranges::sort(detached);
+            BJIT_CHECK(attached == detached);
+        });
+
+        const TestCase s_CallFromHook("A hook's call into the title keeps the thread's registers", []
+        {
+            constexpr std::uint8_t entry[] = {
+                0xB8, 0x55, 0x00, 0x00, 0x00,       // mov eax, 0x55
+                0xB9, 0x02, 0x00, 0x00, 0x00,       // mov ecx, 2
+                0x90,                               // nop, hooked
+                0x89, 0xC3,                         // mov ebx, eax
+                0xC3,                               // ret
+            };
+            const std::vector<std::uint8_t> code = withSumFunction(entry);
+            Recompiler recompiler = loadCode(code);
+            std::uint32_t called = 0;
+            recompiler.hookManager().hookInstruction(SyntheticXBE::TextAddress + 10, [&](InstructionContext&)
+            {
+                constexpr std::uint32_t stack[] = { 20, 30 };
+                constexpr RegisterValue registers[] = { { Register::ECX, 100 } };
+                const TitleCallResult result = recompiler.call(s_FunctionAddress, stack, registers);
+                called = result.Status == TitleCallStatus::Returned ? result.EAX : 0;
+            });
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(called == 150);
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 0x55);
+            BJIT_CHECK(stop->Registers.ECX == 2);
         });
     }
 }

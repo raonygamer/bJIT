@@ -66,6 +66,26 @@ namespace bjit
 
         Result<StopInfo> run(ThreadContext& context);
 
+        // The dispatcher running on the calling host thread, in the title thread's host
+        // functions and hooks, or in a call on an attached thread; else null.
+        static Dispatcher* active() noexcept;
+
+        // Calls function with the stack and register arguments from host code on this
+        // dispatcher's thread, and gives the thread's registers back as they were, EAX and
+        // EDX among them.
+        TitleCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+
+        // Runs a call on an attached thread, whose context is not running title code: as
+        // call, with the dispatcher active for the call's host functions and hooks. An
+        // abnormal stop is in stopInfo afterwards.
+        TitleCallResult callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+
+        // How the thread stopped in the last call, where it did.
+        const std::optional<Result<StopInfo>>& stopInfo() const noexcept
+        {
+            return m_Stop;
+        }
+
         TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) override;
         TitleCallResult callOriginal(CallFrame& frame) override;
 

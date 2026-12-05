@@ -53,6 +53,13 @@ namespace bjit
         std::uint32_t EDX;
     };
 
+    // A register a title function takes an argument in, and the argument.
+    struct RegisterValue
+    {
+        bjit::Register Register;
+        std::uint32_t Value;
+    };
+
     class CallFrame;
 
     // Runs title code on the thread of a host call. Implemented by bJIT.

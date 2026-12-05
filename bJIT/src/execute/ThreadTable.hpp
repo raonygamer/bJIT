@@ -1,6 +1,7 @@
 #pragma once
 
 #include "execute/Dispatcher.hpp"
+#include "execute/StandaloneThread.hpp"
 #include "execute/ThreadContext.hpp"
 
 #include <bjit/Execution.hpp>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 
 namespace bjit
 {
@@ -41,12 +43,40 @@ namespace bjit
 
         // The environment must outlive the thread.
         Result<ThreadID> start(const ThreadStart& start, const ExecutionEnvironment& environment);
-        // Fails with Running when called from a title thread.
+        // Fails with Running when called from title code.
         Result<StopInfo> wait();
         void requestStop();
 
         // The title thread the calling host thread runs, or zero.
         static ThreadID current() noexcept;
+
+        // Calls function on the calling host thread, which is no title thread: attached the
+        // first time, with its memory placed from searchFrom on where no kernel lays it out.
+        // See Recompiler::call. The environment must outlive the table.
+        TitleCallResult callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+
+        // A host thread that calls title code without being a title thread: its context,
+        // its dispatcher and, without a kernel, its memory.
+        struct AttachedThread
+        {
+            ThreadID ID = 0;
+            ThreadContext Context{};
+            Address StackPointer = 0;
+            std::unique_ptr<Dispatcher> Runner;
+            std::optional<StandaloneThread> Memory;
+        };
+
+        // The attached threads, shared with the host threads, which detach as they exit and
+        // may outlive the table.
+        struct Attachments
+        {
+            std::mutex Mutex;
+            std::unordered_map<ThreadID, std::unique_ptr<AttachedThread>> Threads;
+            std::function<void(ThreadID)> Detached;
+            bool Closed = false;
+
+            void detach(ThreadID id);
+        };
 
     private:
         struct Thread
@@ -58,6 +88,9 @@ namespace bjit
         };
 
         void runThread(Thread& thread, const ExecutionEnvironment& environment);
+        Result<AttachedThread*> attach(const ExecutionEnvironment& environment, Address searchFrom);
+        // A stop that is not a normal end of the thread, for the run's outcome.
+        void stopAbnormally(Result<StopInfo> result);
         void finish(Thread& thread, Result<StopInfo> result);
         // Joins threads that have finished. Called without the lock held.
         void reapFinished();
@@ -74,5 +107,7 @@ namespace bjit
         // How the current run ends: its first abnormal stop or failure, else the last exit.
         std::optional<Result<StopInfo>> m_Outcome;
         bool m_OutcomeFinal = false;
+
+        std::shared_ptr<Attachments> m_Attachments = std::make_shared<Attachments>();
     };
 }

@@ -17,6 +17,29 @@ namespace bjit
         constexpr Address s_KernelOrdinalEnd = 0x80000200;
         constexpr std::uint32_t s_DirectionFlag = 0x400;
 
+        // The dispatcher running on this host thread: see Dispatcher::active.
+        thread_local Dispatcher* s_Active = nullptr;
+
+        class ActiveDispatcher
+        {
+        public:
+            explicit ActiveDispatcher(Dispatcher& dispatcher) noexcept :
+                m_Outer(std::exchange(s_Active, &dispatcher))
+            {
+            }
+
+            ~ActiveDispatcher()
+            {
+                s_Active = m_Outer;
+            }
+
+            ActiveDispatcher(const ActiveDispatcher&) = delete;
+            ActiveDispatcher& operator=(const ActiveDispatcher&) = delete;
+
+        private:
+            Dispatcher* m_Outer;
+        };
+
         constexpr std::size_t s_EAX = static_cast<std::size_t>(Register::EAX);
         constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
         constexpr std::size_t s_ESP = static_cast<std::size_t>(Register::ESP);
@@ -122,8 +145,54 @@ namespace bjit
         m_Context = &context;
         context.Owner = this;
         m_Stop.reset();
-        loop(std::nullopt);
+        {
+            const ActiveDispatcher active(*this);
+            loop(std::nullopt);
+        }
         return std::move(*m_Stop);
+    }
+
+    Dispatcher* Dispatcher::active() noexcept
+    {
+        return s_Active;
+    }
+
+    TitleCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    {
+        ThreadContext& context = *m_Context;
+        const std::uint32_t eax = context.GPR[s_EAX];
+        const std::uint32_t edx = context.GPR[s_EDX];
+        // callTitle gives back the rest as it finds it, so the register arguments are set
+        // over a copy of the thread's registers taken first.
+        std::uint32_t kept[8];
+        std::copy(std::begin(context.GPR), std::end(context.GPR), kept);
+        for (const RegisterValue& value : registers)
+        {
+            if (value.Register != Register::ESP)
+            {
+                context.GPR[static_cast<std::size_t>(value.Register)] = value.Value;
+            }
+        }
+        const TitleCallResult result = callTitle(function, stack);
+        if (result.Status == TitleCallStatus::Returned)
+        {
+            std::copy(std::begin(kept), std::end(kept), context.GPR);
+            context.GPR[s_EAX] = eax;
+            context.GPR[s_EDX] = edx;
+        }
+        return result;
+    }
+
+    TitleCallResult Dispatcher::callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    {
+        m_Context = &context;
+        context.Owner = this;
+        m_Stop.reset();
+        m_Escaped = false;
+        const ActiveDispatcher active(*this);
+        const TitleCallResult result = call(function, stack, registers);
+        m_Escaped = false;
+        return result;
     }
 
     Dispatcher::LoopEnd Dispatcher::loop(std::optional<Address> escapeESP)

@@ -102,6 +102,9 @@ namespace bjit
         // Stopped once the title threads have, which tell it of their blocks.
         std::optional<magnum::Optimizer> Optimizer;
         std::optional<ExecutionEnvironment> Environment;
+        std::mutex EnvironmentMutex;
+        // Environment, once made.
+        std::atomic<const ExecutionEnvironment*> ReadyEnvironment = nullptr;
         // Kept after it stops, so that its memory stays inspectable.
         std::optional<StandaloneThread> MainThread;
         ThreadTable Threads{ StopRequested, [this]
@@ -116,6 +119,12 @@ namespace bjit
 
     Result<const ExecutionEnvironment*> Recompiler::State::environment()
     {
+        // Host threads that call title code may be the first to need it.
+        if (const ExecutionEnvironment* ready = ReadyEnvironment.load(std::memory_order_acquire))
+        {
+            return ready;
+        }
+        std::scoped_lock lock(EnvironmentMutex);
         if (Environment)
         {
             return &*Environment;
@@ -142,7 +151,7 @@ namespace bjit
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }
-        return &Environment.emplace(ExecutionEnvironment{
+        const ExecutionEnvironment& made = Environment.emplace(ExecutionEnvironment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
             .Links = Links,
@@ -155,6 +164,8 @@ namespace bjit
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
+        ReadyEnvironment.store(&made, std::memory_order_release);
+        return &made;
     }
 
     Result<void> Recompiler::State::setThunks(std::uint32_t ordinal, Address value)
@@ -350,6 +361,22 @@ namespace bjit
     ThreadID Recompiler::currentThread() noexcept
     {
         return ThreadTable::current();
+    }
+
+    TitleCallResult Recompiler::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    {
+        if (Dispatcher* const active = Dispatcher::active())
+        {
+            return active->call(function, stack, registers);
+        }
+        State& state = *m_State;
+        auto environment = state.environment();
+        if (!environment)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        const XBEImage& image = *state.Image;
+        return state.Threads.callAttached(**environment, image.baseAddress() + image.imageSize(), function, stack, registers);
     }
 
     Result<Address> Recompiler::reserveTitleMemory(Address low, Address high, std::uint32_t size)

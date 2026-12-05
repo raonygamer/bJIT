@@ -15,14 +15,88 @@ namespace bjit
 
         thread_local ThreadID s_CurrentThread = 0;
 
+        // The stack an attached thread gets where no kernel lays one out.
+        constexpr std::uint32_t s_AttachedStackSize = 0x10000;
+
+        // The calling host thread's attachment, which it detaches as it exits.
+        struct HostAttachment
+        {
+            std::weak_ptr<ThreadTable::Attachments> Table;
+            ThreadTable::AttachedThread* Thread = nullptr;
+            FaultStack Stack;
+
+            HostAttachment() = default;
+            HostAttachment(const HostAttachment&) = delete;
+            HostAttachment& operator=(const HostAttachment&) = delete;
+
+            ~HostAttachment()
+            {
+                release();
+            }
+
+            void release() noexcept
+            {
+                if (!Thread)
+                {
+                    return;
+                }
+                if (const std::shared_ptr<ThreadTable::Attachments> table = Table.lock())
+                {
+                    table->detach(Thread->ID);
+                }
+                Thread = nullptr;
+                Table.reset();
+                Stack = FaultStack();
+                s_CurrentThread = 0;
+            }
+        };
+
+        thread_local HostAttachment s_Attachment;
+
         bool isNormalEnd(const Result<StopInfo>& result)
         {
             return result && (result->Reason == StopReason::ThreadExit || result->Reason == StopReason::Terminated);
         }
     }
 
+    void ThreadTable::Attachments::detach(ThreadID id)
+    {
+        std::unique_ptr<AttachedThread> thread;
+        std::function<void(ThreadID)> detached;
+        {
+            std::scoped_lock lock(Mutex);
+            const auto it = Threads.find(id);
+            if (it == Threads.end())
+            {
+                return;
+            }
+            thread = std::move(it->second);
+            Threads.erase(it);
+            detached = Detached;
+        }
+        if (detached)
+        {
+            detached(id);
+        }
+    }
+
     ThreadTable::~ThreadTable()
     {
+        // Attached threads that have not exited are detached now; their host threads find
+        // the table gone.
+        std::vector<ThreadID> attached;
+        {
+            std::scoped_lock lock(m_Attachments->Mutex);
+            m_Attachments->Closed = true;
+            for (const auto& entry : m_Attachments->Threads)
+            {
+                attached.push_back(entry.first);
+            }
+        }
+        for (const ThreadID id : attached)
+        {
+            m_Attachments->detach(id);
+        }
         bool running;
         {
             std::scoped_lock lock(m_Mutex);
@@ -43,6 +117,8 @@ namespace bjit
             return fail(ErrorCode::Running, "callbacks cannot change while title threads run");
         }
         m_Callbacks = std::move(callbacks);
+        std::scoped_lock attachments(m_Attachments->Mutex);
+        m_Attachments->Detached = m_Callbacks.ThreadDetached;
         return {};
     }
 
@@ -147,7 +223,9 @@ namespace bjit
 
     Result<StopInfo> ThreadTable::wait()
     {
-        if (s_CurrentThread != 0)
+        // A thread that runs title code would wait for itself; an attached thread between
+        // calls may wait.
+        if (Dispatcher::active())
         {
             return fail(ErrorCode::Running, "a title thread cannot wait for the title to stop");
         }
@@ -189,5 +267,107 @@ namespace bjit
     ThreadID ThreadTable::current() noexcept
     {
         return s_CurrentThread;
+    }
+
+    Result<ThreadTable::AttachedThread*> ThreadTable::attach(const ExecutionEnvironment& environment, Address searchFrom)
+    {
+        if (s_Attachment.Thread && s_Attachment.Table.lock() == m_Attachments)
+        {
+            return s_Attachment.Thread;
+        }
+        // Attached to another Recompiler's table, which this one replaced.
+        s_Attachment.release();
+
+        ThreadID id = 0;
+        std::function<Result<ThreadStart>(ThreadID)> attached;
+        {
+            std::scoped_lock lock(m_Mutex);
+            id = m_NextID++;
+            attached = m_Callbacks.ThreadAttached;
+        }
+        auto thread = std::make_unique<AttachedThread>();
+        thread->ID = id;
+        ThreadStart start{};
+        if (attached)
+        {
+            auto laidOut = attached(id);
+            if (!laidOut)
+            {
+                return std::unexpected(std::move(laidOut.error()));
+            }
+            start = *laidOut;
+        }
+        else
+        {
+            auto memory = StandaloneThread::create(0, s_AttachedStackSize, searchFrom);
+            if (!memory)
+            {
+                return std::unexpected(std::move(memory.error()));
+            }
+            start = memory->start();
+            thread->Memory.emplace(std::move(*memory));
+        }
+        auto stack = FaultStack::create();
+        if (!stack)
+        {
+            return std::unexpected(std::move(stack.error()));
+        }
+        thread->StackPointer = start.StackPointer;
+        thread->Context.EFLAGS = s_InitialEFLAGS;
+        thread->Context.MXCSR = s_InitialMXCSR;
+        thread->Context.FPUControl = s_InitialFPUControl;
+        thread->Context.KPCR = start.FSBase;
+        thread->Runner = std::make_unique<Dispatcher>(environment, id);
+
+        AttachedThread* const record = thread.get();
+        {
+            std::scoped_lock lock(m_Attachments->Mutex);
+            if (m_Attachments->Closed)
+            {
+                return fail(ErrorCode::Running, "the recompiler is being destroyed");
+            }
+            m_Attachments->Threads.emplace(id, std::move(thread));
+        }
+        s_Attachment.Table = m_Attachments;
+        s_Attachment.Thread = record;
+        s_Attachment.Stack = std::move(*stack);
+        s_CurrentThread = id;
+        return record;
+    }
+
+    TitleCallResult ThreadTable::callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    {
+        if (m_StopRequested.load())
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        auto thread = attach(environment, searchFrom);
+        if (!thread)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        AttachedThread& attached = **thread;
+        // Each call starts on the thread's empty stack, whatever the last one left.
+        attached.Context.GPR[static_cast<std::size_t>(Register::ESP)] = attached.StackPointer;
+        attached.Context.EFLAGS = s_InitialEFLAGS;
+        const TitleCallResult result = attached.Runner->callAttached(attached.Context, function, stack, registers);
+        if (const auto& stop = attached.Runner->stopInfo(); stop && !isNormalEnd(*stop))
+        {
+            stopAbnormally(*stop);
+        }
+        return result;
+    }
+
+    void ThreadTable::stopAbnormally(Result<StopInfo> result)
+    {
+        {
+            std::scoped_lock lock(m_Mutex);
+            if (!m_OutcomeFinal)
+            {
+                m_Outcome = std::move(result);
+                m_OutcomeFinal = true;
+            }
+        }
+        requestStop();
     }
 }
