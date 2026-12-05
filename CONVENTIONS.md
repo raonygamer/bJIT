@@ -43,6 +43,10 @@ Model title state and image formats with named types, using fixed-width members 
 
 Dependencies are git submodules under `vendor/`, pinned to a release tag where upstream publishes one. Do not edit them. Adding a dependency is an architectural decision that needs approval.
 
+## Building
+
+Compile with 80% of the machine's processor cores, rounded down and at least one, so that the rest of the machine stays responsive: for example `cmake --build <build directory> -j $(( $(nproc) * 4 / 5 ))`.
+
 ## Formatting
 
 Format project C and C++ sources with clang-format 23.1.5 and the repository's [.clang-format](.clang-format). Formatting is enforced:
