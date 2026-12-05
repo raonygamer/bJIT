@@ -99,6 +99,37 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
+        // As the C runtime's sin and cos do: one function returns a test in ZF, and the next
+        // one called branches on it, or code after a function that leaves the flags does.
+        const TestCase s_FlagsIntoCall("Flags a call returns reach the function called next, and code past one that leaves them", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x31, 0xDB,                   // xor ebx, ebx
+                0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+                0xE8, 0x15, 0x00, 0x00, 0x00, // again: call clear
+                0xE8, 0x14, 0x00, 0x00, 0x00, // call branch
+                0xE8, 0x0B, 0x00, 0x00, 0x00, // call clear
+                0xE8, 0x0E, 0x00, 0x00, 0x00, // call leave
+                0x74, 0x01,                   // jz +1
+                0x43,                         // inc ebx
+                0xE2, 0xE7,                   // loop again
+                0xC3,                         // ret
+                0x83, 0xC8, 0x01,             // clear: or eax, 1, which clears ZF
+                0xC3,                         // ret
+                0x74, 0x01,                   // branch: jz +1
+                0x43,                         // inc ebx
+                0xC3,                         // ret
+                0xC3,                         // leave: ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 6);
+        });
+
         const TestCase s_ReturnWritingFlags("A call followed by code that writes the flags first returns into its block", []
         {
             constexpr std::uint8_t code[] = {

@@ -1445,33 +1445,11 @@ namespace bjit
             std::uint32_t m_RebuiltLoads = 0;
         };
 
-        // Whether the block may read a flag of the arithmetic ones before writing it or
-        // calling, so that the flags it is entered with matter: where it reads one first,
-        // does not write them all, or a hook may see them first.
-        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block)
-        {
-            constexpr ZydisAccessedFlagsMask arithmetic = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
-            ZydisAccessedFlagsMask written = 0;
-            for (const DecodedInstruction& decoded : block)
-            {
-                const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
-                if (decoded.barrier() || flags == nullptr || (flags->tested & arithmetic & ~written) != 0)
-                {
-                    return true;
-                }
-                // Title functions are entered with their flags dead, see translateCall.
-                if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
-                {
-                    return false;
-                }
-                written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & arithmetic;
-                if (written == arithmetic)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
+        // The flags the title's code passes from one instruction to the next: the direction
+        // flag and the system ones are kept by every translation.
+        constexpr ZydisAccessedFlagsMask ArithmeticFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
+        // How many calls deep the flags are followed before they are taken to matter.
+        constexpr std::uint32_t MaxFollowedCalls = 3;
 
         // The code before the block's own, IndirectEntrySize bytes long: the indirect entry,
         // which falls through to the block's code where R14D is entry, after the code that
@@ -1548,6 +1526,9 @@ namespace bjit
 
         // The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<DecodedInstruction> s_Decoded;
+        // The first blocks of the functions the flags are followed into, one for each call
+        // deep.
+        thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
     }
 
     Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
@@ -1596,12 +1577,69 @@ namespace bjit
         }
     }
 
+    bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const
+    {
+        ZydisAccessedFlagsMask written = 0;
+        return followFlags(block, written, 0).value_or(true);
+    }
+
+    std::optional<bool> Translator::followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const
+    {
+        for (const DecodedInstruction& decoded : block)
+        {
+            const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
+            if (decoded.barrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
+            {
+                return true;
+            }
+            if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+            {
+                ZyanU64 target = 0;
+                if (decoded.Operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded.Instruction, &decoded.Operands[0], decoded.Address, &target)))
+                {
+                    return true;
+                }
+                // A call to the next instruction only pushes its address, and what is bound
+                // returns with the flags it was called with; past either, the caller's own
+                // code goes on.
+                const Address next = decoded.Address + decoded.Instruction.length;
+                if (target == next || m_Bindings.contains(static_cast<Address>(target)))
+                {
+                    continue;
+                }
+                if (depth == MaxFollowedCalls)
+                {
+                    return true;
+                }
+                std::vector<DecodedInstruction>& callee = s_Callees[depth];
+                static_cast<void>(decode(static_cast<Address>(target), callee));
+                if (const std::optional<bool> live = followFlags(callee, written, depth + 1))
+                {
+                    return live;
+                }
+                // Past a function that may not have written the flags, only where it
+                // returns from its first block does the caller's code go on with them.
+                if (callee.empty() || callee.back().Instruction.meta.category != ZYDIS_CATEGORY_RET)
+                {
+                    return true;
+                }
+                continue;
+            }
+            written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
+            if (written == ArithmeticFlags)
+            {
+                return false;
+            }
+        }
+        return std::nullopt;
+    }
+
     Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
     {
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
-        // A title function's flags are dead at its entry.
+        // What is bound does not read the title's flags, and the call stub keeps them.
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, false);
         if (!check)
         {

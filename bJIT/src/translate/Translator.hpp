@@ -10,7 +10,9 @@
 #include <asmjit/core.h>
 
 #include <atomic>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -96,6 +98,20 @@ namespace bjit
 
         // Decodes the block at entry, up to the first instruction that always ends it.
         BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
+
+        // Whether code entered at block may read an arithmetic flag before writing it, so
+        // that the flags it is entered with matter. A direct call is followed into its
+        // target's first block, as functions may read the flags their caller's last call
+        // returned: the C runtime's sin and cos branch on a test one helper returns in ZF,
+        // in the next one they call. Past a function that returns from that block without
+        // writing them all, the caller's code is followed on. The flags are taken to matter
+        // where a hook may see them first, and where the code cannot be seen: past an
+        // indirect call, calls too deep, or a block that leaves other than by returning.
+        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
+        // Follows the flags through block, depth calls in, with written those already
+        // written: true where one of the rest is read first, false where all are written
+        // first, none where the block ends first, with written then those it wrote too.
+        std::optional<bool> followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
         const ZydisDecoder& m_Decoder;
         asmjit::JitRuntime& m_Runtime;
