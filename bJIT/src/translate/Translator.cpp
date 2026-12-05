@@ -7,6 +7,7 @@
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionWatches.hpp"
+#include "translate/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <bjit/Magnum.hpp>
@@ -143,10 +144,12 @@ namespace bjit
         class BlockBuilder
         {
         public:
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based) :
+            // shrx is whether the host has BMI2's SHRX, which marks writes without the flags.
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx) :
                 m_Assembler(assembler),
                 m_ExitStub(exitStub),
-                m_Based(based)
+                m_Based(based),
+                m_Shrx(shrx)
             {
             }
 
@@ -545,8 +548,21 @@ namespace bjit
                 }
                 m_Assembler.mov(x86::r14d, stackSlot(0));
                 moveStack(4);
+                const bool marked = operand.mem.base != ZYDIS_REGISTER_ESP;
+                if (marked && !preparePage(original.operands[0], 4))
+                {
+                    return unsupported();
+                }
                 ZydisEncoderRequest store = request(ZYDIS_MNEMONIC_MOV, { original.operands[0], registerOperand(s_Scratch) });
-                return rebase(store.operands[0], operand) && emit(store) ? Outcome::Continue : unsupported();
+                if (!rebase(store.operands[0], operand) || !emit(store))
+                {
+                    return unsupported();
+                }
+                if (marked)
+                {
+                    markPages(4);
+                }
+                return Outcome::Continue;
             }
 
             Outcome pushFlags()
@@ -824,11 +840,185 @@ namespace bjit
                 {
                     return unsupported();
                 }
+                const Writes written = writes();
+                if (!prepareMarks(written, encoderRequest))
+                {
+                    return unsupported();
+                }
+                Outcome outcome = Outcome::Continue;
                 if (m_Based)
                 {
-                    return reencodeBased(encoderRequest);
+                    outcome = reencodeBased(encoderRequest);
                 }
-                return emit(encoderRequest) ? Outcome::Continue : unsupported();
+                else if (!emit(encoderRequest))
+                {
+                    outcome = unsupported();
+                }
+                if (outcome == Outcome::Continue)
+                {
+                    finishMarks(written);
+                }
+                return outcome;
+            }
+
+            // What the instruction writes of title memory, other than its stack: a memory
+            // operand, by its index, or the base register of an implicit one such as a
+            // string instruction's; repeated, the range from where the base started, by
+            // elements of Size bytes.
+            struct Writes
+            {
+                std::int32_t Operand = -1;
+                ZydisRegister Implicit = ZYDIS_REGISTER_NONE;
+                bool Repeated = false;
+                std::int32_t Size = 0;
+
+                bool any() const noexcept
+                {
+                    return Operand >= 0 || Implicit != ZYDIS_REGISTER_NONE;
+                }
+            };
+
+            Writes writes() const
+            {
+                Writes found;
+                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                {
+                    const ZydisDecodedOperand& operand = m_Operands[i];
+                    if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM || (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) == 0 || operand.mem.base == ZYDIS_REGISTER_ESP)
+                    {
+                        continue;
+                    }
+                    found.Repeated = (m_Instruction->attributes & ZYDIS_ATTRIB_HAS_REP) != 0 && isGPR32(operand.mem.base);
+                    found.Size = operand.size / 8;
+                    if (i < m_Instruction->operand_count_visible && !found.Repeated)
+                    {
+                        found.Operand = i;
+                    }
+                    else
+                    {
+                        found.Implicit = operand.mem.base;
+                    }
+                }
+                return found;
+            }
+
+            // Before the instruction, whose writes to its registers would change it: the pages
+            // of its store's first and last bytes into marks::Page and marks::Last, or for a
+            // repeated one, where its base starts. See WriteMarks.hpp.
+            bool prepareMarks(const Writes& written, const ZydisEncoderRequest& encoderRequest)
+            {
+                if (written.Operand >= 0)
+                {
+                    return preparePage(encoderRequest.operands[written.Operand], written.Size);
+                }
+                if (written.Implicit != ZYDIS_REGISTER_NONE)
+                {
+                    if (!isGPR32(written.Implicit))
+                    {
+                        return false;
+                    }
+                    m_Assembler.mov(marks::Page, hostGPR32(written.Implicit));
+                    if (!written.Repeated)
+                    {
+                        toPages(written.Size);
+                    }
+                }
+                return true;
+            }
+
+            void finishMarks(const Writes& written)
+            {
+                if (written.Repeated)
+                {
+                    markRange(hostGPR32(written.Implicit), written.Size);
+                }
+                else if (written.any())
+                {
+                    markPages(written.Size);
+                }
+            }
+
+            // marks::Page and marks::Last = the pages of the first and last bytes of a store
+            // of size bytes to memory, a title memory operand.
+            bool preparePage(const ZydisEncoderOperand& memory, std::int32_t size)
+            {
+                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(ZYDIS_REGISTER_R11D), memory });
+                lea.operands[1].mem.size = 4;
+                if (!emit(lea))
+                {
+                    return false;
+                }
+                toPages(size);
+                return true;
+            }
+
+            // From the address of a store of size bytes in marks::Page, the pages of its first
+            // and last bytes; a byte store has no last. SHR changes the flags, which stay on
+            // the title's stack meanwhile, below ESP.
+            void toPages(std::int32_t size)
+            {
+                const bool last = size > 1;
+                if (last)
+                {
+                    m_Assembler.lea(marks::Last, x86::ptr(marks::Page, size - 1));
+                }
+                if (m_Shrx)
+                {
+                    m_Assembler.shrx(marks::Page, marks::Page, marks::Shift);
+                    if (last)
+                    {
+                        m_Assembler.shrx(marks::Last, marks::Last, marks::Shift);
+                    }
+                    return;
+                }
+                m_Assembler.pushfq();
+                m_Assembler.shr(marks::Page, TitleWrites::PageShift);
+                if (last)
+                {
+                    m_Assembler.shr(marks::Last, TitleWrites::PageShift);
+                }
+                m_Assembler.popfq();
+            }
+
+            // After the store: the same page twice, unless it crossed into the next.
+            void markPages(std::int32_t size)
+            {
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), marks::Shift.r8());
+                if (size > 1)
+                {
+                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), marks::Shift.r8());
+                }
+            }
+
+            // Marks the pages a repeated string instruction wrote, its base having started
+            // at marks::Page and ended at end: [start, end) forwards, and backwards the
+            // elements from end's next to start's. Byte marks, so that nothing past them is
+            // marked. The loop is the one branch writes take, as long as the copy or fill
+            // itself.
+            void markRange(x86::Gp end, std::int32_t size)
+            {
+                Label backwards = m_Assembler.new_label();
+                Label ordered = m_Assembler.new_label();
+                Label next = m_Assembler.new_label();
+                m_Assembler.pushfq();
+                m_Assembler.mov(x86::r13d, end);
+                m_Assembler.cmp(marks::Page, x86::r13d);
+                m_Assembler.ja(backwards);
+                m_Assembler.lea(x86::r13d, x86::ptr(x86::r13d, -1));
+                m_Assembler.jmp(ordered);
+                m_Assembler.bind(backwards);
+                m_Assembler.lea(x86::r14d, x86::ptr(x86::r13d, size));
+                m_Assembler.lea(x86::r13d, x86::ptr(marks::Page, size - 1));
+                m_Assembler.mov(marks::Page, x86::r14d);
+                m_Assembler.bind(ordered);
+                m_Assembler.shr(marks::Page, TitleWrites::PageShift);
+                m_Assembler.shr(x86::r13d, TitleWrites::PageShift);
+                m_Assembler.bind(next);
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), marks::Shift.r8());
+                m_Assembler.inc(marks::Page);
+                m_Assembler.cmp(marks::Page, x86::r13d);
+                m_Assembler.jbe(next);
+                m_Assembler.popfq();
             }
 
             // With based addressing: memory operands are rebased; an ESP the instruction
@@ -994,6 +1184,7 @@ namespace bjit
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
             bool m_Based;
+            bool m_Shrx;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
             Address m_Address = 0;
@@ -1019,7 +1210,8 @@ namespace bjit
         m_Watches(watches),
         m_Log(log),
         m_ExitStub(exitStub),
-        m_Based(based)
+        m_Based(based),
+        m_Shrx(CpuInfo::host().features().x86().has_bmi2())
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
@@ -1068,7 +1260,7 @@ namespace bjit
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
-        BlockBuilder builder(assembler, m_ExitStub, m_Based);
+        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx);
         // The header that indirect branches check.
         assembler.embed_uint32(entry);
         assembler.embed_uint32(0);

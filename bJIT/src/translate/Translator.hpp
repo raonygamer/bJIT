@@ -71,6 +71,8 @@ namespace bjit
         const Log& m_Log;
         void* m_ExitStub;
         bool m_Based;
+        // Whether the host has BMI2's SHRX, which marks writes without touching the flags.
+        bool m_Shrx;
         ZydisFormatter m_Formatter{};
     };
 }

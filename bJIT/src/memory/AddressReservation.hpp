@@ -56,8 +56,7 @@ namespace bjit
             return m_Size;
         }
 
-        // Whether some of the reservation's writes are tracked; see WriteWatch. Decommitting
-        // tracked memory keeps the mappings tracking relies on.
+        // Whether some of the reservation's writes are tracked; see WriteWatch.
         bool tracked() const noexcept
         {
             return m_Tracked;

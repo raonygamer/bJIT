@@ -3,6 +3,9 @@
 #include <bjit/Error.hpp>
 #include <bjit/Export.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
@@ -67,6 +70,44 @@ namespace bjit
         friend bool operator==(const AddressRange&, const AddressRange&) = default;
     };
 
+    // Which pages of title memory were written: a byte for each 4 KB page of the 4 GB,
+    // nonzero once the page is written. Translated code marks the pages of each store, and
+    // host code those it writes through store or reports through note. Write tracking
+    // takes the marks; see Recompiler::trackTitleWrites.
+    class TitleWrites
+    {
+    public:
+        static constexpr std::uint32_t PageShift = 12;
+        // A byte for each page, and one past the last, which a store to that page marks as
+        // the next.
+        static constexpr std::size_t MapSize = (std::size_t{ 1 } << (32 - PageShift)) + 1;
+
+        // Reports that host code wrote [address, address + size) other than through store:
+        // copied into title memory, or had the host's kernel read a file into it. Called
+        // after the write. Thread-safe.
+        static void note(Address address, std::uint32_t size) noexcept
+        {
+            if (size == 0)
+            {
+                return;
+            }
+            const std::uint64_t first = address >> PageShift;
+            const std::uint64_t last = std::min<std::uint64_t>((std::uint64_t(address) + size - 1) >> PageShift, MapSize - 1);
+            for (std::uint64_t page = first; page <= last; page++)
+            {
+                std::atomic_ref(s_Map[page]).store(Written, std::memory_order_release);
+            }
+        }
+
+    private:
+        friend class WriteWatch;
+        friend class ExecutionStubs;
+
+        static constexpr std::uint8_t Written = 1;
+
+        alignas(64) BJIT_API static std::uint8_t s_Map[MapSize];
+    };
+
     // Title data is not necessarily aligned for the host type.
     template <typename T>
         requires std::is_trivially_copyable_v<T>
@@ -82,6 +123,7 @@ namespace bjit
     void store(Address address, const T& value) noexcept
     {
         std::memcpy(toPointer<void>(address), &value, sizeof(T));
+        TitleWrites::note(address, sizeof(T));
     }
 
     // A pointer field in a title layout: always 32 bits, unlike a native pointer.

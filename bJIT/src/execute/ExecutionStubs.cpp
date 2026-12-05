@@ -1,6 +1,7 @@
 #include "execute/ExecutionStubs.hpp"
 
 #include "execute/ThreadContext.hpp"
+#include "translate/WriteMarks.hpp"
 
 #include <asmjit/x86.h>
 
@@ -66,6 +67,9 @@ namespace bjit
         {
             a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
         }
+        // What translated code marks its writes with; MOV leaves the flags as loaded.
+        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
+        a.mov(marks::Shift, marks::ShiftValue);
         if (titleBase != 0)
         {
             // LEA leaves the flags as loaded.

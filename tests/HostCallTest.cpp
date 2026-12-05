@@ -360,13 +360,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.commitTitleMemory(base, 0x8000));
             std::vector<AddressRange> written;
             BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written).error().Code == ErrorCode::Unsupported);
-            const auto tracked = recompiler.trackTitleWrites(base, 0x10000);
-            if (!tracked)
-            {
-                // Hosts without write tracking say so.
-                BJIT_CHECK(tracked.error().Code == ErrorCode::Unsupported);
-                return;
-            }
+            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
             BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
             BJIT_CHECK(written.empty());
 
@@ -411,12 +405,7 @@ namespace bjit::tests
                 BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
                 BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
             }
-            const auto tracked = recompiler.trackTitleWrites(first, untracked - first);
-            if (!tracked)
-            {
-                BJIT_CHECK(tracked.error().Code == ErrorCode::Unsupported);
-                return;
-            }
+            BJIT_CHECK(recompiler.trackTitleWrites(first, untracked - first));
             store<std::uint32_t>(first + 0xF000, 1);
             store<std::uint32_t>(second, 2);
             std::vector<AddressRange> written;
@@ -425,6 +414,55 @@ namespace bjit::tests
             written.clear();
             BJIT_CHECK(recompiler.takeTitleWrites(first, untracked - first + 0x1000, written).error().Code == ErrorCode::Unsupported);
             BJIT_CHECK(recompiler.trackTitleWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
+        });
+
+        const TestCase s_StoresMarked("Title stores mark the pages they write, and keep the flags", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xB8, 0x00, 0x10, 0x00, 0x40,       // mov eax, 0x40001000
+                0xC7, 0x00, 0x01, 0x00, 0x00, 0x00, // mov dword [eax], 1
+                0xBB, 0x00, 0x40, 0x00, 0x40,       // mov ebx, 0x40004000
+                0x87, 0x1B,                         // xchg [ebx], ebx, which moves its own address
+                0xBF, 0x00, 0x70, 0x00, 0x40,       // mov edi, 0x40007000
+                0xB9, 0x00, 0x08, 0x00, 0x00,       // mov ecx, 0x800
+                0x31, 0xC0,                         // xor eax, eax
+                0xF3, 0xAB,                         // rep stosd, over two pages
+                0xFD,                               // std
+                0xBF, 0xFC, 0xBF, 0x00, 0x40,       // mov edi, 0x4000BFFC
+                0xB9, 0x00, 0x04, 0x00, 0x00,       // mov ecx, 0x400
+                0xF3, 0xAB,                         // rep stosd, a page downwards
+                0xFC,                               // cld
+                0x39, 0xC0,                         // cmp eax, eax
+                0xBA, 0x00, 0xD0, 0x00, 0x40,       // mov edx, 0x4000D000
+                0x89, 0x02,                         // mov [edx], eax
+                0x0F, 0x94, 0xC1,                   // setz cl, after the mark
+                0x88, 0x4A, 0x04,                   // mov [edx + 4], cl
+                0x89, 0x82, 0xFC, 0xDF, 0xFF, 0xFF, // mov [edx - 0x2004], eax, a page's last dword
+                0x89, 0x82, 0xFE, 0x1F, 0x00, 0x00, // mov [edx + 0x1FFE], eax, across two pages
+                0xC3,                               // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            constexpr Address base = 0x40000000;
+            BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
+            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
+            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
+            const auto stop = run(recompiler);
+            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(load<std::uint8_t>(base + 0xD004) == 1);
+            BJIT_CHECK(load<std::uint32_t>(base + 0x4000) == base + 0x4000);
+            std::vector<AddressRange> written;
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            // Exactly the pages written: fills from their first byte to their last, in either
+            // direction, and single stores the pages of their first and last bytes.
+            std::vector<Address> expected;
+            for (const Address page : { 0x1000u, 0x4000u, 0x7000u, 0x8000u, 0xA000u, 0xB000u, 0xD000u, 0xE000u, 0xF000u })
+            {
+                expected.push_back(base + page);
+            }
+            BJIT_CHECK(pagesOf(written) == expected);
+            written.clear();
+            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            BJIT_CHECK(written.empty());
         });
     }
 }

@@ -161,16 +161,14 @@ namespace bjit
 
         // Starts tracking writes to the 4 KB pages of the range that lie in reservations,
         // which the range may span: from now on, takeTitleWrites reports those of them that
-        // are written, by title code, host code or the host's kernel, through either address
-        // of mirrored memory. Committing or decommitting a page counts as writing it.
-        // Tracking costs a fault on the first write to a page after each report of it.
-        // Fails with Unsupported where the host cannot track writes; Linux needs
-        // userfaultfd's asynchronous write protection and PAGEMAP_SCAN (Linux 6.7).
+        // are written, through either address of mirrored memory. Committing or decommitting
+        // a page counts as writing it.
         //
-        // On Windows tracked pages are read-only until their first write after a report,
-        // and the system's own writes into them fail with ERROR_NOACCESS rather than fault:
-        // a caller passing title memory to the system writes each page from its own code
-        // first, or retries after doing so.
+        // Writes are marked in TitleWrites' map as they are made, whether pages are tracked
+        // or not: by translated code after each store, except stores through ESP, as the
+        // stack is not tracked; and by host code that writes through store, or reports what
+        // it wrote otherwise, or had the host's kernel write, through TitleWrites::note. Marks
+        // are exact: a page is reported only where something was written to it.
         BJIT_API Result<void> trackTitleWrites(Address address, std::uint32_t size);
         // Appends to written the pages of the range written since tracking started or since
         // they were last reported, and tracks them again. Ranges are at the addresses of the

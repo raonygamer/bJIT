@@ -98,7 +98,7 @@ namespace bjit
         auto committed = reservation->commit(pages.Start, pages.Size);
         if (committed && reservation->tracked())
         {
-            m_Writes.noteChanged(*reservation, pages.Start, pages.Size);
+            WriteWatch::noteChanged(pages.Start, pages.Size);
         }
         return committed;
     }
@@ -115,7 +115,7 @@ namespace bjit
         reservation->decommit(pages.Start, pages.Size);
         if (reservation->tracked())
         {
-            m_Writes.noteChanged(*reservation, pages.Start, pages.Size);
+            WriteWatch::noteChanged(pages.Start, pages.Size);
         }
         return {};
     }
@@ -128,10 +128,6 @@ namespace bjit
         if (it == m_Reservations.end())
         {
             return fail(ErrorCode::NotFound, std::format("no reservation starts at {:#x}", base));
-        }
-        if (it->second.tracked())
-        {
-            m_Writes.forget(it->second);
         }
         released = std::move(it->second);
         m_Reservations.erase(it);
@@ -198,7 +194,8 @@ namespace bjit
         auto tracked = forEachPart(address, size, [&](AddressReservation& reservation, Address start, std::size_t pages, Address) -> Result<void>
         {
             any = true;
-            return m_Writes.track(reservation, start, pages);
+            m_Writes.track(reservation, start, pages);
+            return Result<void>();
         });
         if (tracked && !any)
         {

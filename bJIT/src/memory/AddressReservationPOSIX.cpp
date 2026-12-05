@@ -213,14 +213,6 @@ namespace bjit
 
     void AddressReservation::decommit(Address address, std::size_t size) noexcept
     {
-        if (!m_Mirror && m_Tracked)
-        {
-            // Write tracking is the mapping's, which replacing it would end: its pages are
-            // given back instead, and read as zeros once committed again.
-            madvise(toPointer<void>(address), size, MADV_DONTNEED);
-            mprotect(toPointer<void>(address), size, PROT_NONE);
-            return;
-        }
         if (!m_Mirror)
         {
             // Replacing the pages discards their contents and keeps the range reserved.

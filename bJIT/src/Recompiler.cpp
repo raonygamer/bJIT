@@ -151,6 +151,7 @@ namespace bjit
             if (import.Ordinal == ordinal)
             {
                 std::atomic_ref(*toPointer<std::uint32_t>(import.Slot)).store(value);
+                TitleWrites::note(import.Slot, sizeof(std::uint32_t));
                 found = true;
             }
         }

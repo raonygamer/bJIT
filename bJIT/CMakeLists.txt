@@ -27,6 +27,7 @@ set(BJIT_SOURCES
     src/memory/AddressReservation.cpp
     src/memory/TitleArena.cpp
     src/memory/TitleMemory.cpp
+    src/memory/WriteWatch.cpp
     src/support/Log.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
@@ -36,9 +37,9 @@ set(BJIT_SOURCES
     src/xbe/XBEImage.cpp
 )
 if(WIN32)
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp src/memory/WriteWatchWindows.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp)
 else()
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp src/memory/WriteWatchPOSIX.cpp)
+    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.
