@@ -23,7 +23,7 @@ For an embedder that changes the title's own behaviour, a watched title instruct
 
 Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that it runs faster on the host while keeping the title's semantics. Its first rewrite repairs store forwarding on the title's stack: code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the title does not have, and builds the load from them. It is off by default; `magnum::setMode(Mode::AtTranslation)` optimizes blocks as they are first translated. Re-optimizing hot blocks on a thread of their own is planned.
 
-`Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits. A category that is off costs nothing but a check.
+`Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits. A category that is off costs nothing but a check, and builds without the `BJIT_LOGGING` option, which only debug builds have by default, leave the log out altogether.
 
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on it. With bKRNL and [bRunner](https://github.com/raonygamer/bRunner), which replaces the title's Direct3D, DirectSound and XInput libraries, BLACK plays its videos and menus and runs into gameplay. Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 

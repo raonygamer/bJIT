@@ -25,6 +25,10 @@ namespace bjit::tests
 
         const TestCase s_LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
         {
+            if (!logBuilt())
+            {
+                return;
+            }
             constexpr std::uint8_t code[] = {
                 0x89, 0x44, 0x24, 0xF0,       // mov [esp-0x10], eax
                 0x0F, 0x28, 0x44, 0x24, 0xF0, // movaps xmm0, [esp-0x10]

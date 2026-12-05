@@ -2,6 +2,11 @@
 
 namespace bjit
 {
+    bool logBuilt() noexcept
+    {
+        return BJIT_LOGGING != 0;
+    }
+
     void Log::set(LogSink sink, LogCategories categories)
     {
         const bool present = static_cast<bool>(sink);

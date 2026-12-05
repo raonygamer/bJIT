@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.25)
 project(bJIT VERSION 0.1.0 LANGUAGES C CXX)
 
 option(BJIT_BUILD_SHARED "Also build bJIT as a .so or .dll" ${PROJECT_IS_TOP_LEVEL})
+# Logging costs a check where bJIT translates and links, so release builds leave it out.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(BJIT_LOGGING_DEFAULT ON)
+else()
+    set(BJIT_LOGGING_DEFAULT OFF)
+endif()
+option(BJIT_LOGGING "Build Recompiler::setLog's lines in" ${BJIT_LOGGING_DEFAULT})
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/RequireX64.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
@@ -43,13 +50,15 @@ function(bjit_configure_library target)
             include/bjit/Execution.hpp
             include/bjit/Export.hpp
             include/bjit/HostCall.hpp
+            include/bjit/Log.hpp
+            include/bjit/Magnum.hpp
             include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
             include/bjit/xbe/XBEImage.hpp
     )
     target_compile_features(${target} PUBLIC cxx_std_23)
     target_include_directories(${target} PRIVATE src)
-    target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}" BJIT_LOGGING=$<BOOL:${BJIT_LOGGING}>)
     target_link_libraries(${target} PRIVATE Zydis::Zydis asmjit::asmjit)
     set_target_properties(${target} PROPERTIES
         CXX_EXTENSIONS OFF

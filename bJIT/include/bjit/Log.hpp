@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bjit/Export.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <string_view>
@@ -27,6 +29,10 @@ namespace bjit
     {
         return static_cast<LogCategories>(a) | static_cast<LogCategories>(b);
     }
+
+    // Whether this build of bJIT has its log: without the BJIT_LOGGING build option, which
+    // only debug builds have by default, Recompiler::setLog sends nothing.
+    BJIT_API bool logBuilt() noexcept;
 
     // Receives a line at a time, without a line end, on the thread whose work it tells of,
     // which may be any title thread: it must be thread-safe.

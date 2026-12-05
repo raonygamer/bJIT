@@ -11,7 +11,7 @@
 namespace bjit
 {
     // Where bJIT's lines go. A category that is off costs one relaxed load: lines are only
-    // formatted for categories that are on.
+    // formatted for categories that are on. Without BJIT_LOGGING, nothing is.
     //
     // Thread-safe, also while title threads write: a line being written when the sink
     // changes goes to the one before.
@@ -20,9 +20,14 @@ namespace bjit
     public:
         void set(LogSink sink, LogCategories categories);
 
-        bool enabled(LogCategory category) const noexcept
+        bool enabled([[maybe_unused]] LogCategory category) const noexcept
         {
+#if BJIT_LOGGING
             return (m_Categories.load(std::memory_order_relaxed) & static_cast<LogCategories>(category)) != 0;
+#else
+            // Built out: every line and its formatting go with it.
+            return false;
+#endif
         }
 
         void write(LogCategory category, std::string_view line) const;
