@@ -9,15 +9,13 @@ namespace bjit
         m_Allocator(allocator),
         m_Cache(cache),
         m_StopRequested(stopRequested),
-        m_Table(std::make_unique<std::atomic<std::uint64_t>[]>(IndirectEntries)),
-        m_MissTable(std::make_unique<std::uint64_t[]>(IndirectEntries))
+        m_Table(std::make_unique<std::atomic<std::uint64_t>[]>(IndirectEntries))
     {
     }
 
     void BlockLinker::setMissTarget(std::uintptr_t missTarget)
     {
         m_MissTarget = missTarget;
-        std::fill_n(m_MissTable.get(), IndirectEntries, missTarget);
         for (std::size_t i = 0; i < IndirectEntries; i++)
         {
             m_Table[i].store(missTarget, std::memory_order_relaxed);

@@ -69,9 +69,14 @@ namespace bjit
             retranslate(m_Parts, *address, "a hook on the instruction was removed");
             return {};
         }
-        if (m_Parts.Bindings.unhook(id))
+        if (const std::optional<Address> address = m_Parts.Bindings.unhook(id))
         {
-            // Blocks still end before the address, and the dispatcher finds what is left.
+            // Where nothing is left there, the translation of the address must be the
+            // title's code again; the call runs whatever is left otherwise.
+            if (!m_Parts.Bindings.contains(*address))
+            {
+                retranslate(m_Parts, *address, "the last hook on the function was removed");
+            }
             return {};
         }
         return fail(ErrorCode::NotFound, std::format("no hook {} is set", std::to_underlying(id)));

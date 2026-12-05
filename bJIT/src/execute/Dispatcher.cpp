@@ -21,16 +21,13 @@ namespace bjit
         constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
         constexpr std::size_t s_ESP = static_cast<std::size_t>(Register::ESP);
 
-        // What a title call made from host code changes in the context, besides the
-        // registers: kept so that the code that made it, a host function or an instruction
-        // hook inside translated code, goes on as it was.
-        struct CallerState
+        // What a nested loop changes in the context besides the title's state: kept so that
+        // the stub that ran the host code making the call, inside translated code, goes on
+        // as it was. HostRSP is the frame of the enter stub that the stub leaves through,
+        // also when the call does not return.
+        struct HostState
         {
-            explicit CallerState(const ThreadContext& context) :
-                EIP(context.EIP),
-                EFLAGS(context.EFLAGS),
-                MXCSR(context.MXCSR),
-                FPUControl(context.FPUControl),
+            explicit HostState(const ThreadContext& context) :
                 HostRSP(context.HostRSP),
                 Target(context.Target),
                 ExitLink(context.ExitLink),
@@ -41,18 +38,46 @@ namespace bjit
                 HookNext(context.HookNext),
                 HookResume(context.HookResume)
             {
+            }
+
+            void restore(ThreadContext& context) const noexcept
+            {
+                context.HostRSP = HostRSP;
+                context.Target = Target;
+                context.ExitLink = ExitLink;
+                context.IndirectTable = IndirectTable;
+                context.IndirectMiss = IndirectMiss;
+                context.Stop = Stop;
+                context.Service = Service;
+                context.HookNext = HookNext;
+                context.HookResume = HookResume;
+            }
+
+            std::uint64_t HostRSP;
+            std::uint64_t Target;
+            std::uint64_t ExitLink;
+            std::uint64_t IndirectTable;
+            std::uint64_t IndirectMiss;
+            StopReason Stop;
+            ServiceRequest Service;
+            Address HookNext;
+            std::uint64_t HookResume;
+        };
+
+        // The title's state at a host call to title code, which the call gives back but for
+        // EAX and EDX, which hold its result.
+        struct TitleState
+        {
+            explicit TitleState(const ThreadContext& context) :
+                EIP(context.EIP),
+                EFLAGS(context.EFLAGS),
+                MXCSR(context.MXCSR),
+                FPUControl(context.FPUControl)
+            {
                 std::copy(std::begin(context.GPR), std::end(context.GPR), GPR);
                 std::memcpy(XMM, context.XMM, sizeof(XMM));
             }
 
-            // HostRSP is the frame of the enter stub that a hook leaves through, also when
-            // the call does not return.
-            void restoreHostStack(ThreadContext& context) const noexcept
-            {
-                context.HostRSP = HostRSP;
-            }
-
-            // Everything but EAX and EDX, which hold the call's result.
             void restore(ThreadContext& context) const noexcept
             {
                 for (std::size_t i = 0; i < std::size(GPR); i++)
@@ -66,15 +91,6 @@ namespace bjit
                 context.EFLAGS = EFLAGS;
                 context.MXCSR = MXCSR;
                 context.FPUControl = FPUControl;
-                context.HostRSP = HostRSP;
-                context.Target = Target;
-                context.ExitLink = ExitLink;
-                context.IndirectTable = IndirectTable;
-                context.IndirectMiss = IndirectMiss;
-                context.Stop = Stop;
-                context.Service = Service;
-                context.HookNext = HookNext;
-                context.HookResume = HookResume;
                 std::memcpy(context.XMM, XMM, sizeof(XMM));
             }
 
@@ -83,15 +99,6 @@ namespace bjit
             std::uint32_t EFLAGS;
             std::uint32_t MXCSR;
             std::uint16_t FPUControl;
-            std::uint64_t HostRSP;
-            std::uint64_t Target;
-            std::uint64_t ExitLink;
-            std::uint64_t IndirectTable;
-            std::uint64_t IndirectMiss;
-            StopReason Stop;
-            ServiceRequest Service;
-            Address HookNext;
-            std::uint64_t HookResume;
             std::uint8_t XMM[8][16];
         };
 
@@ -122,6 +129,18 @@ namespace bjit
     Dispatcher::LoopEnd Dispatcher::loop(std::optional<Address> escapeESP)
     {
         ThreadContext& context = *m_Context;
+
+        struct Nesting
+        {
+            std::optional<Address>& Current;
+            std::optional<Address> Outer;
+
+            ~Nesting()
+            {
+                Current = Outer;
+            }
+        } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
+
         for (;;)
         {
             if (m_Stop)
@@ -154,18 +173,13 @@ namespace bjit
             }
             const bool bypass = m_Bypass == address;
             m_Bypass.reset();
-            if (const BindingChain* chain = bypass ? nullptr : m_Environment.Bindings.find(address))
-            {
-                callHost(*chain);
-                continue;
-            }
-            if (address >= s_KernelOrdinalBase && address < s_KernelOrdinalEnd)
+            if (address >= s_KernelOrdinalBase && address < s_KernelOrdinalEnd && !m_Environment.Bindings.contains(address))
             {
                 stop(StopReason::KernelCall);
                 return LoopEnd::Stopped;
             }
 
-            auto block = blockAt(address);
+            auto block = blockAt(address, bypass);
             if (!block)
             {
                 m_Stop = std::unexpected(std::move(block.error()));
@@ -178,7 +192,7 @@ namespace bjit
             }
             const TranslatedBlock& next = **block;
             // A bound address's own code is reached only through callOriginal: nothing links
-            // to it, and indirect branches to the address go through the dispatcher.
+            // to it, and indirect branches to the address reach the call.
             if (bypass)
             {
             }
@@ -198,9 +212,7 @@ namespace bjit
                 m_Environment.Links.remember(next);
             }
             context.Target = next.HostStart;
-            // A nested call sees every indirect branch here, as its return and any unwinding
-            // past the host function that made it are indirect branches.
-            context.IndirectTable = escapeESP ? m_Environment.Links.missTable() : m_Environment.Links.table();
+            context.IndirectTable = m_Environment.Links.table();
             context.IndirectMiss = m_Environment.Links.missTarget();
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
@@ -217,33 +229,60 @@ namespace bjit
         }
     }
 
-    void Dispatcher::callHost(const BindingChain& chain)
+    std::uint32_t Dispatcher::callHost(ThreadContext* context)
+    {
+        return static_cast<Dispatcher*>(context->Owner)->callBound();
+    }
+
+    std::uint32_t Dispatcher::callBound()
     {
         ThreadContext& context = *m_Context;
-        const auto layer = static_cast<std::uint32_t>(chain.Layers.size() - 1);
-        const HostBinding& binding = *chain.Layers[layer].Binding;
-        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain.Key, &chain, layer);
+        const BindingChain* chain = m_Environment.Bindings.find(context.EIP);
+        // Unbound since the call was translated, which is dropped already: the loop
+        // translates the address again.
+        if (!chain || m_Stop || escaped() || m_Environment.StopRequested.load(std::memory_order_relaxed))
+        {
+            return leave();
+        }
+        const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
+        const HostBinding& binding = *chain->Layers[layer].Binding;
+        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
         const Address returnAddress = frame.returnAddress();
         binding.Function(frame);
         if (m_Stop)
         {
-            return;
+            return leave();
         }
         if (m_Escaped)
         {
             // The title left the call by unwinding; it continues where it went.
             m_Escaped = false;
-            return;
+            return leave();
         }
         if (frame.exitsThread())
         {
             stop(StopReason::ThreadExit);
-            return;
+            return leave();
         }
         // Return as the called function would: pop the return address and, for callee
         // cleanup, the stack arguments.
         context.EIP = returnAddress;
-        context.GPR[static_cast<std::size_t>(Register::ESP)] += 4 + calleeCleanupBytes(binding);
+        context.GPR[s_ESP] += 4 + calleeCleanupBytes(binding);
+        return 0;
+    }
+
+    bool Dispatcher::escaped() const noexcept
+    {
+        return m_EscapeESP && m_Context->GPR[s_ESP] > *m_EscapeESP;
+    }
+
+    std::uint32_t Dispatcher::leave() noexcept
+    {
+        ThreadContext& context = *m_Context;
+        context.Stop = StopReason::None;
+        context.Service = ServiceRequest::None;
+        context.ExitLink = 0;
+        return 1;
     }
 
     void Dispatcher::serve(ServiceRequest request)
@@ -273,7 +312,8 @@ namespace bjit
         {
             return { TitleCallStatus::Stopped, 0, 0 };
         }
-        const CallerState caller(context);
+        const HostState host(context);
+        const TitleState title(context);
         const std::uint32_t savedEFLAGS = context.EFLAGS;
 
         const Address escapeESP = context.GPR[s_ESP];
@@ -291,12 +331,12 @@ namespace bjit
         context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
 
         const LoopEnd end = loop(escapeESP);
-        caller.restoreHostStack(context);
+        host.restore(context);
         switch (end)
         {
         case LoopEnd::Returned: {
             const TitleCallResult result{ TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
-            caller.restore(context);
+            title.restore(context);
             return result;
         }
         case LoopEnd::Escaped:
@@ -339,10 +379,13 @@ namespace bjit
         const Address stackPointer = context.GPR[s_ESP];
         const Address returnAddress = load<Address>(stackPointer);
         const Address savedEIP = context.EIP;
+        const HostState host(context);
         store(stackPointer, NestedReturnAddress);
         context.EIP = chain.Key;
         m_Bypass = chain.Key;
-        switch (loop(stackPointer))
+        const LoopEnd end = loop(stackPointer);
+        host.restore(context);
+        switch (end)
         {
         case LoopEnd::Returned:
             store(stackPointer, returnAddress);
@@ -368,7 +411,12 @@ namespace bjit
         ThreadContext& context = *m_Context;
         const Address address = context.EIP;
         const InstructionHookSet* hooks = m_Environment.InstructionHooks.find(address);
-        if (!hooks || m_Stop)
+        if (m_Stop || escaped())
+        {
+            // The loop sees why, and the hooks run when the instruction is reached again.
+            return leave();
+        }
+        if (!hooks)
         {
             // Removed since the translation was made; it is dropped already.
             return 0;
@@ -380,32 +428,27 @@ namespace bjit
             if (state.ended())
             {
                 // The title went elsewhere, or the thread stopped: the loop goes on from
-                // there, with nothing of translated code's pending.
+                // there.
                 m_Escaped = false;
-                context.Stop = StopReason::None;
-                context.Service = ServiceRequest::None;
-                context.ExitLink = 0;
-                return 1;
+                return leave();
             }
         }
         if (const std::optional<Address> target = state.continuation())
         {
             context.EIP = *target;
-            context.Stop = StopReason::None;
-            context.Service = ServiceRequest::None;
-            context.ExitLink = 0;
-            return 1;
+            return leave();
         }
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address) const
+    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass) const
     {
-        if (const TranslatedBlock* cached = m_Environment.Cache.find(address))
+        if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
         {
             return cached;
         }
         TranslationOptions options;
+        options.Bypass = bypass;
         magnum::Optimizer* optimizer = m_Environment.Optimizer;
         switch (magnum::mode())
         {
@@ -413,7 +456,8 @@ namespace bjit
             options.Optimize = true;
             break;
         case magnum::Mode::InBackground:
-            if (optimizer)
+            // The optimizer translates blocks again as plain ones.
+            if (optimizer && !bypass && !m_Environment.Bindings.contains(address))
             {
                 options.Counter = optimizer->counter();
             }

@@ -22,13 +22,13 @@ namespace bjit
     {
     public:
         using EnterFunction = void (*)(ThreadContext*);
-        // Runs the hooks of the instruction at the context's EIP, with the title's state in
-        // the context. Returns 0 to go on at HookResume, or else to leave for the
-        // dispatcher, which goes on at EIP.
-        using HookRunner = std::uint32_t (*)(ThreadContext*);
+        // Host code that translated code runs, with the title's state in the context: the
+        // hooks of the instruction at EIP, or the host functions bound there. Returns 0 to go
+        // on in translated code, or else to leave for the dispatcher, which goes on at EIP.
+        using HostRunner = std::uint32_t (*)(ThreadContext*);
 
         // titleBase is TitleSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HookRunner runHooks);
+        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost);
 
         void enter(ThreadContext& context) const
         {
@@ -56,10 +56,19 @@ namespace bjit
             return m_Hook;
         }
 
+        // Where a bound address's translation goes, with R15 holding the context, the title's
+        // registers live and EIP stored: as the hook stub, but it then goes on at the EIP the
+        // host functions left, through the indirect branch table, as a return does.
+        void* callAddress() const noexcept
+        {
+            return m_Call;
+        }
+
     private:
         EnterFunction m_Enter = nullptr;
         void* m_Exit = nullptr;
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
+        void* m_Call = nullptr;
     };
 }

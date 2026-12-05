@@ -58,16 +58,10 @@ namespace bjit
             return m_MissTarget;
         }
 
-        // The table indirect branches use, and one in which every lookup misses, for threads
-        // that must see each indirect branch in the dispatcher.
+        // The table indirect branches use.
         std::uintptr_t table() const noexcept
         {
             return reinterpret_cast<std::uintptr_t>(m_Table.get());
-        }
-
-        std::uintptr_t missTable() const noexcept
-        {
-            return reinterpret_cast<std::uintptr_t>(m_MissTable.get());
         }
 
         // Points the linkable jump at host address jump to target's code. Fails where the
@@ -100,7 +94,6 @@ namespace bjit
         const std::atomic<bool>& m_StopRequested;
         std::uintptr_t m_MissTarget = 0;
         std::unique_ptr<std::atomic<std::uint64_t>[]> m_Table;
-        std::unique_ptr<std::uint64_t[]> m_MissTable;
 
         std::mutex m_Mutex;
         // The linked jumps, by the host code they lead to.

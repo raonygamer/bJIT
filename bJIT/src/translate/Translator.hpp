@@ -30,6 +30,8 @@ namespace bjit
         bool Again = false;
         // Counting its entries there, for Magnum to find it hot.
         std::optional<magnum::EntryCounter> Counter;
+        // The title's own code at a bound address, in place of the call to what is bound.
+        bool Bypass = false;
     };
 
     // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
@@ -57,7 +59,7 @@ namespace bjit
     public:
         // based translates for based title addressing; see ExecutionStubs.
         // Hooked instructions' translations go to hookStub first; see ExecutionStubs.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded title code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -77,6 +79,10 @@ namespace bjit
             bool Undecodable;
         };
 
+        // The translation of a bound address: on to the call stub, which runs what is bound
+        // there and returns as the title function would; see ExecutionStubs.
+        Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
+
         // Decodes the block at entry, up to the first instruction that always ends it.
         BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
 
@@ -89,6 +95,7 @@ namespace bjit
         const Log& m_Log;
         void* m_ExitStub;
         void* m_HookStub;
+        void* m_CallStub;
         bool m_Based;
         // Whether the host has BMI2's SHRX, which marks writes without touching the flags.
         bool m_Shrx;

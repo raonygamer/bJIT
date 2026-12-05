@@ -33,6 +33,9 @@ namespace bjit
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
         // The slot in magnum::EntryCounts that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
+        // The title's own code at a bound address, which only CallFrame::callOriginal runs:
+        // found by findBypass, never by find, so nothing links to it.
+        bool Bypass = false;
     };
 
     class WatchTable;
@@ -47,6 +50,7 @@ namespace bjit
     {
     public:
         const TranslatedBlock* find(Address entry) const;
+        const TranslatedBlock* findBypass(Address entry) const;
 
         // Adds block unless its entry already has one, which another thread translated
         // first. Returns the cached block and whether it is the one given. Tells watches of
@@ -83,9 +87,21 @@ namespace bjit
             return block.Entry;
         }
 
+        // The block's key in m_Blocks: its entry, apart for bypass blocks.
+        static std::uint64_t keyOf(const TranslatedBlock& block) noexcept
+        {
+            return block.Entry | (std::uint64_t(block.Bypass) << 32);
+        }
+
+        AddressMap<TranslatedBlock, &CodeCache::entryOf>& indexOf(const TranslatedBlock& block) noexcept
+        {
+            return block.Bypass ? m_BypassIndex : m_Index;
+        }
+
         AddressMap<TranslatedBlock, &CodeCache::entryOf> m_Index;
+        AddressMap<TranslatedBlock, &CodeCache::entryOf> m_BypassIndex;
         mutable std::shared_mutex m_Mutex;
-        std::unordered_map<Address, std::unique_ptr<TranslatedBlock>> m_Blocks;
+        std::unordered_map<std::uint64_t, std::unique_ptr<TranslatedBlock>> m_Blocks;
         std::map<std::uintptr_t, const TranslatedBlock*> m_ByHostAddress;
         std::vector<std::unique_ptr<TranslatedBlock>> m_Retired;
         std::atomic<std::uintptr_t> m_LowestHost = UINTPTR_MAX;

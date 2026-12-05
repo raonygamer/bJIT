@@ -12,26 +12,31 @@ namespace bjit
         return m_Index.find(entry);
     }
 
+    const TranslatedBlock* CodeCache::findBypass(Address entry) const
+    {
+        return m_BypassIndex.find(entry);
+    }
+
     std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block, const WatchTable& watches)
     {
         std::unique_lock lock(m_Mutex);
-        if (const auto it = m_Blocks.find(block.Entry); it != m_Blocks.end())
+        if (const auto it = m_Blocks.find(keyOf(block)); it != m_Blocks.end())
         {
             return { *it->second, false };
         }
         auto owned = std::make_unique<TranslatedBlock>(std::move(block));
         const TranslatedBlock& stored = *owned;
-        m_Blocks[stored.Entry] = std::move(owned);
+        m_Blocks[keyOf(stored)] = std::move(owned);
         publish(stored, watches);
-        m_Index.insert(stored);
+        indexOf(stored).insert(stored);
         return { stored, true };
     }
 
     const TranslatedBlock* CodeCache::replace(const TranslatedBlock& old, TranslatedBlock block, const WatchTable& watches)
     {
         std::unique_lock lock(m_Mutex);
-        const auto it = m_Blocks.find(old.Entry);
-        if (it == m_Blocks.end() || it->second.get() != &old || block.Entry != old.Entry)
+        const auto it = m_Blocks.find(keyOf(old));
+        if (it == m_Blocks.end() || it->second.get() != &old || keyOf(block) != keyOf(old))
         {
             return nullptr;
         }
@@ -40,7 +45,7 @@ namespace bjit
         // The old block stays known by its host code, for faults in threads still in it.
         m_Retired.push_back(std::exchange(it->second, std::move(owned)));
         publish(stored, watches);
-        m_Index.replace(stored);
+        indexOf(stored).replace(stored);
         return &stored;
     }
 
@@ -124,7 +129,7 @@ namespace bjit
             });
             if (overlaps)
             {
-                m_Index.erase(it->first);
+                indexOf(*it->second).erase(it->second->Entry);
                 removed.push_back(it->second.get());
                 m_Retired.push_back(std::move(it->second));
                 it = m_Blocks.erase(it);

@@ -41,13 +41,20 @@ namespace bjit
         std::chrono::steady_clock::time_point TimeStampEpoch;
     };
 
-    // Runs one title thread: calls the host function bound at its EIP, or finds or translates
-    // the block there and enters it, and repeats until the thread stops. Host functions can
-    // call title code in turn, which runs a nested loop on the same thread.
+    // Runs one title thread: finds or translates the block at its EIP and enters it, and
+    // repeats until the thread stops. Host functions bound to title addresses and hooks on
+    // instructions run from translated code, through ExecutionStubs' call and hook stubs,
+    // and may call title code in turn, which runs a nested loop on the same thread.
     //
     // Translated code comes back only when it reaches something not linked yet: each time
     // it does, the dispatcher links the exit it took to the block it found and remembers
     // that block for indirect branches, so that the next pass stays in translated code.
+    // Nested loops link and look up as the outermost does; the title's return from a
+    // nested call misses, as nothing is at NestedReturnAddress.
+    //
+    // The title escapes a nested call when it unwinds its stack above the call's frame. That
+    // is seen when it next leaves translated code, for the dispatcher or host code: until
+    // then it runs as it would, on its own stack.
     class Dispatcher final : public TitleCaller
     {
     public:
@@ -65,6 +72,9 @@ namespace bjit
         // ExecutionStubs' hook runner: runs the hooks of the instruction at the context's EIP
         // on the dispatcher that owns the context.
         static std::uint32_t runHooks(ThreadContext* context);
+        // ExecutionStubs' call runner: calls what is bound at the context's EIP and returns
+        // as the title function would.
+        static std::uint32_t callHost(ThreadContext* context);
 
     private:
         enum class LoopEnd
@@ -77,12 +87,18 @@ namespace bjit
         // Runs until the thread stops, or, nested with escapeESP, until the title returns to
         // NestedReturnAddress or unwinds its stack above escapeESP.
         LoopEnd loop(std::optional<Address> escapeESP);
-        void callHost(const BindingChain& chain);
         // Runs the hooks at EIP; returns 0 to go on in translated code at HookResume, 1 to
         // leave it for the loop.
         std::uint32_t runInstructionHooks();
+        // Calls the chain bound at EIP; returns 0 to go on in translated code at the EIP it
+        // returned to, 1 to leave it for the loop.
+        std::uint32_t callBound();
+        // Whether the title has unwound its stack past the innermost nested call.
+        bool escaped() const noexcept;
+        // Clears what translated code left pending, for the loop to go on at EIP.
+        std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
-        Result<const TranslatedBlock*> blockAt(Address address) const;
+        Result<const TranslatedBlock*> blockAt(Address address, bool bypass) const;
         void stop(StopReason reason);
 
         const ExecutionEnvironment& m_Environment;
@@ -94,5 +110,7 @@ namespace bjit
         bool m_Escaped = false;
         // The bound address the loop's next pass runs the title's code at, for callOriginal.
         std::optional<Address> m_Bypass;
+        // The innermost nested loop's escapeESP.
+        std::optional<Address> m_EscapeESP;
     };
 }

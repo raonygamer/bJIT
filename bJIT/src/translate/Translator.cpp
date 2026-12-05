@@ -1269,7 +1269,7 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
@@ -1279,6 +1279,7 @@ namespace bjit
         m_Log(log),
         m_ExitStub(exitStub),
         m_HookStub(hookStub),
+        m_CallStub(callStub),
         m_Based(based),
         m_Shrx(CpuInfo::host().features().x86().has_bmi2())
     {
@@ -1313,8 +1314,34 @@ namespace bjit
         }
     }
 
+    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
+    {
+        CodeHolder code;
+        code.init(m_Runtime.environment());
+        x86::Assembler assembler(&code);
+        // A title function's flags are dead at its entry.
+        emitIndirectEntry(assembler, entry, false);
+        assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
+        assembler.jmp(imm(m_CallStub));
+        void* host = nullptr;
+        if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
+        {
+            return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
+        }
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
+        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
+        block.HostStart = block.IndirectStart + IndirectEntrySize;
+        block.HostSize = code.code_size() - IndirectEntrySize;
+        m_Log.print(LogCategory::Translation, "jitted the call at 0x{:08X} → host {:#x}", entry, block.HostStart);
+        return block;
+    }
+
     Result<std::optional<TranslatedBlock>> Translator::translate(Address entry, const TranslationOptions& options) const
     {
+        if (!options.Bypass && m_Bindings.contains(entry))
+        {
+            return translateCall(entry);
+        }
         if (m_Mapping.readableBytes(entry) == 0)
         {
             return std::nullopt;
@@ -1334,7 +1361,7 @@ namespace bjit
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx);
         emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
 
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
         if (options.Counter)
         {
             // One more entry, without the flags: load, LEA and store.

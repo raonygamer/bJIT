@@ -124,7 +124,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks);
+        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -137,7 +137,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), TitleArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), TitleArena::based());
         if (magnum::mode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
@@ -273,10 +273,14 @@ namespace bjit
 
     Result<void> Recompiler::unbindFunction(Address address)
     {
-        if (!m_State->Bindings.unbind(address))
+        State& state = *m_State;
+        if (!state.Bindings.unbind(address))
         {
             return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
         }
+        // The address's translation calls what was bound there.
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
+        state.Links.forget(removed);
         return {};
     }
 

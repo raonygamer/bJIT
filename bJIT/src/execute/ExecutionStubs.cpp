@@ -1,6 +1,7 @@
 #include "execute/ExecutionStubs.hpp"
 
 #include "execute/ThreadContext.hpp"
+#include "translate/BlockLinker.hpp"
 #include "translate/WriteMarks.hpp"
 
 #include <asmjit/x86.h>
@@ -31,7 +32,7 @@ namespace bjit
         constexpr std::int32_t s_FloatingStateSize = 512;
     }
 
-    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HookRunner runHooks)
+    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
     {
         CodeHolder code;
         code.init(runtime.environment());
@@ -120,68 +121,98 @@ namespace bjit
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
 
-        // hook: as exit, but the hooks run on the host's stack below enter's frame, which
-        // HostRSP keeps 16-byte aligned, and the title's state is loaded back after them.
-        Label hook = a.new_label();
+        // hook and call: as exit, but host code runs on the host's stack below enter's
+        // frame, which HostRSP keeps 16-byte aligned, and the title's state is loaded back
+        // after it. A hook may run anywhere in the title's code, where the x87 stack and
+        // XMM8-15, which hold stack values, may be live: those stay on the host stack. A
+        // call runs where the title calls a function, with none of them live.
         Label leave = a.new_label();
-        a.bind(hook);
-        for (std::uint32_t i = 0; i < 8; i++)
+        const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
         {
-            a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
-        }
-        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
-        a.pushfq();
-        a.pop(x86::rax);
-        a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
-        a.cld();
-        for (std::uint32_t i = 0; i < 8; i++)
-        {
-            a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
-        }
-        a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-        a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
-        // The rest of the floating-point state stays on the host stack: the x87 stack, which
-        // the hooked instruction may have values on, and XMM8-15, which hold stack values.
-        a.sub(x86::rsp, s_FloatingStateSize);
-        a.fxsave64(x86::ptr(x86::rsp));
-        a.fninit();
-        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
+            }
+            a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+            a.pushfq();
+            a.pop(x86::rax);
+            a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            a.cld();
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
+            }
+            a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+            a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
+            if (anywhere)
+            {
+                a.sub(x86::rsp, s_FloatingStateSize);
+                a.fxsave64(x86::ptr(x86::rsp));
+                a.fninit();
+            }
+            a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+            a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
 #ifdef _WIN32
-        a.mov(x86::rcx, s_Context);
-        a.sub(x86::rsp, 32);
-        a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runHooks));
-        a.call(x86::rax);
-        a.add(x86::rsp, 32);
+            a.mov(x86::rcx, s_Context);
+            a.sub(x86::rsp, 32);
+            a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
+            a.call(x86::rax);
+            a.add(x86::rsp, 32);
 #else
-        a.mov(x86::rdi, s_Context);
-        a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runHooks));
-        a.call(x86::rax);
+            a.mov(x86::rdi, s_Context);
+            a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
+            a.call(x86::rax);
 #endif
-        a.fxrstor64(x86::ptr(x86::rsp));
-        a.test(x86::eax, x86::eax);
-        a.jnz(leave);
-        a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-        for (std::uint32_t i = 0; i < 8; i++)
-        {
-            a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
-        }
-        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
-        a.popfq();
-        // From here on RSP is the title's ESP. MOV and LEA leave the flags as loaded.
-        for (std::uint32_t i = 0; i < 8; i++)
-        {
-            a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
-        }
-        // The calls may have changed what translated code marks its writes with.
-        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
-        a.mov(marks::Shift, marks::ShiftValue);
-        if (titleBase != 0)
-        {
-            a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
-        }
+            if (anywhere)
+            {
+                a.fxrstor64(x86::ptr(x86::rsp));
+            }
+            a.test(x86::eax, x86::eax);
+            a.jnz(leave);
+            a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+            a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
+            }
+            a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+            a.popfq();
+            // From here on RSP is the title's ESP. MOV, MOVZX, LEA and JMP leave the flags as
+            // loaded.
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
+            }
+            // The host code may have changed what translated code marks its writes with.
+            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
+            a.mov(marks::Shift, marks::ShiftValue);
+            if (titleBase != 0)
+            {
+                a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
+            }
+            a.jmp(resume);
+        };
+
+        Label hook = a.new_label();
+        Label hookResume = a.new_label();
+        a.bind(hook);
+        runHost(runHooks, true, hookResume);
+        a.bind(hookResume);
         a.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))));
+
+        // On at EIP through the indirect branch table, as translated code does: see
+        // BlockLinker and Translator's indirectExit.
+        Label call = a.new_label();
+        Label callResume = a.new_label();
+        a.bind(call);
+        runHost(callHost, false, callResume);
+        a.bind(callResume);
+        a.mov(x86::r14d, field(offsetof(ThreadContext, EIP), 4));
+        a.mov(x86::r11, field(offsetof(ThreadContext, IndirectTable), 8));
+        a.movzx(x86::r13d, x86::r14w);
+        static_assert(BlockLinker::IndirectIndexBits == 16);
+        a.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+
         // The title's state is in the context, with EIP where it goes on.
         a.bind(leave);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
@@ -197,6 +228,7 @@ namespace bjit
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
+        stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
         return stubs;
     }
 }
