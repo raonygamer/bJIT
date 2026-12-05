@@ -1,6 +1,6 @@
 #include "translate/CodeCache.hpp"
 
-#include "translate/InstructionWatches.hpp"
+#include "translate/WatchTable.hpp"
 
 #include <algorithm>
 #include <mutex>
@@ -12,7 +12,7 @@ namespace bjit
         return m_Index.find(entry);
     }
 
-    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block, const InstructionWatches& watches)
+    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block, const WatchTable& watches)
     {
         std::unique_lock lock(m_Mutex);
         if (const auto it = m_Blocks.find(block.Entry); it != m_Blocks.end())
@@ -27,7 +27,7 @@ namespace bjit
         return { stored, true };
     }
 
-    const TranslatedBlock* CodeCache::replace(const TranslatedBlock& old, TranslatedBlock block, const InstructionWatches& watches)
+    const TranslatedBlock* CodeCache::replace(const TranslatedBlock& old, TranslatedBlock block, const WatchTable& watches)
     {
         std::unique_lock lock(m_Mutex);
         const auto it = m_Blocks.find(old.Entry);
@@ -44,7 +44,7 @@ namespace bjit
         return &stored;
     }
 
-    void CodeCache::publish(const TranslatedBlock& stored, const InstructionWatches& watches)
+    void CodeCache::publish(const TranslatedBlock& stored, const WatchTable& watches)
     {
         m_ByHostAddress[stored.HostStart] = &stored;
         // Another thread translating the same entry waits on the lock, so none runs the

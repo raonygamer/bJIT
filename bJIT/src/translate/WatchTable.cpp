@@ -1,8 +1,8 @@
-#include "translate/InstructionWatches.hpp"
+#include "translate/WatchTable.hpp"
 
 namespace bjit
 {
-    void InstructionWatches::watch(Address address, TranslationListener listener)
+    void WatchTable::watch(Address address, TranslationListener listener)
     {
         std::scoped_lock lock(m_Mutex);
         for (const auto& entry : m_Entries)
@@ -18,7 +18,7 @@ namespace bjit
         m_Index.insert(entry);
     }
 
-    void InstructionWatches::notify(Address address, void* patchPoint) const
+    void WatchTable::notify(Address address, void* patchPoint) const
     {
         std::scoped_lock lock(m_Mutex);
         if (const Entry* entry = m_Index.find(address))

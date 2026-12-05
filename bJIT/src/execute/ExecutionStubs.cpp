@@ -27,14 +27,17 @@ namespace bjit
         constexpr std::uint32_t s_SavedXMMCount = 10;
         // After 8 pushes the stack is 8 bytes off alignment.
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
+        // FXSAVE's area, which keeps the 16-byte alignment HostRSP has.
+        constexpr std::int32_t s_FloatingStateSize = 512;
     }
 
-    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase)
+    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HookRunner runHooks)
     {
         CodeHolder code;
         code.init(runtime.environment());
         x86::Assembler a(&code);
         Label exit = a.new_label();
+        Label unwind = a.new_label();
 
         // enter(ThreadContext*)
         for (const x86::Gp& reg : s_SavedRegisters)
@@ -98,6 +101,8 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+        // The host's state as enter left it, with RSP at HostRSP and the host's MXCSR.
+        a.bind(unwind);
         for (std::uint32_t i = 0; i < s_SavedXMMCount; i++)
         {
             a.movups(x86::xmm(6 + i), x86::ptr(x86::rsp, std::int32_t(i * 16)));
@@ -115,6 +120,73 @@ namespace bjit
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
 
+        // hook: as exit, but the hooks run on the host's stack below enter's frame, which
+        // HostRSP keeps 16-byte aligned, and the title's state is loaded back after them.
+        Label hook = a.new_label();
+        Label leave = a.new_label();
+        a.bind(hook);
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.mov(field(offsetof(ThreadContext, GPR) + i * 4, 4), x86::gpd(i));
+        }
+        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+        a.pushfq();
+        a.pop(x86::rax);
+        a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+        a.cld();
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
+        }
+        a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+        a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
+        // The rest of the floating-point state stays on the host stack: the x87 stack, which
+        // the hooked instruction may have values on, and XMM8-15, which hold stack values.
+        a.sub(x86::rsp, s_FloatingStateSize);
+        a.fxsave64(x86::ptr(x86::rsp));
+        a.fninit();
+        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+#ifdef _WIN32
+        a.mov(x86::rcx, s_Context);
+        a.sub(x86::rsp, 32);
+        a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runHooks));
+        a.call(x86::rax);
+        a.add(x86::rsp, 32);
+#else
+        a.mov(x86::rdi, s_Context);
+        a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runHooks));
+        a.call(x86::rax);
+#endif
+        a.fxrstor64(x86::ptr(x86::rsp));
+        a.test(x86::eax, x86::eax);
+        a.jnz(leave);
+        a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
+        }
+        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+        a.popfq();
+        // From here on RSP is the title's ESP. MOV and LEA leave the flags as loaded.
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.mov(x86::gpd(i), field(offsetof(ThreadContext, GPR) + i * 4, 4));
+        }
+        // The calls may have changed what translated code marks its writes with.
+        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Map));
+        a.mov(marks::Shift, marks::ShiftValue);
+        if (titleBase != 0)
+        {
+            a.lea(x86::rsp, x86::ptr(x86::rsp, x86::r12));
+        }
+        a.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))));
+        // The title's state is in the context, with EIP where it goes on.
+        a.bind(leave);
+        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+        a.jmp(unwind);
+
         void* base = nullptr;
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
@@ -124,6 +196,7 @@ namespace bjit
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
+        stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         return stubs;
     }
 }

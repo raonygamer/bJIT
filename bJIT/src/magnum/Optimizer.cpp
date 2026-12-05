@@ -11,7 +11,7 @@
 
 namespace bjit::magnum
 {
-    Optimizer::Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const InstructionWatches& watches, const Log& log, const std::atomic<bool>& stopRequested) :
+    Optimizer::Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested) :
         m_Translator(translator),
         m_Cache(cache),
         m_Links(links),

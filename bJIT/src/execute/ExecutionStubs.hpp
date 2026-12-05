@@ -22,9 +22,13 @@ namespace bjit
     {
     public:
         using EnterFunction = void (*)(ThreadContext*);
+        // Runs the hooks of the instruction at the context's EIP, with the title's state in
+        // the context. Returns 0 to go on at HookResume, or else to leave for the
+        // dispatcher, which goes on at EIP.
+        using HookRunner = std::uint32_t (*)(ThreadContext*);
 
         // titleBase is TitleSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase);
+        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HookRunner runHooks);
 
         void enter(ThreadContext& context) const
         {
@@ -43,9 +47,19 @@ namespace bjit
             return m_Miss;
         }
 
+        // Where a hooked instruction's translation goes first, with R15 holding the context,
+        // the title's registers live and EIP, HookNext and HookResume stored. It stores the
+        // title's state in the context, runs the hooks on the host's stack, loads the state
+        // back and goes on at HookResume, or leaves as exit does.
+        void* hookAddress() const noexcept
+        {
+            return m_Hook;
+        }
+
     private:
         EnterFunction m_Enter = nullptr;
         void* m_Exit = nullptr;
         void* m_Miss = nullptr;
+        void* m_Hook = nullptr;
     };
 }

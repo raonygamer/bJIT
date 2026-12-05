@@ -1,0 +1,175 @@
+#pragma once
+
+#include <bjit/Error.hpp>
+#include <bjit/Execution.hpp>
+#include <bjit/Export.hpp>
+#include <bjit/HostCall.hpp>
+#include <bjit/Memory.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace bjit
+{
+    // Identifies a hook, to remove it with Recompiler::unhook. Never zero, and not reused.
+    enum class HookID : std::uint64_t
+    {
+    };
+
+    // One of the title's SSE registers, in the lanes it may be read as.
+    union XMMRegister
+    {
+        std::uint8_t U8[16];
+        std::uint32_t U32[4];
+        std::uint64_t U64[2];
+        float F32[4];
+        double F64[2];
+    };
+
+    static_assert(sizeof(XMMRegister) == 16);
+
+    // The title's state at a hooked instruction, before the instruction runs: its registers,
+    // which the hook may change, and where the thread goes on. The thread is the title's, and
+    // its memory is at the title's addresses.
+    class InstructionContext
+    {
+    public:
+        // The storage is the thread's: eight registers in i386 encoding order, EFLAGS and
+        // XMM0 to XMM7.
+        BJIT_API InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, TitleCaller* caller) noexcept;
+
+        // The hooked instruction, and the one after it.
+        Address address() const noexcept
+        {
+            return m_Address;
+        }
+
+        Address nextAddress() const noexcept
+        {
+            return m_Next;
+        }
+
+        ThreadID thread() const noexcept
+        {
+            return m_Thread;
+        }
+
+        std::uint32_t& registerValue(Register reg) noexcept
+        {
+            return m_Registers[static_cast<std::size_t>(reg)];
+        }
+
+        std::uint32_t& flags() noexcept
+        {
+            return m_Flags;
+        }
+
+        XMMRegister& xmm(std::uint32_t index) noexcept
+        {
+            return m_XMM[index];
+        }
+
+        // The 32-bit value index slots above ESP: 0 is the top of the stack.
+        BJIT_API std::uint32_t stackValue(std::uint32_t index) const noexcept;
+
+        // Goes on at address instead of the hooked instruction, once the hooks there return.
+        void continueAt(Address address) noexcept
+        {
+            m_ContinueAt = address;
+        }
+
+        // Goes on after the hooked instruction, without running it.
+        void skip() noexcept
+        {
+            m_ContinueAt = m_Next;
+        }
+
+        std::optional<Address> continuation() const noexcept
+        {
+            return m_ContinueAt;
+        }
+
+        // Calls the title function at function, as CallFrame::call does; the hooked
+        // instruction's registers are restored afterwards, except EAX and EDX.
+        BJIT_API TitleCallResult call(Address function, std::span<const std::uint32_t> arguments);
+
+        // Whether a title call escaped or stopped: the thread then goes where the title went,
+        // and the context no longer describes the hooked instruction.
+        bool ended() const noexcept
+        {
+            return m_Ended;
+        }
+
+    private:
+        Address m_Address;
+        Address m_Next;
+        std::span<std::uint32_t, 8> m_Registers;
+        std::uint32_t& m_Flags;
+        std::span<XMMRegister, 8> m_XMM;
+        ThreadID m_Thread;
+        TitleCaller* m_Caller;
+        std::optional<Address> m_ContinueAt;
+        bool m_Ended = false;
+    };
+
+    // Runs on the title's thread whenever it reaches the hooked instruction.
+    using InstructionHook = std::move_only_function<void(InstructionContext&) const>;
+
+    // The title's code changed by host code: hooks on its functions and instructions. Each
+    // takes effect for translations made from then on, and drops those made before, so
+    // that threads see it at their next entry; a thread already in a block runs it out.
+    // Thread-safe; hooks may be added and removed while the title runs, also from hooks.
+    // Owned by the Recompiler: see Recompiler::hookManager.
+    class HookManager
+    {
+    public:
+        // Runs hook whenever a title thread reaches the instruction at address, before it
+        // runs. Hooks on one instruction run in the order they were added.
+        BJIT_API HookID hookInstruction(Address address, InstructionHook hook);
+
+        // Calls function instead of the title function at address. The function may run what
+        // it replaces with CallFrame::callOriginal: the hook added before it at address, or
+        // the title's code. argumentCount and convention are as Recompiler::bindFunction's.
+        BJIT_API HookID hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+
+        // Calls after once the title function at address has returned, with the frame of its
+        // call: the result in EAX and EDX, which it may change, and the arguments in place.
+        BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
+
+        // Removes a hook. Fails with NotFound where id is no hook, or one already removed.
+        BJIT_API Result<void> unhook(HookID id);
+
+        // The hooks on the instruction or function at address, in the order they run.
+        BJIT_API std::vector<HookID> instructionHooksAt(Address address) const;
+        BJIT_API std::vector<HookID> functionHooksAt(Address address) const;
+
+        // For the Recompiler.
+        struct Parts;
+
+        explicit HookManager(Parts& parts) noexcept :
+            m_Parts(parts)
+        {
+        }
+
+        HookManager(const HookManager&) = delete;
+        HookManager& operator=(const HookManager&) = delete;
+
+    private:
+        Parts& m_Parts;
+    };
+
+    // A translation of the title's code: the block that starts at an address.
+    struct Translation
+    {
+        Address Entry;
+        // The block's host code, where the dispatcher enters it, and its size.
+        const void* Code;
+        std::size_t Size;
+        // The title instructions it holds.
+        std::uint32_t Instructions;
+    };
+}

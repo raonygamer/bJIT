@@ -15,9 +15,10 @@
 
 namespace bjit
 {
-    class HostBindings;
+    class BindingTable;
+    class InstructionHookTable;
     class ImageMapping;
-    class InstructionWatches;
+    class WatchTable;
     class Log;
 
     // How a block is translated.
@@ -45,7 +46,9 @@ namespace bjit
     // its target up in BlockLinker's table. A block also ends before a bound address, so
     // that reaching it goes through the dispatcher. A block that counts its entries starts
     // by adding one to its counter, through R13, before its first instruction. A watched instruction's translation starts
-    // with a patch point; see Recompiler::watchInstruction.
+    // with a patch point; see Recompiler::watchInstruction. A hooked instruction's starts by
+    // storing its address in EIP, the next one's in HookNext and where it goes on in
+    // HookResume, through R14, and jumping to the hook stub; see HookManager.
     //
     // Thread-safe: each translation assembles independently, and the runtime's allocator
     // serializes placement.
@@ -53,7 +56,8 @@ namespace bjit
     {
     public:
         // based translates for based title addressing; see ExecutionStubs.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, const Log& log, void* exitStub, bool based);
+        // Hooked instructions' translations go to hookStub first; see ExecutionStubs.
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded title code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -79,10 +83,12 @@ namespace bjit
         const ZydisDecoder& m_Decoder;
         asmjit::JitRuntime& m_Runtime;
         const ImageMapping& m_Mapping;
-        const HostBindings& m_Bindings;
-        const InstructionWatches& m_Watches;
+        const BindingTable& m_Bindings;
+        const WatchTable& m_Watches;
+        const InstructionHookTable& m_InstructionHooks;
         const Log& m_Log;
         void* m_ExitStub;
+        void* m_HookStub;
         bool m_Based;
         // Whether the host has BMI2's SHRX, which marks writes without touching the flags.
         bool m_Shrx;

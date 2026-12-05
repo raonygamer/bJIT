@@ -15,13 +15,15 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
     src/Recompiler.cpp
+    src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
     src/execute/ExecutionStubs.cpp
     src/execute/FaultHandler.cpp
-    src/execute/HostBindings.cpp
+    src/execute/InstructionContext.cpp
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
+    src/hook/HookManager.cpp
     src/magnum/EntryCounts.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
@@ -33,9 +35,10 @@ set(BJIT_SOURCES
     src/support/Log.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
-    src/translate/InstructionWatches.cpp
+    src/translate/InstructionHookTable.cpp
     src/translate/MarkPlan.cpp
     src/translate/Translator.cpp
+    src/translate/WatchTable.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )

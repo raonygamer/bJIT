@@ -13,7 +13,7 @@ namespace bjit
     // The title instructions whose translations host code wants to know of, and what is told.
     //
     // Thread-safe; contains takes no lock. Watches are never removed.
-    class InstructionWatches
+    class WatchTable
     {
     public:
         void watch(Address address, TranslationListener listener);
@@ -39,7 +39,7 @@ namespace bjit
         }
 
         mutable std::mutex m_Mutex;
-        AddressMap<Entry, &InstructionWatches::keyOf> m_Index;
+        AddressMap<Entry, &WatchTable::keyOf> m_Index;
         std::vector<std::unique_ptr<Entry>> m_Entries;
     };
 }

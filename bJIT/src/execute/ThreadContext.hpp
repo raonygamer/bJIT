@@ -45,6 +45,12 @@ namespace bjit
         Address FaultAddress;
         FaultKind Fault;
         ServiceRequest Service;
+        // An instruction hook's: the instruction after the hooked one, and the host code
+        // translated code goes on at once the hooks return.
+        Address HookNext;
+        std::uint64_t HookResume;
+        // The dispatcher running the thread, which runs its instruction hooks.
+        void* Owner;
         alignas(16) std::uint8_t XMM[8][16];
     };
 

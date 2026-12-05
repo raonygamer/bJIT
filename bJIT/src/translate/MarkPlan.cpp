@@ -135,7 +135,7 @@ namespace bjit
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
             const DecodedInstruction& decoded = block[index];
-            if (decoded.Watched)
+            if (decoded.barrier())
             {
                 std::ranges::for_each(open, close);
                 open.clear();

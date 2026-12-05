@@ -3,6 +3,7 @@
 #include <bjit/Magnum.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <span>
 #include <utility>
 
@@ -15,6 +16,84 @@ namespace bjit
         constexpr Address s_KernelOrdinalBase = 0x80000000;
         constexpr Address s_KernelOrdinalEnd = 0x80000200;
         constexpr std::uint32_t s_DirectionFlag = 0x400;
+
+        constexpr std::size_t s_EAX = static_cast<std::size_t>(Register::EAX);
+        constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
+        constexpr std::size_t s_ESP = static_cast<std::size_t>(Register::ESP);
+
+        // What a title call made from host code changes in the context, besides the
+        // registers: kept so that the code that made it, a host function or an instruction
+        // hook inside translated code, goes on as it was.
+        struct CallerState
+        {
+            explicit CallerState(const ThreadContext& context) :
+                EIP(context.EIP),
+                EFLAGS(context.EFLAGS),
+                MXCSR(context.MXCSR),
+                FPUControl(context.FPUControl),
+                HostRSP(context.HostRSP),
+                Target(context.Target),
+                ExitLink(context.ExitLink),
+                IndirectTable(context.IndirectTable),
+                IndirectMiss(context.IndirectMiss),
+                Stop(context.Stop),
+                Service(context.Service),
+                HookNext(context.HookNext),
+                HookResume(context.HookResume)
+            {
+                std::copy(std::begin(context.GPR), std::end(context.GPR), GPR);
+                std::memcpy(XMM, context.XMM, sizeof(XMM));
+            }
+
+            // HostRSP is the frame of the enter stub that a hook leaves through, also when
+            // the call does not return.
+            void restoreHostStack(ThreadContext& context) const noexcept
+            {
+                context.HostRSP = HostRSP;
+            }
+
+            // Everything but EAX and EDX, which hold the call's result.
+            void restore(ThreadContext& context) const noexcept
+            {
+                for (std::size_t i = 0; i < std::size(GPR); i++)
+                {
+                    if (i != s_EAX && i != s_EDX)
+                    {
+                        context.GPR[i] = GPR[i];
+                    }
+                }
+                context.EIP = EIP;
+                context.EFLAGS = EFLAGS;
+                context.MXCSR = MXCSR;
+                context.FPUControl = FPUControl;
+                context.HostRSP = HostRSP;
+                context.Target = Target;
+                context.ExitLink = ExitLink;
+                context.IndirectTable = IndirectTable;
+                context.IndirectMiss = IndirectMiss;
+                context.Stop = Stop;
+                context.Service = Service;
+                context.HookNext = HookNext;
+                context.HookResume = HookResume;
+                std::memcpy(context.XMM, XMM, sizeof(XMM));
+            }
+
+            std::uint32_t GPR[8];
+            Address EIP;
+            std::uint32_t EFLAGS;
+            std::uint32_t MXCSR;
+            std::uint16_t FPUControl;
+            std::uint64_t HostRSP;
+            std::uint64_t Target;
+            std::uint64_t ExitLink;
+            std::uint64_t IndirectTable;
+            std::uint64_t IndirectMiss;
+            StopReason Stop;
+            ServiceRequest Service;
+            Address HookNext;
+            std::uint64_t HookResume;
+            std::uint8_t XMM[8][16];
+        };
 
         std::uint32_t calleeCleanupBytes(const HostBinding& binding)
         {
@@ -34,6 +113,7 @@ namespace bjit
     Result<StopInfo> Dispatcher::run(ThreadContext& context)
     {
         m_Context = &context;
+        context.Owner = this;
         m_Stop.reset();
         loop(std::nullopt);
         return std::move(*m_Stop);
@@ -72,9 +152,11 @@ namespace bjit
                 stop(StopReason::ThreadExit);
                 return LoopEnd::Stopped;
             }
-            if (const auto binding = m_Environment.Bindings.find(address))
+            const bool bypass = m_Bypass == address;
+            m_Bypass.reset();
+            if (const BindingChain* chain = bypass ? nullptr : m_Environment.Bindings.find(address))
             {
-                callHost(*binding);
+                callHost(*chain);
                 continue;
             }
             if (address >= s_KernelOrdinalBase && address < s_KernelOrdinalEnd)
@@ -95,7 +177,12 @@ namespace bjit
                 return LoopEnd::Stopped;
             }
             const TranslatedBlock& next = **block;
-            if (exitLink != 0)
+            // A bound address's own code is reached only through callOriginal: nothing links
+            // to it, and indirect branches to the address go through the dispatcher.
+            if (bypass)
+            {
+            }
+            else if (exitLink != 0)
             {
                 if (m_Environment.Links.link(exitLink, next))
                 {
@@ -106,7 +193,10 @@ namespace bjit
                     m_Environment.Diagnostics.print(LogCategory::Linking, "could not link the exit at host {:#x} → 0x{:08X} · it goes through the dispatcher", exitLink, next.Entry);
                 }
             }
-            m_Environment.Links.remember(next);
+            if (!bypass)
+            {
+                m_Environment.Links.remember(next);
+            }
             context.Target = next.HostStart;
             // A nested call sees every indirect branch here, as its return and any unwinding
             // past the host function that made it are indirect branches.
@@ -127,10 +217,12 @@ namespace bjit
         }
     }
 
-    void Dispatcher::callHost(const HostBinding& binding)
+    void Dispatcher::callHost(const BindingChain& chain)
     {
         ThreadContext& context = *m_Context;
-        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this);
+        const auto layer = static_cast<std::uint32_t>(chain.Layers.size() - 1);
+        const HostBinding& binding = *chain.Layers[layer].Binding;
+        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain.Key, &chain, layer);
         const Address returnAddress = frame.returnAddress();
         binding.Function(frame);
         if (m_Stop)
@@ -181,12 +273,10 @@ namespace bjit
         {
             return { TitleCallStatus::Stopped, 0, 0 };
         }
-        std::uint32_t saved[8];
-        std::copy(std::begin(context.GPR), std::end(context.GPR), saved);
-        const Address savedEIP = context.EIP;
+        const CallerState caller(context);
         const std::uint32_t savedEFLAGS = context.EFLAGS;
 
-        const Address escapeESP = context.GPR[static_cast<std::size_t>(Register::ESP)];
+        const Address escapeESP = context.GPR[s_ESP];
         Address stackPointer = escapeESP;
         for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
         {
@@ -195,18 +285,18 @@ namespace bjit
         }
         stackPointer -= 4;
         store(stackPointer, NestedReturnAddress);
-        context.GPR[static_cast<std::size_t>(Register::ESP)] = stackPointer;
+        context.GPR[s_ESP] = stackPointer;
         context.EIP = function;
         // Title functions expect the direction flag clear.
         context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
 
-        switch (loop(escapeESP))
+        const LoopEnd end = loop(escapeESP);
+        caller.restoreHostStack(context);
+        switch (end)
         {
         case LoopEnd::Returned: {
-            const TitleCallResult result{ TitleCallStatus::Returned, context.GPR[static_cast<std::size_t>(Register::EAX)], context.GPR[static_cast<std::size_t>(Register::EDX)] };
-            std::copy(std::begin(saved), std::end(saved), context.GPR);
-            context.EIP = savedEIP;
-            context.EFLAGS = savedEFLAGS;
+            const TitleCallResult result{ TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            caller.restore(context);
             return result;
         }
         case LoopEnd::Escaped:
@@ -216,6 +306,97 @@ namespace bjit
             break;
         }
         return { TitleCallStatus::Stopped, 0, 0 };
+    }
+
+    TitleCallResult Dispatcher::callOriginal(CallFrame& frame)
+    {
+        ThreadContext& context = *m_Context;
+        if (m_Stop || frame.chain() == nullptr)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        const auto& chain = *static_cast<const BindingChain*>(frame.chain());
+        if (frame.layer() > 0)
+        {
+            // The host function hooked there before this one, on the same call.
+            const std::uint32_t layer = frame.layer() - 1;
+            const HostBinding& binding = *chain.Layers[layer].Binding;
+            CallFrame inner(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain.Key, &chain, layer);
+            binding.Function(inner);
+            if (m_Stop)
+            {
+                return { TitleCallStatus::Stopped, 0, 0 };
+            }
+            if (m_Escaped)
+            {
+                return { TitleCallStatus::Escaped, 0, 0 };
+            }
+            return { TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+        }
+
+        // The title's own code, on the caller's stack: only the return address changes, to
+        // come back here, and is put back afterwards.
+        const Address stackPointer = context.GPR[s_ESP];
+        const Address returnAddress = load<Address>(stackPointer);
+        const Address savedEIP = context.EIP;
+        store(stackPointer, NestedReturnAddress);
+        context.EIP = chain.Key;
+        m_Bypass = chain.Key;
+        switch (loop(stackPointer))
+        {
+        case LoopEnd::Returned:
+            store(stackPointer, returnAddress);
+            context.GPR[s_ESP] = stackPointer;
+            context.EIP = savedEIP;
+            return { TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+        case LoopEnd::Escaped:
+            m_Escaped = true;
+            return { TitleCallStatus::Escaped, 0, 0 };
+        case LoopEnd::Stopped:
+            break;
+        }
+        return { TitleCallStatus::Stopped, 0, 0 };
+    }
+
+    std::uint32_t Dispatcher::runHooks(ThreadContext* context)
+    {
+        return static_cast<Dispatcher*>(context->Owner)->runInstructionHooks();
+    }
+
+    std::uint32_t Dispatcher::runInstructionHooks()
+    {
+        ThreadContext& context = *m_Context;
+        const Address address = context.EIP;
+        const InstructionHookSet* hooks = m_Environment.InstructionHooks.find(address);
+        if (!hooks || m_Stop)
+        {
+            // Removed since the translation was made; it is dropped already.
+            return 0;
+        }
+        InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<XMMRegister, 8>(reinterpret_cast<XMMRegister*>(context.XMM), 8), m_Thread, this);
+        for (const InstructionHookSet::Entry& entry : hooks->Hooks)
+        {
+            (*entry.Hook)(state);
+            if (state.ended())
+            {
+                // The title went elsewhere, or the thread stopped: the loop goes on from
+                // there, with nothing of translated code's pending.
+                m_Escaped = false;
+                context.Stop = StopReason::None;
+                context.Service = ServiceRequest::None;
+                context.ExitLink = 0;
+                return 1;
+            }
+        }
+        if (const std::optional<Address> target = state.continuation())
+        {
+            context.EIP = *target;
+            context.Stop = StopReason::None;
+            context.Service = ServiceRequest::None;
+            context.ExitLink = 0;
+            return 1;
+        }
+        return 0;
     }
 
     Result<const TranslatedBlock*> Dispatcher::blockAt(Address address) const

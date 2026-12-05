@@ -1,13 +1,14 @@
 #include "translate/Translator.hpp"
 
-#include "execute/HostBindings.hpp"
+#include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
-#include "translate/InstructionWatches.hpp"
+#include "translate/InstructionHookTable.hpp"
 #include "translate/MarkPlan.hpp"
+#include "translate/WatchTable.hpp"
 #include "translate/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
@@ -1213,7 +1214,7 @@ namespace bjit
             for (const DecodedInstruction& decoded : block)
             {
                 const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
-                if (decoded.Watched || flags == nullptr || (flags->tested & arithmetic & ~written) != 0)
+                if (decoded.barrier() || flags == nullptr || (flags->tested & arithmetic & ~written) != 0)
                 {
                     return true;
                 }
@@ -1268,14 +1269,16 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const HostBindings& bindings, const InstructionWatches& watches, const Log& log, void* exitStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
         m_Bindings(bindings),
         m_Watches(watches),
+        m_InstructionHooks(instructionHooks),
         m_Log(log),
         m_ExitStub(exitStub),
+        m_HookStub(hookStub),
         m_Based(based),
         m_Shrx(CpuInfo::host().features().x86().has_bmi2())
     {
@@ -1296,6 +1299,7 @@ namespace bjit
             DecodedInstruction& instruction = decoded.emplace_back();
             instruction.Address = address;
             instruction.Watched = m_Watches.contains(address);
+            instruction.Hooked = m_InstructionHooks.contains(address);
             if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
             {
                 decoded.pop_back();
@@ -1342,10 +1346,22 @@ namespace bjit
         }
         // A five-byte no-op, which a hook's jump replaces whole.
         static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
-        const auto begin = [&](Address address, bool watched)
+        const auto begin = [&](Address address, bool watched, std::optional<Address> hookedNext)
         {
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
             block.Instructions.emplace_back(offset, address);
+            if (hookedNext)
+            {
+                // To the hook stub, with where the hooks are and where to come back; stores and
+                // LEA leave the flags alone.
+                Label resume = assembler.new_label();
+                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), address);
+                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookNext))), *hookedNext);
+                assembler.lea(x86::r14, x86::ptr(resume));
+                assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))), x86::r14);
+                assembler.jmp(imm(m_HookStub));
+                assembler.bind(resume);
+            }
             if (watched)
             {
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
@@ -1356,7 +1372,8 @@ namespace bjit
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const DecodedInstruction& instruction = decoded[index];
-            begin(instruction.Address, instruction.Watched);
+            const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
+            begin(instruction.Address, instruction.Watched, hookedNext);
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index]) == Outcome::EndBlock;
         }
@@ -1364,7 +1381,7 @@ namespace bjit
         {
             if (end.Undecodable)
             {
-                begin(end.Address, m_Watches.contains(end.Address));
+                begin(end.Address, m_Watches.contains(end.Address), std::nullopt);
                 builder.stop(StopReason::UndecodableInstruction, end.Address);
             }
             else

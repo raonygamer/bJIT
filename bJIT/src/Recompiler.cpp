@@ -1,19 +1,21 @@
 #include <bjit/Recompiler.hpp>
 
+#include "execute/BindingTable.hpp"
 #include "execute/Dispatcher.hpp"
 #include "execute/ExecutionStubs.hpp"
 #include "execute/FaultHandler.hpp"
-#include "execute/HostBindings.hpp"
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
+#include "hook/HookParts.hpp"
 #include "magnum/Optimizer.hpp"
 #include "memory/TitleArena.hpp"
 #include "memory/TitleMemory.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
-#include "translate/InstructionWatches.hpp"
+#include "translate/InstructionHookTable.hpp"
 #include "translate/Translator.hpp"
+#include "translate/WatchTable.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <bjit/Magnum.hpp>
@@ -23,6 +25,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -83,13 +86,17 @@ namespace bjit
         // Serializes section loads and unloads.
         std::mutex SectionMutex;
         TitleMemory Memory;
-        HostBindings Bindings;
-        InstructionWatches Watches;
+        BindingTable Bindings;
+        WatchTable Watches;
+        InstructionHookTable InstructionHooks;
         Log Diagnostics;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
         std::atomic<bool> StopRequested = false;
         BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
+        HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics };
+        HookManager Hooks{ HookParts };
+        ZydisFormatter Formatter{};
         std::optional<Translator> BlockTranslator;
         std::optional<FaultHandler> Faults;
         // Stopped once the title threads have, which tell it of their blocks.
@@ -117,7 +124,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base());
+        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -130,7 +137,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, Diagnostics, Stubs->exitAddress(), TitleArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), TitleArena::based());
         if (magnum::mode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
@@ -142,6 +149,7 @@ namespace bjit
             .Stubs = *Stubs,
             .Bindings = Bindings,
             .Watches = Watches,
+            .InstructionHooks = InstructionHooks,
             .Diagnostics = Diagnostics,
             .StopRequested = StopRequested,
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
@@ -184,6 +192,7 @@ namespace bjit
         {
             throw std::runtime_error("failed to initialize the i386 decoder");
         }
+        ZydisFormatterInit(&m_State->Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
     Recompiler::~Recompiler() = default;
@@ -395,6 +404,87 @@ namespace bjit
     std::vector<void*> Recompiler::patchPointsOf(Address address) const
     {
         return m_State->Cache.patchPointsOf(address);
+    }
+
+    HookManager& Recompiler::hookManager() noexcept
+    {
+        return m_State->Hooks;
+    }
+
+    const HookManager& Recompiler::hookManager() const noexcept
+    {
+        return m_State->Hooks;
+    }
+
+    void Recompiler::retranslate(Address address, std::uint32_t size)
+    {
+        State& state = *m_State;
+        const Address end = size > 0xFFFFFFFFu - address ? 0xFFFFFFFFu : address + size;
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, end);
+        state.Links.forget(removed);
+        if (!removed.empty())
+        {
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X}-0x{:08X} · retranslation was asked for", removed.size(), removed.size() == 1 ? "" : "s", address, end);
+        }
+    }
+
+    Result<void> Recompiler::writeCode(Address address, std::span<const std::uint8_t> bytes)
+    {
+        State& state = *m_State;
+        if (!state.Mapping)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (bytes.empty())
+        {
+            return {};
+        }
+        if (state.Mapping->readableBytes(address) < bytes.size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded title code", address, address + bytes.size()));
+        }
+        std::memcpy(toPointer<void>(address), bytes.data(), bytes.size());
+        TitleWrites::note(address, static_cast<std::uint32_t>(bytes.size()));
+        retranslate(address, static_cast<std::uint32_t>(bytes.size()));
+        return {};
+    }
+
+    std::optional<Address> Recompiler::titleAddressAt(const void* host) const noexcept
+    {
+        return m_State->Cache.titleAddressAt(reinterpret_cast<std::uintptr_t>(host));
+    }
+
+    std::optional<Translation> Recompiler::translationAt(Address entry) const
+    {
+        const TranslatedBlock* block = m_State->Cache.find(entry);
+        if (!block)
+        {
+            return std::nullopt;
+        }
+        return Translation{
+            .Entry = block->Entry,
+            .Code = reinterpret_cast<const void*>(block->HostStart),
+            .Size = block->HostSize,
+            .Instructions = static_cast<std::uint32_t>(block->Instructions.size()),
+        };
+    }
+
+    std::optional<DisassembledInstruction> Recompiler::disassemble(Address address) const
+    {
+        const State& state = *m_State;
+        const std::size_t readable = state.Mapping ? state.Mapping->readableBytes(address) : 0;
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&state.Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        {
+            return std::nullopt;
+        }
+        char text[256];
+        if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&state.Formatter, &instruction, operands, instruction.operand_count_visible, text, sizeof(text), address, nullptr)))
+        {
+            return std::nullopt;
+        }
+        return DisassembledInstruction{ .Address = address, .Length = instruction.length, .Text = text };
     }
 
     void Recompiler::setLog(LogSink sink, LogCategories categories)

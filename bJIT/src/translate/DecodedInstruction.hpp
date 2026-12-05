@@ -16,6 +16,15 @@ namespace bjit
         std::array<ZydisDecodedOperand, ZYDIS_MAX_OPERAND_COUNT> Operands{};
         // Its translation starts with a patch point, where a hook may change anything.
         bool Watched = false;
+        // Its translation starts by running its instruction hooks, which may change anything.
+        bool Hooked = false;
+
+        // Whether host code may see and change the title's state before it runs: nothing
+        // the translation keeps outside the title's registers and memory lives across it.
+        bool barrier() const noexcept
+        {
+            return Watched || Hooked;
+        }
     };
 
     // Whether BlockBuilder::translate always ends the block at the instruction.

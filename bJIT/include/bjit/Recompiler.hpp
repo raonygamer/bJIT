@@ -3,6 +3,7 @@
 #include <bjit/Error.hpp>
 #include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
+#include <bjit/HookManager.hpp>
 #include <bjit/HostCall.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/xbe/XBEImage.hpp>
@@ -11,6 +12,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -24,6 +28,15 @@ namespace bjit
     // Told of a translation of a watched title instruction: its address and the host code
     // of the translation's patch point. See Recompiler::watchInstruction.
     using TranslationListener = std::move_only_function<void(Address address, void* patchPoint) const>;
+
+    // One title instruction, as Recompiler::disassemble reads it.
+    struct DisassembledInstruction
+    {
+        bjit::Address Address;
+        std::uint32_t Length;
+        // In Intel syntax.
+        std::string Text;
+    };
 
     // Runs one title in this process. The title's memory occupies its own fixed addresses,
     // so a process holds one loaded title at a time.
@@ -129,6 +142,28 @@ namespace bjit
         // The patch points of the translations of a watched instruction that threads may
         // enter now. A thread may still run in a translation that was dropped before.
         BJIT_API std::vector<void*> patchPointsOf(Address address) const;
+
+        // Hooks on the title's functions and instructions; see HookManager.
+        BJIT_API HookManager& hookManager() noexcept;
+        BJIT_API const HookManager& hookManager() const noexcept;
+
+        // Drops the translations of the title's code in [address, address + size), so that
+        // threads translate it again when they next reach it: for host code that changed
+        // the title's code, or what its translation depends on. A thread already in a
+        // dropped block runs it out.
+        BJIT_API void retranslate(Address address, std::uint32_t size);
+
+        // Writes bytes over the title's loaded code at address and retranslates it.
+        BJIT_API Result<void> writeCode(Address address, std::span<const std::uint8_t> bytes);
+
+        // The title instruction whose translation holds the host code at host, if any.
+        BJIT_API std::optional<Address> titleAddressAt(const void* host) const noexcept;
+
+        // The translation threads enter at entry now, if there is one.
+        BJIT_API std::optional<Translation> translationAt(Address entry) const;
+
+        // The loaded title instruction at address, if it decodes.
+        BJIT_API std::optional<DisassembledInstruction> disassemble(Address address) const;
 
         // Diagnostics
 

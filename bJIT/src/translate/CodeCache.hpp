@@ -35,7 +35,7 @@ namespace bjit
         std::optional<std::uint32_t> CounterSlot;
     };
 
-    class InstructionWatches;
+    class WatchTable;
 
     // Maps title addresses to their translations, and host code back to title addresses.
     //
@@ -51,13 +51,13 @@ namespace bjit
         // Adds block unless its entry already has one, which another thread translated
         // first. Returns the cached block and whether it is the one given. Tells watches of
         // the block's patch points before any thread can find it.
-        std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block, const InstructionWatches& watches);
+        std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block, const WatchTable& watches);
 
         // Puts block in place of old, which threads stop finding; its code stays, as threads
         // may still be in it. Fails with null where old is no longer the one found for its
         // entry, as it was invalidated or replaced meanwhile. Tells watches of the block's
         // patch points before any thread can find it.
-        const TranslatedBlock* replace(const TranslatedBlock& old, TranslatedBlock block, const InstructionWatches& watches);
+        const TranslatedBlock* replace(const TranslatedBlock& old, TranslatedBlock block, const WatchTable& watches);
 
         // The patch points of address in the blocks threads can find.
         std::vector<void*> patchPointsOf(Address address) const;
@@ -76,7 +76,7 @@ namespace bjit
     private:
         void describe(const TranslatedBlock& block);
         // Makes a block just stored known by its host code and to watches. Holds the lock.
-        void publish(const TranslatedBlock& stored, const InstructionWatches& watches);
+        void publish(const TranslatedBlock& stored, const WatchTable& watches);
 
         static Address entryOf(const TranslatedBlock& block) noexcept
         {

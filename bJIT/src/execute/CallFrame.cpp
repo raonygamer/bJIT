@@ -16,6 +16,28 @@ namespace bjit
     {
     }
 
+    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller, Address function, const void* chain, std::uint32_t layer) noexcept :
+        m_Registers(registers),
+        m_Caller(caller),
+        m_Function(function),
+        m_Chain(chain),
+        m_Layer(layer),
+        m_Thread(thread),
+        m_Convention(convention)
+    {
+    }
+
+    TitleCallResult CallFrame::callOriginal()
+    {
+        if (!m_Caller || m_Ended || m_Function == 0)
+        {
+            return { TitleCallStatus::Stopped, 0, 0 };
+        }
+        const TitleCallResult result = m_Caller->callOriginal(*this);
+        m_Ended = result.Status != TitleCallStatus::Returned;
+        return result;
+    }
+
     std::uint32_t CallFrame::argument(std::uint32_t index) const noexcept
     {
         if (m_Convention == CallingConvention::Fastcall)

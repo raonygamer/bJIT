@@ -1,14 +1,15 @@
 #pragma once
 
+#include "execute/BindingTable.hpp"
 #include "execute/ExecutionStubs.hpp"
-#include "execute/HostBindings.hpp"
 #include "execute/ThreadContext.hpp"
 #include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
-#include "translate/InstructionWatches.hpp"
+#include "translate/InstructionHookTable.hpp"
 #include "translate/Translator.hpp"
+#include "translate/WatchTable.hpp"
 
 #include <bjit/Execution.hpp>
 #include <bjit/HostCall.hpp>
@@ -29,8 +30,9 @@ namespace bjit
         CodeCache& Cache;
         BlockLinker& Links;
         const ExecutionStubs& Stubs;
-        const HostBindings& Bindings;
-        const InstructionWatches& Watches;
+        const BindingTable& Bindings;
+        const WatchTable& Watches;
+        const InstructionHookTable& InstructionHooks;
         const Log& Diagnostics;
         const std::atomic<bool>& StopRequested;
         // Magnum's optimizer, where blocks are optimized in the background.
@@ -58,6 +60,11 @@ namespace bjit
         Result<StopInfo> run(ThreadContext& context);
 
         TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) override;
+        TitleCallResult callOriginal(CallFrame& frame) override;
+
+        // ExecutionStubs' hook runner: runs the hooks of the instruction at the context's EIP
+        // on the dispatcher that owns the context.
+        static std::uint32_t runHooks(ThreadContext* context);
 
     private:
         enum class LoopEnd
@@ -70,7 +77,10 @@ namespace bjit
         // Runs until the thread stops, or, nested with escapeESP, until the title returns to
         // NestedReturnAddress or unwinds its stack above escapeESP.
         LoopEnd loop(std::optional<Address> escapeESP);
-        void callHost(const HostBinding& binding);
+        void callHost(const BindingChain& chain);
+        // Runs the hooks at EIP; returns 0 to go on in translated code at HookResume, 1 to
+        // leave it for the loop.
+        std::uint32_t runInstructionHooks();
         void serve(ServiceRequest request);
         Result<const TranslatedBlock*> blockAt(Address address) const;
         void stop(StopReason reason);
@@ -82,5 +92,7 @@ namespace bjit
         std::optional<Result<StopInfo>> m_Stop;
         // Set by a nested loop that the title escaped, for the host call it escaped from.
         bool m_Escaped = false;
+        // The bound address the loop's next pass runs the title's code at, for callOriginal.
+        std::optional<Address> m_Bypass;
     };
 }

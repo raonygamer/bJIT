@@ -16,7 +16,7 @@ namespace bjit
 {
     class BlockLinker;
     class CodeCache;
-    class InstructionWatches;
+    class WatchTable;
     class Log;
     class Translator;
     struct TranslatedBlock;
@@ -44,7 +44,7 @@ namespace bjit::magnum
         // How often a scan also drops the blocks threads no longer find.
         static constexpr std::uint32_t PruneScans = 100;
 
-        Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const InstructionWatches& watches, const Log& log, const std::atomic<bool>& stopRequested);
+        Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested);
         ~Optimizer();
         Optimizer(const Optimizer&) = delete;
         Optimizer& operator=(const Optimizer&) = delete;
@@ -63,7 +63,7 @@ namespace bjit::magnum
         const Translator& m_Translator;
         CodeCache& m_Cache;
         BlockLinker& m_Links;
-        const InstructionWatches& m_Watches;
+        const WatchTable& m_Watches;
         const Log& m_Log;
         const std::atomic<bool>& m_StopRequested;
 

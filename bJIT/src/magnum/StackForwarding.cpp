@@ -201,7 +201,7 @@ namespace bjit::magnum
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
             const DecodedInstruction& decoded = block[index];
-            if (decoded.Watched)
+            if (decoded.barrier())
             {
                 forgetAll(slots);
                 continue;

@@ -53,11 +53,15 @@ namespace bjit
         std::uint32_t EDX;
     };
 
+    class CallFrame;
+
     // Runs title code on the thread of a host call. Implemented by bJIT.
     class TitleCaller
     {
     public:
         virtual TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) = 0;
+        // Runs what the frame's host function stands in for; see CallFrame::callOriginal.
+        virtual TitleCallResult callOriginal(CallFrame& frame) = 0;
 
     protected:
         ~TitleCaller() = default;
@@ -71,6 +75,8 @@ namespace bjit
     {
     public:
         BJIT_API CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller = nullptr) noexcept;
+        // For bJIT: a host function bound at function, the layer'th of those there.
+        BJIT_API CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller, Address function, const void* chain, std::uint32_t layer) noexcept;
 
         // Argument index, counting from zero, as a 32-bit value. A 64-bit argument takes
         // two consecutive indices, low half first.
@@ -102,6 +108,36 @@ namespace bjit
         // EDX, which are in the result. Fails as Stopped when the frame has no caller.
         BJIT_API TitleCallResult call(Address function, std::span<const std::uint32_t> arguments);
 
+        // Runs what the host function stands in for, on the same frame: the host function
+        // hooked there before it, or else the title's own code at the address, which sees
+        // the caller's return address, arguments and registers as they are now. Once it
+        // returns, the registers are as it left them, ESP as before the call, and EAX and
+        // EDX also in the result. A host function may call it any number of times.
+        BJIT_API TitleCallResult callOriginal();
+
+        // The title address the host function is bound at; 0 for a frame bJIT did not make.
+        Address function() const noexcept
+        {
+            return m_Function;
+        }
+
+        // For bJIT: the host functions bound at function(), and this one's place among them.
+        const void* chain() const noexcept
+        {
+            return m_Chain;
+        }
+
+        std::uint32_t layer() const noexcept
+        {
+            return m_Layer;
+        }
+
+        // For bJIT: marks the frame as ended by a title call that escaped or stopped.
+        void endedBy(TitleCallStatus status) noexcept
+        {
+            m_Ended = m_Ended || status != TitleCallStatus::Returned;
+        }
+
         // Whether a title call escaped or stopped, after which the frame no longer
         // describes the call and returns() does nothing.
         bool ended() const noexcept
@@ -123,6 +159,9 @@ namespace bjit
     private:
         std::span<std::uint32_t, 8> m_Registers;
         TitleCaller* m_Caller;
+        Address m_Function = 0;
+        const void* m_Chain = nullptr;
+        std::uint32_t m_Layer = 0;
         ThreadID m_Thread;
         CallingConvention m_Convention;
         bool m_ExitsThread = false;

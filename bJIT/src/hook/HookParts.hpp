@@ -1,0 +1,26 @@
+#pragma once
+
+#include "execute/BindingTable.hpp"
+#include "support/Log.hpp"
+#include "translate/BlockLinker.hpp"
+#include "translate/CodeCache.hpp"
+#include "translate/InstructionHookTable.hpp"
+
+#include <bjit/HookManager.hpp>
+
+#include <atomic>
+#include <cstdint>
+
+namespace bjit
+{
+    // What a HookManager changes: the Recompiler's.
+    struct HookManager::Parts
+    {
+        BindingTable& Bindings;
+        InstructionHookTable& InstructionHooks;
+        CodeCache& Cache;
+        BlockLinker& Links;
+        const Log& Diagnostics;
+        std::atomic<std::uint64_t> LastID = 0;
+    };
+}
