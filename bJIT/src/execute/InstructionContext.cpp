@@ -24,7 +24,7 @@ namespace bjit
         {
             return { TitleCallStatus::Stopped, 0, 0 };
         }
-        const TitleCallResult result = m_Caller->callTitle(function, arguments);
+        const TitleCallResult result = m_Caller->call(function, arguments);
         m_Ended = result.Status != TitleCallStatus::Returned;
         return result;
     }

@@ -66,7 +66,7 @@ namespace bjit
     class TitleCaller
     {
     public:
-        virtual TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) = 0;
+        virtual TitleCallResult call(Address function, std::span<const std::uint32_t> arguments) = 0;
         // Runs what the frame's host function stands in for; see CallFrame::callOriginal.
         virtual TitleCallResult callOriginal(CallFrame& frame) = 0;
 

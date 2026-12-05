@@ -86,7 +86,7 @@ namespace bjit
             return m_Stop;
         }
 
-        TitleCallResult callTitle(Address function, std::span<const std::uint32_t> arguments) override;
+        TitleCallResult call(Address function, std::span<const std::uint32_t> arguments) override;
         TitleCallResult callOriginal(CallFrame& frame) override;
 
         // ExecutionStubs' hook runner: runs the hooks of the instruction at the context's EIP

@@ -168,8 +168,8 @@ namespace bjit
         ThreadContext& context = *m_Context;
         const std::uint32_t eax = context.GPR[s_EAX];
         const std::uint32_t edx = context.GPR[s_EDX];
-        // callTitle gives back the rest as it finds it, so the register arguments are set
-        // over a copy of the thread's registers taken first.
+        // The call without registers gives back the rest as it finds it, so the register
+        // arguments are set over a copy of the thread's registers taken first.
         std::uint32_t kept[8];
         std::copy(std::begin(context.GPR), std::end(context.GPR), kept);
         for (const RegisterValue& value : registers)
@@ -179,7 +179,7 @@ namespace bjit
                 context.GPR[static_cast<std::size_t>(value.Register)] = value.Value;
             }
         }
-        const TitleCallResult result = callTitle(function, stack);
+        const TitleCallResult result = call(function, stack);
         if (result.Status == TitleCallStatus::Returned)
         {
             std::copy(std::begin(kept), std::end(kept), context.GPR);
@@ -380,7 +380,7 @@ namespace bjit
         }
     }
 
-    TitleCallResult Dispatcher::callTitle(Address function, std::span<const std::uint32_t> arguments)
+    TitleCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> arguments)
     {
         ThreadContext& context = *m_Context;
         if (m_Stop)
