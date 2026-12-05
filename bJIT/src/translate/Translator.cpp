@@ -35,8 +35,6 @@ namespace bjit
         constexpr x86::Gp s_Context = x86::r15;
         constexpr ZydisRegister s_Scratch = ZYDIS_REGISTER_R14D;
         constexpr ZydisRegister s_Address = ZYDIS_REGISTER_R13D;
-        // The title's ESP; with based addressing, plus the base.
-        constexpr ZydisRegister StackPointer = ZYDIS_REGISTER_R9D;
         // With based addressing.
         constexpr ZydisRegister s_Base = ZYDIS_REGISTER_R12;
         // A displacement this short off a register is taken as a field of what the register
