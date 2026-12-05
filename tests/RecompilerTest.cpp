@@ -3,7 +3,14 @@
 
 #include <bjit/Recompiler.hpp>
 
+#include <array>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 namespace bjit::tests
 {
@@ -64,6 +71,53 @@ namespace bjit::tests
             }
             Recompiler second;
             BJIT_CHECK(second.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+        });
+        const TestCase s_CodeMap("A code map names instructions apart from their marks and lookups, and the stubs", []
+        {
+            constexpr Address stored = SyntheticXBE::DataAddress + 0x80;
+            constexpr std::array<std::uint8_t, 17> code = {
+                0xC7,
+                0x05, // mov dword [stored], 1
+                static_cast<std::uint8_t>(stored),
+                static_cast<std::uint8_t>(stored >> 8),
+                static_cast<std::uint8_t>(stored >> 16),
+                static_cast<std::uint8_t>(stored >> 24),
+                0x01,
+                0x00,
+                0x00,
+                0x00,
+                0xE8,
+                0x01,
+                0x00,
+                0x00,
+                0x00, // call function
+                0xC3, // ret
+                0xC3, // function: ret
+            };
+            const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
+            {
+                Recompiler recompiler;
+                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+                BJIT_CHECK(recompiler.setCodeMap(path));
+                const auto stop = recompiler.run();
+                BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            }
+            std::stringstream map;
+            map << std::ifstream(path).rdbuf();
+            std::filesystem::remove(path);
+            const std::string text = map.str();
+            const auto named = [&](std::string_view name)
+            {
+                return text.find(std::format(" {}\n", name)) != std::string::npos;
+            };
+            constexpr Address entry = SyntheticXBE::TextAddress;
+            BJIT_CHECK(named(std::format("title_{:08x}", entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.marks", entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.indirect", entry)));
+            BJIT_CHECK(named(std::format("title_{:08x}.lookup", entry + 15)));
+            BJIT_CHECK(named(std::format("title_{:08x}.lookup", entry + 16)));
+            BJIT_CHECK(named("bjit_exit"));
+            BJIT_CHECK(named("bjit_indirect_miss"));
         });
     }
 }

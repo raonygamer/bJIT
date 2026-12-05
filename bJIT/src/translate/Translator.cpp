@@ -126,11 +126,13 @@ namespace bjit
         {
         public:
             // shrx is whether the host has BMI2's SHRX, which marks writes without the flags.
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx) :
+            // spans, where not null, gets the spans of what the translation adds.
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx, std::vector<CodeSpan>* spans) :
                 m_Assembler(assembler),
                 m_ExitStub(exitStub),
                 m_Based(based),
-                m_Shrx(shrx)
+                m_Shrx(shrx),
+                m_Spans(spans)
             {
             }
 
@@ -267,6 +269,7 @@ namespace bjit
             // for the dispatcher. See BlockLinker.
             void indirectExit()
             {
+                const SpanScope scope(*this, CodePart::IndirectLookup);
                 m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
                 static_assert(BlockLinker::IndirectIndexBits == 16);
@@ -823,7 +826,10 @@ namespace bjit
                 }
                 const Writes written = writes();
                 const bool own = m_Marks.Mark == MarkPlan::Kind::Own || written.Operand < 0;
-                if (own && !prepareMarks(written, encoderRequest))
+                if (own && !span(CodePart::WriteMarks, [&]
+                {
+                    return prepareMarks(written, encoderRequest);
+                }))
                 {
                     return unsupported();
                 }
@@ -838,9 +844,13 @@ namespace bjit
                 }
                 if (outcome == Outcome::Continue && own)
                 {
+                    const SpanScope scope(*this, CodePart::WriteMarks);
                     finishMarks(written);
                 }
-                else if (outcome == Outcome::Continue && m_Marks.Mark == MarkPlan::Kind::Span && !markSpan(written))
+                else if (outcome == Outcome::Continue && m_Marks.Mark == MarkPlan::Kind::Span && !span(CodePart::WriteMarks, [&]
+                {
+                    return markSpan(written);
+                }))
                 {
                     return unsupported();
                 }
@@ -1186,10 +1196,47 @@ namespace bjit
                 return std::nullopt;
             }
 
+            // Records the code emitted while it lives as a span of part.
+            class SpanScope
+            {
+            public:
+                SpanScope(BlockBuilder& builder, CodePart part) noexcept :
+                    m_Builder(builder),
+                    m_Start(builder.m_Assembler.offset()),
+                    m_Part(part)
+                {
+                }
+
+                ~SpanScope()
+                {
+                    const std::size_t end = m_Builder.m_Assembler.offset();
+                    if (m_Builder.m_Spans && end > m_Start)
+                    {
+                        m_Builder.m_Spans->push_back({ static_cast<std::uint32_t>(m_Start - IndirectEntrySize), static_cast<std::uint32_t>(end - IndirectEntrySize), m_Part });
+                    }
+                }
+
+                SpanScope(const SpanScope&) = delete;
+                SpanScope& operator=(const SpanScope&) = delete;
+
+            private:
+                BlockBuilder& m_Builder;
+                std::size_t m_Start;
+                CodePart m_Part;
+            };
+
+            template <typename Emit>
+            bool span(CodePart part, const Emit& emit)
+            {
+                const SpanScope scope(*this, part);
+                return emit();
+            }
+
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
             bool m_Based;
             bool m_Shrx;
+            std::vector<CodeSpan>* m_Spans;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
             Address m_Address = 0;
@@ -1328,7 +1375,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host);
         block.HostStart = block.IndirectStart + IndirectEntrySize;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -1358,10 +1405,10 @@ namespace bjit
         CodeHolder code;
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
-        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx);
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
+        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Shrx, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
         emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
 
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
         if (options.Counter)
         {
             // One more entry, without the flags: load, LEA and store.

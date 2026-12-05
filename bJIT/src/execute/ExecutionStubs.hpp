@@ -4,6 +4,8 @@
 
 #include <asmjit/core.h>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace bjit
@@ -64,11 +66,24 @@ namespace bjit
             return m_Call;
         }
 
+        // A part of the stubs' code, for profilers.
+        struct Part
+        {
+            const char* Name;
+            std::uintptr_t Start;
+            std::size_t Size;
+        };
+
+        // The stubs' code, by part.
+        std::array<Part, 5> parts() const noexcept;
+
     private:
         EnterFunction m_Enter = nullptr;
         void* m_Exit = nullptr;
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
         void* m_Call = nullptr;
+        // Where the stubs' code ends.
+        void* m_End = nullptr;
     };
 }

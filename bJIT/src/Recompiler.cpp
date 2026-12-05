@@ -114,6 +114,9 @@ namespace bjit
 
         // Creates what title threads run with, once an image is loaded.
         Result<const ExecutionEnvironment*> environment();
+        // Describes the stubs in the code map, and has translations record their spans for
+        // it. Holds EnvironmentMutex, with the environment made.
+        void describeCode();
         Result<void> setThunks(std::uint32_t ordinal, Address value);
     };
 
@@ -147,6 +150,10 @@ namespace bjit
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
         BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), TitleArena::based());
+        if (Cache.describing())
+        {
+            describeCode();
+        }
         if (magnum::mode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
@@ -166,6 +173,15 @@ namespace bjit
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
+    }
+
+    void Recompiler::State::describeCode()
+    {
+        BlockTranslator->recordSpans();
+        for (const ExecutionStubs::Part& part : Stubs->parts())
+        {
+            Cache.describe(part.Name, part.Start, part.Size);
+        }
     }
 
     Result<void> Recompiler::State::setThunks(std::uint32_t ordinal, Address value)
@@ -525,9 +541,15 @@ namespace bjit
 
     Result<void> Recompiler::setCodeMap(const std::filesystem::path& path)
     {
-        if (!m_State->Cache.describeTo(path))
+        State& state = *m_State;
+        std::scoped_lock lock(state.EnvironmentMutex);
+        if (!state.Cache.describeTo(path))
         {
             return fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
+        }
+        if (state.Environment)
+        {
+            state.describeCode();
         }
         return {};
     }

@@ -13,12 +13,31 @@
 #include <memory>
 #include <optional>
 #include <shared_mutex>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace bjit
 {
+    // What translated code does besides the title's instructions, as profilers tell it.
+    enum class CodePart : std::uint8_t
+    {
+        // Marking the pages a store wrote; see WriteMarks.hpp.
+        WriteMarks,
+        // An indirect branch's or a return's lookup of its target in the table.
+        IndirectLookup,
+    };
+
+    // Host code, in offsets from a block's HostStart, that is part of an instruction's
+    // translation but not the instruction's own work.
+    struct CodeSpan
+    {
+        std::uint32_t Start;
+        std::uint32_t End;
+        CodePart Part;
+    };
+
     // The translation of one block of title code, entered at its first instruction.
     struct TranslatedBlock
     {
@@ -29,6 +48,9 @@ namespace bjit
         std::uintptr_t IndirectStart;
         // Host code offset and title address of each translated instruction, in order.
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
+        // What the instructions' code does besides their own work, in order: recorded only
+        // while a code map is written.
+        std::vector<CodeSpan> Spans;
         // Host code offset and title address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
         // The slot in magnum::EntryCounts that the block counts its entries in, if any.
@@ -70,8 +92,20 @@ namespace bjit
         std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
 
         // Describes the blocks added from now on in a perf map at path, as profilers read
-        // /tmp/perf-<pid>.map: a line per instruction, with its host code and title address.
+        // /tmp/perf-<pid>.map: a line per instruction, title_<address>, with the code its
+        // translation adds apart, as title_<address>.marks for write marks and
+        // title_<address>.lookup for an indirect branch's lookup, and each block's indirect
+        // entry as title_<entry>.indirect.
         bool describeTo(const std::filesystem::path& path);
+
+        // Whether a perf map is written.
+        bool describing() const noexcept
+        {
+            return m_Describing.load(std::memory_order_relaxed);
+        }
+
+        // Names host code that is no block's in the perf map, such as the execution stubs.
+        void describe(std::string_view name, std::uintptr_t start, std::size_t size);
 
         // Stops finding blocks with instructions in [begin, end), so that they are translated
         // again, and returns them. Their code stays, since a thread may still be leaving it.
@@ -108,5 +142,6 @@ namespace bjit
         std::atomic<std::uintptr_t> m_HighestHost = 0;
         // The perf map, written as blocks are added.
         std::unique_ptr<std::FILE, int (*)(std::FILE*)> m_Map{ nullptr, &std::fclose };
+        std::atomic<bool> m_Describing = false;
     };
 }

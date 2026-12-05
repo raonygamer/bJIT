@@ -9,6 +9,7 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <atomic>
 #include <optional>
 #include <string>
 #include <vector>
@@ -70,6 +71,12 @@ namespace bjit
         // The instruction at address, disassembled, or empty when it is not readable.
         std::string describe(Address address) const;
 
+        // Records the spans of translations from now on, for a code map.
+        void recordSpans() noexcept
+        {
+            m_RecordSpans.store(true, std::memory_order_relaxed);
+        }
+
     private:
         // Where decoding stopped: the address the block goes on at, or the undecodable
         // instruction there.
@@ -100,5 +107,6 @@ namespace bjit
         // Whether the host has BMI2's SHRX, which marks writes without touching the flags.
         bool m_Shrx;
         ZydisFormatter m_Formatter{};
+        std::atomic<bool> m_RecordSpans = false;
     };
 }

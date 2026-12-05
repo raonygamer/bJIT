@@ -70,18 +70,48 @@ namespace bjit
     {
         std::unique_lock lock(m_Mutex);
         m_Map.reset(std::fopen(path.string().c_str(), "w"));
+        m_Describing.store(m_Map != nullptr, std::memory_order_relaxed);
         return m_Map != nullptr;
+    }
+
+    void CodeCache::describe(std::string_view name, std::uintptr_t start, std::size_t size)
+    {
+        std::unique_lock lock(m_Mutex);
+        if (m_Map && size != 0)
+        {
+            std::fprintf(m_Map.get(), "%zx %zx %.*s\n", static_cast<std::size_t>(start), size, static_cast<int>(name.size()), name.data());
+            std::fflush(m_Map.get());
+        }
     }
 
     void CodeCache::describe(const TranslatedBlock& block)
     {
+        const auto line = [&](std::uint32_t start, std::uint32_t end, Address address, const char* part)
+        {
+            if (end > start)
+            {
+                std::fprintf(m_Map.get(), "%zx %x title_%08x%s\n", static_cast<std::size_t>(block.HostStart + start), end - start, address, part);
+            }
+        };
+        if (block.IndirectStart != 0)
+        {
+            std::fprintf(m_Map.get(), "%zx %zx title_%08x.indirect\n", static_cast<std::size_t>(block.IndirectStart), static_cast<std::size_t>(block.HostStart - block.IndirectStart), block.Entry);
+        }
         // Each instruction's code runs to the next one's; the last one's takes the block's
-        // exit too.
+        // exit too. The spans within it are named apart.
+        auto span = block.Spans.begin();
         for (std::size_t i = 0; i < block.Instructions.size(); i++)
         {
             const auto [offset, address] = block.Instructions[i];
-            const std::size_t end = i + 1 < block.Instructions.size() ? block.Instructions[i + 1].first : block.HostSize;
-            std::fprintf(m_Map.get(), "%zx %zx title_%08x\n", static_cast<std::size_t>(block.HostStart + offset), end - offset, address);
+            const auto end = static_cast<std::uint32_t>(i + 1 < block.Instructions.size() ? block.Instructions[i + 1].first : block.HostSize);
+            std::uint32_t at = offset;
+            for (; span != block.Spans.end() && span->Start < end; ++span)
+            {
+                line(at, span->Start, address, "");
+                line(span->Start, span->End, address, span->Part == CodePart::WriteMarks ? ".marks" : ".lookup");
+                at = span->End;
+            }
+            line(at, end, address, "");
         }
         // Read while the title still runs.
         std::fflush(m_Map.get());

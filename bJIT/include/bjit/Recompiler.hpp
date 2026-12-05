@@ -192,9 +192,12 @@ namespace bjit
         BJIT_API void setLog(LogSink sink, LogCategories categories);
 
         // Profiling
-        // Describes the code translated from now on in a perf map at path, a line for each
-        // title instruction with its host code and title address, as perf and other
-        // profilers read /tmp/perf-<pid>.map. Fails with FileNotWritable where path cannot be written.
+        // Describes the code translated from now on in a perf map at path, as perf and other
+        // profilers read /tmp/perf-<pid>.map: title_<address> for each title instruction's
+        // code, title_<address>.marks for the write marks its translation adds,
+        // title_<address>.lookup for an indirect branch's or a return's lookup of its target,
+        // title_<entry>.indirect for a block's indirect entry, and bjit_ names for the
+        // execution stubs. Fails with FileNotWritable where path cannot be written.
         BJIT_API Result<void> setCodeMap(const std::filesystem::path& path);
 
         // Title memory
