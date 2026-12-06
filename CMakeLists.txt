@@ -6,6 +6,7 @@ project(bJITSolution LANGUAGES C CXX)
 option(BJIT_BUILD_SHARED "Also build bJIT as a .so or .dll" ${PROJECT_IS_TOP_LEVEL})
 option(BJIT_BUILD_RUNNER "Build the bJIT runner executable" ${PROJECT_IS_TOP_LEVEL})
 option(BJIT_BUILD_TESTS "Register bJIT tests" ${PROJECT_IS_TOP_LEVEL})
+option(BJIT_BUILD_BENCHMARKS "Build the synthetic benchmark" ${PROJECT_IS_TOP_LEVEL})
 
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -13,6 +14,10 @@ if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
     set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+endif()
+
+if(BJIT_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 if(BJIT_BUILD_TESTS)
