@@ -3,6 +3,7 @@
 #include "magnum/EntryCounts.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
+#include "translate/RuleTable.hpp"
 
 #include <bjit/Error.hpp>
 
@@ -66,7 +67,8 @@ namespace bjit
     public:
         // based translates for based title addressing; see ExecutionStubs.
         // Hooked instructions' translations go to hookStub first; see ExecutionStubs.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
+        // rules are asked about each instruction; see TranslationRule.
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded title code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -76,6 +78,16 @@ namespace bjit
 
         // The instruction at address, disassembled, or empty when it is not readable.
         std::string describe(Address address) const;
+
+        // Whether code entered at block may read an arithmetic flag before writing it, so
+        // that the flags it is entered with matter. A direct call is followed into its
+        // target's first block, as functions may read the flags their caller's last call
+        // returned: the C runtime's sin and cos branch on a test one helper returns in ZF,
+        // in the next one they call. Past a function that returns from that block without
+        // writing them all, the caller's code is followed on. The flags are taken to matter
+        // where a hook may see them first, and where the code cannot be seen: past an
+        // indirect call, calls too deep, or a block that leaves other than by returning.
+        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
 
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept
@@ -92,6 +104,17 @@ namespace bjit
             bool Undecodable;
         };
 
+        // A rule's instructions in a block: Count from Index.
+        struct Ruling
+        {
+            std::uint32_t Index;
+            std::uint32_t Count;
+            const TranslationRule* Rule;
+        };
+
+        // Asks rules about each of block's instructions, and marks those they take.
+        std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
+
         // The translation of a bound address: on to the call stub, which runs what is bound
         // there and returns as the title function would; see ExecutionStubs.
         Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
@@ -99,15 +122,6 @@ namespace bjit
         // Decodes the block at entry, up to the first instruction that always ends it.
         BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
 
-        // Whether code entered at block may read an arithmetic flag before writing it, so
-        // that the flags it is entered with matter. A direct call is followed into its
-        // target's first block, as functions may read the flags their caller's last call
-        // returned: the C runtime's sin and cos branch on a test one helper returns in ZF,
-        // in the next one they call. Past a function that returns from that block without
-        // writing them all, the caller's code is followed on. The flags are taken to matter
-        // where a hook may see them first, and where the code cannot be seen: past an
-        // indirect call, calls too deep, or a block that leaves other than by returning.
-        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
         // Follows the flags through block, depth calls in, with written those already
         // written: true where one of the rest is read first, false where all are written
         // first, none where the block ends first, with written then those it wrote too.
@@ -119,6 +133,7 @@ namespace bjit
         const BindingTable& m_Bindings;
         const WatchTable& m_Watches;
         const InstructionHookTable& m_InstructionHooks;
+        const RuleTable& m_Rules;
         const Log& m_Log;
         void* m_ExitStub;
         void* m_HookStub;

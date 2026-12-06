@@ -22,6 +22,8 @@ namespace bjit
                 return ".lookup";
             case CodePart::ReturnCheck:
                 return ".return";
+            case CodePart::Rule:
+                return ".rule";
             }
             return "";
         }

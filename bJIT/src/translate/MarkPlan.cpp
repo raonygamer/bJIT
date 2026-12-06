@@ -135,12 +135,13 @@ namespace bjit
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
             const DecodedInstruction& decoded = block[index];
-            if (decoded.barrier())
+            // A rule's translation marks what it stores itself.
+            if (decoded.barrier() || decoded.Ruled)
             {
                 std::ranges::for_each(open, close);
                 open.clear();
             }
-            if (const std::optional<Store> store = shareableStore(decoded))
+            if (const std::optional<Store> store = decoded.Ruled ? std::nullopt : shareableStore(decoded))
             {
                 const auto same = std::ranges::find_if(open, [&](const Gathered& gathered)
                 {

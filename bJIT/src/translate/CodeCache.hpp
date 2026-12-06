@@ -30,6 +30,8 @@ namespace bjit
         // A call's check, where it returns, that the return came back to the instruction
         // after it.
         ReturnCheck,
+        // A translation rule's translation of instructions; see TranslationRule.
+        Rule,
     };
 
     // Where a call's translation checks the title address a return came back with, in

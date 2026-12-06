@@ -30,6 +30,10 @@ namespace bjit
     using TranslationListener = std::move_only_function<void(Address address, void* patchPoint) const>;
 
     // One title instruction, as Recompiler::disassemble reads it.
+    // See TranslationRule.hpp, which declares them whole.
+    class TranslationRule;
+    enum class TranslationRuleID : std::uint64_t;
+
     struct DisassembledInstruction
     {
         bjit::Address Address;
@@ -161,6 +165,18 @@ namespace bjit
         // The patch points of the translations of a watched instruction that threads may
         // enter now. A thread may still run in a translation that was dropped before.
         BJIT_API std::vector<void*> patchPointsOf(Address address) const;
+
+        // Adds a rule that translates instructions in its own way, asked after those added
+        // before. Translations made before are dropped, so that the rule sees every block
+        // from then on. See TranslationRule.
+        BJIT_API TranslationRuleID addTranslationRule(std::shared_ptr<const TranslationRule> rule);
+
+        // Removes a rule, and drops the translations made before, so that what it
+        // translated is translated again without it. Waits for the translations that may
+        // still be asking it; once it returns, nothing calls the rule again, though threads
+        // may still run code it emitted, which must not depend on it. Fails with NotFound
+        // where id is no rule, or one already removed.
+        BJIT_API Result<void> removeTranslationRule(TranslationRuleID id);
 
         // Hooks on the title's functions and instructions; see HookManager.
         BJIT_API HookManager& hookManager() noexcept;

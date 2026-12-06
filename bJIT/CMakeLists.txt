@@ -38,6 +38,7 @@ set(BJIT_SOURCES
     src/translate/CodeCache.cpp
     src/translate/InstructionHookTable.cpp
     src/translate/MarkPlan.cpp
+    src/translate/RuleTable.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
     src/xbe/ImageMapping.cpp
@@ -62,12 +63,14 @@ function(bjit_configure_library target)
             include/bjit/Magnum.hpp
             include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
+            include/bjit/TranslationRule.hpp
             include/bjit/xbe/XBEImage.hpp
     )
     target_compile_features(${target} PUBLIC cxx_std_23)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}" BJIT_LOGGING=$<BOOL:${BJIT_LOGGING}>)
-    target_link_libraries(${target} PRIVATE Zydis::Zydis asmjit::asmjit)
+    # Public, as TranslationRule.hpp decodes and emits with them.
+    target_link_libraries(${target} PUBLIC Zydis::Zydis asmjit::asmjit)
     set_target_properties(${target} PROPERTIES
         CXX_EXTENSIONS OFF
         CXX_VISIBILITY_PRESET hidden

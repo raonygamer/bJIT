@@ -14,6 +14,7 @@
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/InstructionHookTable.hpp"
+#include "translate/RuleTable.hpp"
 #include "translate/Translator.hpp"
 #include "translate/WatchTable.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -89,6 +90,7 @@ namespace bjit
         BindingTable Bindings;
         WatchTable Watches;
         InstructionHookTable InstructionHooks;
+        RuleTable Rules;
         Log Diagnostics;
         std::optional<ExecutionStubs> Stubs;
         CodeCache Cache;
@@ -150,7 +152,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), TitleArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), TitleArena::based());
         if (Cache.describing())
         {
             describeCode();
@@ -463,6 +465,30 @@ namespace bjit
     const HookManager& Recompiler::hookManager() const noexcept
     {
         return m_State->Hooks;
+    }
+
+    TranslationRuleID Recompiler::addTranslationRule(std::shared_ptr<const TranslationRule> rule)
+    {
+        State& state = *m_State;
+        const std::string name(rule->name());
+        const TranslationRuleID id = state.Rules.add(std::move(rule));
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(0, 0xFFFFFFFFu);
+        state.Links.forget(removed);
+        state.Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} added", removed.size(), name);
+        return id;
+    }
+
+    Result<void> Recompiler::removeTranslationRule(TranslationRuleID id)
+    {
+        State& state = *m_State;
+        if (!state.Rules.remove(id))
+        {
+            return fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
+        }
+        const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(0, 0xFFFFFFFFu);
+        state.Links.forget(removed);
+        state.Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
+        return {};
     }
 
     void Recompiler::retranslate(Address address, std::uint32_t size)

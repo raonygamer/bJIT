@@ -8,6 +8,7 @@
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/MarkPlan.hpp"
+#include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -18,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -244,6 +246,123 @@ namespace bjit
                 return m_RebuiltLoads;
             }
 
+            // For translation rules: see TranslationEmitter.
+
+            x86::Assembler& assembler() noexcept
+            {
+                return m_Assembler;
+            }
+
+            bool based() const noexcept
+            {
+                return m_Based;
+            }
+
+            // Translates count instructions of block from index with rule. Ends the block
+            // where the rule did, or where the last instruction does and the rule did not.
+            Outcome ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
+
+            std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand)
+            {
+                if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                {
+                    return std::nullopt;
+                }
+                const ZydisRegister segment = operand.mem.segment;
+                if (segment != ZYDIS_REGISTER_DS && segment != ZYDIS_REGISTER_SS && segment != ZYDIS_REGISTER_ES && segment != ZYDIS_REGISTER_NONE)
+                {
+                    return std::nullopt;
+                }
+                const ZydisRegister base = operand.mem.base;
+                const ZydisRegister index = operand.mem.index;
+                if ((base != ZYDIS_REGISTER_NONE && !isGPR32(base)) || (index != ZYDIS_REGISTER_NONE && !isGPR32(index)))
+                {
+                    return std::nullopt;
+                }
+                const auto displacement = static_cast<std::int32_t>(operand.mem.disp.value);
+                const auto shift = static_cast<std::uint32_t>(std::countr_zero(static_cast<std::uint32_t>(std::max<std::uint8_t>(operand.mem.scale, 1))));
+                x86::Mem memory;
+                if (m_Based)
+                {
+                    const bool shortDisplacement = displacement > -s_ShortDisplacement && displacement < s_ShortDisplacement;
+                    if (index == ZYDIS_REGISTER_NONE && base == ZYDIS_REGISTER_ESP)
+                    {
+                        memory = x86::ptr(x86::r9, displacement);
+                    }
+                    else if (index == ZYDIS_REGISTER_NONE && base != ZYDIS_REGISTER_NONE && shortDisplacement)
+                    {
+                        memory = x86::ptr(x86::r12, hostGPR32(base).r64(), 0, displacement);
+                    }
+                    else if (index == ZYDIS_REGISTER_NONE && base == ZYDIS_REGISTER_NONE && displacement >= 0)
+                    {
+                        memory = x86::ptr(x86::r12, displacement);
+                    }
+                    else if (!addressInto(operand))
+                    {
+                        return std::nullopt;
+                    }
+                    else
+                    {
+                        memory = x86::ptr(x86::r12, x86::r13);
+                    }
+                }
+                else if (base != ZYDIS_REGISTER_NONE && index != ZYDIS_REGISTER_NONE)
+                {
+                    memory = x86::ptr(hostGPR32(base), hostGPR32(index), shift, displacement);
+                }
+                else if (base != ZYDIS_REGISTER_NONE)
+                {
+                    memory = x86::ptr(hostGPR32(base), displacement);
+                }
+                else if (!addressInto(operand))
+                {
+                    return std::nullopt;
+                }
+                else
+                {
+                    memory = x86::ptr(x86::r13);
+                }
+                memory.set_size(operand.size / 8);
+                return memory;
+            }
+
+            bool markWritten(const ZydisDecodedOperand& operand)
+            {
+                if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                {
+                    return false;
+                }
+                if (operand.mem.base == ZYDIS_REGISTER_ESP)
+                {
+                    return true;
+                }
+                const auto size = static_cast<std::int32_t>(operand.size / 8);
+                return span(CodePart::WriteMarks, [&]
+                {
+                    if (!preparePage(encoderMemory(operand, operand.mem.disp.value), size))
+                    {
+                        return false;
+                    }
+                    markPages(size);
+                    return true;
+                });
+            }
+
+            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment)
+            {
+                const Label label = m_Assembler.new_label();
+                m_Constants.push_back({ label, { bytes.begin(), bytes.end() }, std::max<std::uint32_t>(alignment, 1) });
+                return x86::ptr(label);
+            }
+
+            // Returns as RET release does.
+            void returnFrom(std::uint16_t release)
+            {
+                m_Assembler.mov(x86::r14d, stackSlot(0));
+                moveStack(4 + release);
+                m_Assembler.ret();
+            }
+
             // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(Address address)
             {
@@ -299,6 +418,14 @@ namespace bjit
                     }
                 }
                 m_Cold.clear();
+                // The rules' data, after all the code.
+                for (const Constant& constant : m_Constants)
+                {
+                    m_Assembler.align(AlignMode::kData, constant.Alignment);
+                    m_Assembler.bind(constant.At);
+                    m_Assembler.embed(constant.Bytes.data(), constant.Bytes.size());
+                }
+                m_Constants.clear();
             }
 
         private:
@@ -866,15 +993,28 @@ namespace bjit
             // frame, or to the sentinel, with the return address in R14D.
             Outcome ret()
             {
-                std::int32_t release = 4;
-                if (m_Instruction->operand_count_visible > 0)
-                {
-                    release += static_cast<std::int32_t>(m_Operands[0].imm.value.u);
-                }
-                m_Assembler.mov(x86::r14d, stackSlot(0));
-                moveStack(release);
-                m_Assembler.ret();
+                returnFrom(m_Instruction->operand_count_visible > 0 ? static_cast<std::uint16_t>(m_Operands[0].imm.value.u) : std::uint16_t{ 0 });
                 return Outcome::EndBlock;
+            }
+
+            // A title memory operand for the encoder, with displacement.
+            static ZydisEncoderOperand encoderMemory(const ZydisDecodedOperand& operand, std::int64_t displacement)
+            {
+                ZydisEncoderOperand memory{};
+                memory.type = ZYDIS_OPERAND_TYPE_MEMORY;
+                memory.mem.base = operand.mem.base;
+                memory.mem.index = operand.mem.index;
+                memory.mem.scale = operand.mem.index == ZYDIS_REGISTER_NONE ? 0 : operand.mem.scale;
+                memory.mem.displacement = displacement;
+                memory.mem.size = 4;
+                return memory;
+            }
+
+            // R13D = the title's 32-bit address of operand, wrapping as the title's does.
+            bool addressInto(const ZydisDecodedOperand& operand)
+            {
+                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), encoderMemory(operand, operand.mem.disp.value) });
+                return emit(lea);
             }
 
             // The instruction with what Magnum planned for it.
@@ -1430,6 +1570,16 @@ namespace bjit
             std::vector<CodeSpan>* m_Spans;
             std::vector<ReturnCheck>& m_ReturnChecks;
             std::vector<ColdPath> m_Cold;
+
+            // Data a rule's code reads, placed after the block's code.
+            struct Constant
+            {
+                Label At;
+                std::vector<std::byte> Bytes;
+                std::uint32_t Alignment;
+            };
+
+            std::vector<Constant> m_Constants;
             bool m_FlagsLiveAfter = true;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
@@ -1444,6 +1594,184 @@ namespace bjit
             std::uint32_t m_StashedStores = 0;
             std::uint32_t m_RebuiltLoads = 0;
         };
+
+        // What a rule is asked about: the block, as the translator decoded it.
+        class RuleContext final : public TranslationContext
+        {
+        public:
+            RuleContext(std::span<const DecodedInstruction> block, std::uint32_t index, bool based, const Translator& translator) noexcept :
+                m_Block(block),
+                m_Index(index),
+                m_Based(based),
+                m_Translator(translator)
+            {
+            }
+
+            std::span<const DecodedInstruction> block() const noexcept override
+            {
+                return m_Block;
+            }
+
+            std::uint32_t index() const noexcept override
+            {
+                return m_Index;
+            }
+
+            bool based() const noexcept override
+            {
+                return m_Based;
+            }
+
+            bool flagsLiveAfter(std::uint32_t count) const override
+            {
+                const std::size_t after = std::min<std::size_t>(std::size_t{ m_Index } + count, m_Block.size());
+                return m_Translator.flagsLiveAtEntry(m_Block.subspan(after));
+            }
+
+        private:
+            std::span<const DecodedInstruction> m_Block;
+            std::uint32_t m_Index;
+            bool m_Based;
+            const Translator& m_Translator;
+        };
+
+        // What a rule translates with: the block's builder, at the instructions it took.
+        class RuleEmitter final : public TranslationEmitter
+        {
+        public:
+            RuleEmitter(BlockBuilder& builder, const TranslationContext& context) noexcept :
+                m_Builder(builder),
+                m_Context(context)
+            {
+            }
+
+            std::span<const DecodedInstruction> block() const noexcept override
+            {
+                return m_Context.block();
+            }
+
+            std::uint32_t index() const noexcept override
+            {
+                return m_Context.index();
+            }
+
+            bool based() const noexcept override
+            {
+                return m_Context.based();
+            }
+
+            bool flagsLiveAfter(std::uint32_t count) const override
+            {
+                return m_Context.flagsLiveAfter(count);
+            }
+
+            x86::Assembler& assembler() noexcept override
+            {
+                return m_Builder.assembler();
+            }
+
+            x86::Gp hostRegister(ZydisRegister reg) const override
+            {
+                const ZydisRegisterClass kind = ZydisRegisterGetClass(reg);
+                const bool stack = widened(reg) == ZYDIS_REGISTER_RSP;
+                switch (kind)
+                {
+                case ZYDIS_REGCLASS_GPR32:
+                    return hostGPR32(reg);
+                case ZYDIS_REGCLASS_GPR16:
+                    return stack ? x86::r9w : x86::gpw(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AX));
+                case ZYDIS_REGCLASS_GPR8:
+                    if (isHighByte(reg))
+                    {
+                        return x86::gpb_hi(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AH));
+                    }
+                    if (reg >= ZYDIS_REGISTER_AL && reg <= ZYDIS_REGISTER_BL)
+                    {
+                        return x86::gpb_lo(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AL));
+                    }
+                    return {};
+                default:
+                    return {};
+                }
+            }
+
+            std::optional<x86::Mem> memory(const ZydisDecodedOperand& operand) override
+            {
+                return m_Builder.memoryOf(operand);
+            }
+
+            bool markWritten(const ZydisDecodedOperand& memory) override
+            {
+                return m_Builder.markWritten(memory);
+            }
+
+            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
+            {
+                return m_Builder.constant(bytes, alignment);
+            }
+
+            void jumpTo(Address address) override
+            {
+                m_Builder.linkableExit(address);
+                m_Ended = true;
+            }
+
+            void returnFromFunction(std::uint16_t release) override
+            {
+                m_Builder.returnFrom(release);
+                m_Ended = true;
+            }
+
+            bool ended() const noexcept
+            {
+                return m_Ended;
+            }
+
+        private:
+            BlockBuilder& m_Builder;
+            const TranslationContext& m_Context;
+            bool m_Ended = false;
+        };
+
+        Outcome BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        {
+            const DecodedInstruction& last = block[index + count - 1];
+            RuleEmitter emitter(*this, context);
+            {
+                const SpanScope scope(*this, CodePart::Rule);
+                rule.translate(emitter, count);
+            }
+            if (emitter.ended())
+            {
+                return Outcome::EndBlock;
+            }
+            // The last instruction ended the block, but the rule did not.
+            if (endsBlock(last.Instruction))
+            {
+                stop(StopReason::UnsupportedInstruction, last.Address);
+                return Outcome::EndBlock;
+            }
+            return Outcome::Continue;
+        }
+
+        // How many instructions of block from index rule may translate, as it asked for
+        // count: zero where count breaks TranslationRule::match's terms.
+        std::uint32_t ruledCount(std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        {
+            if (count == 0 || count > block.size() - index)
+            {
+                return 0;
+            }
+            for (std::uint32_t i = index; i < index + count; i++)
+            {
+                const DecodedInstruction& decoded = block[i];
+                if ((i != index && decoded.barrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && endsBlock(decoded.Instruction)))
+                {
+                    return 0;
+                }
+            }
+            return count;
+        }
 
         // The flags the title's code passes from one instruction to the next: the direction
         // flag and the system ones are kept by every translation.
@@ -1531,13 +1859,14 @@ namespace bjit
         thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
         m_Bindings(bindings),
         m_Watches(watches),
         m_InstructionHooks(instructionHooks),
+        m_Rules(rules),
         m_Log(log),
         m_ExitStub(exitStub),
         m_HookStub(hookStub),
@@ -1575,6 +1904,32 @@ namespace bjit
                 return { address, false };
             }
         }
+    }
+
+    std::vector<Translator::Ruling> Translator::rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const
+    {
+        std::vector<Ruling> rulings;
+        for (std::uint32_t index = 0; index < block.size(); index++)
+        {
+            const RuleContext context(block, index, m_Based, *this);
+            for (const RuleTable::Entry& entry : rules)
+            {
+                const std::uint32_t count = ruledCount(block, index, entry.Rule->match(context));
+                if (count == 0)
+                {
+                    continue;
+                }
+                rulings.push_back({ index, count, entry.Rule.get() });
+                for (std::uint32_t i = index; i < index + count; i++)
+                {
+                    block[i].Ruled = true;
+                }
+                m_Log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->name(), block[index].Address, count);
+                index += count - 1;
+                break;
+            }
+        }
+        return rulings;
     }
 
     bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const
@@ -1672,6 +2027,14 @@ namespace bjit
         }
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         const BlockEnd end = decode(entry, decoded);
+        // The rules take their instructions before anything is planned, so that the plans
+        // leave those to them.
+        const RuleTable::Reading reading(m_Rules);
+        std::vector<Ruling> rulings;
+        if (!reading.rules().empty())
+        {
+            rulings = rule(decoded, reading.rules());
+        }
         std::vector<StackForwarding::Action> plan;
         if (options.Optimize)
         {
@@ -1724,11 +2087,20 @@ namespace bjit
             }
         };
         bool ended = false;
+        auto ruling = rulings.begin();
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const DecodedInstruction& instruction = decoded[index];
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
+            if (ruling != rulings.end() && ruling->Index == index)
+            {
+                const RuleContext context(decoded, index, m_Based, *this);
+                ended = builder.ruled(*ruling->Rule, context, decoded, index, ruling->Count) == Outcome::EndBlock;
+                index += ruling->Count - 1;
+                ++ruling;
+                continue;
+            }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
