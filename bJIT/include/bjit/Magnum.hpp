@@ -19,7 +19,7 @@ namespace bjit::magnum
     {
         // Blocks are translated as they are.
         Off,
-        // Blocks are optimized when they are first translated.
+        // Blocks are optimized when they are first translated. The default.
         AtTranslation,
         // Blocks are translated as they are and count how often they are entered; a
         // thread of the Recompiler's translates the hot ones again, optimized, and puts

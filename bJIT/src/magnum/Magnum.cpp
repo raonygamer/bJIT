@@ -8,7 +8,7 @@ namespace bjit::magnum
 {
     namespace
     {
-        std::atomic<Mode> s_Mode = Mode::Off;
+        std::atomic<Mode> s_Mode = Mode::AtTranslation;
         std::atomic<std::uint64_t> s_StashedStores = 0;
         std::atomic<std::uint64_t> s_RebuiltLoads = 0;
         std::atomic<std::uint64_t> s_ReoptimizedBlocks = 0;
