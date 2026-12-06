@@ -275,11 +275,11 @@ namespace bjit
             {
                 if (m_Environment.Links.link(exitLink, next))
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "linked the exit at host {:#x} → 0x{:08X}", exitLink, next.Entry);
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
                 }
                 else
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "could not link the exit at host {:#x} → 0x{:08X} · it goes through the dispatcher", exitLink, next.Entry);
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
             }
             if (!bypass)
@@ -573,7 +573,7 @@ namespace bjit
         {
             // Another thread translated the same block first.
             m_Environment.BlockTranslator.discard(hostStart);
-            m_Environment.Diagnostics.print(LogCategory::Translation, "dropped a duplicate translation of 0x{:08X} · another thread finished it first", address);
+            m_Environment.Diagnostics.print(LogCategory::Translation, "duplicate 0x{:08X} discarded: translated by another thread", address);
         }
         else if (cached.CounterSlot && optimizer)
         {

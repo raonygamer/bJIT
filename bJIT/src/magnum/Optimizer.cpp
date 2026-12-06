@@ -88,7 +88,7 @@ namespace bjit::magnum
                 {
                     return true;
                 }
-                m_Log.print(LogCategory::Optimization, "magnum queued 0x{:08X} for optimization · entered {} times", block->Entry, entries);
+                m_Log.print(LogCategory::Optimization, "queued 0x{:08X}, entries {}", block->Entry, entries);
                 hot.push_back(block);
                 return true;
             });
@@ -108,14 +108,14 @@ namespace bjit::magnum
         auto translated = m_Translator.translate(block.Entry, { .Optimize = true, .Again = true, .Counter = std::nullopt });
         if (!translated || !*translated)
         {
-            m_Log.print(LogCategory::Optimization, "magnum left 0x{:08X} as it was · it could not be translated again", block.Entry);
+            m_Log.print(LogCategory::Optimization, "kept 0x{:08X}: retranslation failed", block.Entry);
             return;
         }
         const std::uintptr_t hostStart = (*translated)->HostStart;
         if (!m_Cache.replace(block, std::move(**translated), m_Watches))
         {
             m_Translator.discard(hostStart);
-            m_Log.print(LogCategory::Optimization, "magnum dropped its translation of 0x{:08X} · the block was invalidated meanwhile", block.Entry);
+            m_Log.print(LogCategory::Optimization, "discarded 0x{:08X}: invalidated during optimization", block.Entry);
             return;
         }
         const std::array<const TranslatedBlock*, 1> replaced{ &block };

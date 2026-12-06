@@ -296,7 +296,7 @@ namespace bjit
         state.Links.forget(removed);
         if (!removed.empty())
         {
-            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X} · a host function was bound there", removed.size(), removed.size() == 1 ? "" : "s", address);
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: host function bound", removed.size(), address);
         }
     }
 
@@ -446,7 +446,7 @@ namespace bjit
         state.Links.forget(removed);
         if (!removed.empty())
         {
-            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X} · the instruction is watched now", removed.size(), removed.size() == 1 ? "" : "s", address);
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
         }
     }
 
@@ -473,7 +473,7 @@ namespace bjit
         state.Links.forget(removed);
         if (!removed.empty())
         {
-            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X}-0x{:08X} · retranslation was asked for", removed.size(), removed.size() == 1 ? "" : "s", address, end);
+            state.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
         }
     }
 
@@ -591,7 +591,7 @@ namespace bjit
             state.Links.forget(removed);
             if (!removed.empty())
             {
-                state.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} in section {} · it was unloaded", removed.size(), removed.size() == 1 ? "" : "s", section.Name);
+                state.Diagnostics.print(LogCategory::Invalidation, "dropped {} in section {}: unloaded", removed.size(), section.Name);
             }
         }
         return {};

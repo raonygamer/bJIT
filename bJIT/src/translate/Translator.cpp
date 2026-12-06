@@ -1656,7 +1656,7 @@ namespace bjit
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        m_Log.print(LogCategory::Translation, "jitted the call at 0x{:08X} → host {:#x}", entry, block.HostStart);
+        m_Log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}", entry, block.HostStart);
         return block;
     }
 
@@ -1759,14 +1759,14 @@ namespace bjit
         const std::uint64_t rebuilt = builder.rebuiltLoads();
         if (options.Again)
         {
-            m_Log.print(LogCategory::Optimization, "magnum re-jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize, stashed, stashed == 1 ? "" : "s", rebuilt, rebuilt == 1 ? "" : "s");
+            m_Log.print(LogCategory::Optimization, "retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes, stores stashed {}, loads rebuilt {}", entry, block.HostStart, block.Instructions.size(), block.HostSize, stashed, rebuilt);
         }
         else
         {
-            m_Log.print(LogCategory::Translation, "jitted 0x{:08X} → host {:#x} · {} instruction{} in {} bytes", entry, block.HostStart, block.Instructions.size(), block.Instructions.size() == 1 ? "" : "s", block.HostSize);
+            m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (stashed != 0 || rebuilt != 0)
             {
-                m_Log.print(LogCategory::Optimization, "magnum tuned 0x{:08X} at translation · stack forwarding · {} store{} stashed, {} load{} rebuilt", entry, stashed, stashed == 1 ? "" : "s", rebuilt, rebuilt == 1 ? "" : "s");
+                m_Log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
             }
         }
         if (stashed != 0 || rebuilt != 0)

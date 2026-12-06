@@ -25,7 +25,7 @@ namespace bjit
             parts.Links.forget(removed);
             if (!removed.empty())
             {
-                parts.Diagnostics.print(LogCategory::Invalidation, "dropped {} translation{} over 0x{:08X} · {}", removed.size(), removed.size() == 1 ? "" : "s", address, why);
+                parts.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: {}", removed.size(), address, why);
             }
         }
     }
@@ -34,7 +34,7 @@ namespace bjit
     {
         const HookID id = nextID(m_Parts);
         m_Parts.InstructionHooks.add(address, id, std::move(hook));
-        retranslate(m_Parts, address, "the instruction is hooked now");
+        retranslate(m_Parts, address, "instruction hooked");
         return id;
     }
 
@@ -42,7 +42,7 @@ namespace bjit
     {
         const HookID id = nextID(m_Parts);
         m_Parts.Bindings.hook(address, id, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
-        retranslate(m_Parts, address, "the function is hooked now");
+        retranslate(m_Parts, address, "function hooked");
         return id;
     }
 
@@ -67,7 +67,7 @@ namespace bjit
     {
         if (const std::optional<Address> address = m_Parts.InstructionHooks.remove(id))
         {
-            retranslate(m_Parts, *address, "a hook on the instruction was removed");
+            retranslate(m_Parts, *address, "instruction hook removed");
             return {};
         }
         if (const std::optional<Address> address = m_Parts.Bindings.unhook(id))
@@ -76,7 +76,7 @@ namespace bjit
             // title's code again; the call runs whatever is left otherwise.
             if (!m_Parts.Bindings.contains(*address))
             {
-                retranslate(m_Parts, *address, "the last hook on the function was removed");
+                retranslate(m_Parts, *address, "last function hook removed");
             }
             return {};
         }

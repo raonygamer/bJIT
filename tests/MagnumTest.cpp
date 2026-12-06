@@ -287,8 +287,8 @@ namespace bjit::tests
                     });
                 };
                 const std::string address = std::format("0x{:08X}", loopAddress);
-                BJIT_CHECK(has("magnum queued " + address + " for optimization"));
-                BJIT_CHECK(has("magnum re-jitted " + address));
+                BJIT_CHECK(has("queued " + address + ", entries"));
+                BJIT_CHECK(has("retranslated " + address));
             }
         });
     }

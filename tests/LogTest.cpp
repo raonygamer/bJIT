@@ -56,8 +56,8 @@ namespace bjit::tests
                     return line.Category == category && line.Text.find(text) != std::string::npos;
                 });
             };
-            BJIT_CHECK(has(LogCategory::Translation, "jitted 0x00011000"));
-            BJIT_CHECK(has(LogCategory::Optimization, "1 load rebuilt"));
+            BJIT_CHECK(has(LogCategory::Translation, "0x00011000 → "));
+            BJIT_CHECK(has(LogCategory::Optimization, "loads rebuilt 1"));
             BJIT_CHECK(std::ranges::none_of(lines, [](const Line& line)
             {
                 return line.Category == LogCategory::Linking || line.Category == LogCategory::Invalidation;
