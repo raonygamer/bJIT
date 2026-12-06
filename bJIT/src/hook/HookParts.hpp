@@ -1,6 +1,7 @@
 #pragma once
 
 #include "execute/BindingTable.hpp"
+#include "hook/HookActivity.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -21,6 +22,7 @@ namespace bjit
         CodeCache& Cache;
         BlockLinker& Links;
         const Log& Diagnostics;
+        HookActivity& Activity;
         std::atomic<std::uint64_t> LastID = 0;
     };
 }

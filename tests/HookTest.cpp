@@ -5,9 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <thread>
 
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
@@ -273,6 +276,48 @@ namespace bjit::tests
                 frame.returns(frame.callOriginal().EAX * 2);
             }, CallingConvention::Cdecl, 2);
             BJIT_CHECK(eaxOf(run(recompiler)) == 44);
+        });
+
+        const TestCase s_WaitForHooks("A wait for hooks lasts while a thread is in a hook removed, its caller's own hooks aside", []
+        {
+            using namespace std::chrono_literals;
+            Recompiler recompiler = loadCode(s_CallAdd, s_Add);
+            HookManager& hooks = recompiler.hookManager();
+            BJIT_CHECK(hooks.waitForHooks(0ms));
+
+            std::atomic<bool> entered = false;
+            std::atomic<bool> release = false;
+            std::optional<bool> ownWait;
+            const HookID id = hooks.hookFunction(s_FunctionAddress, [&](CallFrame& frame)
+            {
+                // The thread's own hook does not hold its wait.
+                ownWait = hooks.waitForHooks(0ms);
+                entered = true;
+                while (!release)
+                {
+                    std::this_thread::yield();
+                }
+                frame.returns(frame.callOriginal().EAX + 1);
+            }, CallingConvention::Cdecl, 2);
+
+            std::optional<StopInfo> stop;
+            std::thread title([&]
+            {
+                stop = run(recompiler);
+            });
+            while (!entered)
+            {
+                std::this_thread::yield();
+            }
+            BJIT_CHECK(hooks.unhook(id));
+            BJIT_CHECK(!hooks.waitForHooks(20ms));
+            release = true;
+            BJIT_CHECK(hooks.waitForHooks(10s));
+            title.join();
+            BJIT_CHECK(ownWait == true);
+            BJIT_CHECK(eaxOf(stop) == 12);
+            // Removed, the hook no longer runs.
+            BJIT_CHECK(eaxOf(run(recompiler)) == 11);
         });
 
         const TestCase s_WriteCode("Written code runs once retranslated", []

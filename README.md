@@ -24,7 +24,7 @@ For an embedder or a mod that changes the title's own behaviour, the Recompiler'
 
 - an instruction hook runs host code before a title instruction, every time a thread reaches it. It can read and change the title's registers, flags and XMM registers, skip the instruction or go on elsewhere, and call title functions. Its translation jumps to a stub that saves the title's state, including the x87 stack, runs the hooks on the host's stack and goes back into the translated code;
 - a function hook replaces a title function. It can run what it replaced through `CallFrame::callOriginal`: the hook added before it, a bound host function, or the title's own code, which runs linked like any other. A bound function costs about 11 ns a call over the title's own, a hook that calls the original about 35 ns, however much the original calls in turn, and an instruction hook about 85 ns. Hooks on one function chain, and a return hook runs host code after the function returns, with its result and arguments;
-- each hook has an ID to remove it by, and the hooks at an address can be listed. Adding or removing one drops the translations it changes, so threads see it at their next entry.
+- each hook has an ID to remove it by, and the hooks at an address can be listed. Adding or removing one drops the translations it changes, so threads see it at their next entry. A thread already in a hook runs it out; `waitForHooks` waits for those threads to leave, so that a hook's code can then be unloaded. Threads mark themselves as they enter a hook with no more than a compiler barrier, and the wait, which is rare, issues a process-wide barrier (membarrier on Linux, FlushProcessWriteBuffers on Windows), so host bindings and title code pay nothing for it.
 
 The Recompiler also writes title code and translates it again (`writeCode`), drops translations on request (`retranslate`), finds the title instruction behind translated host code and the translation of an address, and disassembles title instructions. A watched title instruction's translations start with a five-byte patch point, and bJIT reports each one before any thread runs it, for a hooking library such as safetyhook to place a mid-function hook there. For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read: each title instruction by its address, with the write marks, return checks and indirect lookups its translation adds, the blocks' indirect entries and the execution stubs each named apart, so that a profile tells the title's own work from bJIT's.
 
@@ -43,6 +43,7 @@ The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
 | [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based` and `--magnum` rerun them with based addressing and with Magnum |
+| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--functions`, `--seed`, `--scale` |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 

@@ -94,7 +94,8 @@ namespace bjit
         CodeCache Cache;
         std::atomic<bool> StopRequested = false;
         BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
-        HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics };
+        HookActivity Activity;
+        HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
         HookManager Hooks{ HookParts };
         ZydisFormatter Formatter{};
         std::optional<Translator> BlockTranslator;
@@ -168,6 +169,7 @@ namespace bjit
             .InstructionHooks = InstructionHooks,
             .Diagnostics = Diagnostics,
             .StopRequested = StopRequested,
+            .Hooks = Activity,
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });

@@ -1,5 +1,6 @@
 #include <bjit/HookManager.hpp>
 
+#include "execute/Dispatcher.hpp"
 #include "hook/HookParts.hpp"
 
 #include <algorithm>
@@ -110,5 +111,11 @@ namespace bjit
             }
         }
         return ids;
+    }
+
+    bool HookManager::waitForHooks(std::chrono::milliseconds timeout)
+    {
+        const Dispatcher* const caller = Dispatcher::active();
+        return m_Parts.Activity.wait(timeout, caller ? &caller->hooks() : nullptr);
     }
 }

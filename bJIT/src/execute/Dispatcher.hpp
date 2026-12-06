@@ -3,6 +3,7 @@
 #include "execute/BindingTable.hpp"
 #include "execute/ExecutionStubs.hpp"
 #include "execute/ThreadContext.hpp"
+#include "hook/HookActivity.hpp"
 #include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
@@ -35,6 +36,8 @@ namespace bjit
         const InstructionHookTable& InstructionHooks;
         const Log& Diagnostics;
         const std::atomic<bool>& StopRequested;
+        // Which threads run hooks.
+        HookActivity& Hooks;
         // Magnum's optimizer, where blocks are optimized in the background.
         magnum::Optimizer* Optimizer;
         // When the title's time-stamp counter was zero, for all its threads.
@@ -60,7 +63,8 @@ namespace bjit
     public:
         Dispatcher(const ExecutionEnvironment& environment, ThreadID thread) :
             m_Environment(environment),
-            m_Thread(thread)
+            m_Thread(thread),
+            m_Hooks(environment.Hooks)
         {
         }
 
@@ -69,6 +73,12 @@ namespace bjit
         // The dispatcher running on the calling host thread, in the title thread's host
         // functions and hooks, or in a call on an attached thread; else null.
         static Dispatcher* active() noexcept;
+
+        // The thread's mark while it runs hooks.
+        const HookActivity::Thread& hooks() const noexcept
+        {
+            return m_Hooks;
+        }
 
         // Calls function with the stack and register arguments from host code on this
         // dispatcher's thread, and gives the thread's registers back as they were, EAX and
@@ -113,6 +123,10 @@ namespace bjit
         // Calls the chain bound at EIP; returns 0 to go on in translated code at the EIP it
         // returned to, 1 to leave it for the loop.
         std::uint32_t callBound();
+        // callBound's for a chain with hooks, which runs with the thread marked.
+        std::uint32_t callHooked();
+        // Calls the top layer of chain, null where nothing is bound.
+        std::uint32_t callChain(const BindingChain* chain);
         // Whether the title has unwound its stack past the innermost nested call.
         bool escaped() const noexcept;
         // Clears what translated code left pending, for the loop to go on at EIP.
@@ -128,6 +142,7 @@ namespace bjit
         std::optional<Result<StopInfo>> m_Stop;
         // Set by a nested loop that the title escaped, for the host call it escaped from.
         bool m_Escaped = false;
+        HookActivity::Thread m_Hooks;
         // The bound address the loop's next pass runs the title's code at, for callOriginal.
         std::optional<Address> m_Bypass;
         // The innermost nested loop's escapeESP.

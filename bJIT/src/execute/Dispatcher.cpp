@@ -311,8 +311,25 @@ namespace bjit
 
     std::uint32_t Dispatcher::callBound()
     {
+        const BindingChain* chain = m_Environment.Bindings.find(m_Context->EIP);
+        if (chain && chain->Hooked)
+        {
+            return callHooked();
+        }
+        return callChain(chain);
+    }
+
+    std::uint32_t Dispatcher::callHooked()
+    {
+        // Marked, its chain looked up again, so that hooks removed meanwhile are not found.
+        // Host bindings, which stay, run unmarked.
+        const HookActivity::Scope marked(m_Hooks);
+        return callChain(m_Environment.Bindings.find(m_Context->EIP));
+    }
+
+    std::uint32_t Dispatcher::callChain(const BindingChain* chain)
+    {
         ThreadContext& context = *m_Context;
-        const BindingChain* chain = m_Environment.Bindings.find(context.EIP);
         // Unbound since the call was translated, which is dropped already: the loop
         // translates the address again.
         if (!chain || m_Stop || escaped() || m_Environment.StopRequested.load(std::memory_order_relaxed))
@@ -485,6 +502,7 @@ namespace bjit
     {
         ThreadContext& context = *m_Context;
         const Address address = context.EIP;
+        HookActivity::Scope marked(m_Hooks);
         const InstructionHookSet* hooks = m_Environment.InstructionHooks.find(address);
         if (m_Stop || escaped())
         {

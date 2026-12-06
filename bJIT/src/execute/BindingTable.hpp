@@ -34,6 +34,8 @@ namespace bjit
         };
 
         Address Key;
+        // Whether the top layer is a hook, beside Key, which a lookup has just read.
+        bool Hooked;
         std::vector<Layer> Layers;
     };
 

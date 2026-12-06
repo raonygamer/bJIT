@@ -5,6 +5,7 @@
 #include <bjit/Export.hpp>
 #include <bjit/HostCall.hpp>
 #include <bjit/Memory.hpp>
+#include <chrono>
 
 #include <cstddef>
 #include <cstdint>
@@ -141,7 +142,13 @@ namespace bjit
         BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
 
         // Removes a hook. Fails with NotFound where id is no hook, or one already removed.
+        // A thread already in the hook runs it out: see waitForHooks.
         BJIT_API Result<void> unhook(HookID id);
+
+        // Waits until every thread that was in a hook as it was called has left it, the
+        // calling thread's own hooks aside: after removing hooks, before their code goes, as
+        // a library unloaded. False where timeout passed first, when the code must stay.
+        BJIT_API bool waitForHooks(std::chrono::milliseconds timeout);
 
         // The hooks on the instruction or function at address, in the order they run.
         BJIT_API std::vector<HookID> instructionHooksAt(Address address) const;

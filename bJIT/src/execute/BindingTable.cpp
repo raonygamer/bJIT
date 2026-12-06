@@ -63,7 +63,7 @@ namespace bjit
             m_Index.erase(address);
             return;
         }
-        const BindingChain& chain = *m_Chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, std::move(layers) }));
+        const BindingChain& chain = *m_Chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != HookID{}, std::move(layers) }));
         // A new chain takes the old one's place, which stays alive for its callers.
         if (!m_Index.replace(chain))
         {
