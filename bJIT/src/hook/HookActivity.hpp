@@ -51,6 +51,12 @@ namespace bjit
                 }
             }
 
+            // Whether the thread is in a hook. Its own thread's.
+            bool inHook() const noexcept
+            {
+                return m_Depth != 0;
+            }
+
             void leave() noexcept
             {
                 if (--m_Depth == 0)

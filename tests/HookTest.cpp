@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <thread>
@@ -288,7 +289,9 @@ namespace bjit::tests
             std::atomic<bool> entered = false;
             std::atomic<bool> release = false;
             std::optional<bool> ownWait;
-            const HookID id = hooks.hookFunction(s_FunctionAddress, [&](CallFrame& frame)
+            auto held = std::make_shared<int>(0);
+            const std::weak_ptr<int> watched = held;
+            const HookID id = hooks.hookFunction(s_FunctionAddress, [&, held = std::move(held)](CallFrame& frame)
             {
                 // The thread's own hook does not hold its wait.
                 ownWait = hooks.waitForHooks(0ms);
@@ -311,12 +314,42 @@ namespace bjit::tests
             }
             BJIT_CHECK(hooks.unhook(id));
             BJIT_CHECK(!hooks.waitForHooks(20ms));
+            // Kept while a thread may run it.
+            BJIT_CHECK(!watched.expired());
             release = true;
             BJIT_CHECK(hooks.waitForHooks(10s));
+            // Then the hook's function goes, with what it holds.
+            BJIT_CHECK(watched.expired());
             title.join();
             BJIT_CHECK(ownWait == true);
             BJIT_CHECK(eaxOf(stop) == 12);
             // Removed, the hook no longer runs.
+            BJIT_CHECK(eaxOf(run(recompiler)) == 11);
+        });
+
+        const TestCase s_WaitInHook("A wait from inside a hook keeps the functions of the hooks removed", []
+        {
+            using namespace std::chrono_literals;
+            Recompiler recompiler = loadCode(s_CallAdd, s_Add);
+            HookManager& hooks = recompiler.hookManager();
+            auto held = std::make_shared<int>(0);
+            const std::weak_ptr<int> watched = held;
+            std::optional<HookID> self;
+            std::optional<bool> kept;
+            self = hooks.hookFunction(s_FunctionAddress, [&, held = std::move(held)](CallFrame& frame)
+            {
+                // The hook removes itself, which it still runs.
+                BJIT_CHECK(hooks.unhook(*self));
+                BJIT_CHECK(hooks.waitForHooks(0ms));
+                kept = !watched.expired();
+                frame.returns(frame.callOriginal().EAX + 1);
+            }, CallingConvention::Cdecl, 2);
+            BJIT_CHECK(eaxOf(run(recompiler)) == 12);
+            BJIT_CHECK(kept == true);
+            BJIT_CHECK(!watched.expired());
+            // From no hook, it goes.
+            BJIT_CHECK(hooks.waitForHooks(0ms));
+            BJIT_CHECK(watched.expired());
             BJIT_CHECK(eaxOf(run(recompiler)) == 11);
         });
 

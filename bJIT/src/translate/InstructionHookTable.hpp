@@ -28,7 +28,8 @@ namespace bjit
     // The title instructions with hooks, which their translations call before running them.
     //
     // Thread-safe; find takes no lock. Sets and hooks are never freed, also once replaced,
-    // so that a thread running one is safe.
+    // so that a thread running one is safe; but hooks removed go once
+    // HookManager::waitForHooks has seen no thread in them.
     class InstructionHookTable
     {
     public:
@@ -46,6 +47,11 @@ namespace bjit
             return find(address) != nullptr;
         }
 
+        // Takes the hooks removed since it was last called, for them to go once no thread
+        // runs them; retire gives back those that must stay.
+        std::vector<std::unique_ptr<InstructionHook>> takeRetired();
+        void retire(std::vector<std::unique_ptr<InstructionHook>> hooks);
+
     private:
         static Address keyOf(const InstructionHookSet& set) noexcept
         {
@@ -60,5 +66,7 @@ namespace bjit
         AddressMap<InstructionHookSet, &InstructionHookTable::keyOf> m_Index;
         std::vector<std::unique_ptr<InstructionHookSet>> m_Sets;
         std::vector<std::unique_ptr<InstructionHook>> m_Hooks;
+        // Hooks removed, which threads may still run.
+        std::vector<std::unique_ptr<InstructionHook>> m_Retired;
     };
 }

@@ -116,6 +116,18 @@ namespace bjit
     bool HookManager::waitForHooks(std::chrono::milliseconds timeout)
     {
         const Dispatcher* const caller = Dispatcher::active();
-        return m_Parts.Activity.wait(timeout, caller ? &caller->hooks() : nullptr);
+        const HookActivity::Thread* const thread = caller ? &caller->hooks() : nullptr;
+        // Taken before the wait, so that hooks removed during it wait for the next.
+        auto bindings = m_Parts.Bindings.takeRetired();
+        auto instructionHooks = m_Parts.InstructionHooks.takeRetired();
+        const bool left = m_Parts.Activity.wait(timeout, thread);
+        // A caller in a hook may be in one of those removed, which must outlive it.
+        if (!left || (thread && thread->inHook()))
+        {
+            m_Parts.Bindings.retire(std::move(bindings));
+            m_Parts.InstructionHooks.retire(std::move(instructionHooks));
+        }
+        // The rest go here, outside the tables' locks.
+        return left;
     }
 }

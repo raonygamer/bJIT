@@ -1,6 +1,8 @@
 #include "execute/BindingTable.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace bjit
 {
@@ -42,13 +44,29 @@ namespace bjit
             {
                 continue;
             }
+            const HostBinding* const removed = layer->Binding;
             std::vector<BindingChain::Layer> layers = chain->Layers;
             layers.erase(layers.begin() + (layer - chain->Layers.begin()));
             const Address address = chain->Key;
             publish(address, std::move(layers));
+            const auto stored = std::ranges::find(m_Bindings, removed, &std::unique_ptr<HostBinding>::get);
+            m_Retired.push_back(std::move(*stored));
+            m_Bindings.erase(stored);
             return address;
         }
         return std::nullopt;
+    }
+
+    std::vector<std::unique_ptr<HostBinding>> BindingTable::takeRetired()
+    {
+        std::scoped_lock lock(m_Mutex);
+        return std::exchange(m_Retired, {});
+    }
+
+    void BindingTable::retire(std::vector<std::unique_ptr<HostBinding>> bindings)
+    {
+        std::scoped_lock lock(m_Mutex);
+        std::ranges::move(bindings, std::back_inserter(m_Retired));
     }
 
     const BindingChain* BindingTable::find(Address address) const noexcept

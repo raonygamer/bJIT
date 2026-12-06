@@ -1,6 +1,8 @@
 #include "translate/InstructionHookTable.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace bjit
 {
@@ -29,13 +31,29 @@ namespace bjit
             {
                 continue;
             }
+            const InstructionHook* const removed = entry->Hook;
             std::vector<InstructionHookSet::Entry> hooks = set->Hooks;
             hooks.erase(hooks.begin() + (entry - set->Hooks.begin()));
             const Address address = set->Key;
             publish(address, std::move(hooks));
+            const auto stored = std::ranges::find(m_Hooks, removed, &std::unique_ptr<InstructionHook>::get);
+            m_Retired.push_back(std::move(*stored));
+            m_Hooks.erase(stored);
             return address;
         }
         return std::nullopt;
+    }
+
+    std::vector<std::unique_ptr<InstructionHook>> InstructionHookTable::takeRetired()
+    {
+        std::scoped_lock lock(m_Mutex);
+        return std::exchange(m_Retired, {});
+    }
+
+    void InstructionHookTable::retire(std::vector<std::unique_ptr<InstructionHook>> hooks)
+    {
+        std::scoped_lock lock(m_Mutex);
+        std::ranges::move(hooks, std::back_inserter(m_Retired));
     }
 
     void InstructionHookTable::publish(Address address, std::vector<InstructionHookSet::Entry> hooks)

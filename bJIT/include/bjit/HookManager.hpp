@@ -147,7 +147,13 @@ namespace bjit
 
         // Waits until every thread that was in a hook as it was called has left it, the
         // calling thread's own hooks aside: after removing hooks, before their code goes, as
-        // a library unloaded. False where timeout passed first, when the code must stay.
+        // a library unloaded. A thread counts until it leaves its outermost hook, whichever
+        // hooks it is in, so a hook around a long-running title function holds the wait.
+        //
+        // Then the functions of the hooks removed before the call are destroyed, with what
+        // they hold, unless the calling thread is itself in a hook, which may be one of them:
+        // so a library's hooks are removed and waited for from a thread in none, as a host
+        // thread of its own. False where timeout passed first, when the code must stay.
         BJIT_API bool waitForHooks(std::chrono::milliseconds timeout);
 
         // The hooks on the instruction or function at address, in the order they run.
