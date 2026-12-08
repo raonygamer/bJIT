@@ -4,8 +4,8 @@
 
 #include <cstdint>
 
-// Where A64 translated code keeps the title's state, which TranslatorA64.cpp and
-// ExecutionStubsA64.cpp share.
+// Where A64 translated code keeps the title's state, which a64/Translator.cpp and
+// a64/ExecutionStubs.cpp share.
 //
 // The title's EAX to EDI, ESP among them, are in W19 to W26, in i386 encoding order, the
 // host registers' upper halves zero. X27 holds the thread's ThreadContext and X28 the

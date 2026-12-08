@@ -3,8 +3,8 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/DecodedInstruction.hpp"
-#include "translate/RegistersA64.hpp"
 #include "translate/Translator.hpp"
+#include "translate/a64/Registers.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -21,7 +21,7 @@
 #include <vector>
 
 // The A64 translation, one title instruction at a time, with the title's state where
-// RegistersA64.hpp keeps it. Every title access is [X28, Wn, UXTW], Wn the title's 32-bit
+// a64/Registers.hpp keeps it. Every title access is [X28, Wn, UXTW], Wn the title's 32-bit
 // address, so identity and based addressing translate alike.
 //
 // NZCV holds the title's CF as C, or, right after a subtraction, as its inverse, which is
@@ -455,7 +455,7 @@ namespace bjit::a64translation
         // frame, or to the sentinel, with the return address in W15.
         Outcome ret();
 
-        // SSE and MMX: see BlockBuilderA64Vector.cpp.
+        // SSE and MMX: see a64/BlockBuilderVector.cpp.
         Outcome vector();
 
         // Loads bytes at the title address in W17 into out, zeroing the rest of it, ordered
@@ -478,7 +478,7 @@ namespace bjit::a64translation
         // converts. Uses X16 and V7, and leaves NZCV as it is.
         void integerIndefinite(const Gp& result, const a64::Vec& value, std::uint32_t width);
 
-        // x87: see BlockBuilderA64X87.cpp.
+        // x87: see a64/BlockBuilderX87.cpp.
         Outcome x87();
 
         // W9 = TOP.

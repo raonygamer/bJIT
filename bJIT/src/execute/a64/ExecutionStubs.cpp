@@ -2,8 +2,8 @@
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
-#include "translate/FlagsA64.hpp"
-#include "translate/RegistersA64.hpp"
+#include "translate/a64/Flags.hpp"
+#include "translate/a64/Registers.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <format>
 
-// The A64 stubs. enter jumps to Target with the title's state where RegistersA64.hpp says;
+// The A64 stubs. enter jumps to Target with the title's state where a64/Registers.hpp says;
 // a return frame is 16 bytes, the host code a return lands in at its start, and a return
 // lands there with the title address it returned to in W15. The context's EFLAGS is the
 // i386's, which enter and exit convert from and to NZCV and the parity register.
@@ -112,7 +112,7 @@ namespace bjit
         }
 
         // Goes on at the title address in W15 through the indirect branch table, as
-        // TranslatorA64's indirect exits do.
+        // the A64 translation's indirect exits do.
         void lookUp(a64::Assembler& a)
         {
             a.ldr(a64::x16, field(offsetof(ThreadContext, IndirectTable)));

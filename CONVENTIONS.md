@@ -34,6 +34,8 @@ Name a class for its role. A class that owns or manages things of a kind is name
 
 Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
 
+Code written once for each host architecture goes in a subfolder named for it, `x64/` or `a64/`, under the feature's folder, with the same file names in each: `bJIT/src/translate/a64/Translator.cpp`, not `TranslatorA64.cpp`.
+
 Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers, unless exposing them is useful and makes the API more flexible, as translation rules, which decode and emit with them, need. bJIT then links them publicly, as the shared libraries it ships beside itself, so that its embedders and their libraries use the same copy.
 
 ## Memory layouts and addresses

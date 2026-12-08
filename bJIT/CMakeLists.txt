@@ -46,9 +46,10 @@ set(BJIT_SOURCES
     src/xbe/XBEImage.cpp
 )
 # What translated code is: x86-64 or A64, as the host's processor runs it.
-list(APPEND BJIT_SOURCES src/execute/ExecutionStubs${BJIT_HOST_ARCHITECTURE}.cpp src/translate/Translator${BJIT_HOST_ARCHITECTURE}.cpp)
+string(TOLOWER "${BJIT_HOST_ARCHITECTURE}" BJIT_HOST_FOLDER)
+list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_FOLDER}/ExecutionStubs.cpp src/translate/${BJIT_HOST_FOLDER}/Translator.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "A64")
-    list(APPEND BJIT_SOURCES src/translate/BlockBuilderA64.cpp src/translate/BlockBuilderA64Vector.cpp src/translate/BlockBuilderA64X87.cpp)
+    list(APPEND BJIT_SOURCES src/translate/a64/BlockBuilder.cpp src/translate/a64/BlockBuilderVector.cpp src/translate/a64/BlockBuilderX87.cpp)
 endif()
 
 if(WIN32)

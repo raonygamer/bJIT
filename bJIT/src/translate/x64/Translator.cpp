@@ -10,7 +10,7 @@
 #include "translate/MarkPlan.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
-#include "translate/WriteMarksX64.hpp"
+#include "translate/x64/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <bjit/Magnum.hpp>
@@ -29,7 +29,7 @@
 // The x86-64 translation. Translated code keeps the title's registers in the host's 32-bit
 // registers, but for ESP, which is in R9. 32-bit operations zero-extend, and stack
 // operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
-// the pages they write with, see WriteMarksX64.hpp; R11, R13, R14 and XMM8 to XMM11 are
+// the pages they write with, see x64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
 // scratch, and XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a
 // title call is a host call too, and a return a host return, see ExecutionStubs.
 //
@@ -1214,7 +1214,7 @@ namespace bjit
 
             // Before the instruction, whose writes to its registers would change it: the pages
             // of its store's first and last bytes into marks::Page and marks::Last, or for a
-            // repeated one, where its base starts. See WriteMarksX64.hpp.
+            // repeated one, where its base starts. See x64/WriteMarks.hpp.
             bool prepareMarks(const Writes& written, const ZydisEncoderRequest& encoderRequest)
             {
                 if (written.Operand >= 0)

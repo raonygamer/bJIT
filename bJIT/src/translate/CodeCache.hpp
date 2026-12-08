@@ -23,7 +23,7 @@ namespace bjit
     // What translated code does besides the title's instructions, as profilers tell it.
     enum class CodePart : std::uint8_t
     {
-        // Marking the pages a store wrote; see WriteMarksX64.hpp.
+        // Marking the pages a store wrote; see x64/WriteMarks.hpp.
         WriteMarks,
         // An indirect branch's or a return's lookup of its target in the table.
         IndirectLookup,
