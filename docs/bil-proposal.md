@@ -125,7 +125,7 @@ The goal is to emit what the re-encoder emits now wherever the IR is unchanged, 
 - **Pattern lowering.** IR ops from one i386 instruction lower back to that instruction where its operands allow it, with the memory operand rebased as now. An operation whose flag slots are read lowers to the host's flag-setting instruction, whose flags are the title's, so flags cost nothing here.
 - **Fixed homes.** Title registers in their host registers, ESP in R9, as `amd64/Translator.cpp` keeps them now.
 - **Magnum on IR.** Stack forwarding becomes an IR pass; the stash registers XMM12–XMM15 stay reserved for it.
-- **Check:** the IR path must match today's code size and speed on the bJIT benchmarks and in BLACK's uncapped frame rate before the re-encoder is deleted.
+- **Check:** the IR path must match today's code size and speed on the bJIT benchmarks and in BLACK's uncapped frame rate before the direct translator is deleted.
 
 ### aarch64 back end
 
@@ -183,12 +183,18 @@ Every step keeps all tests passing on amd64 and aarch64. The title runs interpre
 1. **IR core:** types, ops, a builder, a verifier, a printer for logs and code maps, and the interpreter. No translator uses it yet. *Done.*
 2. **i386 lifter for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64. *Done:* `LiftTest` runs each case natively and lifted, from four sets of registers and flags, and compares registers, defined flags and memory.
 3. **x87, SSE and MMX** lifting. *Done:* `X87.cpp` and `Vector.cpp` lift every x87, SSE and MMX instruction the aarch64 translator takes, with its semantics: x87 registers as f64s with precision control at 24 bits and rounding control where results become integers, XMM registers as v128s, MMX ones as i64s apart from the x87's, MXCSR's rounding control for conversions. Neither keeps exception flags. `LiftTest` checks them against the host's x87 at 53-bit precision (transcendentals as floats), SSE and MMX.
-4. **The interpreter's execution mode**: the dispatcher lifts and interprets blocks instead of translating them, through the same host-call, hook and watch paths. A title access that faults must stop the thread as translated code's does, at the access's source instruction, rather than crash the host: the fault handler has to know interpreted accesses too. BLACK runs interpreted on amd64; translated code on the side stays the reference for differential checks. *Implemented:* `setExecutionMode`, with blocks cached as translated ones are and a fault recovery armed only while the interpreter runs; the unit tests pass interpreted (`--interpreted`), except those that check translated code, which skip. BLACK has not run interpreted yet.
-5. **aarch64 lowering**, behind a `BJIT_IR` option, with pass 1 (x87 in registers). Blocks it can't handle fall back to the direct translator. Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
-6. **Remaining passes**, then capability-based ordering.
-7. **amd64 lowering**, with coherent lowering, behind the same option, until it matches the re-encoder (benchmarks and BLACK uncapped). Magnum moves to an IR pass.
-8. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
-9. **Delete both direct translators.**
+4. **The interpreter's execution mode**: the dispatcher lifts and interprets blocks instead of translating them, through the same host-call, hook and watch paths. A title access that faults must stop the thread as translated code's does, at the access's source instruction, rather than crash the host: the fault handler has to know interpreted accesses too. BLACK runs interpreted on amd64; translated code on the side stays the reference for differential checks. *Implemented:* `setExecutionMode`, with blocks cached as translated ones are and a fault recovery armed only while the interpreter runs; the unit tests pass interpreted (`--interpreted`), except those that check translated code, which skip. BLACK runs interpreted through its menus and first level, at 4 to 8 fps in the level in a release build.
+
+Each lowering replaces its host's direct translator in place, with no switch between them: it is built beside the translator, switched in once the unit tests and `LiftTest` pass through it, and measured against the baseline recorded before the switch. The old translator stays in git history.
+
+5. **amd64 lowering**, in three parts:
+   1. every op lowered one by one, with a test switch that forces it on every block, so that the unit tests and BLACK run fully lowered;
+   2. coherent lowering: each instruction whose ops no pass changed is re-encoded as it was;
+   3. measuring the benchmarks and BLACK uncapped against the baseline (`benchmarks/baseline-amd64.txt`), then deleting the direct amd64 translator.
+6. **aarch64 lowering**, with pass 1 (x87 in registers), replacing the direct aarch64 translator. Then BLACK on the phone, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
+7. **Remaining passes**, then capability-based ordering.
+8. **Magnum as a bIL pass.**
+9. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
 10. **i386 and aarch32 lowerings**, with address translation for 32-bit hosts.
 
 ## Open decisions

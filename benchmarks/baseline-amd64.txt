@@ -1,0 +1,25 @@
+# Direct amd64 translator, bJIT ed532f6, release, 2026-12-08
+# taskset -c 2 bJITBenchmark (default options); one run, CPU at its governor's top clock
+
+bJIT synthetic benchmark · 24000 functions, 6.62 MB of code, generated in 0.03 s · seed 1
+
+micro kernel               iterations      cold ms    ns/iter   M iter/s  check
+alu chain                   200000000        0.119      1.080      925.8  ok
+memory sequential           200000000        0.051      0.366     2730.7  ok
+memory random 16 MB          50000000        0.058      0.752     1329.5  ok
+unpredictable branch        100000000        0.059      2.724      367.1  ok
+call direct                 100000000        0.061      0.918     1089.0  ok
+call indirect               100000000        0.063      1.297      770.8  ok
+rep movsd 256 B              20000000        0.080     10.985       91.0  ok
+sse scalar                  100000000        0.051      1.712      584.2  ok
+x87                          50000000        0.054      0.433     2311.1  ok
+call plain (baseline)       100000000        0.045      0.920     1087.5  ok
+call host binding            30000000        0.062     11.346       88.1  ok
+call hookFunction            30000000        0.071     13.082       76.4  ok
+call hookReturn              30000000        0.137    102.644        9.7  ok
+hookInstruction loop         30000000        0.136     85.287       11.7  ok
+
+macro program · 6000 roots a pass, each into middle and leaf functions
+first pass, translating:      978.7 ms  (24523 functions/s translated and run)
+warm, 5 passes:                25.0 ms  (5.00 ms a pass, 833.8 ns a root call)
+checksum 2824CE7A (equal across modes and builds for one seed and pass count)
