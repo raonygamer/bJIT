@@ -1,5 +1,7 @@
 #include "magnum/BlockPass.hpp"
 
+#include "bil/ValueForm.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -19,28 +21,6 @@ namespace bjit::magnum
             return bil::bitWidth(op.DataType);
         }
 
-        // value's low width bits, where an op already computes them: value itself where it
-        // is that wide, the value an extension or truncation took them from, or the part
-        // an insert put there.
-        std::uint32_t lowBits(const bil::Block& block, std::uint32_t value, std::uint32_t width)
-        {
-            const Op& op = block.Ops[value];
-            if (widthOf(op) == width)
-            {
-                return value;
-            }
-            const bool extends = op.Code == Opcode::ZeroExtend || op.Code == Opcode::SignExtend;
-            if ((extends || op.Code == Opcode::Truncate) && widthOf(block.Ops[op.Operands[0]]) >= width)
-            {
-                return lowBits(block, op.Operands[0], width);
-            }
-            if (op.Code == Opcode::Insert && op.Immediate == 0 && op.Auxiliary >= width && widthOf(block.Ops[op.Operands[1]]) >= width)
-            {
-                return lowBits(block, op.Operands[1], width);
-            }
-            return Unchanged;
-        }
-
         // Each rule gives the value op at is the same as, or Unchanged, and may rewrite op
         // into a simpler one of the same value.
         using Rule = std::uint32_t (*)(bil::Block& block, std::uint32_t at);
@@ -51,7 +31,7 @@ namespace bjit::magnum
         std::uint32_t truncate(bil::Block& block, std::uint32_t at)
         {
             const Op& op = block.Ops[at];
-            return lowBits(block, op.Operands[0], widthOf(op));
+            return bil::lowBits(block, op.Operands[0], widthOf(op));
         }
 
         // extract(x, 0, width) of the op's own width: as trunc.
@@ -62,7 +42,7 @@ namespace bjit::magnum
             {
                 return Unchanged;
             }
-            return lowBits(block, op.Operands[0], widthOf(op));
+            return bil::lowBits(block, op.Operands[0], widthOf(op));
         }
 
         // An extension to the width its operand already has: the operand. An extension of

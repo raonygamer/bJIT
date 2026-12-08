@@ -1,5 +1,7 @@
 #include "magnum/BlockPass.hpp"
 
+#include "bil/ValueForm.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -11,14 +13,7 @@ namespace bjit::magnum
         using bil::Op;
         using bil::Opcode;
 
-        // An address as a value plus a constant: Absolute for a constant address.
-        constexpr std::uint32_t Absolute = 0xFFFFFFFF;
-
-        struct Location
-        {
-            std::uint32_t Base = Absolute;
-            std::uint32_t Offset = 0;
-        };
+        using Location = bil::Offset;
 
         // What memory at a location holds, as a value of the block: what a store put there,
         // or a load found.
@@ -30,42 +25,6 @@ namespace bjit::magnum
             std::uint32_t Value = 0;
         };
 
-        Location locationOf(const bil::Block& block, std::uint32_t value)
-        {
-            Location location{ .Base = value, .Offset = 0 };
-            for (;;)
-            {
-                const Op& op = block.Ops[location.Base];
-                if (op.Code == Opcode::Const)
-                {
-                    location.Offset += static_cast<std::uint32_t>(op.Immediate);
-                    location.Base = Absolute;
-                    return location;
-                }
-                if (op.DataType != bil::Type::I32 || (op.Code != Opcode::Add && op.Code != Opcode::Sub))
-                {
-                    return location;
-                }
-                const Op& right = block.Ops[op.Operands[1]];
-                const Op& left = block.Ops[op.Operands[0]];
-                if (right.Code == Opcode::Const)
-                {
-                    const auto constant = static_cast<std::uint32_t>(right.Immediate);
-                    location.Offset += op.Code == Opcode::Add ? constant : 0u - constant;
-                    location.Base = op.Operands[0];
-                }
-                else if (left.Code == Opcode::Const && op.Code == Opcode::Add)
-                {
-                    location.Offset += static_cast<std::uint32_t>(left.Immediate);
-                    location.Base = op.Operands[1];
-                }
-                else
-                {
-                    return location;
-                }
-            }
-        }
-
         // Whether size bytes at a and those at b may overlap: always where their bases
         // differ, which may be the same address.
         bool mayOverlap(Location a, std::uint32_t aSize, Location b, std::uint32_t bSize)
@@ -74,7 +33,7 @@ namespace bjit::magnum
             {
                 return true;
             }
-            const auto delta = static_cast<std::int32_t>(a.Offset - b.Offset);
+            const auto delta = static_cast<std::int32_t>(a.Constant - b.Constant);
             return delta > -static_cast<std::int32_t>(aSize) && delta < static_cast<std::int32_t>(bSize);
         }
 
@@ -104,11 +63,11 @@ namespace bjit::magnum
             switch (op.Code)
             {
             case Opcode::Load: {
-                const Location where = locationOf(block, op.Operands[0]);
+                const Location where = bil::offsetOf(block, op.Operands[0]);
                 const std::uint32_t size = sizeOf(op.DataType);
                 const auto found = std::ranges::find_if(known, [&](const Known& entry)
                 {
-                    return entry.Where.Base == where.Base && entry.Where.Offset == where.Offset && entry.Size == size && entry.DataType == op.DataType;
+                    return entry.Where.Base == where.Base && entry.Where.Constant == where.Constant && entry.Size == size && entry.DataType == op.DataType;
                 });
                 if (found != known.end())
                 {
@@ -122,7 +81,7 @@ namespace bjit::magnum
                 break;
             }
             case Opcode::Store: {
-                const Location where = locationOf(block, op.Operands[0]);
+                const Location where = bil::offsetOf(block, op.Operands[0]);
                 const std::uint32_t size = sizeOf(op.DataType);
                 std::erase_if(known, [&](const Known& entry)
                 {

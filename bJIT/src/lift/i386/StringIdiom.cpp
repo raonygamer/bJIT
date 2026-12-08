@@ -1,6 +1,7 @@
 #include "lift/i386/StringIdiom.hpp"
 
 #include "bil/FlagIdiom.hpp"
+#include "bil/ValueForm.hpp"
 #include "lift/i386/TitleLayout.hpp"
 
 #include <algorithm>
@@ -256,6 +257,20 @@ namespace bjit::lift
                 return op.Code == Opcode::GetState && op.Immediate == slot && value < setAt(slot);
             }
 
+            // The slot's value as the instruction starts, where the block set it before.
+            std::uint32_t valueAt(std::uint32_t slot) const
+            {
+                for (std::uint32_t i = m_First; i-- > 0;)
+                {
+                    const Op& op = m_Block.Ops[i];
+                    if (op.Code == Opcode::SetState && op.Immediate == slot)
+                    {
+                        return original(op.Operands[0], slot) ? op.Operands[0] : Nothing;
+                    }
+                }
+                return Nothing;
+            }
+
             bool constant(std::uint32_t value, std::uint32_t low) const noexcept
             {
                 const Op& op = m_Block.Ops[value];
@@ -287,7 +302,13 @@ namespace bjit::lift
                     return original(value, slots::EAX);
                 }
                 const Op& op = m_Block.Ops[value];
-                return op.Code == Opcode::Extract && op.Immediate == 0 && op.Auxiliary == m_Size * 8 && original(op.Operands[0], slots::EAX);
+                if (op.Code == Opcode::Extract && op.Immediate == 0 && op.Auxiliary == m_Size * 8 && original(op.Operands[0], slots::EAX))
+                {
+                    return true;
+                }
+                // Where the passes took it from what computed EAX.
+                const std::uint32_t whole = valueAt(slots::EAX);
+                return whole != Nothing && bil::lowBits(m_Block, whole, m_Size * 8) == value;
             }
 
             // slot + select(DF, -size, size), or the step where DF was known, the one way of
@@ -301,11 +322,30 @@ namespace bjit::lift
                     return m_Entry != nullptr;
                 }
                 const Op& sum = m_Block.Ops[value];
+                const std::uint32_t backward = static_cast<std::uint32_t>(-static_cast<std::int32_t>(m_Size));
                 if (sum.Code != Opcode::Add || !original(sum.Operands[0], slot))
                 {
-                    return false;
+                    // Where the passes folded it: the step is what it is past the value
+                    // the register had. Not where it repeats: then the ops are one pass,
+                    // and the value one pass leaves, which may be another's too, is not the
+                    // register after them all.
+                    const std::uint32_t start = valueAt(slot);
+                    if (start == Nothing || m_Skip != Nothing)
+                    {
+                        return false;
+                    }
+                    const bil::Offset from = bil::offsetOf(m_Block, start);
+                    const bil::Offset to = bil::offsetOf(m_Block, value);
+                    const std::uint32_t step = to.Constant - from.Constant;
+                    const Direction direction = step == m_Size ? Direction::Forward : step == backward ? Direction::Backward
+                                                                                                       : Direction::Either;
+                    if (from.Base != to.Base || direction == Direction::Either || (m_Direction != Direction::Either && direction != m_Direction))
+                    {
+                        return false;
+                    }
+                    m_Direction = direction;
+                    return true;
                 }
-                const std::uint32_t backward = static_cast<std::uint32_t>(-static_cast<std::int32_t>(m_Size));
                 const Op& step = m_Block.Ops[sum.Operands[1]];
                 Direction direction = Direction::Either;
                 if (constant(sum.Operands[1], m_Size))

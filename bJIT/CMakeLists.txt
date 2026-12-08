@@ -22,6 +22,7 @@ set(BJIT_SOURCES
     src/bil/Interpreter.cpp
     src/bil/Printer.cpp
     src/bil/StateLayout.cpp
+    src/bil/ValueForm.cpp
     src/bil/VectorUnit.cpp
     src/bil/Verifier.cpp
     src/execute/BindingTable.cpp
