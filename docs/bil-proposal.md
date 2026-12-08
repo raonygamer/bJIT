@@ -1,0 +1,187 @@
+# Proposal: bIL, an intermediate language for bJIT
+
+Status: proposal, for review. Nothing here is built. Name: **bIL**.
+
+## Why
+
+The A64 backend translates one decoded i386 instruction at a time, straight into A64 (`bJIT/src/translate/aarch64/`). It reached its goal: BLACK plays on the phone. Its limits are structural, not a matter of tuning:
+
+- **Every instruction stands alone.** The x87 stack lives in the context, so each FPU instruction loads and stores memory. Flags are computed per instruction, with only a liveness mask to skip some. Addresses are recomputed per access.
+- **Ordering is paid per access.** Every load or store not through ESP or EBP carries a `DMB`, because nothing knows which accesses can be relaxed.
+- **Rules are x86 code.** `TranslationRule` hands rules an x86 AsmJit assembler. bFoundry's two rules (`FloatToInteger`, `SineCosine`) therefore don't exist on A64, and every future rule would need a twin per architecture.
+- **Magnum is x86 only.** Stack forwarding and the mark merging in `MarkPlan` are built around x86 re-encoding.
+- **Testing needs the phone.** The A64 code can only be checked on ARM hardware or under QEMU.
+
+An IR between decoding and emission addresses all five.
+
+## Scope
+
+**In scope:** a block-level IR, an i386 front end that produces it, optimization passes over it, and four back ends that lower it: amd64, aarch64, i386 and aarch32. Every host goes through the IR, so that Magnum's rewrites and translation rules are written once, against the IR, and work everywhere. This replaces both `translate/aarch64/` and `translate/amd64/`.
+
+The cost is on amd64, where today most title instructions are re-encoded as they are, which is close to native. The amd64 back end must keep that quality: lowering must be coherent, putting IR that came from one i386 instruction back as that instruction, with native flags, wherever no pass changed it. See [amd64 back end](#amd64-back-end).
+
+Translation time is not a concern. Blocks translate once, in bursts at level entry, which BLACK already stalls through, and the direct translators show no stutter even at -O0 on the phone. The IR spends its budget on the code it produces, not on translating fast: passes may take the time they need.
+
+## Where it sits
+
+```
+XBE bytes ─► decode (Zydis, unchanged) ─► DecodedInstruction block
+                                             │
+                    rules (IR-emitting) ─────┤
+                                             ▼
+                                  lift: i386 → IR            lift/i386/
+                                             │
+                                  passes                      bil/passes/
+                                             │
+          ┌───────────┬───────────┼───────────┬───────────┐
+          ▼           ▼           ▼           ▼           ▼
+        amd64      aarch64      i386      aarch32    interpreter (tests only)
+        lower/<architecture>/            bil/Interpreter.cpp
+```
+
+The IL itself lives in `bil/`. Lifting lives in `lift/i386/`, named for the title's architecture; lowering in `lower/amd64/`, `aarch64/`, `i386/` and `aarch32/`, named for the host's. `translate/` keeps what every host shares: the `Translator` that lifts, runs the passes and lowers, `CodeCache`, `BlockLinker`, rules and watches.
+
+These stay as they are: decoding, block boundaries, `BlockLinker`'s linkable jumps and indirect table, the return frames and checks, the execution stubs, hooks, watches, invalidation, and `CodeCache`. The IR only changes how a block's body is produced.
+
+## The IR
+
+**Unit:** one block, as `Translator::decode` already delimits it. Traces across linked blocks can come later; the IR doesn't preclude them.
+
+**Form:** SSA values in one list per block, with no control flow inside the block except side exits. Conditional moves cover the i386's in-block selects (CMOVcc, SETcc, ADC chains). Cold paths (division faults, return misses, unlinked calls) are side exits with their own state snapshot, as they are today.
+
+**Types:** `i1`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64` and `v128`. There is no `f80`: x87 stays FP64 as decided, and 80-bit formats are host helpers.
+
+**Title state** is accessed only through explicit ops. Passes can then reason about it:
+
+| Op | Meaning |
+| --- | --- |
+| `GetReg r` / `SetReg r, v` | EAX…EDI; partial registers (AL, AH, AX) are extract and insert ops around them |
+| `GetFlag f` / `SetFlags kind, a, b, result` | flags are stored as the operation that produced them ("lazy flags") and computed only where read |
+| `GetXMM`, `SetXMM`, `GetMM`, `SetMM` | vector registers |
+| `X87Get i`, `X87Set i, v`, `X87Push`, `X87Pop` | the stack relative to TOP, resolved statically by a pass where possible |
+| `GetControl`, `SetControl` | the FPU control word, MXCSR and DF |
+
+**Memory:** `Load`, `Store`, `AtomicRMW` and `CmpXchg`. Each carries a width, an address value, and an **ordering class**:
+
+- `Local`: the stack and frames (ESP- and EBP-based). Never ordered, as today.
+- `Shared`: anything else. Ordered as x86 TSO requires.
+- `Device`: reserved for MMIO-like regions, should they ever matter.
+
+A store's write mark is an attribute, not separate code, so a pass can merge marks for the same page as `MarkPlan` does on amd64.
+
+**Exits:** `Jump addr` (linkable), `Indirect v`, `Call addr` and `CallIndirect v` (which push the return frame; the block continues at the return check), `Return release`, `Stop reason`, and `Exit addr` (to the dispatcher).
+
+**Barriers:** an instruction that is hooked or watched starts with `Barrier`. Every value held in a host register is written back to its home before it, and nothing is assumed after it. This is exactly today's `DecodedInstruction::barrier()` contract.
+
+**Host calls:** `CallHelper fn, args` for what has no inline lowering (FSIN, FPATAN, 80-bit loads and stores, CPUID).
+
+## Front end
+
+There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `SSE.cpp`, `MMX.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR ops. The behaviours found along the way carry over as IR rules:
+
+- x87 precision control: rounding to 24 or 53 bits is an op the back end lowers (`RoundPrecision`), kept as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
+- Parity across blocks, CF inverted after subtraction (an A64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
+
+## Passes
+
+Ordered roughly by expected gain on BLACK, from the 2026-12-08 phone profile:
+
+1. **x87 stack in registers.** Within a block, TOP is known after the first FPU instruction, so `X87Get`/`X87Set` become plain SSA values in FP registers. The context is written only at exits and barriers. This is the largest single cost on aarch64 today (`sin`/`cos` alone were 4.4% of title time on amd64).
+2. **Lazy flags and dead flag elimination.** `GetFlag` reads the producing operation; flags never read are never computed. This generalizes the current liveness mask, including across `CMP`/`Jcc` pairs, which fuse into one compare and branch.
+3. **Ordering elision.** `Local` accesses carry no barrier. For `Shared` accesses the back end picks the cheapest correct lowering by capability (below), and adjacent `Shared` accesses share one barrier where TSO allows it.
+4. **Register state promotion.** Guest registers stay pinned to W19–W26 as now, so this mainly removes redundant extract and insert ops on partial registers, and redundant address arithmetic.
+5. **Write-mark merging.** Port `MarkPlan`: stores to the same page in a block mark it once.
+6. **Constant and address folding**, including FS-relative accesses to the KPCR.
+7. **Stack forwarding.** Magnum's amd64 rewrite, expressed once on IR. It matters less on aarch64, which forwards narrower stores better, so it's optional.
+
+## Back ends
+
+All four keep the title's state in today's fixed homes for their host, so the execution stubs, hooks and the context layout don't change, and each emits through AsmJit's assembler for its architecture. Linkable jumps, literal pools, return checks and the far-branch scheme carry over from the current translators.
+
+### amd64 back end
+
+The goal is to emit what the re-encoder emits now wherever the IR is unchanged, and better only where a pass found something.
+
+- **Source instructions.** Every op records the title instruction it was lifted from. Where no pass changed an instruction's ops, the lowering re-encodes that `DecodedInstruction` exactly as the current translator does. That's no loss, because it's the same code. Only instructions a pass touched (a rule, a Magnum rewrite, merged marks, forwarded values) are lowered op by op. The same applies to the i386 lowering.
+
+  An unchanged instruction can still follow rewritten ones that left title state somewhere else. Re-encoding is correct only with these rules:
+  1. **Inputs come home first.** Before re-encoding an instruction, the lowering writes back every piece of title state it reads (registers, flags, x87, memory) into its usual place, as Zydis reports the instruction's reads. Where everything is already there, this emits nothing.
+  2. **Outputs start at home.** What it writes is taken to be in its usual place afterwards.
+  3. **Passes never change what memory holds.** Stores may be delayed or merged only up to the next re-encoded instruction or barrier that could read that memory.
+  4. **Touching an input counts as touching the instruction.** An instruction whose inputs a pass changed, such as a load Magnum feeds from a register, is lowered op by op, never re-encoded.
+
+  The first rule is what a hook or watch barrier does today for all title state, here for one instruction's inputs.
+
+- **Pattern lowering.** IR ops from one i386 instruction lower back to that instruction where its operands allow it, with the memory operand rebased as now. An ALU op whose flags are read keeps the host's native flags, which are the title's, so lazy flags cost nothing here.
+- **Fixed homes.** Title registers in their host registers, ESP in R9, as `amd64/Translator.cpp` keeps them now.
+- **Magnum on IR.** Stack forwarding becomes an IR pass; the stash registers XMM12–XMM15 stay reserved for it.
+- **Check:** the IR path must match today's code size and speed on the bJIT benchmarks and in BLACK's uncapped frame rate before the re-encoder is deleted.
+
+### aarch64 back end
+
+**Register allocation.** Title state keeps today's fixed homes (`aarch64/Registers.hpp`), so stubs, hooks and the context layout don't change. Temporaries get linear-scan allocation over X0–X11, X13, X16 and X17 and V0–V15 (callee-saved V8–V15 become usable only if the stubs save them). x87 values from pass 1 take V0–V15 too; across helper calls they spill to the context.
+
+**Lowering by capability** (`HostFeatures`, detected at run time; never assumed):
+
+| Need | Preferred | Fallback |
+| --- | --- | --- |
+| TSO loads and stores | FEAT_LRCPC2: `LDAPUR`/`STLUR`, unaligned within 16 bytes with FEAT_LSE2 | `DMB ISHLD` after loads, `DMB ISHST` before stores, as now |
+| Locked RMW | FEAT_LSE atomics | LL/SC loops |
+| Carry inversion and 8/16-bit flags | FEAT_FlagM: `CFINV`, `SETF8`, `SETF16`, `RMIF` | explicit bit work |
+| Rounding and conversions | FEAT_FRINTTS where it fits | today's sequences |
+
+The 8 Elite has all of these. Phones and boards without them still run, slower.
+
+### 32-bit hosts: i386 and aarch32
+
+For 32-bit x86 and ARM processes. On i386 most instructions lower to themselves, as on amd64; aarch32 lowers as aarch64 does, with A32/T32's narrower registers and NEON. Both have fewer registers than the title's state wants, so title registers live in the context and the back end allocates over the host's, as the aarch64 back end does for temporaries.
+
+**The address space.** The title expects fixed addresses in the low 4 GB: the XBE at 0x10000, its allocations, and physical memory seen at 0x80000000 and up. In a 32-bit process the host's libraries, stacks and drivers live in that same 4 GB, and a base can't move the title aside, because a 32-bit address plus a base wraps. So on 32-bit hosts, memory ops translate the title's address into the host's: the title's regions are mapped where the host has room, and each `Load`, `Store`, `AtomicRMW` and `CmpXchg` lowers through a region lookup.
+
+The IR makes this cheap and contained:
+
+- **One place.** Every title access is an explicit memory op, so the translation is one lowering step on 32-bit back ends, not a change to every instruction. 64-bit hosts keep identity or based addressing and pay nothing.
+- **Folded where it's known.** Stack and frame accesses (`Local`) and accesses through a constant or a register a pass has already bounded resolve to their region at translation time, leaving a plain add. Only accesses through unknown pointers pay for the lookup.
+- **Coarse regions.** The Xbox's layout has a few large ranges (the image and its allocations, the physical windows, the stack). A small table indexed by the address's top bits holds each range's host offset.
+- **Fewer collisions to begin with.** The physical windows at 0x80000000 and up all see the same 64 MB of RAM, so they fold onto one host mapping.
+
+This is a change to bJIT's execution model, where title addresses are process addresses. It applies only on 32-bit hosts, which can't hold the title's layout otherwise. Host code that reads title memory through `toPointer` and `load` goes through the same table there.
+
+## Translation rules
+
+`TranslationRule::translate` gets an IR emitter alongside the x86 one:
+
+- A rule implements `translateIR(IREmitter&, count)` and runs on every host.
+- The current x86 `translate` stays for amd64-only rules during migration, then goes.
+- bFoundry's `FloatToInteger` and `SineCosine` move to IR first: they're short, and they prove the path.
+
+This is a public API change in bJIT, so it follows the usual rule: bRunner and bFoundry are updated in the same change.
+
+## Testing without the phone
+
+An **IR interpreter**, built on every host, runs a block's IR against a `ThreadContext` and title memory. With it:
+
+- **Front-end correctness** is checked on the desktop. `SemanticsTest` and `FloatingPointTest` run three ways: native amd64 (the reference), IR interpreted, and aarch64 (on the phone or in the 16 KB VM).
+- **Differential testing:** random instruction sequences run natively and interpreted, with the results compared. Most front-end bugs then never reach the phone.
+
+The interpreter is a test tool, not an execution mode: bJIT keeps translating, never interpreting, as its execution model requires.
+
+## Migration
+
+Every step keeps all tests passing on amd64 and aarch64.
+
+1. **IR core:** types, ops, a builder, a printer for logs and code maps, and the interpreter. No translator uses it yet.
+2. **i386 front end for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64.
+3. **aarch64 back end for that subset**, behind a `BJIT_IR` option. Blocks it can't handle fall back to the direct translator. Measure against the direct translator on the phone.
+4. **x87, SSE and MMX** front end, with pass 1 (x87 in registers). Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
+5. **Remaining passes**, then capability-based ordering.
+6. **amd64 back end**, with coherent lowering, behind the same option, until it matches the re-encoder (benchmarks and BLACK uncapped). Magnum moves to an IR pass.
+7. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
+8. **Delete both direct translators.**
+9. **i386 and aarch32 back ends**, with address translation for 32-bit hosts.
+
+## Open decisions
+
+1. **Block or trace:** start with blocks (this proposal), or form traces across linked blocks from the start, which helps x87 and flags across short blocks but complicates invalidation.
+2. **Rule API shape:** IR as a second method on `TranslationRule` (this proposal), or a new rule type.
+3. **TSO strictness:** keep full TSO for `Shared` accesses (this proposal), or offer a per-title relaxed mode, which some emulators use for speed but which risks the kind of race BLACK already showed with its disc jobs.
