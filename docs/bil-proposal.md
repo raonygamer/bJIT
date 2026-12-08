@@ -157,6 +157,18 @@ The IR makes this cheap and contained:
 
 This is a change to bJIT's execution model, where title addresses are process addresses. It applies only on 32-bit hosts, which can't hold the title's layout otherwise. Host code that reads title memory through `toPointer` and `load` goes through the same table there.
 
+## Core passes and rules
+
+What bJIT guarantees is expressed in bIL by **core passes**, which every translation runs, so that each lowering only selects host code for it and no host reimplements it:
+
+- **Write marks.** After lifting, a `mark` op (address and size) follows each store that can reach tracked memory; the ported `MarkPlan` merges marks on one page and drops those of `Local` stores. `trackTitleWrites` promises that every title store is reported, so marks never depend on a rule.
+- **Address translation.** Title addresses become host addresses: nothing with identity addressing, the title's base with based addressing, which lowerings fold into their addressing modes, and the table lookup on 32-bit hosts, which accesses to one page in a block share.
+- **Dead state and flags**, **x87 TOP resolution** and **stack forwarding** (Magnum), as under Passes.
+
+**Rules** are the passes bFoundry supplies: what is known of one title, its routines, races and idioms. They run through the same pass interface as the core ones and see their ops, `mark` too; a rule may remove marks where it knows the memory is untracked, at its own risk, but nothing correct depends on a rule existing.
+
+Lowering selects host code for the result as close to the original as the host allows: title state pinned in the host's registers, values in registers within the block, flags kept in the host's flags register while they live, memory operands folded, and one host instruction where one i386 instruction's ops allow it. A helper call is only for what is rare: transcendentals, 80-bit formats and the like.
+
 ## Translation rules
 
 `TranslationRule::translate` gets an IR emitter alongside the x86 one:
