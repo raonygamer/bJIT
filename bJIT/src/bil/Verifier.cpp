@@ -37,6 +37,50 @@ namespace bjit::bil
             return std::nullopt;
         }
 
+        // What the vector shapes require.
+        Problem checkVector(const Block& block, const Op& op)
+        {
+            const auto operand = [&](std::uint32_t i)
+            {
+                return block.Ops[op.Operands[i]].DataType;
+            };
+            if (op.Auxiliary >= LaneFormatCount)
+            {
+                return std::format("lanes {} are unknown", op.Auxiliary);
+            }
+            const LaneFormat lanes = static_cast<LaneFormat>(op.Auxiliary);
+            if (auto problem = expectType(operand(0), Type::V128, "operand 0"))
+            {
+                return problem;
+            }
+            switch (info(op.Code).Shape)
+            {
+            case Shape::VectorUnary:
+            case Shape::SignMask:
+                return std::nullopt;
+            case Shape::VectorBinary:
+                return expectType(operand(1), Type::V128, "operand 1");
+            case Shape::VectorRound:
+                return expectType(operand(1), Type::I32, "the rounding mode");
+            case Shape::VectorShift:
+                return expectType(operand(1), Type::I64, "the count");
+            case Shape::ExtractLane:
+                if (op.Immediate >= laneCount(lanes))
+                {
+                    return std::format("lane {} is not of {}", op.Immediate, laneFormatName(lanes));
+                }
+                return expectType(op.DataType, laneType(lanes), "the result");
+            case Shape::InsertLane:
+                if (op.Immediate >= laneCount(lanes))
+                {
+                    return std::format("lane {} is not of {}", op.Immediate, laneFormatName(lanes));
+                }
+                return expectType(operand(1), laneType(lanes), "the lane");
+            default:
+                return "its shape is unknown";
+            }
+        }
+
         // What op's shape requires of its operands and immediates.
         Problem checkShape(const Block& block, const Op& op)
         {
@@ -86,7 +130,7 @@ namespace bjit::bil
                 }
                 return expectType(operand(1), block.Layout->slot(static_cast<std::uint32_t>(op.Immediate)).DataType, "the value");
             case Shape::Extract:
-                if (!isIn(operand(0), BitTypes) || op.Auxiliary == 0 || op.Auxiliary > width || op.Immediate + op.Auxiliary > bitWidth(operand(0)))
+                if (!isIn(operand(0), BitTypeMask) || op.Auxiliary == 0 || op.Auxiliary > width || op.Immediate + op.Auxiliary > bitWidth(operand(0)))
                 {
                     return std::format("bits {}+{} of {} do not fit {}", op.Immediate, op.Auxiliary, typeName(operand(0)), typeName(op.DataType));
                 }
@@ -96,7 +140,7 @@ namespace bjit::bil
                 {
                     return problem;
                 }
-                if (!isIn(operand(1), BitTypes) || op.Auxiliary == 0 || op.Auxiliary > bitWidth(operand(1)) || op.Immediate + op.Auxiliary > width)
+                if (!isIn(operand(1), BitTypeMask) || op.Auxiliary == 0 || op.Auxiliary > bitWidth(operand(1)) || op.Immediate + op.Auxiliary > width)
                 {
                     return std::format("bits {}+{} of {} do not fit {}", op.Immediate, op.Auxiliary, typeName(operand(1)), typeName(op.DataType));
                 }
@@ -110,13 +154,13 @@ namespace bjit::bil
                 }
                 return expectType(operand(1), op.DataType, "operand 1");
             case Shape::Extend:
-                if (!isIn(operand(0), BitTypes) || bitWidth(operand(0)) >= width)
+                if (!isIn(operand(0), BitTypeMask) || bitWidth(operand(0)) >= width)
                 {
                     return std::format("{} does not extend to {}", typeName(operand(0)), typeName(op.DataType));
                 }
                 return std::nullopt;
             case Shape::Truncate:
-                if (!isIn(operand(0), IntegerTypes) || bitWidth(operand(0)) <= width)
+                if (!isIn(operand(0), IntegerTypeMask) || bitWidth(operand(0)) <= width)
                 {
                     return std::format("{} does not truncate to {}", typeName(operand(0)), typeName(op.DataType));
                 }
@@ -180,8 +224,66 @@ namespace bjit::bil
                 return expectType(operand(0), Type::I1, "the condition");
             case Shape::Target:
                 return expectType(operand(0), Type::I32, "the target");
+            case Shape::FloatUnary:
+                return expectType(operand(0), op.DataType, "the operand");
+            case Shape::FloatBinary:
+                if (auto problem = expectType(operand(0), op.DataType, "operand 0"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), op.DataType, "operand 1");
+            case Shape::FloatRound:
+                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), Type::I32, "the rounding mode");
+            case Shape::FloatPrecision:
+                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
+                {
+                    return problem;
+                }
+                if (op.Immediate == 0 || op.Immediate > (op.DataType == Type::F32 ? 24u : 53u))
+                {
+                    return std::format("{} bits do not fit {}", op.Immediate, typeName(op.DataType));
+                }
+                return std::nullopt;
+            case Shape::FloatCompare:
+                if (!isIn(operand(0), FloatTypeMask))
+                {
+                    return std::format("{} is no float", typeName(operand(0)));
+                }
+                return expectType(operand(1), operand(0), "operand 1");
+            case Shape::FloatToInt:
+            case Shape::FloatConvert:
+                if (!isIn(operand(0), FloatTypeMask) || operand(0) == op.DataType)
+                {
+                    return std::format("{} does not convert to {}", typeName(operand(0)), typeName(op.DataType));
+                }
+                return std::nullopt;
+            case Shape::IntToFloat:
+                if (!isIn(operand(0), IntegerTypeMask))
+                {
+                    return std::format("{} is no integer", typeName(operand(0)));
+                }
+                return std::nullopt;
+            case Shape::Bitcast:
+                if (bitWidth(operand(0)) != width || operand(0) == op.DataType)
+                {
+                    return std::format("{} does not bitcast to {}", typeName(operand(0)), typeName(op.DataType));
+                }
+                return std::nullopt;
+            case Shape::UnpackF80:
+                if (auto problem = expectType(operand(0), Type::I64, "the significand"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), Type::I16, "the sign and exponent");
+            case Shape::PackF80:
+                return expectType(operand(0), Type::F64, "the operand");
+            default:
+                return checkVector(block, op);
             }
-            return "its shape is unknown";
         }
 
         Problem checkOp(const Block& block, std::uint32_t index)
@@ -192,7 +294,7 @@ namespace bjit::bil
                 return std::format("opcode {} is unknown", static_cast<unsigned>(op.Code));
             }
             const OpcodeInfo& opcode = info(op.Code);
-            for (std::uint32_t i = 0; i < opcode.Operands; i++)
+            for (std::uint32_t i = 0; i < opcode.OperandCount; i++)
             {
                 const std::uint32_t operand = op.Operands[i];
                 if (operand >= index || !info(block.Ops[operand].Code).HasResult)
@@ -201,7 +303,7 @@ namespace bjit::bil
                 }
             }
             // Comparisons and flags compute in their operands' type, and give an i1.
-            const bool byOperand = opcode.Shape == Shape::Compare || opcode.Shape == Shape::Flag;
+            const bool byOperand = opcode.Shape == Shape::Compare || opcode.Shape == Shape::Flag || opcode.Shape == Shape::FloatCompare;
             const Type computed = byOperand ? block.Ops[op.Operands[0]].DataType : op.DataType;
             if (opcode.Types != 0 && !isIn(computed, opcode.Types))
             {

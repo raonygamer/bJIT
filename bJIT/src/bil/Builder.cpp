@@ -14,6 +14,31 @@ namespace bjit::bil
         return append({ .Code = Opcode::Const, .DataType = type, .Immediate = value });
     }
 
+    Value Builder::emit(Opcode code, Type type, std::initializer_list<Value> operands, std::uint64_t immediate, std::uint32_t auxiliary)
+    {
+        Op op{ .Code = code, .DataType = type, .Immediate = immediate, .Auxiliary = auxiliary };
+        std::uint32_t i = 0;
+        for (const Value operand : operands)
+        {
+            op.Operands[i++] = operand.Index;
+        }
+        return append(op);
+    }
+
+    Value Builder::vector(Opcode code, LaneFormat lanes, std::initializer_list<Value> operands, std::uint64_t immediate)
+    {
+        Type type = Type::V128;
+        if (code == Opcode::ExtractLane)
+        {
+            type = laneType(lanes);
+        }
+        else if (code == Opcode::SignMask)
+        {
+            type = Type::I32;
+        }
+        return emit(code, type, operands, immediate, static_cast<std::uint32_t>(lanes));
+    }
+
     Value Builder::getState(std::uint32_t slot)
     {
         return append({ .Code = Opcode::GetState, .DataType = m_Block.Layout->slot(slot).DataType, .Immediate = slot });

@@ -86,9 +86,128 @@ namespace bjit::bil
         // indivisible access, ordered as an i386's locked instruction. Its value is the one
         // memory held before.
         AtomicRMW,
-        // Stores operand 2 at operand 0 if the value there is operand 1, indivisibly; its
+        // StoreTable operand 2 at operand 0 if the value there is operand 1, indivisibly; its
         // value is the one memory held.
         CmpXchg,
+        // Floats, f32 or f64, held as their bits. Results are rounded to nearest, ties to
+        // even.
+        FAdd,
+        FSub,
+        FMul,
+        FDiv,
+        // Operand 0 where it is less (greater) than operand 1, operand 1 otherwise: operand
+        // 1 where either is NaN, or both are zero.
+        FMin,
+        FMax,
+        // Operand 0 scaled by 2 to the power of operand 1 truncated toward zero.
+        FScale,
+        // The remainder of operand 0 by operand 1, its quotient truncated toward zero, and
+        // rounded to nearest.
+        FRem,
+        FRemNearest,
+        // atan(operand 0 / operand 1), in the quadrant of their signs.
+        FAtan2,
+        FSqrt,
+        FNeg,
+        FAbs,
+        // 1 / x and 1 / sqrt(x), at least 12 bits precise.
+        FRecip,
+        FRSqrt,
+        FSin,
+        FCos,
+        FTan,
+        FLog2,
+        // 2 to the power of the operand.
+        FExp2,
+        // Operand 0 rounded to an integer, by the i32 operand 1: 0 to nearest, ties to even,
+        // 1 down, 2 up, 3 toward zero.
+        FRound,
+        // Operand 0 rounded to Immediate significant bits, to nearest, ties to even, its
+        // exponent's range kept.
+        RoundFloat,
+        // i1 comparisons of two floats of one type; any comparison with NaN is unordered.
+        FCmpEqual,
+        FCmpLess,
+        FCmpLessEqual,
+        FCmpUnordered,
+        // The float operand truncated toward zero to the signed integer type of the result;
+        // NaN and values out of its range give its most negative value.
+        FloatToInt,
+        // The signed integer operand as the float type of the result, rounded to nearest.
+        IntToFloat,
+        // Between f32 and f64, rounded to nearest.
+        FConvert,
+        // The operand's bits as the result's type, of the same width.
+        Bitcast,
+        // An 80-bit extended float, its significand the i64 operand 0 and its sign and
+        // exponent the i16 operand 1, as an f64, rounded to nearest; and the parts of an f64
+        // as one.
+        UnpackF80,
+        PackF80Low,
+        PackF80High,
+        // v128 operations, their lanes as Auxiliary's LaneFormat says.
+        VAdd,
+        VSub,
+        // The low half of each lane's product, or the float product.
+        VMul,
+        VDiv,
+        // Signed, or as FMin and FMax for floats.
+        VMin,
+        VMax,
+        VMinUnsigned,
+        VMaxUnsigned,
+        // Saturating: signed, and unsigned.
+        VAddSaturate,
+        VAddSaturateUnsigned,
+        VSubSaturate,
+        VSubSaturateUnsigned,
+        // The high half of each lane's product: signed, and unsigned.
+        VMulHigh,
+        VMulHighUnsigned,
+        // (a + b + 1) / 2, unsigned.
+        VAverageUnsigned,
+        // Each pair of adjacent i16 lanes multiplied and summed into an i32 lane.
+        VMulAddPairs,
+        // For each 64-bit half, the sum of the absolute differences of its unsigned bytes,
+        // in its low 16 bits.
+        VSumAbsoluteDifferences,
+        VAnd,
+        VOr,
+        VXor,
+        // Not operand 0, and operand 1.
+        VAndNot,
+        // All ones where the lanes are equal, or operand 0's greater, signed.
+        VCmpEqual,
+        VCmpGreater,
+        // All ones where FloatPredicate Immediate holds of the float lanes.
+        VFCmp,
+        // LaneFormat narrowed to half their width, operand 0's then operand 1's, saturated as
+        // signed, or from signed to unsigned.
+        VPackSigned,
+        VPackUnsigned,
+        // The low (high) halves of the operands' lanes, interleaved: operand 0's first.
+        VUnpackLow,
+        VUnpackHigh,
+        // Each result lane i from lane (Immediate >> 4 * i) & 15 of operand 0 then 1's
+        // lanes; up to eight lanes.
+        VShuffle,
+        VSqrt,
+        VRecip,
+        VRSqrt,
+        // i32 lanes as f32, and f32 lanes rounded by the i32 operand 1, as FRound, to i32,
+        // NaN and values out of range the most negative.
+        VIntToFloat,
+        VFloatToInt,
+        // Each lane shifted by the i64 operand 1; counts of the lane's width or more leave
+        // zero, or for the arithmetic shift, the sign.
+        VShiftLeft,
+        VShiftRight,
+        VShiftRightArithmetic,
+        // Lane Immediate, as a scalar of the lane's type; and operand 0 with it replaced.
+        ExtractLane,
+        InsertLane,
+        // The lanes' sign bits, lane i at bit i of an i32.
+        SignMask,
         // Title state is at its homes here: a hook or watch may read or change it.
         Barrier,
         // Stops with FaultKind Immediate, at this op's source instruction, when the i1
@@ -133,6 +252,51 @@ namespace bjit::bil
         Device
     };
 
+    // How a v128's 128 bits divide into lanes.
+    enum class LaneFormat : std::uint8_t
+    {
+        I8x16,
+        I16x8,
+        I32x4,
+        I64x2,
+        F32x4,
+        Count
+    };
+
+    constexpr std::size_t LaneFormatCount = static_cast<std::size_t>(LaneFormat::Count);
+
+    constexpr std::string_view laneFormatName(LaneFormat lanes) noexcept
+    {
+        constexpr std::string_view NameTable[] = { "i8x16", "i16x8", "i32x4", "i64x2", "f32x4" };
+        return NameTable[static_cast<std::size_t>(lanes)];
+    }
+
+    // The type of one lane.
+    constexpr Type laneType(LaneFormat lanes) noexcept
+    {
+        constexpr Type TypeTable[] = { Type::I8, Type::I16, Type::I32, Type::I64, Type::F32 };
+        return TypeTable[static_cast<std::size_t>(lanes)];
+    }
+
+    constexpr std::uint32_t laneCount(LaneFormat lanes) noexcept
+    {
+        return 128 / bitWidth(laneType(lanes));
+    }
+
+    // What VFCmp tests.
+    enum class FloatPredicate : std::uint8_t
+    {
+        Equal,
+        Less,
+        LessEqual,
+        Unordered,
+        NotEqual,
+        NotLess,
+        NotLessEqual,
+        Ordered,
+        Count
+    };
+
     enum class AtomicOperation : std::uint8_t
     {
         Add,
@@ -174,7 +338,32 @@ namespace bjit::bil
         // An i1 operand, no result.
         Conditional,
         // An i32 operand, no result.
-        Target
+        Target,
+        // Floats of one type.
+        FloatUnary,
+        FloatBinary,
+        // A float and an i32 rounding mode.
+        FloatRound,
+        // A float, rounded to Immediate bits.
+        FloatPrecision,
+        // Two floats of one type, an i1 result.
+        FloatCompare,
+        FloatToInt,
+        IntToFloat,
+        FloatConvert,
+        Bitcast,
+        UnpackF80,
+        PackF80,
+        // v128s, lanes in Auxiliary.
+        VectorUnary,
+        VectorBinary,
+        // A v128 and an i32 rounding mode.
+        VectorRound,
+        // A v128 and an i64 count.
+        VectorShift,
+        ExtractLane,
+        InsertLane,
+        SignMask
     };
 
     struct OpcodeInfo
@@ -183,7 +372,7 @@ namespace bjit::bil
         // bIL's name for it.
         std::string_view Name;
         bil::Shape Shape;
-        std::uint8_t Operands;
+        std::uint8_t OperandCount;
         bool HasResult;
         // Whether it ends a block.
         bool Terminator;
@@ -192,55 +381,128 @@ namespace bjit::bil
     };
 
     // In Opcode's order, which the static_assert below keeps.
-    inline constexpr std::array<OpcodeInfo, OpcodeCount> Opcodes = { {
-        { Opcode::Const, "const", Shape::Constant, 0, true, false, BitTypes },
+    inline constexpr std::array<OpcodeInfo, OpcodeCount> OpcodeTable = { {
+        { Opcode::Const, "const", Shape::Constant, 0, true, false, 0xFF },
         { Opcode::GetState, "getstate", Shape::GetState, 0, true, false, 0xFF },
         { Opcode::SetState, "setstate", Shape::SetState, 1, false, false, 0xFF },
         { Opcode::GetStateAt, "getstateat", Shape::GetStateAt, 1, true, false, 0xFF & ~maskOf(Type::I1) },
         { Opcode::SetStateAt, "setstateat", Shape::SetStateAt, 2, false, false, 0xFF & ~maskOf(Type::I1) },
-        { Opcode::Extract, "extract", Shape::Extract, 1, true, false, BitTypes },
-        { Opcode::Insert, "insert", Shape::Insert, 2, true, false, IntegerTypes },
-        { Opcode::Add, "add", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::Sub, "sub", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::Mul, "mul", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::MulHighUnsigned, "mulhu", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::MulHighSigned, "mulhs", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::DivUnsigned, "divu", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::DivSigned, "divs", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::RemUnsigned, "remu", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::RemSigned, "rems", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::And, "and", Shape::Binary, 2, true, false, BitTypes },
-        { Opcode::Or, "or", Shape::Binary, 2, true, false, BitTypes },
-        { Opcode::Xor, "xor", Shape::Binary, 2, true, false, BitTypes },
-        { Opcode::ShiftLeft, "shl", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::ShiftRight, "shr", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::ShiftRightArithmetic, "sar", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::RotateLeft, "rotl", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::RotateRight, "rotr", Shape::Binary, 2, true, false, IntegerTypes },
-        { Opcode::Neg, "neg", Shape::Unary, 1, true, false, IntegerTypes },
-        { Opcode::Not, "not", Shape::Unary, 1, true, false, BitTypes },
-        { Opcode::PopCount, "popcount", Shape::Unary, 1, true, false, IntegerTypes },
-        { Opcode::LeadingZeros, "clz", Shape::Unary, 1, true, false, IntegerTypes },
-        { Opcode::TrailingZeros, "ctz", Shape::Unary, 1, true, false, IntegerTypes },
-        { Opcode::ByteSwap, "bswap", Shape::Unary, 1, true, false, IntegerTypes & ~maskOf(Type::I8) },
-        { Opcode::ZeroExtend, "zext", Shape::Extend, 1, true, false, IntegerTypes },
-        { Opcode::SignExtend, "sext", Shape::Extend, 1, true, false, IntegerTypes },
-        { Opcode::Truncate, "trunc", Shape::Truncate, 1, true, false, BitTypes },
-        { Opcode::Equal, "eq", Shape::Compare, 2, true, false, BitTypes },
-        { Opcode::NotEqual, "ne", Shape::Compare, 2, true, false, BitTypes },
-        { Opcode::LessUnsigned, "ltu", Shape::Compare, 2, true, false, IntegerTypes },
-        { Opcode::LessEqualUnsigned, "leu", Shape::Compare, 2, true, false, IntegerTypes },
-        { Opcode::LessSigned, "lts", Shape::Compare, 2, true, false, IntegerTypes },
-        { Opcode::LessEqualSigned, "les", Shape::Compare, 2, true, false, IntegerTypes },
-        { Opcode::Select, "select", Shape::Select, 3, true, false, BitTypes },
-        { Opcode::AddCarry, "addcarry", Shape::Flag, 3, true, false, IntegerTypes },
-        { Opcode::AddOverflow, "addoverflow", Shape::Flag, 3, true, false, IntegerTypes },
-        { Opcode::SubBorrow, "subborrow", Shape::Flag, 3, true, false, IntegerTypes },
-        { Opcode::SubOverflow, "suboverflow", Shape::Flag, 3, true, false, IntegerTypes },
-        { Opcode::Load, "load", Shape::Load, 1, true, false, IntegerTypes },
-        { Opcode::Store, "store", Shape::Store, 2, false, false, IntegerTypes },
-        { Opcode::AtomicRMW, "atomicrmw", Shape::AtomicRMW, 2, true, false, IntegerTypes },
-        { Opcode::CmpXchg, "cmpxchg", Shape::CmpXchg, 3, true, false, IntegerTypes },
+        { Opcode::Extract, "extract", Shape::Extract, 1, true, false, BitTypeMask },
+        { Opcode::Insert, "insert", Shape::Insert, 2, true, false, IntegerTypeMask },
+        { Opcode::Add, "add", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::Sub, "sub", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::Mul, "mul", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::MulHighUnsigned, "mulhu", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::MulHighSigned, "mulhs", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::DivUnsigned, "divu", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::DivSigned, "divs", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::RemUnsigned, "remu", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::RemSigned, "rems", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::And, "and", Shape::Binary, 2, true, false, BitTypeMask },
+        { Opcode::Or, "or", Shape::Binary, 2, true, false, BitTypeMask },
+        { Opcode::Xor, "xor", Shape::Binary, 2, true, false, BitTypeMask },
+        { Opcode::ShiftLeft, "shl", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::ShiftRight, "shr", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::ShiftRightArithmetic, "sar", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::RotateLeft, "rotl", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::RotateRight, "rotr", Shape::Binary, 2, true, false, IntegerTypeMask },
+        { Opcode::Neg, "neg", Shape::Unary, 1, true, false, IntegerTypeMask },
+        { Opcode::Not, "not", Shape::Unary, 1, true, false, BitTypeMask },
+        { Opcode::PopCount, "popcount", Shape::Unary, 1, true, false, IntegerTypeMask },
+        { Opcode::LeadingZeros, "clz", Shape::Unary, 1, true, false, IntegerTypeMask },
+        { Opcode::TrailingZeros, "ctz", Shape::Unary, 1, true, false, IntegerTypeMask },
+        { Opcode::ByteSwap, "bswap", Shape::Unary, 1, true, false, IntegerTypeMask & ~maskOf(Type::I8) },
+        { Opcode::ZeroExtend, "zext", Shape::Extend, 1, true, false, IntegerTypeMask },
+        { Opcode::SignExtend, "sext", Shape::Extend, 1, true, false, IntegerTypeMask },
+        { Opcode::Truncate, "trunc", Shape::Truncate, 1, true, false, BitTypeMask },
+        { Opcode::Equal, "eq", Shape::Compare, 2, true, false, BitTypeMask },
+        { Opcode::NotEqual, "ne", Shape::Compare, 2, true, false, BitTypeMask },
+        { Opcode::LessUnsigned, "ltu", Shape::Compare, 2, true, false, IntegerTypeMask },
+        { Opcode::LessEqualUnsigned, "leu", Shape::Compare, 2, true, false, IntegerTypeMask },
+        { Opcode::LessSigned, "lts", Shape::Compare, 2, true, false, IntegerTypeMask },
+        { Opcode::LessEqualSigned, "les", Shape::Compare, 2, true, false, IntegerTypeMask },
+        { Opcode::Select, "select", Shape::Select, 3, true, false, 0xFF },
+        { Opcode::AddCarry, "addcarry", Shape::Flag, 3, true, false, IntegerTypeMask },
+        { Opcode::AddOverflow, "addoverflow", Shape::Flag, 3, true, false, IntegerTypeMask },
+        { Opcode::SubBorrow, "subborrow", Shape::Flag, 3, true, false, IntegerTypeMask },
+        { Opcode::SubOverflow, "suboverflow", Shape::Flag, 3, true, false, IntegerTypeMask },
+        { Opcode::Load, "load", Shape::Load, 1, true, false, MemoryTypeMask },
+        { Opcode::Store, "store", Shape::Store, 2, false, false, MemoryTypeMask },
+        { Opcode::AtomicRMW, "atomicrmw", Shape::AtomicRMW, 2, true, false, IntegerTypeMask },
+        { Opcode::CmpXchg, "cmpxchg", Shape::CmpXchg, 3, true, false, IntegerTypeMask },
+        { Opcode::FAdd, "fadd", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FSub, "fsub", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FMul, "fmul", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FDiv, "fdiv", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FMin, "fmin", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FMax, "fmax", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FScale, "fscale", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FRem, "frem", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FRemNearest, "fremnearest", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FAtan2, "fatan2", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FSqrt, "fsqrt", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FNeg, "fneg", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FAbs, "fabs", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FRecip, "frecip", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FRSqrt, "frsqrt", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FSin, "fsin", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FCos, "fcos", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FTan, "ftan", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FLog2, "flog2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FExp2, "fexp2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FRound, "fround", Shape::FloatRound, 2, true, false, FloatTypeMask },
+        { Opcode::RoundFloat, "roundfloat", Shape::FloatPrecision, 1, true, false, FloatTypeMask },
+        { Opcode::FCmpEqual, "fcmpeq", Shape::FloatCompare, 2, true, false, FloatTypeMask },
+        { Opcode::FCmpLess, "fcmplt", Shape::FloatCompare, 2, true, false, FloatTypeMask },
+        { Opcode::FCmpLessEqual, "fcmple", Shape::FloatCompare, 2, true, false, FloatTypeMask },
+        { Opcode::FCmpUnordered, "fcmpuno", Shape::FloatCompare, 2, true, false, FloatTypeMask },
+        { Opcode::FloatToInt, "ftoi", Shape::FloatToInt, 1, true, false, IntegerTypeMask & ~maskOf(Type::I8) },
+        { Opcode::IntToFloat, "itof", Shape::IntToFloat, 1, true, false, FloatTypeMask },
+        { Opcode::FConvert, "fconvert", Shape::FloatConvert, 1, true, false, FloatTypeMask },
+        { Opcode::Bitcast, "bitcast", Shape::Bitcast, 1, true, false, maskOf(Type::I32) | maskOf(Type::I64) | FloatTypeMask },
+        { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F64) },
+        { Opcode::PackF80Low, "packf80lo", Shape::PackF80, 1, true, false, maskOf(Type::I64) },
+        { Opcode::PackF80High, "packf80hi", Shape::PackF80, 1, true, false, maskOf(Type::I16) },
+        { Opcode::VAdd, "vadd", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VSub, "vsub", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMul, "vmul", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VDiv, "vdiv", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMin, "vmin", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMax, "vmax", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMinUnsigned, "vminu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMaxUnsigned, "vmaxu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VAddSaturate, "vaddsat", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VAddSaturateUnsigned, "vaddsatu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VSubSaturate, "vsubsat", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VSubSaturateUnsigned, "vsubsatu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMulHigh, "vmulhi", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMulHighUnsigned, "vmulhiu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VAverageUnsigned, "vavgu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VMulAddPairs, "vmaddpairs", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VSumAbsoluteDifferences, "vsad", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VAnd, "vand", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VOr, "vor", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VXor, "vxor", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VAndNot, "vandn", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VCmpEqual, "vcmpeq", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VCmpGreater, "vcmpgt", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VFCmp, "vfcmp", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VPackSigned, "vpacks", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VPackUnsigned, "vpacku", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VUnpackLow, "vunpacklo", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VUnpackHigh, "vunpackhi", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VShuffle, "vshuffle", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VSqrt, "vsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VRecip, "vrecip", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VRSqrt, "vrsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VIntToFloat, "vitof", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VFloatToInt, "vftoi", Shape::VectorRound, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VShiftLeft, "vshl", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VShiftRight, "vshr", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VShiftRightArithmetic, "vsar", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
+        { Opcode::ExtractLane, "extractlane", Shape::ExtractLane, 1, true, false, 0xFF & ~maskOf(Type::I1) & ~maskOf(Type::V128) },
+        { Opcode::InsertLane, "insertlane", Shape::InsertLane, 2, true, false, maskOf(Type::V128) },
+        { Opcode::SignMask, "signmask", Shape::SignMask, 1, true, false, maskOf(Type::I32) },
         { Opcode::Barrier, "barrier", Shape::Plain, 0, false, false, 0 },
         { Opcode::FaultIf, "faultif", Shape::Conditional, 1, false, false, 0 },
         { Opcode::ExitIf, "exitif", Shape::Conditional, 1, false, false, 0 },
@@ -260,30 +522,30 @@ namespace bjit::bil
     {
         for (std::size_t i = 0; i < OpcodeCount; i++)
         {
-            if (static_cast<std::size_t>(Opcodes[i].Code) != i)
+            if (static_cast<std::size_t>(OpcodeTable[i].Code) != i)
             {
                 return false;
             }
         }
         return true;
     }(),
-        "Opcodes must list every opcode in Opcode's order"
+        "OpcodeTable must list every opcode in Opcode's order"
     );
 
     constexpr const OpcodeInfo& info(Opcode code) noexcept
     {
-        return Opcodes[static_cast<std::size_t>(code)];
+        return OpcodeTable[static_cast<std::size_t>(code)];
     }
 
     constexpr std::string_view orderingName(Ordering ordering) noexcept
     {
-        constexpr std::string_view Names[] = { "local", "shared", "device" };
-        return Names[static_cast<std::size_t>(ordering)];
+        constexpr std::string_view NameTable[] = { "local", "shared", "device" };
+        return NameTable[static_cast<std::size_t>(ordering)];
     }
 
     constexpr std::string_view atomicOperationName(AtomicOperation operation) noexcept
     {
-        constexpr std::string_view Names[] = { "add", "and", "or", "xor", "exchange" };
-        return Names[static_cast<std::size_t>(operation)];
+        constexpr std::string_view NameTable[] = { "add", "and", "or", "xor", "exchange" };
+        return NameTable[static_cast<std::size_t>(operation)];
     }
 }

@@ -12,7 +12,7 @@
 
 namespace bjit::bil
 {
-    constexpr std::uint32_t MaxOperands = 3;
+    constexpr std::uint32_t MaxOperandCount = 3;
 
     // A value: the result of the op at Index in its block, printed %Index. It is assigned
     // once, there, and never changes.
@@ -29,7 +29,7 @@ namespace bjit::bil
         // The type the op computes: its result's, or for a store the stored value's.
         Type DataType = Type::I32;
         // Values, as indices of earlier ops; OpcodeInfo says how many.
-        std::array<std::uint32_t, MaxOperands> Operands = {};
+        std::array<std::uint32_t, MaxOperandCount> Operands = {};
         // Constants and slot numbers, targets and stop reasons, as Opcode describes.
         std::uint64_t Immediate = 0;
         std::uint32_t Auxiliary = 0;

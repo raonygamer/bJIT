@@ -19,10 +19,10 @@ namespace bjit::lift
         {
             using bil::Type;
             bil::StateLayout layout;
-            constexpr const char* Registers[] = { "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI" };
+            constexpr const char* RegisterNameTable[] = { "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI" };
             for (std::uint32_t i = 0; i < 8; i++)
             {
-                layout.add(Registers[i], Type::I32, { static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 0 });
+                layout.add(RegisterNameTable[i], Type::I32, { static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 0 });
             }
             layout.add("CF", Type::I1, flagHome(0));
             layout.add("PF", Type::I1, flagHome(2));

@@ -16,9 +16,11 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 set(BJIT_SOURCES
     src/Recompiler.cpp
     src/bil/Builder.cpp
+    src/bil/FloatUnit.cpp
     src/bil/Interpreter.cpp
     src/bil/Printer.cpp
     src/bil/StateLayout.cpp
+    src/bil/VectorUnit.cpp
     src/bil/Verifier.cpp
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp

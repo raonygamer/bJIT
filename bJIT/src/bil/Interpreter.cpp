@@ -1,5 +1,6 @@
 #include "bil/Interpreter.hpp"
 
+#include "bil/HandlerTable.hpp"
 #include "bil/Verifier.hpp"
 
 #include <bjit/Memory.hpp>
@@ -14,57 +15,10 @@
 
 namespace bjit::bil
 {
+    using namespace handlers;
+
     namespace
     {
-        constexpr std::size_t at(Type type) noexcept
-        {
-            return static_cast<std::size_t>(type);
-        }
-
-        constexpr std::size_t at(Opcode code) noexcept
-        {
-            return static_cast<std::size_t>(code);
-        }
-
-        // The low width bits.
-        constexpr std::uint64_t lowBits(unsigned width) noexcept
-        {
-            return width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
-        }
-
-        template <typename U>
-        U get(const Frame& frame, std::uint32_t value) noexcept
-        {
-            return static_cast<U>(frame.Values[value].Low);
-        }
-
-        template <typename U>
-        void put(Frame& frame, std::uint32_t value, U result) noexcept
-        {
-            frame.Values[value] = { static_cast<std::uint64_t>(result), 0 };
-        }
-
-        template <typename U>
-        constexpr unsigned BitsOf = std::is_same_v<U, bool> ? 1 : sizeof(U) * 8;
-
-        // Arithmetic on types narrower than int is done in unsigned, so that it wraps rather
-        // than overflowing int.
-        template <typename U>
-        using Promoted = std::conditional_t<(sizeof(U) < sizeof(unsigned)), unsigned, U>;
-
-        template <typename U>
-        bool topBit(U value) noexcept
-        {
-            return ((value >> (BitsOf<U> - 1)) & 1) != 0;
-        }
-
-        // Ends the block, stopping at the instruction's source.
-        const Instruction* stopAt(const Instruction* instruction, Frame& frame, StopReason reason, FaultKind fault) noexcept
-        {
-            *frame.Exit = { .Kind = ExitKind::Stop, .Reason = reason, .Fault = fault, .Source = instruction->Source };
-            return nullptr;
-        }
-
         std::uint64_t multiplyHigh64(std::uint64_t left, std::uint64_t right) noexcept
         {
             const std::uint64_t leftLow = left & 0xFFFFFFFF;
@@ -114,7 +68,7 @@ namespace bjit::bil
             {
                 if constexpr (sizeof(U) < 8)
                 {
-                    return static_cast<U>((std::uint64_t{ left } * right) >> BitsOf<U>);
+                    return static_cast<U>((std::uint64_t{ left } * right) >> WidthOf<U>);
                 }
                 else
                 {
@@ -132,7 +86,7 @@ namespace bjit::bil
                 if constexpr (sizeof(U) < 8)
                 {
                     const std::int64_t product = std::int64_t{ static_cast<S>(left) } * static_cast<S>(right);
-                    return static_cast<U>(static_cast<std::uint64_t>(product) >> BitsOf<U>);
+                    return static_cast<U>(static_cast<std::uint64_t>(product) >> WidthOf<U>);
                 }
                 else
                 {
@@ -176,7 +130,7 @@ namespace bjit::bil
         template <typename U>
         unsigned countOf(U count) noexcept
         {
-            return static_cast<unsigned>(count) & (BitsOf<U> - 1);
+            return static_cast<unsigned>(count) & (WidthOf<U> - 1);
         }
 
         struct ShiftLeft
@@ -522,6 +476,47 @@ namespace bjit::bil
             }
         };
 
+        // v128 loads and stores, ordered as Load and Store order theirs.
+        template <Ordering Order>
+        struct LoadVector
+        {
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                Cell cell;
+                std::memcpy(static_cast<void*>(&cell), toPointer<const void>(get<Address>(frame, instruction->Operands[0])), sizeof(Cell));
+                if constexpr (Order == Ordering::Shared)
+                {
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                }
+                else if constexpr (Order == Ordering::Device)
+                {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                }
+                frame.Values[instruction->Result] = cell;
+                return instruction + 1;
+            }
+        };
+
+        template <Ordering Order>
+        struct StoreVector
+        {
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                if constexpr (Order == Ordering::Shared)
+                {
+                    std::atomic_thread_fence(std::memory_order_release);
+                }
+                else if constexpr (Order == Ordering::Device)
+                {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                }
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                std::memcpy(toPointer<void>(address), &frame.Values[instruction->Operands[1]], sizeof(Cell));
+                TitleWrites::note(address, sizeof(Cell));
+                return instruction + 1;
+            }
+        };
+
         // Serializes the locked accesses that straddle their type's alignment, which host
         // atomics cannot make. They are indivisible to each other, not to translated code;
         // titles do not lock unaligned memory.
@@ -704,13 +699,6 @@ namespace bjit::bil
             return instruction + 1;
         }
 
-        // Zero extension: values are already zero-extended.
-        const Instruction* copy(const Instruction* instruction, Frame& frame) noexcept
-        {
-            frame.Values[instruction->Result] = frame.Values[instruction->Operands[0]];
-            return instruction + 1;
-        }
-
         // Truncation: Immediate is the result's bits.
         const Instruction* mask(const Instruction* instruction, Frame& frame) noexcept
         {
@@ -820,12 +808,10 @@ namespace bjit::bil
 
         // The handler tables: one handler per type for each opcode.
 
-        using ByType = std::array<Handler, TypeCount>;
-
         template <typename Form>
-        constexpr ByType integers() noexcept
+        constexpr TypeRow integerRow() noexcept
         {
-            ByType table{};
+            TypeRow table{};
             table[at(Type::I8)] = &Form::template run<std::uint8_t>;
             table[at(Type::I16)] = &Form::template run<std::uint16_t>;
             table[at(Type::I32)] = &Form::template run<std::uint32_t>;
@@ -834,25 +820,25 @@ namespace bjit::bil
         }
 
         template <typename Form>
-        constexpr ByType bits() noexcept
+        constexpr TypeRow bitRow() noexcept
         {
-            ByType table = integers<Form>();
+            TypeRow table = integerRow<Form>();
             table[at(Type::I1)] = &Form::template run<bool>;
             return table;
         }
 
-        constexpr ByType every(Handler handler) noexcept
+        constexpr TypeRow every(Handler handler) noexcept
         {
-            ByType table{};
+            TypeRow table{};
             table.fill(handler);
             return table;
         }
 
         // Of state, by the size of its home, for every type.
         template <template <std::size_t> class Access>
-        constexpr ByType bySize() noexcept
+        constexpr TypeRow bySize() noexcept
         {
-            ByType table{};
+            TypeRow table{};
             table[at(Type::I8)] = Access<1>::run;
             table[at(Type::I16)] = Access<2>::run;
             table[at(Type::I32)] = Access<4>::run;
@@ -887,9 +873,7 @@ namespace bjit::bil
             static constexpr Handler run = &setStateAt<Size>;
         };
 
-        using HandlerTable = std::array<ByType, OpcodeCount>;
-
-        constexpr HandlerTable makeHandlers() noexcept
+        HandlerTable makeHandlers() noexcept
         {
             HandlerTable table{};
             table[at(Opcode::Const)] = every(&constant);
@@ -901,47 +885,47 @@ namespace bjit::bil
             table[at(Opcode::SetStateAt)] = bySize<SetStateAt>();
             table[at(Opcode::Extract)] = every(&extract);
             table[at(Opcode::Insert)] = every(&insert);
-            table[at(Opcode::Add)] = integers<Binary<Add>>();
-            table[at(Opcode::Sub)] = integers<Binary<Sub>>();
-            table[at(Opcode::Mul)] = integers<Binary<Mul>>();
-            table[at(Opcode::MulHighUnsigned)] = integers<Binary<MulHighUnsigned>>();
-            table[at(Opcode::MulHighSigned)] = integers<Binary<MulHighSigned>>();
-            table[at(Opcode::DivUnsigned)] = integers<Divide<false, false>>();
-            table[at(Opcode::DivSigned)] = integers<Divide<true, false>>();
-            table[at(Opcode::RemUnsigned)] = integers<Divide<false, true>>();
-            table[at(Opcode::RemSigned)] = integers<Divide<true, true>>();
-            table[at(Opcode::And)] = bits<Binary<And>>();
-            table[at(Opcode::Or)] = bits<Binary<Or>>();
-            table[at(Opcode::Xor)] = bits<Binary<Xor>>();
-            table[at(Opcode::ShiftLeft)] = integers<Binary<ShiftLeft>>();
-            table[at(Opcode::ShiftRight)] = integers<Binary<ShiftRight>>();
-            table[at(Opcode::ShiftRightArithmetic)] = integers<Binary<ShiftRightArithmetic>>();
-            table[at(Opcode::RotateLeft)] = integers<Binary<RotateLeft>>();
-            table[at(Opcode::RotateRight)] = integers<Binary<RotateRight>>();
-            table[at(Opcode::Neg)] = integers<Unary<Neg>>();
-            table[at(Opcode::Not)] = bits<Unary<Not>>();
-            table[at(Opcode::PopCount)] = integers<Unary<PopCount>>();
-            table[at(Opcode::LeadingZeros)] = integers<Unary<LeadingZeros>>();
-            table[at(Opcode::TrailingZeros)] = integers<Unary<TrailingZeros>>();
-            table[at(Opcode::ByteSwap)] = integers<Unary<ByteSwap>>();
+            table[at(Opcode::Add)] = integerRow<Binary<Add>>();
+            table[at(Opcode::Sub)] = integerRow<Binary<Sub>>();
+            table[at(Opcode::Mul)] = integerRow<Binary<Mul>>();
+            table[at(Opcode::MulHighUnsigned)] = integerRow<Binary<MulHighUnsigned>>();
+            table[at(Opcode::MulHighSigned)] = integerRow<Binary<MulHighSigned>>();
+            table[at(Opcode::DivUnsigned)] = integerRow<Divide<false, false>>();
+            table[at(Opcode::DivSigned)] = integerRow<Divide<true, false>>();
+            table[at(Opcode::RemUnsigned)] = integerRow<Divide<false, true>>();
+            table[at(Opcode::RemSigned)] = integerRow<Divide<true, true>>();
+            table[at(Opcode::And)] = bitRow<Binary<And>>();
+            table[at(Opcode::Or)] = bitRow<Binary<Or>>();
+            table[at(Opcode::Xor)] = bitRow<Binary<Xor>>();
+            table[at(Opcode::ShiftLeft)] = integerRow<Binary<ShiftLeft>>();
+            table[at(Opcode::ShiftRight)] = integerRow<Binary<ShiftRight>>();
+            table[at(Opcode::ShiftRightArithmetic)] = integerRow<Binary<ShiftRightArithmetic>>();
+            table[at(Opcode::RotateLeft)] = integerRow<Binary<RotateLeft>>();
+            table[at(Opcode::RotateRight)] = integerRow<Binary<RotateRight>>();
+            table[at(Opcode::Neg)] = integerRow<Unary<Neg>>();
+            table[at(Opcode::Not)] = bitRow<Unary<Not>>();
+            table[at(Opcode::PopCount)] = integerRow<Unary<PopCount>>();
+            table[at(Opcode::LeadingZeros)] = integerRow<Unary<LeadingZeros>>();
+            table[at(Opcode::TrailingZeros)] = integerRow<Unary<TrailingZeros>>();
+            table[at(Opcode::ByteSwap)] = integerRow<Unary<ByteSwap>>();
             table[at(Opcode::ZeroExtend)] = every(&copy);
-            table[at(Opcode::SignExtend)] = integers<SignExtend>();
+            table[at(Opcode::SignExtend)] = integerRow<SignExtend>();
             table[at(Opcode::Truncate)] = every(&mask);
             // Comparisons and flags by their operands' type.
-            table[at(Opcode::Equal)] = bits<Compare<Equal>>();
-            table[at(Opcode::NotEqual)] = bits<Compare<NotEqual>>();
-            table[at(Opcode::LessUnsigned)] = integers<Compare<LessUnsigned>>();
-            table[at(Opcode::LessEqualUnsigned)] = integers<Compare<LessEqualUnsigned>>();
-            table[at(Opcode::LessSigned)] = integers<Compare<LessSigned>>();
-            table[at(Opcode::LessEqualSigned)] = integers<Compare<LessEqualSigned>>();
+            table[at(Opcode::Equal)] = bitRow<Compare<Equal>>();
+            table[at(Opcode::NotEqual)] = bitRow<Compare<NotEqual>>();
+            table[at(Opcode::LessUnsigned)] = integerRow<Compare<LessUnsigned>>();
+            table[at(Opcode::LessEqualUnsigned)] = integerRow<Compare<LessEqualUnsigned>>();
+            table[at(Opcode::LessSigned)] = integerRow<Compare<LessSigned>>();
+            table[at(Opcode::LessEqualSigned)] = integerRow<Compare<LessEqualSigned>>();
             table[at(Opcode::Select)] = every(&select);
-            table[at(Opcode::AddCarry)] = integers<Flag<AddCarry>>();
-            table[at(Opcode::AddOverflow)] = integers<Flag<AddOverflow>>();
-            table[at(Opcode::SubBorrow)] = integers<Flag<SubBorrow>>();
-            table[at(Opcode::SubOverflow)] = integers<Flag<SubOverflow>>();
-            // Loads, stores and atomics are chosen from their own tables, by ordering and
+            table[at(Opcode::AddCarry)] = integerRow<Flag<AddCarry>>();
+            table[at(Opcode::AddOverflow)] = integerRow<Flag<AddOverflow>>();
+            table[at(Opcode::SubBorrow)] = integerRow<Flag<SubBorrow>>();
+            table[at(Opcode::SubOverflow)] = integerRow<Flag<SubOverflow>>();
+            // LoadTable, stores and atomics are chosen from their own tables, by ordering and
             // operation too.
-            table[at(Opcode::CmpXchg)] = integers<CompareExchange>();
+            table[at(Opcode::CmpXchg)] = integerRow<CompareExchange>();
             table[at(Opcode::Barrier)] = every(&barrier);
             table[at(Opcode::FaultIf)] = every(&faultIf);
             table[at(Opcode::ExitIf)] = every(&exitIf);
@@ -954,19 +938,40 @@ namespace bjit::bil
             table[at(Opcode::CallIndirect)] = every(&callIndirect);
             table[at(Opcode::Return)] = every(&returnTo);
             table[at(Opcode::Stop)] = every(&stop);
+            table[at(Opcode::Bitcast)] = every(&copy);
+            addFloatUnit(table);
             return table;
         }
 
-        constexpr HandlerTable Handlers = makeHandlers();
+        const HandlerTable s_HandlerTable = makeHandlers();
 
-        constexpr std::array<ByType, 3> Loads = { integers<Load<Ordering::Local>>(), integers<Load<Ordering::Shared>>(), integers<Load<Ordering::Device>>() };
-        constexpr std::array<ByType, 3> Stores = { integers<Store<Ordering::Local>>(), integers<Store<Ordering::Shared>>(), integers<Store<Ordering::Device>>() };
-        constexpr std::array<ByType, static_cast<std::size_t>(AtomicOperation::Count)> Atomics = {
-            integers<Atomic<AtomicOperation::Add>>(),
-            integers<Atomic<AtomicOperation::And>>(),
-            integers<Atomic<AtomicOperation::Or>>(),
-            integers<Atomic<AtomicOperation::Xor>>(),
-            integers<Atomic<AtomicOperation::Exchange>>()
+        // Of every type memory holds: floats as their bits.
+        template <typename Form, typename VectorForm>
+        constexpr TypeRow memoryRow() noexcept
+        {
+            TypeRow table = integerRow<Form>();
+            table[at(Type::F32)] = &Form::template run<std::uint32_t>;
+            table[at(Type::F64)] = &Form::template run<std::uint64_t>;
+            table[at(Type::V128)] = &VectorForm::run;
+            return table;
+        }
+
+        constexpr std::array<TypeRow, 3> LoadTable = {
+            memoryRow<Load<Ordering::Local>, LoadVector<Ordering::Local>>(),
+            memoryRow<Load<Ordering::Shared>, LoadVector<Ordering::Shared>>(),
+            memoryRow<Load<Ordering::Device>, LoadVector<Ordering::Device>>()
+        };
+        constexpr std::array<TypeRow, 3> StoreTable = {
+            memoryRow<Store<Ordering::Local>, StoreVector<Ordering::Local>>(),
+            memoryRow<Store<Ordering::Shared>, StoreVector<Ordering::Shared>>(),
+            memoryRow<Store<Ordering::Device>, StoreVector<Ordering::Device>>()
+        };
+        constexpr std::array<TypeRow, static_cast<std::size_t>(AtomicOperation::Count)> AtomicTable = {
+            integerRow<Atomic<AtomicOperation::Add>>(),
+            integerRow<Atomic<AtomicOperation::And>>(),
+            integerRow<Atomic<AtomicOperation::Or>>(),
+            integerRow<Atomic<AtomicOperation::Xor>>(),
+            integerRow<Atomic<AtomicOperation::Exchange>>()
         };
 
         // How each opcode's handler is chosen, and its immediates made ready for it: a
@@ -976,12 +981,12 @@ namespace bjit::bil
 
         Handler byResultType(const Block&, const Op& op, Instruction&)
         {
-            return Handlers[at(op.Code)][at(op.DataType)];
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
         }
 
         Handler byOperandType(const Block& block, const Op& op, Instruction&)
         {
-            return Handlers[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
+            return s_HandlerTable[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
         }
 
         Handler slotAccess(const Block& block, const Op& op, Instruction& instruction)
@@ -989,7 +994,7 @@ namespace bjit::bil
             const Slot& slot = block.Layout->slot(static_cast<std::uint32_t>(op.Immediate));
             instruction.Immediate = slot.Home.Offset;
             instruction.Auxiliary = slot.Home.Bit;
-            return Handlers[at(op.Code)][at(slot.DataType)];
+            return s_HandlerTable[at(op.Code)][at(slot.DataType)];
         }
 
         Handler slotArrayAccess(const Block& block, const Op& op, Instruction& instruction)
@@ -998,44 +1003,63 @@ namespace bjit::bil
             const Slot& first = block.Layout->slot(array.First);
             instruction.Immediate = first.Home.Offset | (std::uint64_t{ array.Stride } << 32);
             instruction.Auxiliary = array.Length;
-            return Handlers[at(op.Code)][at(first.DataType)];
+            return s_HandlerTable[at(op.Code)][at(first.DataType)];
         }
 
         Handler bitField(const Block&, const Op& op, Instruction& instruction)
         {
             instruction.Immediate = lowBits(op.Auxiliary);
             instruction.Auxiliary = static_cast<std::uint32_t>(op.Immediate);
-            return Handlers[at(op.Code)][at(op.DataType)];
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
         }
 
         Handler truncation(const Block&, const Op& op, Instruction& instruction)
         {
             instruction.Immediate = lowBits(bitWidth(op.DataType));
-            return Handlers[at(op.Code)][at(op.DataType)];
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
         }
 
         Handler signExtension(const Block& block, const Op& op, Instruction& instruction)
         {
             instruction.Auxiliary = 64 - bitWidth(block.Ops[op.Operands[0]].DataType);
-            return Handlers[at(op.Code)][at(op.DataType)];
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
         }
 
         Handler load(const Block&, const Op& op, Instruction&)
         {
-            return Loads[op.Auxiliary][at(op.DataType)];
+            return LoadTable[op.Auxiliary][at(op.DataType)];
         }
 
         Handler store(const Block&, const Op& op, Instruction&)
         {
-            return Stores[op.Auxiliary][at(op.DataType)];
+            return StoreTable[op.Auxiliary][at(op.DataType)];
         }
 
         Handler atomic(const Block&, const Op& op, Instruction&)
         {
-            return Atomics[op.Immediate][at(op.DataType)];
+            return AtomicTable[op.Immediate][at(op.DataType)];
         }
 
-        constexpr std::array<Selector, OpcodeCount> makeSelectors() noexcept
+        // ftoi: Auxiliary is the result's width.
+        Handler floatToInt(const Block& block, const Op& op, Instruction& instruction)
+        {
+            instruction.Auxiliary = bitWidth(op.DataType);
+            return s_HandlerTable[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
+        }
+
+        // itof: Auxiliary is the operand's width.
+        Handler intToFloat(const Block& block, const Op& op, Instruction& instruction)
+        {
+            instruction.Auxiliary = bitWidth(block.Ops[op.Operands[0]].DataType);
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+        }
+
+        Handler byLaneFormat(const Block&, const Op& op, Instruction&)
+        {
+            return vectorUnit()[at(op.Code)][op.Auxiliary];
+        }
+
+        std::array<Selector, OpcodeCount> makeSelectors() noexcept
         {
             std::array<Selector, OpcodeCount> table{};
             table.fill(&byResultType);
@@ -1054,10 +1078,33 @@ namespace bjit::bil
             table[at(Opcode::Load)] = &load;
             table[at(Opcode::Store)] = &store;
             table[at(Opcode::AtomicRMW)] = &atomic;
+            for (const Opcode code : { Opcode::FCmpEqual, Opcode::FCmpLess, Opcode::FCmpLessEqual, Opcode::FCmpUnordered })
+            {
+                table[at(code)] = &byOperandType;
+            }
+            table[at(Opcode::FloatToInt)] = &floatToInt;
+            table[at(Opcode::IntToFloat)] = &intToFloat;
+            for (std::size_t code = 0; code < OpcodeCount; code++)
+            {
+                switch (OpcodeTable[code].Shape)
+                {
+                case Shape::VectorUnary:
+                case Shape::VectorBinary:
+                case Shape::VectorRound:
+                case Shape::VectorShift:
+                case Shape::ExtractLane:
+                case Shape::InsertLane:
+                case Shape::SignMask:
+                    table[code] = &byLaneFormat;
+                    break;
+                default:
+                    break;
+                }
+            }
             return table;
         }
 
-        constexpr std::array<Selector, OpcodeCount> Selectors = makeSelectors();
+        const std::array<Selector, OpcodeCount> s_SelectorTable = makeSelectors();
     }
 
     Result<PreparedBlock> Interpreter::prepare(const Block& block)
@@ -1079,7 +1126,7 @@ namespace bjit::bil
                 .Auxiliary = op.Auxiliary,
                 .Source = op.Source
             };
-            instruction.Run = Selectors[at(op.Code)](block, op, instruction);
+            instruction.Run = s_SelectorTable[at(op.Code)](block, op, instruction);
             if (instruction.Run == nullptr)
             {
                 return fail(ErrorCode::Unsupported, std::format("bil: block 0x{:08X}: op %{}: no handler for {}.{}", block.Start, index, info(op.Code).Name, typeName(op.DataType)));

@@ -42,16 +42,16 @@ namespace bjit::tests
         constexpr std::uint32_t RegionSize = 0x100;
         // The interpreted run's stack, at the end of .data.
         constexpr Address StackTop = SyntheticXBE::DataAddress + 0x1F00;
-        constexpr std::uint32_t ArithmeticFlags = 0x8D5;
+        constexpr std::uint32_t ArithmeticFlagMask = 0x8D5;
 
-        struct Inputs
+        struct InputSet
         {
             // EAX, ECX, EDX, EBX, and, skipping ESP, EBP, ESI, EDI.
             std::array<std::uint32_t, 8> Registers;
             std::uint32_t Flags;
         };
 
-        constexpr Inputs InputSets[] = {
+        constexpr InputSet InputTable[] = {
             { { 0x7FFFFFFF, 0x00000001, 0x80000000, 0xFFFFFFFF, 0, 0x12345678, 0x00000000, 0x00000003 }, 0x202 },
             { { 0xDEADBEEF, 0x0000001F, 0x00000081, 0x7FFF8000, 0, 0xFFFF0001, 0x55AA55AA, 0x00000020 }, 0xAD7 },
             { { 0x00000000, 0x00000002, 0xFFFFFFFE, 0x00000080, 0, 0x00008000, 0x00000001, 0x00000010 }, 0x203 },
@@ -109,7 +109,7 @@ namespace bjit::tests
 
         // Runs the title code at entry lifted and interpreted, block after block, until it
         // returns to ThreadExitAddress.
-        Outcome interpret(const Inputs& inputs)
+        Outcome interpret(const InputSet& inputs)
         {
             ZydisDecoder decoder;
             ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
@@ -159,7 +159,7 @@ namespace bjit::tests
         {
             ZydisDecoder decoder;
             ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
-            std::uint32_t defined = ArithmeticFlags;
+            std::uint32_t defined = ArithmeticFlagMask;
             std::size_t offset = 0;
             ZydisDecodedInstruction instruction;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -169,14 +169,14 @@ namespace bjit::tests
                 {
                     const std::uint32_t undefined = instruction.cpu_flags->undefined;
                     const std::uint32_t written = instruction.cpu_flags->modified | instruction.cpu_flags->set_0 | instruction.cpu_flags->set_1;
-                    defined = ((defined & ~undefined) | (written & ~undefined)) & ArithmeticFlags;
+                    defined = ((defined & ~undefined) | (written & ~undefined)) & ArithmeticFlagMask;
                 }
                 offset += instruction.length;
             }
             return defined;
         }
 
-        constexpr const char* RegisterNames[] = { "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI" };
+        constexpr const char* RegisterNameTable[] = { "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI" };
 
         // Runs body natively and interpreted from each input set, and compares. ignored are
         // flags the case leaves undefined in ways Zydis does not tell.
@@ -190,9 +190,9 @@ namespace bjit::tests
             const asmjit::CodeBuffer& bodyBuffer = bodyHolder.text_section()->buffer();
             const std::uint32_t compared = definedFlags({ bodyBuffer.data(), bodyBuffer.size() }) & ~ignored;
 
-            for (std::size_t set = 0; set < std::size(InputSets); set++)
+            for (std::size_t set = 0; set < std::size(InputTable); set++)
             {
-                const Inputs& inputs = InputSets[set];
+                const InputSet& inputs = InputTable[set];
                 asmjit::CodeHolder holder;
                 holder.init(asmjit::Environment(asmjit::Arch::kX86), SyntheticXBE::TextAddress);
                 A a(&holder);
@@ -244,7 +244,7 @@ namespace bjit::tests
                 {
                     if (i != 4 && native.Registers[i] != lifted.Registers[i])
                     {
-                        std::println(stderr, "{} [{}]: {} native {:#010x} lifted {:#010x}", name, set, RegisterNames[i], native.Registers[i], lifted.Registers[i]);
+                        std::println(stderr, "{} [{}]: {} native {:#010x} lifted {:#010x}", name, set, RegisterNameTable[i], native.Registers[i], lifted.Registers[i]);
                         same = false;
                     }
                 }
@@ -283,7 +283,7 @@ namespace bjit::tests
 
         const TestCase s_Arithmetic("Lifted ALU instructions match the host's", []
         {
-            const std::pair<const char*, std::function<void(A&, const x86::Gp&, const x86::Gp&)>> Operations[] = {
+            const std::pair<const char*, std::function<void(A&, const x86::Gp&, const x86::Gp&)>> OperationTable[] = {
                 { "add", [](A& a, const x86::Gp& d, const x86::Gp& s)
             {
                 a.add(d, s);
@@ -321,7 +321,7 @@ namespace bjit::tests
                 a.test(d, s);
             } },
             };
-            for (const auto& [name, emit] : Operations)
+            for (const auto& [name, emit] : OperationTable)
             {
                 expectSame(std::format("{} eax, ebx", name), [&](A& a)
                 {

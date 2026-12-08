@@ -15,10 +15,10 @@ namespace bjit::lift
     namespace
     {
         // The flag slots, by their bits in EFLAGS.
-        constexpr std::pair<std::uint32_t, std::uint32_t> FlagBits[] = { { slots::CF, 0 }, { slots::PF, 2 }, { slots::AF, 4 }, { slots::ZF, 6 }, { slots::SF, 7 }, { slots::DF, 10 }, { slots::OF, 11 } };
+        constexpr std::pair<std::uint32_t, std::uint32_t> FlagBitTable[] = { { slots::CF, 0 }, { slots::PF, 2 }, { slots::AF, 4 }, { slots::ZF, 6 }, { slots::SF, 7 }, { slots::DF, 10 }, { slots::OF, 11 } };
 
         // What PUSHFD pushes besides the slots: bit 1, always set, and IF.
-        constexpr std::uint32_t FixedFlags = 0x202;
+        constexpr std::uint32_t FixedEFLAGS = 0x202;
     }
 
     std::optional<Address> Lifter::branchTarget() const
@@ -128,8 +128,8 @@ namespace bjit::lift
 
     Outcome Lifter::pushFlags()
     {
-        Value flags = constant(32, FixedFlags);
-        for (const auto& [slot, position] : FlagBits)
+        Value flags = constant(32, FixedEFLAGS);
+        for (const auto& [slot, position] : FlagBitTable)
         {
             flags = b().binary(Opcode::Or, flags, b().binary(Opcode::ShiftLeft, fromBit(flag(slot), 32), constant(32, position)));
         }
@@ -144,7 +144,7 @@ namespace bjit::lift
             return unsupported();
         }
         const Value flags = pop(32);
-        for (const auto& [slot, position] : FlagBits)
+        for (const auto& [slot, position] : FlagBitTable)
         {
             setFlag(slot, bit(flags, position));
         }

@@ -5,6 +5,7 @@
 #include <bjit/Execution.hpp>
 
 #include <cstdint>
+#include <initializer_list>
 
 namespace bjit::bil
 {
@@ -24,6 +25,12 @@ namespace bjit::bil
         }
 
         Value constant(Type type, std::uint64_t value);
+
+        // Any op, of a result type, operands, and immediates as Opcode describes; for the
+        // ops that have no method of their own.
+        Value emit(Opcode code, Type type, std::initializer_list<Value> operands, std::uint64_t immediate = 0, std::uint32_t auxiliary = 0);
+        // A v128 op of lanes.
+        Value vector(Opcode code, LaneFormat lanes, std::initializer_list<Value> operands, std::uint64_t immediate = 0);
 
         Value getState(std::uint32_t slot);
         void setState(std::uint32_t slot, Value value);

@@ -30,9 +30,12 @@ namespace bjit::bil
         return static_cast<TypeMask>(1u << static_cast<unsigned>(type));
     }
 
-    constexpr TypeMask IntegerTypes = maskOf(Type::I8) | maskOf(Type::I16) | maskOf(Type::I32) | maskOf(Type::I64);
+    constexpr TypeMask IntegerTypeMask = maskOf(Type::I8) | maskOf(Type::I16) | maskOf(Type::I32) | maskOf(Type::I64);
     // The integers and i1: what the bitwise operations and selects take.
-    constexpr TypeMask BitTypes = IntegerTypes | maskOf(Type::I1);
+    constexpr TypeMask BitTypeMask = IntegerTypeMask | maskOf(Type::I1);
+    constexpr TypeMask FloatTypeMask = maskOf(Type::F32) | maskOf(Type::F64);
+    // What memory holds: all but i1.
+    constexpr TypeMask MemoryTypeMask = IntegerTypeMask | FloatTypeMask | maskOf(Type::V128);
 
     constexpr bool isIn(Type type, TypeMask mask) noexcept
     {
@@ -41,14 +44,14 @@ namespace bjit::bil
 
     constexpr unsigned bitWidth(Type type) noexcept
     {
-        constexpr unsigned Widths[TypeCount] = { 1, 8, 16, 32, 64, 32, 64, 128 };
-        return Widths[static_cast<std::size_t>(type)];
+        constexpr unsigned WidthTable[TypeCount] = { 1, 8, 16, 32, 64, 32, 64, 128 };
+        return WidthTable[static_cast<std::size_t>(type)];
     }
 
     // bIL's name for the type: i1, i8, i16, i32, i64, f32, f64, v128.
     constexpr std::string_view typeName(Type type) noexcept
     {
-        constexpr std::string_view Names[TypeCount] = { "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v128" };
-        return Names[static_cast<std::size_t>(type)];
+        constexpr std::string_view NameTable[TypeCount] = { "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v128" };
+        return NameTable[static_cast<std::size_t>(type)];
     }
 }

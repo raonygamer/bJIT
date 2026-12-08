@@ -59,7 +59,7 @@ namespace bjit::bil
     {
         Handler Run;
         std::uint32_t Result;
-        std::array<std::uint32_t, MaxOperands> Operands;
+        std::array<std::uint32_t, MaxOperandCount> Operands;
         std::uint64_t Immediate;
         std::uint32_t Auxiliary;
         Address Source;

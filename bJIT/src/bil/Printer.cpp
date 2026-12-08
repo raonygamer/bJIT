@@ -10,14 +10,14 @@ namespace bjit::bil
     {
         constexpr std::string_view stopName(std::uint64_t reason) noexcept
         {
-            constexpr std::string_view Names[] = { "none", "fault", "unsupportedinstruction", "undecodableinstruction", "kernelcall", "invalidtarget", "threadexit", "terminated" };
-            return reason < std::size(Names) ? Names[reason] : "unknown";
+            constexpr std::string_view NameTable[] = { "none", "fault", "unsupportedinstruction", "undecodableinstruction", "kernelcall", "invalidtarget", "threadexit", "terminated" };
+            return reason < std::size(NameTable) ? NameTable[reason] : "unknown";
         }
 
         constexpr std::string_view faultName(std::uint64_t kind) noexcept
         {
-            constexpr std::string_view Names[] = { "accessviolation", "illegalinstruction", "arithmetic" };
-            return kind < std::size(Names) ? Names[kind] : "unknown";
+            constexpr std::string_view NameTable[] = { "accessviolation", "illegalinstruction", "arithmetic" };
+            return kind < std::size(NameTable) ? NameTable[kind] : "unknown";
         }
 
         std::string slotName(const Block& block, std::uint64_t slot)
@@ -128,6 +128,48 @@ namespace bjit::bil
         case Shape::Conditional:
         case Shape::Target:
             line += opcode.Name;
+            break;
+        case Shape::FloatUnary:
+        case Shape::FloatToInt:
+        case Shape::IntToFloat:
+        case Shape::FloatConvert:
+        case Shape::Bitcast:
+        case Shape::PackF80:
+            typed(op.DataType);
+            std::format_to(out, " {}", operand(0));
+            break;
+        case Shape::FloatBinary:
+        case Shape::FloatRound:
+        case Shape::UnpackF80:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}", operand(0), operand(1));
+            break;
+        case Shape::FloatPrecision:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}", operand(0), op.Immediate);
+            break;
+        case Shape::FloatCompare:
+            typed(block.Ops[op.Operands[0]].DataType);
+            std::format_to(out, " {}, {}", operand(0), operand(1));
+            break;
+        case Shape::VectorUnary:
+        case Shape::SignMask:
+            std::format_to(out, "{}.{} {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0));
+            break;
+        case Shape::VectorBinary:
+        case Shape::VectorRound:
+        case Shape::VectorShift:
+            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), operand(1));
+            if (op.Code == Opcode::VFCmp || op.Code == Opcode::VShuffle)
+            {
+                std::format_to(out, ", 0x{:X}", op.Immediate);
+            }
+            break;
+        case Shape::ExtractLane:
+            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), op.Immediate);
+            break;
+        case Shape::InsertLane:
+            std::format_to(out, "{}.{} {}, {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), operand(1), op.Immediate);
             break;
         }
         // What the control ops carry besides their shape's operands.
