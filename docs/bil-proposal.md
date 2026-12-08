@@ -57,21 +57,21 @@ These stay as they are: decoding, block boundaries, `BlockLinker`'s linkable jum
 
 | Op | Meaning |
 | --- | --- |
-| `GetState s` / `SetState s, v` | a slot's value |
-| `GetStateAt base, i` / `SetStateAt base, i, v` | a slot of an array of slots, at a computed index; a pass resolves indices that turn out constant |
-| `Extract v, offset, width` / `Insert v, offset, width, part` | bitfields, for state narrower than its slot |
+| `getstate s` / `setstate s, v` | a slot's value |
+| `getstateat base, i` / `setstateat base, i, v` | a slot of an array of slots, at a computed index; a pass resolves indices that turn out constant |
+| `extract v, offset, width` / `insert v, offset, width, part` | bitfields, for state narrower than its slot |
 
 How the i386 lifter uses them:
 
 - **Registers:** EAX…EDI are eight `i32` slots; AL, AH and AX are extracts and inserts on them.
-- **Flags:** CF, ZF, SF, OF and PF are `i1` slots, DF one more. Arithmetic ops can produce a carry and an overflow alongside their result, and there are generic compares and `PopCount`; the lifter computes each flag from those and stores it. A flag nobody reads is a dead store that a generic pass removes. EFLAGS as `pushfd` sees it is packed from the slots with ordinary bit ops.
-- **x87:** the stack is an array of eight `f64` slots indexed by TOP, which is a slot too. Precision control is the generic `RoundFloat v, bits` op, with bits chosen from the control word.
+- **Flags:** CF, ZF, SF, OF and PF are `i1` slots, DF one more. Arithmetic ops can produce a carry and an overflow alongside their result, and there are generic compares and `popcount`; the lifter computes each flag from those and stores it. A flag nobody reads is a dead store that a generic pass removes. EFLAGS as `pushfd` sees it is packed from the slots with ordinary bit ops.
+- **x87:** the stack is an array of eight `f64` slots indexed by TOP, which is a slot too. Precision control is the generic `roundfloat v, bits` op, with bits chosen from the control word.
 - **Vectors and control:** XMM0–7 are `v128` slots, MM0–7 `i64` slots; MXCSR and the FPU control word are slots.
 - **Segments:** an FS-relative access is an add of the KPCR, which the lifter reads from its slot.
 
-**Names in logs.** The printer shows bIL's own name beside the layout's, so logs stay readable without the IL knowing any: `%4 = GetState s3 (EBX)`, `SetState s9 (ZF), %7`. The names come from the lifter's layout; the IL stores only slot numbers.
+**Names.** bIL's own names are all lowercase, with no separators within a name: `getstate`, `roundfloat`, `add.i32`, and its slots `s0`, `s1`… In C++, opcodes are an enum like any other. The printer shows bIL's own name beside the layout's, so logs stay readable without the IL knowing any: `%4 = getstate s3 (EBX)`, `setstate s9 (ZF), %7`. The names come from the lifter's layout; the IL stores only slot numbers.
 
-**Memory:** `Load`, `Store`, `AtomicRMW` and `CmpXchg`. Each carries a width, an address value, and an **ordering class**:
+**Memory:** `load`, `store`, `atomicrmw` and `cmpxchg`. Each carries a width, an address value, and an **ordering class**:
 
 - `Local`: the stack and frames (ESP- and EBP-based). Never ordered, as today.
 - `Shared`: anything else. Ordered as x86 TSO requires.
@@ -79,24 +79,24 @@ How the i386 lifter uses them:
 
 A store's write mark is an attribute, not separate code, so a pass can merge marks for the same page as `MarkPlan` does on amd64.
 
-**Exits:** `Jump addr` (linkable), `Indirect v`, `Call addr` and `CallIndirect v` (which push the return frame; the block continues at the return check), `Return release`, `Stop reason`, and `Exit addr` (to the dispatcher).
+**Exits:** `jump addr` (linkable), `indirect v`, `call addr` and `callindirect v` (which push the return frame; the block continues at the return check), `return release`, `stop reason`, and `exit addr` (to the dispatcher).
 
-**Barriers:** an instruction that is hooked or watched starts with `Barrier`. Every value held in a host register is written back to its home before it, and nothing is assumed after it. This is exactly today's `DecodedInstruction::barrier()` contract.
+**Barriers:** an instruction that is hooked or watched starts with `barrier`. Every value held in a host register is written back to its home before it, and nothing is assumed after it. This is exactly today's `DecodedInstruction::barrier()` contract.
 
-**Host calls:** `CallHelper fn, args` for what has no inline lowering (FSIN, FPATAN, 80-bit loads and stores, CPUID).
+**Host calls:** `callhelper fn, args` for what has no inline lowering (FSIN, FPATAN, 80-bit loads and stores, CPUID).
 
 ## Front end
 
 There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `SSE.cpp`, `MMX.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR ops. The behaviours found along the way carry over as IR rules:
 
-- x87 precision control: rounding to 24 or 53 bits is `RoundFloat`, which lowerings implement as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
+- x87 precision control: rounding to 24 or 53 bits is `roundfloat`, which lowerings implement as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
 - Parity across blocks, CF inverted after subtraction (an A64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
 
 ## Passes
 
 Ordered roughly by expected gain on BLACK, from the 2026-12-08 phone profile:
 
-1. **State arrays in registers.** Within a block, TOP is known after the first FPU instruction, so the x87 stack's `GetStateAt`/`SetStateAt` resolve to fixed slots, and those slots become plain SSA values in FP registers. The context is written only at exits and barriers. This is the largest single cost on aarch64 today (`sin`/`cos` alone were 4.4% of title time on amd64).
+1. **State arrays in registers.** Within a block, TOP is known after the first FPU instruction, so the x87 stack's `getstateat`/`setstateat` resolve to fixed slots, and those slots become plain SSA values in FP registers. The context is written only at exits and barriers. This is the largest single cost on aarch64 today (`sin`/`cos` alone were 4.4% of title time on amd64).
 2. **Dead state elimination.** A slot written and written again before anything reads it, or never read before the block ends and the next block overwrites it, is never computed: flags nobody reads cost nothing. This generalizes the current flag liveness mask. Lowerings recognise flags computed from one operation and branched on, and emit one compare and branch.
 3. **Ordering elision.** `Local` accesses carry no barrier. For `Shared` accesses the back end picks the cheapest correct lowering by capability (below), and adjacent `Shared` accesses share one barrier where TSO allows it.
 4. **Register state promotion.** Guest registers stay pinned to W19–W26 as now, so this mainly removes redundant extract and insert ops on partial registers, and redundant address arithmetic.
@@ -146,7 +146,7 @@ The 8 Elite has all of these. Phones and boards without them still run, slower.
 
 For 32-bit x86 and ARM processes. On i386 most instructions lower to themselves, as on amd64; aarch32 lowers as aarch64 does, with A32/T32's narrower registers and NEON. Both have fewer registers than the title's state wants, so title registers live in the context and the back end allocates over the host's, as the aarch64 back end does for temporaries.
 
-**The address space.** The title expects fixed addresses in the low 4 GB: the XBE at 0x10000, its allocations, and physical memory seen at 0x80000000 and up. In a 32-bit process the host's libraries, stacks and drivers live in that same 4 GB, and a base can't move the title aside, because a 32-bit address plus a base wraps. So on 32-bit hosts, memory ops translate the title's address into the host's: the title's regions are mapped where the host has room, and each `Load`, `Store`, `AtomicRMW` and `CmpXchg` lowers through a region lookup.
+**The address space.** The title expects fixed addresses in the low 4 GB: the XBE at 0x10000, its allocations, and physical memory seen at 0x80000000 and up. In a 32-bit process the host's libraries, stacks and drivers live in that same 4 GB, and a base can't move the title aside, because a 32-bit address plus a base wraps. So on 32-bit hosts, memory ops translate the title's address into the host's: the title's regions are mapped where the host has room, and each `load`, `store`, `atomicrmw` and `cmpxchg` lowers through a region lookup.
 
 The IR makes this cheap and contained:
 
