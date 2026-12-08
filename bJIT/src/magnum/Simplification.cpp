@@ -64,20 +64,13 @@ namespace bjit::magnum
             return lowBits(block, op.Operands[0], widthOf(op));
         }
 
-        // zext(zext(y)) as zext(y), sext(sext(y)) as sext(y).
+        // An extension to the width its operand already has: the operand. An extension of
+        // an extension stays two: the lifter's wide shapes, such as IMUL's sext(sext(x)),
+        // name the value at the instruction's own width through them.
         std::uint32_t extend(bil::Block& block, std::uint32_t at)
         {
-            Op& op = block.Ops[at];
-            const Op& source = block.Ops[op.Operands[0]];
-            if (widthOf(source) == widthOf(op))
-            {
-                return op.Operands[0];
-            }
-            if (source.Code == op.Code)
-            {
-                op.Operands[0] = source.Operands[0];
-            }
-            return Unchanged;
+            const Op& op = block.Ops[at];
+            return widthOf(block.Ops[op.Operands[0]]) == widthOf(op) ? op.Operands[0] : Unchanged;
         }
 
         constexpr std::pair<Opcode, Rule> RuleTable[] = {

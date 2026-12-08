@@ -107,7 +107,8 @@ namespace bjit::magnum
             rewritten.push_back(op);
             if (ends && isIsolated(op.Source) && !bil::info(op.Code).Terminator)
             {
-                barrier(op.Source, access.Written);
+                // Its reads too, so that nothing forwards a value out of its ops.
+                barrier(op.Source, access.Read | access.Written);
             }
         }
         ops.swap(rewritten);

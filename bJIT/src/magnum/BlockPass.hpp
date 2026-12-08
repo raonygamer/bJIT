@@ -21,8 +21,8 @@ namespace bjit::magnum
     void forwardState(bil::Block& block);
 
     // Values an op already computes, used in place of the op that recomputes them: the low
-    // bits of an extension, truncation or insert; and an extension of one of its own kind
-    // made one extension.
+    // bits of an extension, truncation or insert; and an extension's operand where it is
+    // already that wide.
     void simplify(bil::Block& block);
 
     // Removes setstates whose value nothing reads: those of a slot written again before any
@@ -36,8 +36,8 @@ namespace bjit::magnum
     // Puts a barrier before and after the ops of each title instruction at the addresses in
     // isolated, so that no pass forwards anything into them or out of them: those a
     // lowering runs as they are, rather than from their ops. The one before names the
-    // slots the instruction reads, the one after those it writes, and both every slot where
-    // it may leave the block partway.
+    // slots the instruction reads, the one after those it reads or writes, and both every
+    // slot where it may leave the block partway.
     void isolateInstructions(bil::Block& block, std::span<const Address> isolated);
 
     // The passes every lifted block runs, in order.

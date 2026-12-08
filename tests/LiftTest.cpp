@@ -366,6 +366,51 @@ namespace bjit::tests
                 a.mov(x86::eax, 0);
                 a.cmp(x86::esi, x86::edi);
             });
+            // Flag groups the passes cut down to CF or OF, which a later instruction reads.
+            expectSame("xor ebx, 0x55; dec ecx; adc eax, 0", [](A& a)
+            {
+                a.xor_(x86::ebx, 0x55);
+                a.dec(x86::ecx);
+                a.adc(x86::eax, 0);
+            });
+            expectSame("neg edx; inc eax; adc esi, 0", [](A& a)
+            {
+                a.neg(x86::edx);
+                a.inc(x86::eax);
+                a.adc(x86::esi, 0);
+            });
+            expectSame("imul edx, eax, 0x7DB90C71; inc esi; adc edi, 0", [](A& a)
+            {
+                a.imul(x86::edx, x86::eax, 0x7DB90C71);
+                a.inc(x86::esi);
+                a.adc(x86::edi, 0);
+            });
+            expectSame("shr edi, 5; lea edx, [edx + edx * 2 + 0x798C]; adc eax, 0", [](A& a)
+            {
+                a.shr(x86::edi, 5);
+                a.lea(x86::edx, x86::ptr(x86::edx, x86::edx, 1, 0x798C));
+                a.adc(x86::eax, 0);
+            });
+            expectSame("imul ebx, edx, 0x6D888A5D; ror edx, 12", [](A& a)
+            {
+                a.imul(x86::ebx, x86::edx, 0x6D888A5D);
+                a.ror(x86::edx, 12);
+            });
+            // An address of three registers, whose flags-free LEAs keep the SUB's flags.
+            expectSame("add ebx, edi; sub edi, eax; lea ebx, [ebx + edx + 0x5FB]", [](A& a)
+            {
+                a.add(x86::ebx, x86::edi);
+                a.sub(x86::edi, x86::eax);
+                a.lea(x86::ebx, x86::ptr(x86::ebx, x86::edx, 0, 0x5FB));
+            });
+            // A compare whose right operand is a flag made a register: no carry in.
+            expectSame("sets dl; movzx edx, dl; cmp ebx, edx; cmovg eax, ecx", [](A& a)
+            {
+                a.sets(x86::dl);
+                a.movzx(x86::edx, x86::dl);
+                a.cmp(x86::ebx, x86::edx);
+                a.cmovg(x86::eax, x86::ecx);
+            });
             expectSame("add eax, -1", [](A& a)
             {
                 a.add(x86::eax, -1);
