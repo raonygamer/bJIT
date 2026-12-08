@@ -172,6 +172,8 @@ Lowering selects host code for the result as close to the original as the host a
 - The current x86 `translate` stays for amd64-only rules during migration, then goes.
 - bFoundry's `FloatToInteger` and `SineCosine` move to IR first: they're short, and they prove the path.
 
+*Implemented:* `IREmitter` is a `TranslationContext` that builds typed `IRValue`s: constants, integer and float operations, selects, conversions, rounding, the title's general registers, the x87 stack, memory operands of the rule's instructions, and the block's end through `jumpTo` or `returnFromFunction`. Both forms return whether they translated; a rule may have either or both. The lifter lifts a rule's IR in place of its instructions, wherever it lifts: interpreted, in lowered blocks, and on amd64 where the x86 form declines (as `FloatToInteger`'s does without SSE3), through the op-by-op lowering. IR of the wrong types, or that does not end a block its last instruction ends, is rolled back and the instructions are translated as they are. `RuleTest` checks each case in every mode.
+
 This is a public API change in bJIT, so it follows the usual rule: bRunner and bFoundry are updated in the same change.
 
 ## Testing without the phone
@@ -203,7 +205,7 @@ Each lowering replaces its host's direct translator in place, with no switch bet
 6. **aarch64 lowering**, with pass 1 (x87 in registers), replacing the direct aarch64 translator. Then BLACK on the phone, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
 7. **Remaining passes**, then capability-based ordering.
 8. **Magnum's stack forwarding as a bIL pass**, its stash registers given up to the allocator.
-9. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported. Both rules are x87 and float work: on amd64 their IR needs the block selector's x87 and float patterns, or it runs through the op-by-op helpers, slower than the title's code they replace; on aarch64 it needs step 6. Until then the x86 rules run in lowered blocks as they are, between lowered segments.
+9. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported. *Done:* see Translation rules. Both rules are x87 and float work: on amd64 their IR needs the block selector's x87 and float patterns, or it runs through the op-by-op helpers, slower than the title's code they replace; on aarch64 it needs step 6. Until then the x86 rules run in lowered blocks as they are, between lowered segments.
 10. **i386 and aarch32 lowerings**, with address translation for 32-bit hosts.
 
 ## Open decisions

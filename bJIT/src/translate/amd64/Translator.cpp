@@ -14,8 +14,10 @@
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/MarkPlan.hpp"
+#include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/amd64/HostForm.hpp"
@@ -284,7 +286,9 @@ namespace bjit
 
             // Translates count instructions of block from index with rule. Ends the block
             // where the rule did, or where the last instruction does and the rule did not.
-            Outcome ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
+            // The rule's x86-64 translation of count instructions of block from index; none,
+            // having emitted nothing, where it has none.
+            std::optional<Outcome> ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
 
             std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand)
             {
@@ -1673,46 +1677,6 @@ namespace bjit
             std::uint32_t m_RebuiltLoads = 0;
         };
 
-        // What a rule is asked about: the block, as the translator decoded it.
-        class RuleContext final : public TranslationContext
-        {
-        public:
-            RuleContext(std::span<const DecodedInstruction> block, std::uint32_t index, bool based, const Translator& translator) noexcept :
-                m_Block(block),
-                m_Index(index),
-                m_Based(based),
-                m_Translator(translator)
-            {
-            }
-
-            std::span<const DecodedInstruction> block() const noexcept override
-            {
-                return m_Block;
-            }
-
-            std::uint32_t index() const noexcept override
-            {
-                return m_Index;
-            }
-
-            bool based() const noexcept override
-            {
-                return m_Based;
-            }
-
-            bool flagsLiveAfter(std::uint32_t count) const override
-            {
-                const std::size_t after = std::min<std::size_t>(std::size_t{ m_Index } + count, m_Block.size());
-                return m_Translator.flagsLiveAtEntry(m_Block.subspan(after));
-            }
-
-        private:
-            std::span<const DecodedInstruction> m_Block;
-            std::uint32_t m_Index;
-            bool m_Based;
-            const Translator& m_Translator;
-        };
-
         // What a rule translates with: the block's builder, at the instructions it took.
         class RuleEmitter final : public TranslationEmitter
         {
@@ -2000,6 +1964,29 @@ namespace bjit
             return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
         }
 
+        // A rule's instructions, from index, as its bIL lowered op by op, where it has bIL
+        // the lowering takes; nothing where not.
+        std::optional<Outcome> loweredRule(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, const lift::RuleRun& run)
+        {
+            thread_local bil::Block s_Ruled;
+            s_Ruled.Layout = &lift::titleLayout();
+            s_Ruled.Ops.clear();
+            lift::Lifter lifter(s_Ruled);
+            if (!lifter.liftRun(block, run) || !lower::amd64::lowerable(s_Ruled))
+            {
+                return std::nullopt;
+            }
+            const Result<bil::PreparedBlock> prepared = bil::Interpreter::prepare(s_Ruled);
+            if (!prepared)
+            {
+                return std::nullopt;
+            }
+            const DecodedInstruction& last = block[index + run.Count - 1];
+            LoweringTranslation translation(builder, translator, block.subspan(index + run.Count));
+            const bool continues = !endsBlock(last.Instruction);
+            return lower::amd64::lowerInstruction(translation, s_Ruled, *prepared, last.next(), continues) == lower::amd64::Outcome::EndBlock ? Outcome::EndBlock : Outcome::Continue;
+        }
+
         // The slots a hosted instruction reads and writes as the block's values: the general
         // registers and the status flags.
         constexpr std::uint64_t HostedValues = 0xFFu | (std::uint64_t{ 1 } << lift::slots::CF) | (std::uint64_t{ 1 } << lift::slots::PF) | (std::uint64_t{ 1 } << lift::slots::AF) | (std::uint64_t{ 1 } << lift::slots::ZF) | (std::uint64_t{ 1 } << lift::slots::SF) | (std::uint64_t{ 1 } << lift::slots::OF);
@@ -2124,13 +2111,16 @@ namespace bjit
             }
         }
 
-        Outcome BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        std::optional<Outcome> BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
             const DecodedInstruction& last = block[index + count - 1];
             RuleEmitter emitter(*this, context);
             {
                 const SpanScope scope(*this, CodePart::Rule);
-                rule.translate(emitter, count);
+                if (!rule.translate(emitter, count))
+                {
+                    return std::nullopt;
+                }
             }
             if (emitter.ended())
             {
@@ -2143,25 +2133,6 @@ namespace bjit
                 return Outcome::EndBlock;
             }
             return Outcome::Continue;
-        }
-
-        // How many instructions of block from index rule may translate, as it asked for
-        // count: zero where count breaks TranslationRule::match's terms.
-        std::uint32_t ruledCount(std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
-        {
-            if (count == 0 || count > block.size() - index)
-            {
-                return 0;
-            }
-            for (std::uint32_t i = index; i < index + count; i++)
-            {
-                const DecodedInstruction& decoded = block[i];
-                if ((i != index && decoded.barrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && endsBlock(decoded.Instruction)))
-                {
-                    return 0;
-                }
-            }
-            return count;
         }
 
         // The code before the block's own, IndirectEntrySize bytes long: the indirect entry,
@@ -2241,36 +2212,13 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    std::vector<Translator::Ruling> Translator::rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const
-    {
-        std::vector<Ruling> rulings;
-        for (std::uint32_t index = 0; index < block.size(); index++)
-        {
-            const RuleContext context(block, index, m_Based, *this);
-            for (const RuleTable::Entry& entry : rules)
-            {
-                const std::uint32_t count = ruledCount(block, index, entry.Rule->match(context));
-                if (count == 0)
-                {
-                    continue;
-                }
-                rulings.push_back({ index, count, entry.Rule.get() });
-                for (std::uint32_t i = index; i < index + count; i++)
-                {
-                    block[i].Ruled = true;
-                }
-                m_Log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->name(), block[index].Address, count);
-                index += count - 1;
-                break;
-            }
-        }
-        return rulings;
-    }
-
     Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
     {
         CodeHolder code;
         code.init(m_Runtime.environment());
+        EncodingErrors errors;
+        errors.Current = entry;
+        code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
         // What is bound does not read the title's flags, and the call stub keeps them.
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, false);
@@ -2280,6 +2228,10 @@ namespace bjit
         }
         assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
         assembler.jmp(imm(m_CallStub));
+        if (errors.Failed)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
+        }
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
@@ -2323,6 +2275,9 @@ namespace bjit
 
         CodeHolder code;
         code.init(m_Runtime.environment());
+        EncodingErrors errors;
+        errors.Current = entry;
+        code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {} };
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features.BMI2, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
@@ -2345,6 +2300,7 @@ namespace bjit
         static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
         const auto begin = [&](Address address, bool watched, std::optional<Address> hookedNext)
         {
+            errors.Current = address;
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
             block.Instructions.emplace_back(offset, address);
             if (hookedNext)
@@ -2412,11 +2368,22 @@ namespace bjit
             beginAt(index);
             if (ruling != rulings.end() && ruling->Index == index)
             {
+                // The rule's x86-64 translation, or else its bIL's, lowered op by op; or else
+                // its instructions as they are.
                 const RuleContext context(decoded, index, m_Based, *this);
-                ended = builder.ruled(*ruling->Rule, context, decoded, index, ruling->Count) == Outcome::EndBlock;
-                index += ruling->Count - 1;
+                const std::uint32_t count = ruling->Count;
+                std::optional<Outcome> outcome = builder.ruled(*ruling->Rule, context, decoded, index, count);
+                if (!outcome)
+                {
+                    outcome = loweredRule(builder, *this, decoded, index, { .Index = index, .Count = count, .Rule = ruling->Rule, .Context = &context });
+                }
                 ++ruling;
-                continue;
+                if (outcome)
+                {
+                    ended = *outcome == Outcome::EndBlock;
+                    index += count - 1;
+                    continue;
+                }
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
@@ -2435,6 +2402,10 @@ namespace bjit
             }
         }
         builder.finish();
+        if (errors.Failed)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
+        }
 
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)

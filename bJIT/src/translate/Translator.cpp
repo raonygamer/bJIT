@@ -9,6 +9,8 @@
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
+#include "translate/RuleContext.hpp"
+#include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 
 #include "xbe/ImageMapping.hpp"
@@ -37,6 +39,24 @@ namespace bjit
         // deep.
         thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
 
+        // How many instructions of block from index rule may translate, as it asked for
+        // count: zero where count breaks TranslationRule::match's terms.
+        std::uint32_t ruledCount(std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        {
+            if (count == 0 || count > block.size() - index)
+            {
+                return 0;
+            }
+            for (std::uint32_t i = index; i < index + count; i++)
+            {
+                const DecodedInstruction& decoded = block[i];
+                if ((i != index && decoded.barrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && endsBlock(decoded.Instruction)))
+                {
+                    return 0;
+                }
+            }
+            return count;
+        }
     }
 
     bool Translator::loweringForced() noexcept
@@ -166,7 +186,22 @@ namespace bjit
         }
         else
         {
-            count = lifter.lift(decoded);
+            // The rules' bIL in place of the instructions they take, where they have it.
+            const RuleTable::Reading reading(m_Rules);
+            std::vector<Ruling> rulings;
+            std::vector<RuleContext> contexts;
+            std::vector<lift::RuleRun> runs;
+            if (!reading.rules().empty())
+            {
+                rulings = rule(decoded, reading.rules());
+                contexts.reserve(rulings.size());
+                for (const Ruling& ruling : rulings)
+                {
+                    const RuleContext& context = contexts.emplace_back(decoded, ruling.Index, m_Based, *this);
+                    runs.push_back({ .Index = ruling.Index, .Count = ruling.Count, .Rule = ruling.Rule, .Context = &context });
+                }
+            }
+            count = lifter.lift(decoded, runs);
         }
         const std::size_t liftedOps = block.Ops.size();
         magnum::optimize(block);
@@ -210,5 +245,31 @@ namespace bjit
             return {};
         }
         return text;
+    }
+
+    std::vector<Translator::Ruling> Translator::rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const
+    {
+        std::vector<Ruling> rulings;
+        for (std::uint32_t index = 0; index < block.size(); index++)
+        {
+            const RuleContext context(block, index, m_Based, *this);
+            for (const RuleTable::Entry& entry : rules)
+            {
+                const std::uint32_t count = ruledCount(block, index, entry.Rule->match(context));
+                if (count == 0)
+                {
+                    continue;
+                }
+                rulings.push_back({ index, count, entry.Rule.get() });
+                for (std::uint32_t i = index; i < index + count; i++)
+                {
+                    block[i].Ruled = true;
+                }
+                m_Log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->name(), block[index].Address, count);
+                index += count - 1;
+                break;
+            }
+        }
+        return rulings;
     }
 }

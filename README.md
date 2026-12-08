@@ -94,6 +94,7 @@ A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of title inst
 
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
 - Its `translate` then emits any host code for them through AsmJit, with the title's registers, its memory as the translation addresses it, write marks, constants and the block's exits.
+- Or its `translateIR` emits them as bIL, typed values the same on every host: operations, the title's registers, the x87 stack, the instructions' memory operands and the block's exits. bIL is used wherever bJIT lifts title code, interpreted and in lowered blocks, and on x86-64 where `translate` declines. bIL of the wrong types is not used, and the instructions are translated as they are.
 - Rules are added and removed at any time with `addTranslationRule` and `removeTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.
@@ -111,7 +112,7 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 
 ### Interpreting
 
-`setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift title code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole titles before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a title access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and translation rules don't apply to them.
+`setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift title code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole titles before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a title access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and only translation rules' bIL applies to them.
 
 ### Magnum
 
@@ -179,7 +180,7 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 ### Not yet
 
 - Not translated: ENTER and CPUID, instructions that read the auxiliary carry, SSE2 and later, and locked accesses not aligned to their size, which fault.
-- Translation rules and Magnum are x86-64 only. On AArch64, rules can be added but are not applied, and Magnum does not rewrite blocks.
+- Magnum is x86-64 only. AArch64's direct translator does not apply translation rules, in either form, yet.
 
 ## Layout
 

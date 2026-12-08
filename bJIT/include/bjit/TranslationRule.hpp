@@ -6,6 +6,7 @@
 #include <asmjit/x86.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -126,6 +127,150 @@ namespace bjit
         ~TranslationEmitter() = default;
     };
 
+    // The types of the values a rule's bIL computes with: integers of 1 to 64 bits, and
+    // floats, held as their bits.
+    enum class IRType : std::uint8_t
+    {
+        I1,
+        I8,
+        I16,
+        I32,
+        I64,
+        F32,
+        F64
+    };
+
+    // A value of a rule's bIL, as its emitter numbers it.
+    struct IRValue
+    {
+        std::uint32_t Index = 0;
+    };
+
+    // What a rule's bIL computes from values.
+    enum class IROperation : std::uint8_t
+    {
+        // Of two integers of one type, shifts by the right one modulo its width.
+        Add,
+        Sub,
+        Mul,
+        And,
+        Or,
+        Xor,
+        ShiftLeft,
+        ShiftRight,
+        ShiftRightArithmetic,
+        // Of one integer.
+        Neg,
+        Not,
+        // I1 comparisons of two integers of one type.
+        Equal,
+        NotEqual,
+        LessUnsigned,
+        LessEqualUnsigned,
+        LessSigned,
+        LessEqualSigned,
+        // Of two floats of one type, rounded to nearest, ties to even.
+        FAdd,
+        FSub,
+        FMul,
+        FDiv,
+        // Of one float.
+        FNeg,
+        FAbs,
+        FSqrt,
+        FSin,
+        FCos,
+        // I1 comparisons of two floats of one type, false where either is NaN but for
+        // FCmpUnordered, which is whether one is.
+        FCmpEqual,
+        FCmpLess,
+        FCmpLessEqual,
+        FCmpUnordered
+    };
+
+    // A value to another type.
+    enum class IRConversion : std::uint8_t
+    {
+        // Integers to wider and narrower ones.
+        ZeroExtend,
+        SignExtend,
+        Truncate,
+        // A float truncated toward zero to a signed integer, its most negative value where
+        // it is NaN or out of range; a signed integer to a float, rounded to nearest; a
+        // float to the other float type, rounded to nearest.
+        FloatToInteger,
+        IntegerToFloat,
+        FloatToFloat,
+        // The bits as a type of the same width.
+        Bitcast
+    };
+
+    // How a float is rounded to an integer, as a float.
+    enum class IRRounding : std::uint8_t
+    {
+        Nearest,
+        Down,
+        Up,
+        TowardZero
+    };
+
+    // What a translation rule emits bIL with, at the instructions it took: the same on
+    // every host, and wherever the translator lifts title code, interpreted or lowered.
+    //
+    // The values are of one block, computed in order; the title's state changes only where
+    // the rule writes it, and the block ends where the rule ends it or goes on after the
+    // instructions. Values given to an operation must be of the types it takes: a rule
+    // whose bIL is not, or that ends nowhere though its last instruction ends the block, is
+    // not used, and its instructions are translated as they are.
+    class IREmitter : public TranslationContext
+    {
+    public:
+        virtual IRValue constant(IRType type, std::uint64_t bits) = 0;
+
+        IRValue constant(double value)
+        {
+            return constant(IRType::F64, std::bit_cast<std::uint64_t>(value));
+        }
+
+        IRValue constant(float value)
+        {
+            return constant(IRType::F32, std::bit_cast<std::uint32_t>(value));
+        }
+
+        virtual IRValue unary(IROperation operation, IRValue value) = 0;
+        virtual IRValue binary(IROperation operation, IRValue left, IRValue right) = 0;
+        // ifSet where the I1 condition is set, otherwise otherwise.
+        virtual IRValue select(IRValue condition, IRValue ifSet, IRValue otherwise) = 0;
+        virtual IRValue convert(IRConversion conversion, IRType type, IRValue value) = 0;
+        // A float rounded to an integer, of its type.
+        virtual IRValue round(IRValue value, IRRounding rounding) = 0;
+
+        // A title general register, EAX to EDI or a part of one, as an integer of its width,
+        // and a new value for it.
+        virtual IRValue readRegister(ZydisRegister reg) = 0;
+        virtual void writeRegister(ZydisRegister reg, IRValue value) = 0;
+
+        // The x87 stack: ST(index) as an F64, a new value for it, which tags it valid, and
+        // pushing and popping, which tags the registers popped empty.
+        virtual IRValue readX87(std::uint32_t index) = 0;
+        virtual void writeX87(std::uint32_t index, IRValue value) = 0;
+        virtual void pushX87(IRValue value) = 0;
+        virtual void popX87(std::uint32_t count) = 0;
+
+        // A memory operand of one of the instructions, of type, and a store to it, whose
+        // pages are marked written.
+        virtual IRValue load(IRType type, const ZydisDecodedOperand& memory) = 0;
+        virtual void store(const ZydisDecodedOperand& memory, IRValue value) = 0;
+
+        // Ends the block: goes on at the title's address, as a jump there would; returns
+        // from the title's function, as RET release would.
+        virtual void jumpTo(Address address) = 0;
+        virtual void returnFromFunction(std::uint16_t release) = 0;
+
+    protected:
+        ~IREmitter() = default;
+    };
+
     // Translates title instructions in its own way, in place of the translator's: for
     // instructions that run faster another way, or patterns of them. The translator asks
     // the rules, in the order they were added, about each instruction of each block it
@@ -149,9 +294,27 @@ namespace bjit
         // have, or that breaks these, is taken as zero.
         virtual std::uint32_t match(const TranslationContext& context) const = 0;
 
-        // Emits the translation of the count instructions match took, from the emitter's.
-        // Where the last ends the block, the translation ends it, through jumpTo or
-        // returnFromFunction; elsewhere the block goes on after them, unless it ends it.
-        virtual void translate(TranslationEmitter& emitter, std::uint32_t count) const = 0;
+        // Emits the translation of the count instructions match took, from the emitter's,
+        // as x86-64 code. Where the last ends the block, the translation ends it, through
+        // jumpTo or returnFromFunction; elsewhere the block goes on after them, unless it
+        // ends it. Returns false, having emitted nothing, where it has no such translation
+        // here, for translateIR's to be used; the default.
+        virtual bool translate(TranslationEmitter& emitter, std::uint32_t count) const
+        {
+            static_cast<void>(emitter);
+            static_cast<void>(count);
+            return false;
+        }
+
+        // The same translation as bIL, which runs on every host and wherever the translator
+        // lifts title code: on amd64, where translate has none, and wherever title code is
+        // interpreted. Returns false, having emitted nothing, where it has none; the
+        // default. A rule has at least one of the two.
+        virtual bool translateIR(IREmitter& emitter, std::uint32_t count) const
+        {
+            static_cast<void>(emitter);
+            static_cast<void>(count);
+            return false;
+        }
     };
 }

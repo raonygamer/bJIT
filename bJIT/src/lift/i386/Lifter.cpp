@@ -68,7 +68,7 @@ namespace bjit::lift
         }
     }
 
-    std::uint32_t Lifter::lift(std::span<const DecodedInstruction> instructions)
+    std::uint32_t Lifter::lift(std::span<const DecodedInstruction> instructions, std::span<const RuleRun> rules)
     {
         for (std::uint32_t i = 0; i < instructions.size(); i++)
         {
@@ -81,6 +81,25 @@ namespace bjit::lift
             if (m_Decoded->barrier())
             {
                 b().barrier();
+            }
+            while (!rules.empty() && rules.front().Index < i)
+            {
+                rules = rules.subspan(1);
+            }
+            if (!rules.empty() && rules.front().Index == i)
+            {
+                const RuleRun& run = rules.front();
+                if (const std::optional<Outcome> outcome = liftRule(instructions, run))
+                {
+                    i += run.Count - 1;
+                    if (*outcome == Outcome::EndBlock)
+                    {
+                        return i + 1;
+                    }
+                    continue;
+                }
+                m_Decoded = &instructions[i];
+                m_Builder.setSource(address());
             }
             if (liftInstruction(*m_Decoded) == Outcome::EndBlock)
             {

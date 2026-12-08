@@ -4,6 +4,7 @@
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/EncodingErrors.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 
 #include <asmjit/x86.h>
@@ -86,6 +87,8 @@ namespace bjit
     {
         CodeHolder code;
         code.init(runtime.environment());
+        EncodingErrors errors;
+        code.set_error_handler(&errors);
         x86::Assembler a(&code);
         Label exit = a.new_label();
         Label unwind = a.new_label();
@@ -291,6 +294,10 @@ namespace bjit
         a.ret();
 
         void* base = nullptr;
+        if (errors.Failed)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot encode the execution stubs: {}", errors.Message));
+        }
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));

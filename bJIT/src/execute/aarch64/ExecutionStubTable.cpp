@@ -2,6 +2,7 @@
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/EncodingErrors.hpp"
 #include "translate/aarch64/Flags.hpp"
 #include "translate/aarch64/Registers.hpp"
 
@@ -127,6 +128,8 @@ namespace bjit
     {
         CodeHolder code;
         code.init(runtime.environment());
+        EncodingErrors errors;
+        code.set_error_handler(&errors);
         a64::Assembler a(&code);
         const auto marks = reinterpret_cast<std::uintptr_t>(TitleWrites::s_Marks.Pages);
         Label exit = a.new_label();
@@ -225,6 +228,10 @@ namespace bjit
         a.b(unwind);
 
         void* base = nullptr;
+        if (errors.Failed)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot encode the execution stubs: {}", errors.Message));
+        }
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));

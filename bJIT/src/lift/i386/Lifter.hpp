@@ -4,6 +4,7 @@
 #include "translate/DecodedInstruction.hpp"
 
 #include <bjit/Memory.hpp>
+#include <bjit/TranslationRule.hpp>
 
 #include <Zydis/Zydis.h>
 
@@ -29,6 +30,16 @@ namespace bjit::lift
         EndBlock
     };
 
+    // Instructions a translation rule translates: Count of them from Index, Context what the
+    // rule was asked about them.
+    struct RuleRun
+    {
+        std::uint32_t Index = 0;
+        std::uint32_t Count = 0;
+        const TranslationRule* Rule = nullptr;
+        const TranslationContext* Context = nullptr;
+    };
+
     // Lifts the instructions of one bIL block.
     class Lifter
     {
@@ -43,14 +54,27 @@ namespace bjit::lift
         // Lifts instructions, from the first, up to the first that ends the bIL block: a
         // control transfer, a call too, a repeated string instruction, or one the lifter
         // does not lift, which stops the thread there. Where they run out first, the block
-        // jumps on to the address after the last. Returns how many it lifted.
-        std::uint32_t lift(std::span<const DecodedInstruction> instructions);
+        // jumps on to the address after the last. Returns how many it lifted. The runs of
+        // rules, in order, are lifted as their rules' bIL, where they have it.
+        std::uint32_t lift(std::span<const DecodedInstruction> instructions, std::span<const RuleRun> rules = {});
 
         // A block of one instruction at address that does not decode, which stops the
         // thread there.
         void undecodable(Address address);
 
+        // A block of the run's instructions, from instructions[run.Index], as their rule's
+        // bIL alone, which jumps on after them where the rule does not end it. False, having
+        // lifted nothing, where the rule has no valid bIL form.
+        bool liftRun(std::span<const DecodedInstruction> instructions, const RuleRun& run);
+
     private:
+        friend class RuleLifting;
+
+        // The run's instructions, from instructions[run.Index], as its rule's bIL: what it
+        // did, or nothing, having lifted nothing, where the rule has no bIL form or its bIL
+        // is not one TranslationRule::translateIR allows.
+        std::optional<Outcome> liftRule(std::span<const DecodedInstruction> instructions, const RuleRun& run);
+
         // Where an operand is: its memory address, computed once, for an operand that reads
         // and writes it.
         struct Place

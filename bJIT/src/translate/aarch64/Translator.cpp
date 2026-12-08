@@ -3,6 +3,7 @@
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "support/Log.hpp"
+#include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
@@ -28,25 +29,6 @@ namespace bjit
         // The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<DecodedInstruction> s_Decoded;
 
-        // The first instruction AsmJit could not encode, and at which title instruction.
-        class EncodingErrors : public ErrorHandler
-        {
-        public:
-            void handle_error(asmjit::Error, const char* message, BaseEmitter*) override
-            {
-                if (!Failed)
-                {
-                    Failed = true;
-                    Message = message;
-                    At = Current;
-                }
-            }
-
-            bool Failed = false;
-            std::string Message;
-            Address Current = 0;
-            Address At = 0;
-        };
     }
 
     Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const

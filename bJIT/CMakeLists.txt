@@ -34,6 +34,7 @@ set(BJIT_SOURCES
     src/lift/i386/Arithmetic.cpp
     src/lift/i386/Control.cpp
     src/lift/i386/Lifter.cpp
+    src/lift/i386/RuleLifting.cpp
     src/lift/i386/Shift.cpp
     src/lift/i386/String.cpp
     src/lift/i386/WideIdiom.cpp
