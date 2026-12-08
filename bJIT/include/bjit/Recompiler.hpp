@@ -6,6 +6,7 @@
 #include <bjit/HookManager.hpp>
 #include <bjit/HostCall.hpp>
 #include <bjit/Log.hpp>
+#include <bjit/MoveOnlyFunction.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
 #include <cstddef>
@@ -32,7 +33,7 @@ namespace bjit
 
     // Told of a translation of a watched title instruction: its address and the host code
     // of the translation's patch point. See Recompiler::watchInstruction.
-    using TranslationListener = std::move_only_function<void(Address address, void* patchPoint) const>;
+    using TranslationListener = MoveOnlyFunction<void(Address address, void* patchPoint) const>;
 
     // One title instruction, as Recompiler::disassemble reads it.
     // See TranslationRule.hpp, which declares them whole.

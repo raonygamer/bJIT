@@ -3,6 +3,7 @@
 #include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
 #include <bjit/Memory.hpp>
+#include <bjit/MoveOnlyFunction.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -177,5 +178,5 @@ namespace bjit
 
     // A host function bound to a title address. It runs on the calling title thread's host
     // thread, possibly on several threads at once.
-    using HostFunction = std::move_only_function<void(CallFrame&) const>;
+    using HostFunction = MoveOnlyFunction<void(CallFrame&) const>;
 }

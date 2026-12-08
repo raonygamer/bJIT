@@ -75,8 +75,11 @@ ctest --preset linux-release
 | `windows-vs` | Windows | Visual Studio 2022 |
 | `windows-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an `xwin splat` output |
 | `linux-a64-debug` | Linux on AArch64, built on x86-64 | Ninja, `aarch64-linux-gnu-gcc` 14 or newer with its glibc |
+| `android-a64-debug` | Android on AArch64 (API 31 or newer), built on x86-64 | Ninja, the Android NDK, `ANDROID_NDK_HOME` set to it |
 
-On an AArch64 machine with no toolchain of its own, such as Android, the tests run from the build's `bin` folder, copied with the cross toolchain's `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libstdc++.so.6` and `libgcc_s.so.1` into a `lib` folder beside it: `./lib/ld-linux-aarch64.so.1 --library-path ./lib ./bJITTests`. On Android, use a folder programs may run from, such as `/data/local/tmp` through `adb shell`.
+Android builds link the NDK's `libc++_shared.so`, so that bJIT and the program that embeds it share one C++ runtime; copy it from the NDK's sysroot (`toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android`) beside the build's `bin` folder and run the tests from `/data/local/tmp` through `adb shell` with `LD_LIBRARY_PATH=.`.
+
+With the Linux build on an AArch64 machine with no glibc of its own, the tests run from the build's `bin` folder, copied with the cross toolchain's `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libstdc++.so.6` and `libgcc_s.so.1` into a `lib` folder beside it: `./lib/ld-linux-aarch64.so.1 --library-path ./lib ./bJITTests`.
 
 ## Embedding
 

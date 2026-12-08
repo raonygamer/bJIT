@@ -5,6 +5,7 @@
 #include <atomic>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <string_view>
 #include <utility>
 
@@ -42,7 +43,10 @@ namespace bjit
         }
 
     private:
-        std::atomic<std::shared_ptr<const LogSink>> m_Sink;
+        // Guards m_Sink, which is copied out to write: std::atomic<std::shared_ptr> is not in
+        // every standard library bJIT builds with.
+        mutable std::mutex m_SinkMutex;
+        std::shared_ptr<const LogSink> m_Sink;
         std::atomic<LogCategories> m_Categories = 0;
     };
 }

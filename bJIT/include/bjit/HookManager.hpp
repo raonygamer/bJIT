@@ -5,6 +5,7 @@
 #include <bjit/Export.hpp>
 #include <bjit/HostCall.hpp>
 #include <bjit/Memory.hpp>
+#include <bjit/MoveOnlyFunction.hpp>
 #include <chrono>
 
 #include <cstddef>
@@ -118,7 +119,7 @@ namespace bjit
     };
 
     // Runs on the title's thread whenever it reaches the hooked instruction.
-    using InstructionHook = std::move_only_function<void(InstructionContext&) const>;
+    using InstructionHook = MoveOnlyFunction<void(InstructionContext&) const>;
 
     // The title's code changed by host code: hooks on its functions and instructions. Each
     // takes effect for translations made from then on, and drops those made before, so
