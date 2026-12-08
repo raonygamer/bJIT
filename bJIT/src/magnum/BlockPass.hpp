@@ -27,8 +27,10 @@ namespace bjit::magnum
     void forwardMemory(bil::Block& block);
 
     // Values an op already computes, used in place of the op that recomputes them: the low
-    // bits of an extension, truncation or insert; and an extension's operand where it is
-    // already that wide.
+    // bits of an extension, truncation or insert; an extension's operand where it is
+    // already that wide; and a select's operand where its condition is a constant. Integer
+    // ops of constants become the constants they compute, but for those a flag's
+    // computation reads, whose idioms name them.
     void simplify(bil::Block& block);
 
     // Removes setstates whose value nothing reads: those of a slot written again before any

@@ -411,6 +411,18 @@ namespace bjit::tests
                 a.cmp(x86::ebx, x86::edx);
                 a.cmovg(x86::eax, x86::ecx);
             });
+            // Constants folded where no flag reads them, kept where one does.
+            expectSame("mov ecx, 3; mov edx, ecx; add edx, 4; lea esi, [edx * 4 + 8]; shl ecx, 2; xor edi, edi; sub edi, ecx; cmp esi, edx", [](A& a)
+            {
+                a.mov(x86::ecx, 3);
+                a.mov(x86::edx, x86::ecx);
+                a.add(x86::edx, 4);
+                a.lea(x86::esi, x86::ptr(0, x86::edx, 2, 8));
+                a.shl(x86::ecx, 2);
+                a.xor_(x86::edi, x86::edi);
+                a.sub(x86::edi, x86::ecx);
+                a.cmp(x86::esi, x86::edx);
+            });
             expectSame("add eax, -1", [](A& a)
             {
                 a.add(x86::eax, -1);
@@ -794,6 +806,18 @@ namespace bjit::tests
                 a.rep().stosb();
                 a.mov(x86::ecx, 0);
                 a.rep().movsb();
+            });
+            // Their steps folded from a DF set in the block.
+            expectSame("cld; stosd; movsb; std; stosw; cld", [](A& a)
+            {
+                a.mov(x86::esi, Buffer + 0x10);
+                a.mov(x86::edi, Buffer + 0x30);
+                a.cld();
+                a.stosd();
+                a.movsb();
+                a.std();
+                a.stosw();
+                a.cld();
             });
             expectSame("std; lodsw; stosd; cld", [](A& a)
             {

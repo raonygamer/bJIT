@@ -6,8 +6,10 @@ namespace bjit::magnum
     {
         forwardState(block);
         forwardMemory(block);
-        simplify(block);
         eliminateDeadState(block);
+        // Without the flags' computations nothing reads, which simplify keeps from folding.
+        eliminateDeadOps(block);
+        simplify(block);
         eliminateDeadOps(block);
     }
 }

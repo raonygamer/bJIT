@@ -1660,6 +1660,12 @@ namespace bjit::lower::amd64
                     m_Slot[slot] = value;
                     return true;
                 }
+                // DF is RFLAGS', as the host's string instructions read it.
+                if (slot == slots::DF && opOf(value).Code == Opcode::Const)
+                {
+                    inst(opOf(value).Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld, {});
+                    return true;
+                }
                 const std::optional<std::uint32_t> flag = flagOfSlot(slot);
                 if (!flag)
                 {
@@ -2877,7 +2883,14 @@ namespace bjit::lower::amd64
                 return false;
             }
             const auto slot = static_cast<std::uint32_t>(op.Immediate);
-            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !flagOfSlot(slot))
+            // DF set to a constant, and read after, where the passes forward it.
+            const bool sets = op.Code == Opcode::SetState && slot == slots::DF && block.Ops[op.Operands[0]].Code == Opcode::Const;
+            const bool reads = op.Code == Opcode::GetState && slot == slots::DF && std::ranges::any_of(block.Ops.begin(), block.Ops.begin() + first, [](const Op& earlier)
+            {
+                return earlier.Code == Opcode::SetState && earlier.Immediate == slots::DF;
+            });
+            const bool direction = sets || reads;
+            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !flagOfSlot(slot) && !direction)
             {
                 return false;
             }

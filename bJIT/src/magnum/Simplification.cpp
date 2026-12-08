@@ -1,5 +1,6 @@
 #include "magnum/BlockPass.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -73,7 +74,134 @@ namespace bjit::magnum
             return widthOf(block.Ops[op.Operands[0]]) == widthOf(op) ? op.Operands[0] : Unchanged;
         }
 
+        std::uint64_t maskOf(const Op& op)
+        {
+            const std::uint32_t width = widthOf(op);
+            return width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
+        }
+
+        bool isConstant(const bil::Block& block, std::uint32_t value)
+        {
+            return block.Ops[value].Code == Opcode::Const;
+        }
+
+        std::uint64_t constantOf(const bil::Block& block, std::uint32_t value)
+        {
+            return block.Ops[value].Immediate;
+        }
+
+        // The operation on constants that an integer op is, folded into a constant of its
+        // type.
+        using Fold = std::uint64_t (*)(std::uint64_t left, std::uint64_t right, std::uint32_t width);
+
+        std::int64_t signedOf(std::uint64_t value, std::uint32_t width)
+        {
+            const std::uint32_t unused = 64 - width;
+            return static_cast<std::int64_t>(value << unused) >> unused;
+        }
+
+        constexpr std::pair<Opcode, Fold> FoldTable[] = {
+            { Opcode::Add, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l + r;
+        } },
+            { Opcode::Sub, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l - r;
+        } },
+            { Opcode::Mul, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l * r;
+        } },
+            { Opcode::And, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l & r;
+        } },
+            { Opcode::Or, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l | r;
+        } },
+            { Opcode::Xor, [](std::uint64_t l, std::uint64_t r, std::uint32_t)
+        {
+            return l ^ r;
+        } },
+            { Opcode::ShiftLeft, [](std::uint64_t l, std::uint64_t r, std::uint32_t width)
+        {
+            return r >= width ? 0 : l << r;
+        } },
+            { Opcode::ShiftRight, [](std::uint64_t l, std::uint64_t r, std::uint32_t width)
+        {
+            return r >= width ? 0 : l >> r;
+        } },
+            { Opcode::ShiftRightArithmetic, [](std::uint64_t l, std::uint64_t r, std::uint32_t width)
+        {
+            return static_cast<std::uint64_t>(signedOf(l, width) >> std::min<std::uint64_t>(r, width - 1));
+        } },
+            { Opcode::Not, [](std::uint64_t l, std::uint64_t, std::uint32_t)
+        {
+            return ~l;
+        } },
+            { Opcode::Neg, [](std::uint64_t l, std::uint64_t, std::uint32_t)
+        {
+            return 0 - l;
+        } },
+        };
+
+        // An integer op of constants as the constant it computes, in place, where nothing
+        // that describes a flag reads it: flag idioms name the op whose flags they are.
+        void fold(bil::Block& block, std::uint32_t at)
+        {
+            Op& op = block.Ops[at];
+            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            if (!bil::isIn(op.DataType, bil::IntegerTypeMask) || operandCount == 0)
+            {
+                return;
+            }
+            for (std::uint32_t i = 0; i < operandCount; i++)
+            {
+                if (!isConstant(block, op.Operands[i]))
+                {
+                    return;
+                }
+            }
+            const std::uint64_t left = constantOf(block, op.Operands[0]);
+            std::uint64_t result = 0;
+            if (op.Code == Opcode::ZeroExtend || op.Code == Opcode::Truncate)
+            {
+                result = left;
+            }
+            else if (op.Code == Opcode::SignExtend)
+            {
+                result = static_cast<std::uint64_t>(signedOf(left, widthOf(block.Ops[op.Operands[0]])));
+            }
+            else
+            {
+                const auto found = std::ranges::find_if(FoldTable, [&](const auto& entry)
+                {
+                    return entry.first == op.Code;
+                });
+                if (found == std::end(FoldTable))
+                {
+                    return;
+                }
+                result = found->second(left, operandCount > 1 ? constantOf(block, op.Operands[1]) : 0, widthOf(op));
+            }
+            op = { .Code = Opcode::Const, .DataType = op.DataType, .Operands = {}, .Immediate = result & maskOf(op), .Auxiliary = 0, .Source = op.Source };
+        }
+
+        // select(c, a, b) of a constant c: a or b.
+        std::uint32_t select(bil::Block& block, std::uint32_t at)
+        {
+            const Op& op = block.Ops[at];
+            if (!isConstant(block, op.Operands[0]))
+            {
+                return Unchanged;
+            }
+            return constantOf(block, op.Operands[0]) != 0 ? op.Operands[1] : op.Operands[2];
+        }
+
         constexpr std::pair<Opcode, Rule> RuleTable[] = {
+            { Opcode::Select, select },
             { Opcode::Truncate, truncate },
             { Opcode::Extract, extract },
             { Opcode::ZeroExtend, extend },
@@ -96,8 +224,25 @@ namespace bjit::magnum
     void simplify(bil::Block& block)
     {
         thread_local std::vector<std::uint32_t> s_Replacement;
+        thread_local std::vector<bool> s_Described;
         std::vector<std::uint32_t>& replacement = s_Replacement;
+        std::vector<bool>& described = s_Described;
         replacement.resize(block.Ops.size());
+        // The values a flag's computation reads, from the i1s back: those that stay ops.
+        described.assign(block.Ops.size(), false);
+        for (std::uint32_t at = static_cast<std::uint32_t>(block.Ops.size()); at-- > 0;)
+        {
+            const Op& op = block.Ops[at];
+            if (op.DataType != Type::I1 && !described[at])
+            {
+                continue;
+            }
+            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            for (std::uint32_t i = 0; i < operandCount; i++)
+            {
+                described[op.Operands[i]] = true;
+            }
+        }
         for (std::uint32_t at = 0; at < block.Ops.size(); at++)
         {
             Op& op = block.Ops[at];
@@ -106,6 +251,10 @@ namespace bjit::magnum
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
                 op.Operands[i] = replacement[op.Operands[i]];
+            }
+            if (!described[at] && op.Code != Opcode::Store && op.Code != Opcode::SetState)
+            {
+                fold(block, at);
             }
             if (const Rule rule = ruleOf(op.Code))
             {
