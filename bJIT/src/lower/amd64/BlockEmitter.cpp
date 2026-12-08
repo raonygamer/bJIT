@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace bjit::lower::amd64
@@ -19,16 +20,38 @@ namespace bjit::lower::amd64
         using Kind = MachineInstruction::Kind;
 
         constexpr std::uint32_t Nothing = 0xFFFFFFFF;
-        constexpr std::uint32_t HostCount = 16;
+        // Host registers by their bits in a RegisterMask: the general ones, then the vector
+        // ones from 16.
+        constexpr std::uint32_t HostCount = 32;
+        constexpr std::uint32_t FirstVector = 16;
         constexpr x86::Gp s_Context = x86::r15;
 
-        // The general registers values may be kept in: all but RSP, R10 (the write-mark
-        // map), R15 (the context), and R12 where it is the title's base.
-        constexpr RegisterMask AllocatableMask = 0b0111'1011'1110'1111u;
+        // The registers values may be kept in: the general ones but RSP, R10 (the write-mark
+        // map), R15 (the context), and R12 where it is the title's base; every vector one.
+        constexpr RegisterMask AllocatableMask = 0b0111'1011'1110'1111u | 0xFFFF'0000u;
         constexpr RegisterMask BaseMask = 1u << 12;
-        // The order free registers are taken in: those that are no title register's home
-        // first, so that values written home later need no copy out of the way.
-        constexpr std::array<std::uint8_t, 13> ChoiceOrder = { 11, 8, 13, 14, 12, 0, 1, 2, 3, 5, 6, 7, 9 };
+        // The order free registers are taken in, by class: those that are no title
+        // register's home first, so that values written home later need no copy out of the
+        // way.
+        constexpr std::array<std::uint8_t, 13> GeneralChoiceOrder = { 11, 8, 13, 14, 12, 0, 1, 2, 3, 5, 6, 7, 9 };
+        constexpr std::array<std::uint8_t, 16> VectorChoiceOrder = { 24, 25, 26, 27, 28, 29, 30, 31, 16, 17, 18, 19, 20, 21, 22, 23 };
+
+        bool isVectorHost(std::uint32_t host)
+        {
+            return host >= FirstVector;
+        }
+
+        std::uint32_t hostOfRegister(const Reg& reg)
+        {
+            return reg.is_vec() ? FirstVector + reg.id() : reg.id();
+        }
+
+        // Whether a write of operand keeps the rest of its register: a general register's
+        // low byte or word.
+        bool partialWrite(const Operand& operand)
+        {
+            return operand.as<Reg>().is_gp() && operand.as<x86::Gp>().size() < 4;
+        }
 
         bool isVirtual(const Operand& operand)
         {
@@ -156,7 +179,7 @@ namespace bjit::lower::amd64
                     {
                         m_Last[access.Writes[w]] = std::max(m_Last[access.Writes[w]], i);
                     }
-                    for (RegisterMask touched = (access.PhysicalReads | access.PhysicalWrites) & ((1u << HostCount) - 1); touched != 0; touched &= touched - 1)
+                    for (RegisterMask touched = access.PhysicalReads | access.PhysicalWrites; touched != 0; touched &= touched - 1)
                     {
                         const auto host = static_cast<std::uint32_t>(std::countr_zero(touched));
                         const RegisterMask bit = 1u << host;
@@ -296,10 +319,11 @@ namespace bjit::lower::amd64
                         memory(operand);
                         if (!isVirtual(operand))
                         {
+                            physical(operand, reads, writes);
                             continue;
                         }
                         const std::uint32_t reg = virtualIndex(operand.id());
-                        const bool partial = writes && operand.as<x86::Gp>().size() < 4;
+                        const bool partial = writes && partialWrite(operand);
                         if (reads || partial)
                         {
                             access.read(reg);
@@ -329,7 +353,7 @@ namespace bjit::lower::amd64
                     {
                         const std::uint32_t reg = virtualIndex(operand.id());
                         // A write of a register's low byte or word keeps the rest.
-                        const bool partial = rw.is_write() && operand.as<x86::Gp>().size() < 4;
+                        const bool partial = rw.is_write() && partialWrite(operand);
                         if (rw.is_read() || partial)
                         {
                             access.read(reg);
@@ -380,9 +404,46 @@ namespace bjit::lower::amd64
 
             // Registers.
 
-            x86::Mem cell(std::uint32_t index) const
+            x86::Mem cell(std::uint32_t index, std::uint32_t host) const
             {
-                return x86::ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, LoweredValue) + std::size_t{ index } * 16), 8);
+                return x86::ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, LoweredValue) + std::size_t{ index } * 16), isVectorHost(host) ? 16 : 8);
+            }
+
+            // Moves between host registers of one class, and between one and a cell.
+            void move(std::uint32_t to, std::uint32_t from)
+            {
+                if (isVectorHost(to))
+                {
+                    m_Assembler.movaps(x86::xmm(to - FirstVector), x86::xmm(from - FirstVector));
+                }
+                else
+                {
+                    m_Assembler.mov(x86::gpq(to), x86::gpq(from));
+                }
+            }
+
+            void store(std::uint32_t index, std::uint32_t host)
+            {
+                if (isVectorHost(host))
+                {
+                    m_Assembler.movaps(cell(index, host), x86::xmm(host - FirstVector));
+                }
+                else
+                {
+                    m_Assembler.mov(cell(index, host), x86::gpq(host));
+                }
+            }
+
+            void reload(std::uint32_t host, std::uint32_t index)
+            {
+                if (isVectorHost(host))
+                {
+                    m_Assembler.movaps(x86::xmm(host - FirstVector), cell(index, host));
+                }
+                else
+                {
+                    m_Assembler.mov(x86::gpq(host), cell(index, host));
+                }
             }
 
             void bind(std::uint32_t reg, std::uint32_t host)
@@ -420,13 +481,15 @@ namespace bjit::lower::amd64
                 {
                     return (m_Allocatable & (1u << host)) != 0 && (avoid & (1u << host)) == 0;
                 };
+                const bool vector = m_Code.Registers[reg].Class == RegisterClass::Vector;
                 const std::uint8_t hint = m_Code.Registers[reg].Hint;
-                if (hint < HostCount && usable(hint) && m_Occupant[hint] == Nothing && !reserved(hint, m_At, last, reg))
+                if (hint < HostCount && isVectorHost(hint) == vector && usable(hint) && m_Occupant[hint] == Nothing && !reserved(hint, m_At, last, reg))
                 {
                     return hint;
                 }
                 std::uint32_t fallback = Nothing;
-                for (const std::uint32_t host : ChoiceOrder)
+                const std::span<const std::uint8_t> order = vector ? std::span<const std::uint8_t>(VectorChoiceOrder) : std::span<const std::uint8_t>(GeneralChoiceOrder);
+                for (const std::uint32_t host : order)
                 {
                     if (!usable(host) || m_Occupant[host] != Nothing)
                     {
@@ -445,10 +508,11 @@ namespace bjit::lower::amd64
                 {
                     return fallback;
                 }
-                // Every usable register holds a value: the one read last makes way.
+                // Every usable register holds a value: the one read last makes way. None
+                // where every register of the class is avoided.
                 std::uint32_t victim = Nothing;
                 std::uint32_t furthest = 0;
-                for (std::uint32_t host = 0; host < HostCount; host++)
+                for (const std::uint32_t host : order)
                 {
                     if (!usable(host) || reserved(host, m_At, m_At + 1) || m_Pinned[host])
                     {
@@ -461,7 +525,10 @@ namespace bjit::lower::amd64
                         furthest = use;
                     }
                 }
-                spill(m_Occupant[victim]);
+                if (victim != Nothing)
+                {
+                    spill(m_Occupant[victim]);
+                }
                 return victim;
             }
 
@@ -480,7 +547,7 @@ namespace bjit::lower::amd64
                         m_Cell[reg] = m_FreeCell.back();
                         m_FreeCell.pop_back();
                     }
-                    m_Assembler.mov(cell(m_Cell[reg]), x86::gpq(host));
+                    store(m_Cell[reg], host);
                 }
                 unbind(reg);
             }
@@ -503,7 +570,13 @@ namespace bjit::lower::amd64
                 m_Pinned[host] = true;
                 const std::uint32_t target = choose(reg, avoid | (1u << host));
                 m_Pinned[host] = false;
-                m_Assembler.mov(x86::gpq(target), x86::gpq(host));
+                if (target == Nothing)
+                {
+                    // No register of its class may hold it meanwhile: its cell does.
+                    spill(reg);
+                    return;
+                }
+                move(target, host);
                 unbind(reg);
                 bind(reg, target);
             }
@@ -524,7 +597,7 @@ namespace bjit::lower::amd64
                 const std::uint32_t host = choose(reg, avoid);
                 if (m_Cell[reg] != Nothing)
                 {
-                    m_Assembler.mov(x86::gpq(host), cell(m_Cell[reg]));
+                    reload(host, m_Cell[reg]);
                 }
                 bind(reg, host);
                 return host;
@@ -544,7 +617,7 @@ namespace bjit::lower::amd64
                         m_Pinned[host] = true;
                         const std::uint32_t target = choose(reg, access.PhysicalWrites | access.PhysicalReads | used);
                         m_Pinned[host] = false;
-                        m_Assembler.mov(x86::gpq(target), x86::gpq(host));
+                        move(target, host);
                         unbind(reg);
                         bind(reg, target);
                     }
@@ -599,7 +672,8 @@ namespace bjit::lower::amd64
                 if (isVirtual(operand))
                 {
                     Operand result = operand;
-                    result.as<Reg>().set_id(hostOf(virtualIndex(operand.id())));
+                    const std::uint32_t host = hostOf(virtualIndex(operand.id()));
+                    result.as<Reg>().set_id(isVectorHost(host) ? host - FirstVector : host);
                     return result;
                 }
                 if (operand.is_mem())
@@ -674,7 +748,7 @@ namespace bjit::lower::amd64
                 {
                     // Into a host register another instruction reads: what it holds makes
                     // way, unless that is the value copied.
-                    const std::uint32_t host = to.id();
+                    const std::uint32_t host = hostOfRegister(to.as<Reg>());
                     const std::uint32_t source = isVirtual(from) ? virtualIndex(from.id()) : Nothing;
                     if (source != Nothing && m_Host[source] == Nothing)
                     {
@@ -688,7 +762,7 @@ namespace bjit::lower::amd64
                     {
                         if (m_Host[source] != host)
                         {
-                            m_Assembler.mov(x86::gpq(host), x86::gpq(m_Host[source]));
+                            move(host, m_Host[source]);
                         }
                         if (!liveAfter(source))
                         {
@@ -698,7 +772,7 @@ namespace bjit::lower::amd64
                     }
                     else
                     {
-                        m_Assembler.mov(x86::gpq(host), from.as<x86::Gp>().r64());
+                        move(host, hostOfRegister(from.as<Reg>()));
                     }
                     return;
                 }
@@ -721,18 +795,18 @@ namespace bjit::lower::amd64
                         return;
                     }
                     bind(reg, choose(reg, 1u << host));
-                    m_Assembler.mov(x86::gpq(m_Host[reg]), x86::gpq(host));
+                    move(m_Host[reg], host);
                     return;
                 }
                 // From a host register: the value stays there where nothing needs it.
-                const std::uint32_t host = from.id();
+                const std::uint32_t host = hostOfRegister(from.as<Reg>());
                 if ((m_Allocatable & (1u << host)) != 0 && m_Occupant[host] == Nothing && !reserved(host, m_At, m_Last[reg], reg))
                 {
                     bind(reg, host);
                     return;
                 }
                 bind(reg, choose(reg, 1u << host));
-                m_Assembler.mov(x86::gpq(m_Host[reg]), x86::gpq(host));
+                move(m_Host[reg], host);
                 static_cast<void>(access);
             }
 

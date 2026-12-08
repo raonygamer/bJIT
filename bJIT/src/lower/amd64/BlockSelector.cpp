@@ -30,11 +30,17 @@ namespace bjit::lower::amd64
         // The host register each title register is kept in, by slot.
         constexpr std::uint8_t HomeTable[RegisterCount] = { 0, 1, 2, 3, 9, 5, 6, 7 };
 
-        constexpr RegisterMask AllHomes = 0b1110'1111u | (1u << 9);
+        // The title's XMM registers, each in the host's of its number: from bit 16 of a
+        // RegisterMask.
+        constexpr std::uint32_t VectorCount = 8;
+        constexpr std::uint32_t FirstVectorHost = 16;
+        constexpr RegisterMask AllVectorHomes = 0xFFu << FirstVectorHost;
+
+        constexpr RegisterMask AllHomes = 0b1110'1111u | (1u << 9) | AllVectorHomes;
 
         // What an instruction run as it is may write besides the homes of the title
-        // registers it writes: R8, R11 to R14, and the vector registers.
-        constexpr RegisterMask NativeScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFFFF'0000u;
+        // registers it writes: R8, R11 to R14, and XMM8 to XMM15.
+        constexpr RegisterMask NativeScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFF00'0000u;
 
         // The status flags, as selection tracks them, and their slots.
         constexpr std::uint32_t FlagCount = 6;
@@ -77,6 +83,23 @@ namespace bjit::lower::amd64
             return slot < RegisterCount;
         }
 
+        bool isVectorSlot(std::uint32_t slot)
+        {
+            return slot >= slots::XMM && slot < slots::XMM + VectorCount;
+        }
+
+        // The host register a title register or XMM register is kept in, by its bit.
+        std::uint8_t homeOf(std::uint32_t slot)
+        {
+            return isVectorSlot(slot) ? static_cast<std::uint8_t>(FirstVectorHost + slot - slots::XMM) : HomeTable[slot];
+        }
+
+        // The values XMM registers hold: whole vectors, and singles in their low lane.
+        bool isVectorType(Type type)
+        {
+            return type == Type::V128 || type == Type::F32;
+        }
+
         // The ops the block selector has patterns for, as the lifter writes them.
         constexpr Opcode SelectableTable[] = {
             Opcode::Const,
@@ -111,6 +134,42 @@ namespace bjit::lower::amd64
             Opcode::Load,
             Opcode::Store,
             Opcode::Barrier,
+            // SSE, on XMM registers and singles.
+            Opcode::ExtractLane,
+            Opcode::InsertLane,
+            Opcode::FAdd,
+            Opcode::FSub,
+            Opcode::FMul,
+            Opcode::FDiv,
+            Opcode::FMin,
+            Opcode::FMax,
+            Opcode::FSqrt,
+            Opcode::FRecip,
+            Opcode::FRSqrt,
+            Opcode::FRound,
+            Opcode::FloatToInt,
+            Opcode::IntToFloat,
+            Opcode::FCmpEqual,
+            Opcode::FCmpLess,
+            Opcode::FCmpUnordered,
+            Opcode::VAdd,
+            Opcode::VSub,
+            Opcode::VMul,
+            Opcode::VDiv,
+            Opcode::VMin,
+            Opcode::VMax,
+            Opcode::VSqrt,
+            Opcode::VRecip,
+            Opcode::VRSqrt,
+            Opcode::VAnd,
+            Opcode::VOr,
+            Opcode::VXor,
+            Opcode::VAndNot,
+            Opcode::VUnpackLow,
+            Opcode::VUnpackHigh,
+            Opcode::VFCmp,
+            Opcode::VShuffle,
+            Opcode::SignMask,
             // Only as DIV and IDIV: see divisionIn.
             Opcode::DivUnsigned,
             Opcode::DivSigned,
@@ -223,7 +282,9 @@ namespace bjit::lower::amd64
             ShiftRight,
             ShiftRightArithmetic,
             RotateLeft,
-            RotateRight
+            RotateRight,
+            // COMISS and UCOMISS, which set the flags alike with exceptions masked.
+            FloatCompare
         };
 
         struct FormInfo
@@ -252,6 +313,7 @@ namespace bjit::lower::amd64
             { x86::Inst::kIdSar, 0, 0 },
             { x86::Inst::kIdRol, 0, 0 },
             { x86::Inst::kIdRor, 0, 0 },
+            { x86::Inst::kIdComiss, AllFlags, 0 },
         };
 
         const FormInfo& infoOf(Form form)
@@ -331,11 +393,12 @@ namespace bjit::lower::amd64
         {
             std::uint8_t Registers = 0xFF;
             std::uint8_t Flags = AllFlags;
+            std::uint8_t Vectors = 0xFF;
         };
 
         Seen seenOf(std::uint64_t named)
         {
-            Seen seen{ .Registers = static_cast<std::uint8_t>(named & 0xFF), .Flags = 0 };
+            Seen seen{ .Registers = static_cast<std::uint8_t>(named & 0xFF), .Flags = 0, .Vectors = static_cast<std::uint8_t>((named >> slots::XMM) & 0xFF) };
             for (std::uint32_t flag = 0; flag < FlagCount; flag++)
             {
                 if (((named >> FlagSlotTable[flag]) & 1) != 0)
@@ -344,6 +407,11 @@ namespace bjit::lower::amd64
                 }
             }
             return seen;
+        }
+
+        RegisterMask vectorHomesOf(std::uint8_t vectors)
+        {
+            return RegisterMask{ vectors } << FirstVectorHost;
         }
 
         RegisterMask homesOf(std::uint8_t registers)
@@ -368,6 +436,11 @@ namespace bjit::lower::amd64
             std::uint32_t Displacement = 0;
             bool Stack = false;
         };
+
+        x86::Vec vecOf(std::uint32_t reg)
+        {
+            return x86::Vec::make_xmm(Operand_::virt_index_to_virt_id(reg));
+        }
 
         x86::Gp gpOf(std::uint32_t reg, std::uint32_t width)
         {
@@ -521,7 +594,7 @@ namespace bjit::lower::amd64
                 // What is needed in registers: values that statements use, but not the
                 // flags RFLAGS holds or the conditions computed from them. A value is hinted
                 // at the home of the slot it is the value of where state next goes home.
-                std::array<bool, RegisterCount> replaced{};
+                std::array<bool, slots::XMM + VectorCount> replaced{};
                 for (std::uint32_t i = static_cast<std::uint32_t>(count); i-- > 0;)
                 {
                     const Op& op = m_Ops[i];
@@ -529,12 +602,12 @@ namespace bjit::lower::amd64
                     bool needs = m_Needed[i];
                     if (op.Code == Opcode::Barrier)
                     {
-                        for (std::uint32_t named = 0; named < RegisterCount; named++)
+                        for (std::uint32_t named = 0; named < replaced.size(); named++)
                         {
                             replaced[named] = replaced[named] && !bil::namesSlot(op, named);
                         }
                     }
-                    if (op.Code == Opcode::SetState && isRegisterSlot(slot))
+                    if (op.Code == Opcode::SetState && (isRegisterSlot(slot) || isVectorSlot(slot)))
                     {
                         needs = true;
                         if (!replaced[slot] && m_FinalSlot[op.Operands[0]] == Nothing)
@@ -714,6 +787,10 @@ namespace bjit::lower::amd64
             // wrote them with: Lifter::arithmetic's, increment's and negate's shapes.
             bool classify(Group& group, std::uint32_t first, std::uint32_t end) const
             {
+                if (classifyFloatCompare(group))
+                {
+                    return true;
+                }
                 const auto matchOf = [&](std::uint32_t flag)
                 {
                     return group.Written[flag] == Nothing ? FlagMatch{} : bil::matchFlag(m_Block, group.Written[flag]);
@@ -931,6 +1008,79 @@ namespace bjit::lower::amd64
                 }
                 group.Defined = infoOf(group.Kind).Defined;
                 group.Undefined = infoOf(group.Kind).Undefined;
+                return true;
+            }
+
+            // COMISS and UCOMISS, as Lifter::compareFlags writes them: ZF, PF and CF from
+            // comparisons of two singles, unordered setting all three, and the others clear.
+            // The passes may have left any of them unwritten.
+            bool classifyFloatCompare(Group& group) const
+            {
+                std::uint32_t left = Nothing;
+                std::uint32_t right = Nothing;
+                // A comparison code of the two singles, which the first found names.
+                const auto compares = [&](std::uint32_t value, Opcode code)
+                {
+                    const Op& op = opOf(value);
+                    if (op.Code != code || opOf(op.Operands[0]).DataType != Type::F32)
+                    {
+                        return false;
+                    }
+                    if (left == Nothing)
+                    {
+                        left = op.Operands[0];
+                        right = op.Operands[1];
+                    }
+                    return op.Operands[0] == left && op.Operands[1] == right;
+                };
+                const auto orUnordered = [&](std::uint32_t value, Opcode code)
+                {
+                    const Op& op = opOf(value);
+                    if (op.Code != Opcode::Or)
+                    {
+                        return false;
+                    }
+                    const bool first = compares(op.Operands[0], code) && compares(op.Operands[1], Opcode::FCmpUnordered);
+                    return first || (compares(op.Operands[1], code) && compares(op.Operands[0], Opcode::FCmpUnordered));
+                };
+                constexpr std::pair<std::uint32_t, Opcode> ComparedTable[] = { { Zero, Opcode::FCmpEqual }, { Carry, Opcode::FCmpLess } };
+                bool compared = false;
+                for (const auto& [flag, code] : ComparedTable)
+                {
+                    if (group.Written[flag] == Nothing)
+                    {
+                        continue;
+                    }
+                    if (!orUnordered(group.Written[flag], code))
+                    {
+                        return false;
+                    }
+                    compared = true;
+                }
+                if (group.Written[Parity] != Nothing)
+                {
+                    if (!compares(group.Written[Parity], Opcode::FCmpUnordered))
+                    {
+                        return false;
+                    }
+                    compared = true;
+                }
+                if (!compared)
+                {
+                    return false;
+                }
+                for (const std::uint32_t flag : { Overflow, Sign, Adjust })
+                {
+                    if (group.Written[flag] != Nothing && !isConstant(group.Written[flag], 0))
+                    {
+                        return false;
+                    }
+                }
+                group.Kind = Form::FloatCompare;
+                group.Left = left;
+                group.Right = right;
+                group.Defined = infoOf(Form::FloatCompare).Defined;
+                group.Undefined = 0;
                 return true;
             }
 
@@ -1327,15 +1477,16 @@ namespace bjit::lower::amd64
             // pass another.
             std::uint32_t hinted(std::uint32_t value)
             {
+                const RegisterClass registerClass = value != Nothing && isVectorType(opOf(value).DataType) ? RegisterClass::Vector : RegisterClass::General;
                 if (value != Nothing && m_FinalSlot[value] != Nothing)
                 {
-                    return newRegister(RegisterClass::General, HomeTable[m_FinalSlot[value]]);
+                    return newRegister(registerClass, homeOf(m_FinalSlot[value]));
                 }
                 if (value != Nothing && m_FirstSlot[value] != Nothing)
                 {
-                    return newRegister(RegisterClass::General, HomeTable[m_FirstSlot[value]], false);
+                    return newRegister(registerClass, homeOf(m_FirstSlot[value]), false);
                 }
-                return newRegister(RegisterClass::General);
+                return newRegister(registerClass);
             }
 
             MachineInstruction& add(Kind kind)
@@ -1393,6 +1544,15 @@ namespace bjit::lower::amd64
                     m_Entry[slot] = reg;
                     m_Slot[slot] = AtEntry;
                 }
+                // XMM registers are taken from their homes where they are first read.
+                for (std::uint32_t vector = 0; vector < VectorCount; vector++)
+                {
+                    if ((seen.Vectors & (1u << vector)) != 0)
+                    {
+                        m_VectorEntry[vector] = Nothing;
+                        m_VectorSlot[vector] = AtEntry;
+                    }
+                }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     if ((seen.Flags & bitOf(flag)) != 0)
@@ -1435,6 +1595,29 @@ namespace bjit::lower::amd64
                     }
                     regs[slot] = *reg;
                 }
+                // XMM registers never taken from their homes are still there.
+                std::array<std::uint32_t, VectorCount> vectors{};
+                vectors.fill(Nothing);
+                for (std::uint32_t vector = 0; vector < VectorCount; vector++)
+                {
+                    if ((seen.Vectors & (1u << vector)) == 0 || (m_VectorSlot[vector] == AtEntry && m_VectorEntry[vector] == Nothing))
+                    {
+                        continue;
+                    }
+                    const std::optional<std::uint32_t> reg = slotRegister(slots::XMM + vector);
+                    if (!reg)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    vectors[vector] = *reg;
+                }
+                for (std::uint32_t vector = 0; vector < VectorCount; vector++)
+                {
+                    if (vectors[vector] != Nothing)
+                    {
+                        copy(x86::xmm(vector), vecOf(vectors[vector]));
+                    }
+                }
                 for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
                 {
                     if ((seen.Registers & (1u << slot)) == 0)
@@ -1461,6 +1644,20 @@ namespace bjit::lower::amd64
             // The register of the slot's value, computed where it was put off.
             std::optional<std::uint32_t> slotRegister(std::uint32_t slot)
             {
+                if (isVectorSlot(slot))
+                {
+                    const std::uint32_t vector = slot - slots::XMM;
+                    if (m_VectorSlot[vector] != AtEntry)
+                    {
+                        return compute(m_VectorSlot[vector]);
+                    }
+                    if (m_VectorEntry[vector] == Nothing)
+                    {
+                        m_VectorEntry[vector] = newRegister(RegisterClass::Vector, homeOf(slot));
+                        copy(vecOf(m_VectorEntry[vector]), x86::xmm(vector));
+                    }
+                    return m_VectorEntry[vector];
+                }
                 return m_Slot[slot] == AtEntry ? m_Entry[slot] : compute(m_Slot[slot]);
             }
 
@@ -1513,6 +1710,23 @@ namespace bjit::lower::amd64
                 }
                 m_Instruction = index;
                 const BlockInstruction& instruction = m_Instructions[index];
+                // What its code reads, and reads or writes, of title state: all of it at a
+                // hook or watch, and for one run as it is or by the host, what its barriers
+                // name, the one before its ops and the one after.
+                std::uint64_t read = bil::AllSlots;
+                std::uint64_t written = bil::AllSlots;
+                {
+                    std::uint32_t last = m_At;
+                    while (last + 1 < m_Ops.size() && m_Ops[last + 1].Source == source)
+                    {
+                        last++;
+                    }
+                    if (!instruction.Barrier && m_Ops[m_At].Code == Opcode::Barrier && m_Ops[last].Code == Opcode::Barrier && last != m_At)
+                    {
+                        read = m_Ops[m_At].Immediate;
+                        written = m_Ops[last].Immediate;
+                    }
+                }
                 if (instruction.Hosted)
                 {
                     if (instruction.Barrier)
@@ -1530,25 +1744,16 @@ namespace bjit::lower::amd64
                     {
                         add(Kind::Begin);
                     }
-                    return host(instruction.Host);
+                    // The XMM registers it works on, in its own registers: at their homes.
+                    if (!home({ .Registers = 0, .Flags = 0, .Vectors = seenOf(read).Vectors }) || !host(instruction.Host))
+                    {
+                        return false;
+                    }
+                    restart({ .Registers = 0, .Flags = 0, .Vectors = seenOf(written).Vectors });
+                    return true;
                 }
                 if (instruction.Barrier || instruction.Native)
                 {
-                    // What its code reads, and reads or writes, of title state: all of it at
-                    // a hook or watch, and for one run as it is, what its barriers name, the
-                    // one before its ops and the one after.
-                    std::uint64_t read = bil::AllSlots;
-                    std::uint64_t written = bil::AllSlots;
-                    std::uint32_t last = m_At;
-                    while (last + 1 < m_Ops.size() && m_Ops[last + 1].Source == source)
-                    {
-                        last++;
-                    }
-                    if (!instruction.Barrier && m_Ops[m_At].Code == Opcode::Barrier && m_Ops[last].Code == Opcode::Barrier && last != m_At)
-                    {
-                        read = m_Ops[m_At].Immediate;
-                        written = m_Ops[last].Immediate;
-                    }
                     if (!home(seenOf(read)))
                     {
                         return false;
@@ -1562,8 +1767,8 @@ namespace bjit::lower::amd64
                     if (instruction.Native)
                     {
                         MachineInstruction& native = add(Kind::Native);
-                        native.Reads = homesOf(seenOf(read).Registers);
-                        native.Writes = written == bil::AllSlots ? ~RegisterMask{ 0 } : homesOf(seenOf(written).Registers) | NativeScratch;
+                        native.Reads = homesOf(seenOf(read).Registers) | vectorHomesOf(seenOf(read).Vectors);
+                        native.Writes = written == bil::AllSlots ? ~RegisterMask{ 0 } : homesOf(seenOf(written).Registers) | vectorHomesOf(seenOf(written).Vectors) | NativeScratch;
                     }
                     restart(seenOf(written));
                     return true;
@@ -1580,7 +1785,7 @@ namespace bjit::lower::amd64
                 switch (op.Code)
                 {
                 case Opcode::GetState:
-                    if (isRegisterSlot(slot))
+                    if (isRegisterSlot(slot) || isVectorSlot(slot))
                     {
                         const std::optional<std::uint32_t> reg = slotRegister(slot);
                         if (!reg)
@@ -1590,7 +1795,8 @@ namespace bjit::lower::amd64
                         m_Value[m_At] = *reg;
                         return true;
                     }
-                    return flagOfSlot(slot).has_value() || failed(m_Instruction);
+                    // MXCSR's rounding control, which CVTSS2SI follows as the title's.
+                    return flagOfSlot(slot).has_value() || slot == slots::MXCSR || failed(m_Instruction);
                 case Opcode::SetState:
                     return setState(slot, op.Operands[0]);
                 case Opcode::Load:
@@ -1948,6 +2154,15 @@ namespace bjit::lower::amd64
 
             bool setState(std::uint32_t slot, std::uint32_t value)
             {
+                if (isVectorSlot(slot))
+                {
+                    if (!compute(value))
+                    {
+                        return failed(m_Instruction);
+                    }
+                    m_VectorSlot[slot - slots::XMM] = value;
+                    return true;
+                }
                 if (isRegisterSlot(slot))
                 {
                     // Address arithmetic waits until it is read or goes home: LEA, which
@@ -1998,6 +2213,10 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const std::uint32_t value = op.Operands[1];
+                if (const std::optional<bool> stored = storeVector(op))
+                {
+                    return *stored || failed(m_Instruction);
+                }
                 const std::uint32_t width = widthOf(opOf(value).DataType);
                 if (width > 32)
                 {
@@ -2032,6 +2251,55 @@ namespace bjit::lower::amd64
                 if (!form.Stack)
                 {
                     pendMarks(form, width / 8);
+                }
+                return true;
+            }
+
+            // A store of what XMM registers hold: a vector, a single, or a vector's low or
+            // high quadword (MOVLPS and MOVHPS). Whether it was stored, or nothing where it
+            // is not such a store.
+            std::optional<bool> storeVector(const Op& op)
+            {
+                const std::uint32_t value = op.Operands[1];
+                const Op& stored = opOf(value);
+                InstId id = x86::Inst::kIdNone;
+                std::uint32_t source = value;
+                std::uint32_t size = 0;
+                if (stored.DataType == Type::V128)
+                {
+                    id = x86::Inst::kIdMovups;
+                    size = 16;
+                }
+                else if (stored.DataType == Type::F32)
+                {
+                    id = x86::Inst::kIdMovss;
+                    size = 4;
+                }
+                else if (stored.DataType == Type::I64 && stored.Code == Opcode::ExtractLane && static_cast<bil::LaneFormat>(stored.Auxiliary) == bil::LaneFormat::I64x2 && opOf(stored.Operands[0]).DataType == Type::V128)
+                {
+                    id = stored.Immediate == 0 ? x86::Inst::kIdMovlps : x86::Inst::kIdMovhps;
+                    source = stored.Operands[0];
+                    size = 8;
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> reg = compute(source);
+                if (!reg)
+                {
+                    return false;
+                }
+                AddressForm form;
+                const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
+                if (!memory)
+                {
+                    return false;
+                }
+                inst(id, { *memory, vecOf(*reg) });
+                if (!form.Stack)
+                {
+                    pendMarks(form, size);
                 }
                 return true;
             }
@@ -2220,6 +2488,10 @@ namespace bjit::lower::amd64
                     return m_Value[value];
                 }
                 const Op& op = opOf(value);
+                if (isVectorType(op.DataType))
+                {
+                    return computeVector(value);
+                }
                 const std::uint32_t groupAt = m_GroupAt[value];
                 if (groupAt != Nothing && m_Groups[groupAt].Kind != Form::None && m_Groups[groupAt].Result == value && !m_Groups[groupAt].Emitted)
                 {
@@ -2442,6 +2714,48 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdMov, { gpOf(reg, op.Auxiliary), *part });
                     break;
                 }
+                case Opcode::FloatToInt: {
+                    // CVTTSS2SI, or CVTSS2SI where the single is rounded as MXCSR says, which
+                    // is the title's.
+                    std::uint32_t single = op.Operands[0];
+                    InstId id = x86::Inst::kIdCvttss2si;
+                    const Op& rounded = opOf(single);
+                    if (rounded.Code == Opcode::FRound)
+                    {
+                        if (!isVectorRounding(rounded.Operands[1]))
+                        {
+                            return std::nullopt;
+                        }
+                        id = x86::Inst::kIdCvtss2si;
+                        single = rounded.Operands[0];
+                    }
+                    if (width != 32 || opOf(single).DataType != Type::F32)
+                    {
+                        return std::nullopt;
+                    }
+                    const std::optional<Operand> source = vectorOperandOf(single, 4);
+                    if (!source)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = fresh();
+                    inst(id, { gpOf(reg, 32), *source });
+                    break;
+                }
+                case Opcode::SignMask: {
+                    if (static_cast<bil::LaneFormat>(op.Auxiliary) != bil::LaneFormat::F32x4)
+                    {
+                        return std::nullopt;
+                    }
+                    const std::optional<std::uint32_t> vector = compute(op.Operands[0]);
+                    if (!vector)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = fresh();
+                    inst(x86::Inst::kIdMovmskps, { gpOf(reg, 32), vecOf(*vector) });
+                    break;
+                }
                 case Opcode::Select: {
                     const std::optional<x86::CondCode> condition = conditionOf(op.Operands[0]);
                     if (!condition || width < 16)
@@ -2464,6 +2778,314 @@ namespace bjit::lower::amd64
                 }
                 m_Value[value] = reg;
                 return reg;
+            }
+
+            // XMM registers' values.
+
+            // Whether value is MXCSR's rounding control, as FRound takes it.
+            bool isVectorRounding(std::uint32_t value) const
+            {
+                const Op& mode = opOf(value);
+                return mode.Code == Opcode::Extract && mode.Immediate == 13 && mode.Auxiliary == 2 && opOf(mode.Operands[0]).Code == Opcode::GetState && opOf(mode.Operands[0]).Immediate == slots::MXCSR;
+            }
+
+            bool isLane(std::uint32_t value, Opcode code, bil::LaneFormat lanes, std::uint64_t lane) const
+            {
+                const Op& op = opOf(value);
+                return op.Code == code && static_cast<bil::LaneFormat>(op.Auxiliary) == lanes && op.Immediate == lane;
+            }
+
+            // Whether value is a single or doubleword lane 0 of vector, which its register
+            // holds as it is.
+            bool isLowLaneOf(std::uint32_t value, std::uint32_t vector) const
+            {
+                return (isLane(value, Opcode::ExtractLane, bil::LaneFormat::F32x4, 0) || isLane(value, Opcode::ExtractLane, bil::LaneFormat::I32x4, 0)) && opOf(value).Operands[0] == vector;
+            }
+
+            // value as an XMM operand of size bytes: a memory operand where its load folds,
+            // or its register.
+            std::optional<Operand> vectorOperandOf(std::uint32_t value, std::uint32_t size)
+            {
+                const Op& op = opOf(value);
+                if (op.Code == Opcode::Load && m_Foldable[value] && m_Value[value] == Nothing)
+                {
+                    AddressForm form;
+                    std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
+                    if (!memory)
+                    {
+                        return std::nullopt;
+                    }
+                    return *memory;
+                }
+                std::uint32_t source = value;
+                // A doubleword lane 0 is its vector's register.
+                if (op.DataType == Type::I32 && isLane(value, Opcode::ExtractLane, bil::LaneFormat::I32x4, 0))
+                {
+                    source = op.Operands[0];
+                }
+                const std::optional<std::uint32_t> reg = compute(source);
+                if (!reg || !isVectorType(opOf(source).DataType))
+                {
+                    return std::nullopt;
+                }
+                return vecOf(*reg);
+            }
+
+            // Host instruction id on a copy of left, with right and an immediate where it has
+            // them; the copy becomes result.
+            std::optional<std::uint32_t> vectorTwoAddress(InstId id, std::uint32_t result, std::uint32_t left, const std::optional<Operand>& right, std::optional<std::uint32_t> immediate = std::nullopt)
+            {
+                const std::optional<std::uint32_t> source = compute(left);
+                if (!source || !right)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t reg = hinted(result);
+                copy(vecOf(reg), vecOf(*source));
+                if (immediate)
+                {
+                    inst(id, { vecOf(reg), *right, Imm(*immediate) });
+                }
+                else
+                {
+                    inst(id, { vecOf(reg), *right });
+                }
+                m_Value[result] = reg;
+                return reg;
+            }
+
+            // Host instruction id from source, which writes a register of its own's low lane.
+            std::optional<std::uint32_t> vectorUnary(InstId id, std::uint32_t result, const std::optional<Operand>& source)
+            {
+                if (!source)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t reg = hinted(result);
+                inst(id, { vecOf(reg), *source });
+                m_Value[result] = reg;
+                return reg;
+            }
+
+            // A vector, or a single in a register's low lane, computed into a vector
+            // register once.
+            std::optional<std::uint32_t> computeVector(std::uint32_t value)
+            {
+                using bil::LaneFormat;
+                const Op& op = opOf(value);
+                const auto lanes = static_cast<LaneFormat>(op.Auxiliary);
+                // Single-precision ops on the low lane, and those on whole vectors, of
+                // single-precision lanes where they are arithmetic.
+                constexpr std::pair<Opcode, InstId> ScalarTable[] = {
+                    { Opcode::FAdd, x86::Inst::kIdAddss },
+                    { Opcode::FSub, x86::Inst::kIdSubss },
+                    { Opcode::FMul, x86::Inst::kIdMulss },
+                    { Opcode::FDiv, x86::Inst::kIdDivss },
+                    { Opcode::FMin, x86::Inst::kIdMinss },
+                    { Opcode::FMax, x86::Inst::kIdMaxss },
+                };
+                constexpr std::pair<Opcode, InstId> ScalarUnaryTable[] = {
+                    { Opcode::FSqrt, x86::Inst::kIdSqrtss },
+                    { Opcode::FRecip, x86::Inst::kIdRcpss },
+                    { Opcode::FRSqrt, x86::Inst::kIdRsqrtss },
+                };
+                constexpr std::pair<Opcode, InstId> PackedTable[] = {
+                    { Opcode::VAdd, x86::Inst::kIdAddps },
+                    { Opcode::VSub, x86::Inst::kIdSubps },
+                    { Opcode::VMul, x86::Inst::kIdMulps },
+                    { Opcode::VDiv, x86::Inst::kIdDivps },
+                    { Opcode::VMin, x86::Inst::kIdMinps },
+                    { Opcode::VMax, x86::Inst::kIdMaxps },
+                    { Opcode::VUnpackLow, x86::Inst::kIdUnpcklps },
+                    { Opcode::VUnpackHigh, x86::Inst::kIdUnpckhps },
+                };
+                constexpr std::pair<Opcode, InstId> PackedUnaryTable[] = {
+                    { Opcode::VSqrt, x86::Inst::kIdSqrtps },
+                    { Opcode::VRecip, x86::Inst::kIdRcpps },
+                    { Opcode::VRSqrt, x86::Inst::kIdRsqrtps },
+                };
+                // Bitwise ops, of lanes of any format.
+                constexpr std::pair<Opcode, InstId> BitwiseTable[] = {
+                    { Opcode::VAnd, x86::Inst::kIdAndps },
+                    { Opcode::VOr, x86::Inst::kIdOrps },
+                    { Opcode::VXor, x86::Inst::kIdXorps },
+                    { Opcode::VAndNot, x86::Inst::kIdAndnps },
+                };
+                const auto find = [&](const auto& table) -> InstId
+                {
+                    for (const auto& [code, id] : table)
+                    {
+                        if (code == op.Code)
+                        {
+                            return id;
+                        }
+                    }
+                    return x86::Inst::kIdNone;
+                };
+                std::uint32_t reg = Nothing;
+                if (const InstId id = find(ScalarTable); id != x86::Inst::kIdNone && op.DataType == Type::F32)
+                {
+                    return vectorTwoAddress(id, value, op.Operands[0], vectorOperandOf(op.Operands[1], 4));
+                }
+                if (const InstId id = find(ScalarUnaryTable); id != x86::Inst::kIdNone && op.DataType == Type::F32)
+                {
+                    return vectorUnary(id, value, vectorOperandOf(op.Operands[0], 4));
+                }
+                if (const InstId id = find(PackedTable); id != x86::Inst::kIdNone && lanes == LaneFormat::F32x4)
+                {
+                    return vectorTwoAddress(id, value, op.Operands[0], vectorOperandOf(op.Operands[1], 16));
+                }
+                if (const InstId id = find(PackedUnaryTable); id != x86::Inst::kIdNone && lanes == LaneFormat::F32x4)
+                {
+                    return vectorUnary(id, value, vectorOperandOf(op.Operands[0], 16));
+                }
+                if (const InstId id = find(BitwiseTable); id != x86::Inst::kIdNone)
+                {
+                    return vectorTwoAddress(id, value, op.Operands[0], vectorOperandOf(op.Operands[1], 16));
+                }
+                switch (op.Code)
+                {
+                case Opcode::Const:
+                    // Zero, the only vector the lifter writes.
+                    if (op.DataType != Type::V128 || op.Immediate != 0 || op.Auxiliary != 0)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    inst(x86::Inst::kIdXorps, { vecOf(reg), vecOf(reg) });
+                    break;
+                case Opcode::Load: {
+                    const std::uint32_t size = op.DataType == Type::V128 ? 16 : 4;
+                    AddressForm form;
+                    const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
+                    if (!memory)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    inst(size == 16 ? x86::Inst::kIdMovups : x86::Inst::kIdMovss, { vecOf(reg), *memory });
+                    break;
+                }
+                case Opcode::ExtractLane:
+                    // A single in lane 0 is its vector's register.
+                    if (!isLane(value, Opcode::ExtractLane, LaneFormat::F32x4, 0))
+                    {
+                        return std::nullopt;
+                    }
+                    return compute(op.Operands[0]);
+                case Opcode::IntToFloat: {
+                    // CVTSI2SS into a register of its own.
+                    const std::optional<Operand> integer = opOf(op.Operands[0]).DataType == Type::I32 ? operandOf(op.Operands[0], 32, false, true) : std::nullopt;
+                    return vectorUnary(x86::Inst::kIdCvtsi2ss, value, integer);
+                }
+                case Opcode::VFCmp:
+                    if (lanes != LaneFormat::F32x4 || op.Immediate > 7)
+                    {
+                        return std::nullopt;
+                    }
+                    return vectorTwoAddress(x86::Inst::kIdCmpps, value, op.Operands[0], vectorOperandOf(op.Operands[1], 16), static_cast<std::uint32_t>(op.Immediate));
+                case Opcode::VShuffle: {
+                    // SHUFPS: lanes 0 and 1 from the first operand, 2 and 3 from the second.
+                    if (lanes != LaneFormat::F32x4)
+                    {
+                        return std::nullopt;
+                    }
+                    std::uint32_t order = 0;
+                    for (std::uint32_t i = 0; i < 4; i++)
+                    {
+                        const auto from = static_cast<std::uint32_t>((op.Immediate >> (i * 4)) & 0xF);
+                        const std::uint32_t first = i < 2 ? 0 : 4;
+                        if (from < first || from >= first + 4)
+                        {
+                            return std::nullopt;
+                        }
+                        order |= (from - first) << (i * 2);
+                    }
+                    return vectorTwoAddress(x86::Inst::kIdShufps, value, op.Operands[0], vectorOperandOf(op.Operands[1], 16), order);
+                }
+                case Opcode::InsertLane:
+                    return insertLane(value);
+                default:
+                    return std::nullopt;
+                }
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // A vector with one lane replaced, as SSE's moves and scalar ops leave it.
+            std::optional<std::uint32_t> insertLane(std::uint32_t value)
+            {
+                using bil::LaneFormat;
+                const Op& op = opOf(value);
+                const auto lanes = static_cast<LaneFormat>(op.Auxiliary);
+                const std::uint32_t whole = op.Operands[0];
+                const std::uint32_t part = op.Operands[1];
+                const Op& partOp = opOf(part);
+                if (lanes == LaneFormat::I64x2 && op.Immediate <= 1)
+                {
+                    // MOVLPS and MOVHPS loads; MOVHLPS and MOVLHPS.
+                    if (partOp.Code == Opcode::Load && m_Foldable[part] && m_Value[part] == Nothing)
+                    {
+                        AddressForm form;
+                        const std::optional<x86::Mem> memory = memoryOf(partOp.Operands[0], 8, form);
+                        return vectorTwoAddress(op.Immediate == 0 ? x86::Inst::kIdMovlps : x86::Inst::kIdMovhps, value, whole, memory ? std::optional<Operand>(*memory) : std::nullopt);
+                    }
+                    if (partOp.Code == Opcode::ExtractLane && static_cast<LaneFormat>(partOp.Auxiliary) == LaneFormat::I64x2 && partOp.Immediate == 1 - op.Immediate && opOf(partOp.Operands[0]).DataType == Type::V128)
+                    {
+                        const std::optional<std::uint32_t> source = compute(partOp.Operands[0]);
+                        return vectorTwoAddress(op.Immediate == 0 ? x86::Inst::kIdMovhlps : x86::Inst::kIdMovlhps, value, whole, source ? std::optional<Operand>(vecOf(*source)) : std::nullopt);
+                    }
+                    return std::nullopt;
+                }
+                if ((lanes != LaneFormat::F32x4 && lanes != LaneFormat::I32x4) || op.Immediate != 0)
+                {
+                    return std::nullopt;
+                }
+                // MOVSS and loads of a single, which zero the rest.
+                const Op& wholeOp = opOf(whole);
+                if (wholeOp.Code == Opcode::Const && wholeOp.Immediate == 0 && wholeOp.Auxiliary == 0 && partOp.Code == Opcode::Load && m_Foldable[part] && m_Value[part] == Nothing)
+                {
+                    AddressForm form;
+                    const std::optional<x86::Mem> memory = memoryOf(partOp.Operands[0], 4, form);
+                    if (!memory)
+                    {
+                        return std::nullopt;
+                    }
+                    const std::uint32_t reg = hinted(value);
+                    inst(x86::Inst::kIdMovss, { vecOf(reg), *memory });
+                    m_Value[value] = reg;
+                    return reg;
+                }
+                // A scalar op on the vector's own low lane, done in place, used nowhere else.
+                if (m_Users[part] == 1 && m_Value[part] == Nothing)
+                {
+                    for (const auto& [code, id] : { std::pair{ Opcode::FAdd, x86::Inst::kIdAddss }, std::pair{ Opcode::FSub, x86::Inst::kIdSubss }, std::pair{ Opcode::FMul, x86::Inst::kIdMulss }, std::pair{ Opcode::FDiv, x86::Inst::kIdDivss }, std::pair{ Opcode::FMin, x86::Inst::kIdMinss }, std::pair{ Opcode::FMax, x86::Inst::kIdMaxss } })
+                    {
+                        if (partOp.Code == code && partOp.DataType == Type::F32 && isLowLaneOf(partOp.Operands[0], whole))
+                        {
+                            const std::optional<std::uint32_t> reg = vectorTwoAddress(id, value, whole, vectorOperandOf(partOp.Operands[1], 4));
+                            if (reg)
+                            {
+                                m_Value[part] = *reg;
+                            }
+                            return reg;
+                        }
+                    }
+                    if (partOp.Code == Opcode::IntToFloat && opOf(partOp.Operands[0]).DataType == Type::I32)
+                    {
+                        const std::optional<std::uint32_t> reg = vectorTwoAddress(x86::Inst::kIdCvtsi2ss, value, whole, operandOf(partOp.Operands[0], 32, false, true));
+                        if (reg)
+                        {
+                            m_Value[part] = *reg;
+                        }
+                        return reg;
+                    }
+                }
+                // Any single or doubleword lane: MOVSS from its register.
+                return vectorTwoAddress(x86::Inst::kIdMovss, value, whole, vectorOperandOf(part, 4).and_then([](const Operand& operand) -> std::optional<Operand>
+                {
+                    return operand.is_reg() ? std::optional<Operand>(operand) : std::nullopt;
+                }));
             }
 
             static InstId setccOf(x86::CondCode condition)
@@ -2772,6 +3394,18 @@ namespace bjit::lower::amd64
                 {
                     return failed(m_Held[Carry].Instruction != Nothing ? m_Held[Carry].Instruction : m_Instruction);
                 }
+                if (group.Kind == Form::FloatCompare)
+                {
+                    const std::optional<std::uint32_t> left = compute(group.Left);
+                    const std::optional<Operand> right = vectorOperandOf(group.Right, 4);
+                    if (!left || !right)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    inst(info.Id, { vecOf(*left), *right });
+                    holdFlags(group);
+                    return true;
+                }
                 const bool needed = group.Result != Nothing && m_Needed[group.Result];
                 const bool unary = group.Kind == Form::Increment || group.Kind == Form::Decrement || group.Kind == Form::Negate;
                 const bool counted = group.Kind >= Form::ShiftLeft;
@@ -2810,6 +3444,13 @@ namespace bjit::lower::amd64
                 {
                     return failed(m_Instruction);
                 }
+                holdFlags(group);
+                return true;
+            }
+
+            // RFLAGS as group's host instruction left it.
+            void holdFlags(const Group& group)
+            {
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const std::uint8_t bit = bitOf(flag);
@@ -2826,7 +3467,6 @@ namespace bjit::lower::amd64
                         m_Held[flag] = { .What = Held::Kind::Garbage, .Op = Nothing, .Instruction = m_Instruction };
                     }
                 }
-                return true;
             }
 
             // Addresses.
@@ -3175,6 +3815,10 @@ namespace bjit::lower::amd64
 
             std::array<std::uint32_t, RegisterCount> m_Entry{};
             std::array<std::uint32_t, RegisterCount> m_Slot{};
+            // The XMM registers' values: AtEntry, its register taken from its home where it
+            // has one, or what the block set.
+            std::array<std::uint32_t, VectorCount> m_VectorEntry{};
+            std::array<std::uint32_t, VectorCount> m_VectorSlot{};
             std::array<Held, FlagCount> m_Held{};
             std::array<std::uint32_t, FlagCount> m_FlagSlot{};
         };
@@ -3203,13 +3847,23 @@ namespace bjit::lower::amd64
                 return earlier.Code == Opcode::SetState && earlier.Immediate == slots::DF;
             });
             const bool direction = sets || reads;
-            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !flagOfSlot(slot) && !direction)
+            // MXCSR is read for its rounding control.
+            const bool rounding = op.Code == Opcode::GetState && slot == slots::MXCSR;
+            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding)
             {
                 return false;
             }
-            // 64-bit values only as the wide forms of shifts and IMUL, which patterns take
-            // whole; others fail selection where they would need a register.
-            if (op.DataType == Type::V128 || op.DataType == Type::F32 || op.DataType == Type::F64)
+            // 64-bit values only as the wide forms of shifts and IMUL and as an XMM
+            // register's halves, which patterns take whole; others fail selection where they
+            // would need a register. The x87's doubles are not selected.
+            if (op.DataType == Type::F64)
+            {
+                return false;
+            }
+            // Conversions and comparisons of singles, as SSE's: the x87's are of doubles.
+            const bool fromFloat = op.Code == Opcode::FloatToInt || op.Code == Opcode::FCmpEqual || op.Code == Opcode::FCmpLess || op.Code == Opcode::FCmpUnordered;
+            const bool toFloat = op.Code == Opcode::FRound || op.Code == Opcode::IntToFloat;
+            if ((fromFloat && block.Ops[op.Operands[0]].DataType != Type::F32) || (toFloat && op.DataType != Type::F32))
             {
                 return false;
             }
