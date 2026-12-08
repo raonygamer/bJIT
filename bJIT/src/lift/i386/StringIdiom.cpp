@@ -191,7 +191,9 @@ namespace bjit::lift
                     }
                     const Op& difference = m_Block.Ops[result.Root];
                     element = difference.DataType;
-                    found.Operation = m_Block.Ops[difference.Operands[0]].Code == Opcode::Load ? StringOperation::Compare : StringOperation::Scan;
+                    // CMPS loads both of its elements; a load before it is AL, AX or EAX forwarded.
+                    const bool loadsBoth = difference.Operands[0] >= m_First && m_Block.Ops[difference.Operands[0]].Code == Opcode::Load;
+                    found.Operation = loadsBoth ? StringOperation::Compare : StringOperation::Scan;
                 }
                 else
                 {
@@ -326,11 +328,10 @@ namespace bjit::lift
                 if (sum.Code != Opcode::Add || !original(sum.Operands[0], slot))
                 {
                     // Where the passes folded it: the step is what it is past the value
-                    // the register had. Not where it repeats: then the ops are one pass,
-                    // and the value one pass leaves, which may be another's too, is not the
-                    // register after them all.
+                    // the register had: of one pass, where it repeats, which a lowering
+                    // taking the repetition whole does not take for the register after it.
                     const std::uint32_t start = valueAt(slot);
-                    if (start == Nothing || m_Skip != Nothing)
+                    if (start == Nothing)
                     {
                         return false;
                     }

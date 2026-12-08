@@ -2588,11 +2588,25 @@ namespace bjit::lower::amd64
 
             // Slot becomes reg, which holds what the instruction set it to, where its ops
             // set it.
-            bool setFrom(std::uint32_t slot, std::uint32_t reg, std::uint32_t first, std::uint32_t end)
+            bool setFrom(std::uint32_t slot, std::uint32_t reg, std::uint32_t first, std::uint32_t end, bool repeated = false)
             {
                 const std::uint32_t value = settingOf(slot, first, end);
                 if (value == Nothing)
                 {
+                    return true;
+                }
+                // A repeated instruction's ops are one pass: where the passes folded what a
+                // pass leaves into a constant, or the value is another op's too, it is not
+                // what the host's instruction left after them all, which is reg alone.
+                if (repeated && (value < first || opOf(value).Code == Opcode::Const))
+                {
+                    const std::uint32_t old = m_Slot[slot] == AtEntry ? m_Entry[slot] : m_Value[m_Slot[slot]];
+                    if (old != Nothing)
+                    {
+                        markThrough(old);
+                    }
+                    m_Entry[slot] = reg;
+                    m_Slot[slot] = AtEntry;
                     return true;
                 }
                 if (m_Value[value] == Nothing && value >= first)
@@ -2771,7 +2785,7 @@ namespace bjit::lower::amd64
                 }
                 for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
                 {
-                    if ((writes & (1u << slot)) != 0 && !setFrom(slot, out[slot], first, end))
+                    if ((writes & (1u << slot)) != 0 && !setFrom(slot, out[slot], first, end, repeated))
                     {
                         return false;
                     }
