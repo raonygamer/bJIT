@@ -708,6 +708,60 @@ namespace bjit::tests
             }, { 0x00003900, 0x00007800, 0x00007d00, 0x00007800, 0x00007000, 0x00000000, 0x00000040, 0x00003800, 0x00003c00, 0x00003100, 0x00004500, 0x00000000, 0x3ff00000, 0x00000001, 0x00004500 });
         });
 
+        const TestCase s_X87StatusTests("x87 status words tested in AH set PF, ZF and SF as the i386 does", []
+        {
+            // Compilers' compare idiom: FNSTSW AX, then TEST AH and JP or JNE, as BLACK walks a
+            // tree with it. In order: less, greater, equal and unordered.
+            expect("x87 status tests", { bits(1.0f), bits(2.0f), bits(NaN) }, [](A& a)
+            {
+                const std::pair<std::int32_t, std::int32_t> pairs[] = { { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 2 } };
+                std::int32_t to = 0;
+                for (const auto& [key, other] : pairs)
+                {
+                    a.fld(in(key));
+                    a.fld(in(other));
+                    a.fld(x86::st1);
+                    a.fcomp(x86::st1);
+                    a.fnstsw(x86::ax);
+                    a.fstp(x86::st0);
+                    a.test(x86::ah, 0x41);
+                    storeFlags(a, to++);
+                    a.fcom(in(other));
+                    a.fnstsw(x86::ax);
+                    a.test(x86::ah, 5);
+                    storeFlags(a, to++);
+                    a.fstp(x86::st0);
+                }
+            }, { 0x00000000, 0x00000000, 0x00000044, 0x00000044, 0x00000000, 0x00000044, 0x00000004, 0x00000004 });
+        });
+
+        const TestCase s_X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
+        {
+            // Direct3D leaves the x87 at 24 bits: BLACK's sorted lists compare a priority on the
+            // stack with the same one stored as a float, and spin if the two differ.
+            expect("x87 precision", join({ bits(3.0), { 0x007F, 0x027F, 0x3B808081, 102, bits(1e30f) }, bits(2.0) }), [](A& a)
+            {
+                a.fldcw(in(2, 2));
+                a.fld1();
+                a.fdiv(in(0, 8));
+                a.fstp(out(0, 8));
+                a.fild(in(5));
+                a.fmul(in(4));
+                a.fstp(out(2, 8));
+                a.fld(in(7, 8));
+                a.fsqrt();
+                a.fstp(out(4, 8));
+                // The exponent keeps its range: no overflow to infinity.
+                a.fld(in(6));
+                a.fmul(x86::st0, x86::st0);
+                a.fstp(out(6, 8));
+                a.fldcw(in(3, 2));
+                a.fld1();
+                a.fdiv(in(0, 8));
+                a.fstp(out(8, 8));
+            }, { 0x60000000, 0x3FD55555, 0xC0000000, 0x3FD99999, 0x60000000, 0x3FF6A09E, 0xE0000000, 0x4C63E9E4, 0x55555555, 0x3FD55555 });
+        });
+
         const TestCase s_X87Functions("x87 transcendental and scaling instructions leave i386 results", []
         {
             expect("x87 functions", join({ bits(0.5), bits(3.0), bits(-1.75) }), [](A& a)

@@ -443,6 +443,26 @@ namespace bjit::a64translation
         m_Assembler.bind(done);
     }
 
+    void BlockBuilder::roundAsPrecision(const Vec& value)
+    {
+        // PC is the control word's bits 8 and 9. Direct3D sets 00, 24 bits, so results
+        // compare equal to the floats the title stores; 10 and 11 keep FP64's 53 bits. The
+        // significand is rounded to nearest even in the integer bits, so the exponent keeps
+        // its range as on the x87, where FCVT to single would overflow. Arithmetic results are
+        // never signalling NaNs, which the rounding could turn into infinities.
+        Label done = m_Assembler.new_label();
+        m_Assembler.ldrh(a64::w16, contextField(offsetof(ThreadContext, FPUControl)));
+        m_Assembler.tbnz(a64::w16, 9, done);
+        m_Assembler.fmov(a64::x16, value.d());
+        m_Assembler.ubfx(a64::x17, a64::x16, 29, 1);
+        m_Assembler.add(a64::x16, a64::x16, a64::x17);
+        m_Assembler.mov(a64::x17, 0x0FFFFFFF);
+        m_Assembler.add(a64::x16, a64::x16, a64::x17);
+        m_Assembler.and_(a64::x16, a64::x16, ~std::uint64_t{ 0x1FFFFFFF });
+        m_Assembler.fmov(value.d(), a64::x16);
+        m_Assembler.bind(done);
+    }
+
     void BlockBuilder::statusCompare(const Vec& lhs, const Vec& rhs)
     {
         // C3, C2 and C0: 000 greater, 001 less, 100 equal, 111 unordered; C1 clear.
@@ -562,6 +582,7 @@ namespace bjit::a64translation
                 m_Assembler.ldr(a64::d1, stackRegister(stackIndex(second.reg.value), a64::x11));
             }
             reversed ? m_Assembler.emit(id, a64::d0, a64::d1, a64::d0) : m_Assembler.emit(id, a64::d0, a64::d0, a64::d1);
+            roundAsPrecision(a64::d0);
             m_Assembler.str(a64::d0, target);
             if (popAfter)
             {
@@ -604,12 +625,17 @@ namespace bjit::a64translation
                 moveTop(1);
             }
         };
+        // FSQRT rounds to the control word's precision too; FABS and FCHS are exact.
         const auto unary = [&](asmjit::InstId id)
         {
             loadTop();
             const a64::Mem top = stackRegister(0, a64::x10);
             m_Assembler.ldr(a64::d0, top);
             m_Assembler.emit(id, a64::d0, a64::d0);
+            if (id == a64::Inst::kIdFsqrt_v)
+            {
+                roundAsPrecision(a64::d0);
+            }
             m_Assembler.str(a64::d0, top);
         };
         // FST and FSTP to memory, single or double, or to a register.

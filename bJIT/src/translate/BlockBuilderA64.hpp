@@ -501,6 +501,10 @@ namespace bjit::a64translation
         // touching NZCV. Uses W16.
         void roundAsControl(const a64::Vec& out, const a64::Vec& in);
 
+        // An arithmetic result in value rounded to the control word's precision, without
+        // touching NZCV. Uses X16 and X17.
+        void roundAsPrecision(const a64::Vec& value);
+
         // C0, C2 and C3 from comparing two doubles, as FCOM sets them; C1 clear. Uses W1 to W5
         // and V2 to V5.
         void statusCompare(const a64::Vec& lhs, const a64::Vec& rhs);
