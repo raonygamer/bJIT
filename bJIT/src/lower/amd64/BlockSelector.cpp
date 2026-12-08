@@ -281,6 +281,15 @@ namespace bjit::lower::amd64
             bool Signed = false;
         };
 
+        // An unsigned division or remainder of 64 bits by a constant other than zero, which
+        // cannot fault: FBSTP's by ten.
+        bool constantDivision(const bil::Block& block, const Op& op)
+        {
+            const bool unsigned_ = op.Code == Opcode::DivUnsigned || op.Code == Opcode::RemUnsigned;
+            const Op& divisor = block.Ops[op.Operands[1]];
+            return unsigned_ && op.DataType == Type::I64 && divisor.Code == Opcode::Const && divisor.Immediate != 0;
+        }
+
         // The division the ops from first up to end are, where they are one.
         std::optional<Division> divisionIn(const bil::Block& block, std::uint32_t first, std::uint32_t end)
         {
@@ -2078,7 +2087,8 @@ namespace bjit::lower::amd64
                     return true;
                 case Opcode::DivUnsigned:
                 case Opcode::DivSigned:
-                    return divide();
+                    // Of 64 bits by a constant, as any pure op; else the title's DIV or IDIV.
+                    return constantDivision(m_Block, op) || divide();
                 case Opcode::FaultIf:
                     // A division's, whose host instruction faults itself.
                     return true;
@@ -2797,7 +2807,15 @@ namespace bjit::lower::amd64
                     return m_Value[value];
                 }
                 const std::uint32_t width = widthOf(op.DataType);
-                if (width > 32 || m_Covered[value])
+                if (m_Covered[value])
+                {
+                    return std::nullopt;
+                }
+                if (op.DataType == Type::I64)
+                {
+                    return compute64(value);
+                }
+                if (width > 32)
                 {
                     return std::nullopt;
                 }
@@ -2937,9 +2955,13 @@ namespace bjit::lower::amd64
                         }
                         return extractField(value);
                     }
+                    // EDX:EAX's halves, or a 64-bit register's low bits.
                     if (opOf(op.Operands[0]).DataType == Type::I64)
                     {
-                        return wide(value);
+                        if (const std::optional<std::uint32_t> half = wide(value))
+                        {
+                            return half;
+                        }
                     }
                     if (op.Code == Opcode::Extract && op.Auxiliary != width && op.Auxiliary != 8 && op.Auxiliary != 16)
                     {
@@ -3478,7 +3500,7 @@ namespace bjit::lower::amd64
                     return X87Source{ .Memory = *memory, .Integer = integer };
                 }
                 // A single in an XMM register, or an integer in a general one.
-                if (size == 8 || (!integer && from.DataType != Type::F32))
+                if ((size == 8 && !integer) || (!integer && from.DataType != Type::F32))
                 {
                     return std::nullopt;
                 }
@@ -3491,7 +3513,7 @@ namespace bjit::lower::amd64
                 const x86::Mem memory = spillCell(*cell, size);
                 if (integer)
                 {
-                    inst(x86::Inst::kIdMov, { memory, gpOf(*reg, size * 8) });
+                    inst(x86::Inst::kIdMov, { memory, gpOf(*reg, std::max(size * 8, 32u)) });
                 }
                 else
                 {
@@ -4039,7 +4061,7 @@ namespace bjit::lower::amd64
             {
                 const std::uint32_t width = widthOf(opOf(value).DataType);
                 const std::optional<X87Integer> integer = x87Integer(value);
-                if (!integer || width == 64)
+                if (!integer)
                 {
                     return std::nullopt;
                 }
@@ -4050,7 +4072,7 @@ namespace bjit::lower::amd64
                 }
                 inst(integer->Store, { spillCell(*cell, width / 8) });
                 const std::uint32_t reg = hinted(value);
-                inst(width == 32 ? x86::Inst::kIdMov : x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, width / 8) });
+                inst(width >= 32 ? x86::Inst::kIdMov : x86::Inst::kIdMovzx, { gpOf(reg, std::max(width, 32u)), spillCell(*cell, width / 8) });
                 m_Value[value] = reg;
                 return reg;
             }
@@ -5147,7 +5169,8 @@ namespace bjit::lower::amd64
                 const Op& op = opOf(value);
                 const std::uint32_t width = widthOf(op.DataType);
                 const std::uint32_t field = op.Auxiliary;
-                if (!m_BMI2 || (field != 8 && field != 16) || op.Immediate + field > widthOf(opOf(op.Operands[0]).DataType) || width < field)
+                const std::uint32_t from = widthOf(opOf(op.Operands[0]).DataType);
+                if (!m_BMI2 || (field != 8 && field != 16) || op.Immediate + field > from || from > 32 || width < field)
                 {
                     return std::nullopt;
                 }
@@ -5164,6 +5187,168 @@ namespace bjit::lower::amd64
                 }
                 m_Value[value] = reg;
                 return reg;
+            }
+
+            // 64-bit integers, in whole registers: FBLD's and FBSTP's BCD arithmetic.
+            std::optional<std::uint32_t> compute64(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                // An operand: a constant that fits as a sign-extended immediate, or a register.
+                const auto operandOf64 = [&](std::uint32_t operand) -> std::optional<Operand>
+                {
+                    const Op& from = opOf(operand);
+                    if (from.Code == Opcode::Const && static_cast<std::int64_t>(from.Immediate) == static_cast<std::int32_t>(from.Immediate))
+                    {
+                        return Imm(static_cast<std::int64_t>(from.Immediate));
+                    }
+                    const std::optional<std::uint32_t> reg = compute(operand);
+                    if (!reg)
+                    {
+                        return std::nullopt;
+                    }
+                    return gpOf(*reg, 64);
+                };
+                constexpr std::pair<Opcode, InstId> BinaryTable[] = {
+                    { Opcode::Add, x86::Inst::kIdAdd },
+                    { Opcode::Sub, x86::Inst::kIdSub },
+                    { Opcode::And, x86::Inst::kIdAnd },
+                    { Opcode::Or, x86::Inst::kIdOr },
+                    { Opcode::Xor, x86::Inst::kIdXor },
+                    { Opcode::ShiftLeft, x86::Inst::kIdShl },
+                    { Opcode::ShiftRight, x86::Inst::kIdShr },
+                    { Opcode::ShiftRightArithmetic, x86::Inst::kIdSar },
+                };
+                const auto binary = std::ranges::find(BinaryTable, op.Code, &std::pair<Opcode, InstId>::first);
+                std::uint32_t reg = Nothing;
+                if (binary != std::end(BinaryTable))
+                {
+                    // Shifts by constants only, below the width, as bIL's and the host's agree.
+                    const bool shift = op.Code == Opcode::ShiftLeft || op.Code == Opcode::ShiftRight || op.Code == Opcode::ShiftRightArithmetic;
+                    if (shift && (opOf(op.Operands[1]).Code != Opcode::Const || opOf(op.Operands[1]).Immediate >= 64))
+                    {
+                        return std::nullopt;
+                    }
+                    const std::optional<std::uint32_t> left = compute(op.Operands[0]);
+                    const std::optional<Operand> right = left ? operandOf64(op.Operands[1]) : std::nullopt;
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    copy(gpOf(reg, 64), gpOf(*left, 64));
+                    inst(binary->second, { gpOf(reg, 64), *right });
+                    garble(AllFlags);
+                    m_Value[value] = reg;
+                    return reg;
+                }
+                switch (op.Code)
+                {
+                case Opcode::Const:
+                    reg = hinted(value);
+                    inst(x86::Inst::kIdMov, { gpOf(reg, 64), Imm(static_cast<std::int64_t>(op.Immediate)) });
+                    break;
+                case Opcode::Load: {
+                    AddressForm form;
+                    const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], 8, form);
+                    if (!memory)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    inst(x86::Inst::kIdMov, { gpOf(reg, 64), *memory });
+                    break;
+                }
+                case Opcode::ZeroExtend:
+                case Opcode::SignExtend: {
+                    const Op& source = opOf(op.Operands[0]);
+                    const std::uint32_t from = widthOf(source.DataType);
+                    const std::optional<std::uint32_t> inner = from <= 32 ? compute(op.Operands[0]) : std::nullopt;
+                    if (!inner)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    if (op.Code == Opcode::SignExtend)
+                    {
+                        inst(from == 32 ? x86::Inst::kIdMovsxd : x86::Inst::kIdMovsx, { gpOf(reg, 64), gpOf(*inner, std::max(from, 8u)) });
+                    }
+                    else if (from == 32)
+                    {
+                        // A 32-bit move clears the rest.
+                        inst(x86::Inst::kIdMov, { gpOf(reg, 32), gpOf(*inner, 32) });
+                    }
+                    else if (source.DataType == Type::I1)
+                    {
+                        copy(gpOf(reg, 64), gpOf(*inner, 64));
+                    }
+                    else
+                    {
+                        inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(*inner, from) });
+                    }
+                    break;
+                }
+                case Opcode::Mul: {
+                    const std::optional<std::uint32_t> left = compute(op.Operands[0]);
+                    const std::optional<Operand> right = left ? operandOf64(op.Operands[1]) : std::nullopt;
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    if (right->is_imm())
+                    {
+                        inst(x86::Inst::kIdImul, { gpOf(reg, 64), gpOf(*left, 64), *right });
+                    }
+                    else
+                    {
+                        copy(gpOf(reg, 64), gpOf(*left, 64));
+                        inst(x86::Inst::kIdImul, { gpOf(reg, 64), *right });
+                    }
+                    garble(AllFlags);
+                    break;
+                }
+                case Opcode::DivUnsigned:
+                case Opcode::RemUnsigned:
+                    return constantDivision(m_Block, op) ? divide64(value) : std::nullopt;
+                case Opcode::FloatToInt:
+                    return opOf(op.Operands[0]).DataType == Type::F80 ? integerOfX87(value) : std::nullopt;
+                default:
+                    return std::nullopt;
+                }
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // An unsigned division of 64 bits by a constant, by DIV of RDX:RAX, which gives
+            // the quotient and the remainder of every such op on the same operands.
+            std::optional<std::uint32_t> divide64(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::optional<std::uint32_t> dividend = compute(op.Operands[0]);
+                const std::optional<std::uint32_t> divisor = dividend ? compute(op.Operands[1]) : std::nullopt;
+                if (!divisor)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t zero = newRegister(RegisterClass::General);
+                inst(x86::Inst::kIdMov, { gpOf(zero, 32), Imm(0) });
+                copy(x86::rax, gpOf(*dividend, 64));
+                copy(x86::rdx, gpOf(zero, 64));
+                inst(x86::Inst::kIdDiv, { x86::rdx, x86::rax, gpOf(*divisor, 64) });
+                garble(AllFlags);
+                for (std::uint32_t i = 0; i < m_Ops.size(); i++)
+                {
+                    const Op& other = m_Ops[i];
+                    const bool quotient = other.Code == Opcode::DivUnsigned;
+                    if ((!quotient && other.Code != Opcode::RemUnsigned) || other.DataType != Type::I64 || other.Operands[0] != op.Operands[0] || other.Operands[1] != op.Operands[1] || m_Value[i] != Nothing)
+                    {
+                        continue;
+                    }
+                    const std::uint32_t reg = newRegister(RegisterClass::General, quotient ? 0 : 2);
+                    copy(gpOf(reg, 64), quotient ? x86::rax : x86::rdx);
+                    m_Value[i] = reg;
+                }
+                return m_Value[value];
             }
 
             // A field of a register's bits, by SHR and AND: the x87 status word's TOP.
@@ -5526,7 +5711,7 @@ namespace bjit::lower::amd64
                 return false;
             }
             const bool dividing = op.Code == Opcode::DivUnsigned || op.Code == Opcode::DivSigned || op.Code == Opcode::RemUnsigned || op.Code == Opcode::RemSigned || op.Code == Opcode::FaultIf;
-            if (dividing && !divides)
+            if (dividing && !divides && !constantDivision(block, op))
             {
                 return false;
             }
