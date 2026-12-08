@@ -246,7 +246,7 @@ namespace bjit::lower::amd64
                         instruction = machine.Instruction;
                     }
                     live += change[i];
-                    if (live > static_cast<std::int32_t>(LoweredValueCount))
+                    if (live > static_cast<std::int32_t>(BlockSpillCount))
                     {
                         return instruction;
                     }
@@ -380,7 +380,7 @@ namespace bjit::lower::amd64
 
             x86::Mem cell(std::uint32_t index, std::uint32_t host) const
             {
-                return x86::ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, LoweredValue) + std::size_t{ index } * 16), isVectorHost(host) ? 16 : 8);
+                return x86::ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, BlockSpill) + std::size_t{ index } * 16), isVectorHost(host) ? 16 : 8);
             }
 
             // Moves between host registers of one class, and between one and a cell.

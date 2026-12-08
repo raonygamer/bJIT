@@ -15,6 +15,9 @@ namespace bjit
 
         // x86-64: BMI2, whose SHRX and RORX shift without changing the flags.
         bool BMI2 = false;
+        // x86-64: SSE3's FISTTP, which stores an x87 value truncated, whatever the control
+        // word's rounding.
+        bool SSE3 = false;
         // A64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
         bool FlagM = false;
         // A64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.

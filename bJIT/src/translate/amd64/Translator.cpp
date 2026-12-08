@@ -8,6 +8,7 @@
 #include "lift/i386/TitleLayout.hpp"
 #include "lower/amd64/BlockEmitter.hpp"
 #include "lower/amd64/BlockSelector.hpp"
+#include "lower/amd64/FloatState.hpp"
 #include "lower/amd64/InstructionLowering.hpp"
 #include "lower/amd64/Selector.hpp"
 #include "magnum/BlockPass.hpp"
@@ -172,14 +173,14 @@ namespace bjit
         class BlockBuilder
         {
         public:
-            // bmi2 is whether the host has BMI2, whose SHRX marks writes without the flags.
-            // spans, where not null, gets the spans of what the translation adds; returnChecks
-            // gets the calls' checks where they return.
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool bmi2, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
+            // features are the host's: with BMI2, SHRX marks writes without the flags. spans,
+            // where not null, gets the spans of what the translation adds; returnChecks gets
+            // the calls' checks where they return.
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, const HostFeatures& features, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
                 m_Assembler(assembler),
                 m_ExitStub(exitStub),
                 m_Based(based),
-                m_BMI2(bmi2),
+                m_Features(features),
                 m_Spans(spans),
                 m_ReturnChecks(returnChecks)
             {
@@ -274,9 +275,9 @@ namespace bjit
                 return m_Assembler;
             }
 
-            bool bmi2() const noexcept
+            const HostFeatures& features() const noexcept
             {
-                return m_BMI2;
+                return m_Features;
             }
 
             bool based() const noexcept
@@ -386,6 +387,7 @@ namespace bjit
             // Returns as RET release does.
             void returnFrom(std::uint16_t release)
             {
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 m_Assembler.mov(x86::r14d, stackSlot(0));
                 moveStack(4 + release);
                 m_Assembler.ret();
@@ -394,6 +396,7 @@ namespace bjit
             // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(Address address)
             {
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
@@ -402,6 +405,7 @@ namespace bjit
             // to that block. See BlockLinker.
             void linkableExit(Address address)
             {
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 alignLinkable();
                 Label jump = m_Assembler.new_label();
                 m_Assembler.bind(jump);
@@ -512,6 +516,7 @@ namespace bjit
             // for the dispatcher. See BlockLinker.
             void indirectExit()
             {
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 const SpanScope scope(*this, CodePart::IndirectLookup);
                 m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
@@ -964,6 +969,7 @@ namespace bjit
                 {
                     return;
                 }
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 if (target)
                 {
                     alignLinkable();
@@ -981,11 +987,32 @@ namespace bjit
                     m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
                 returnCheck();
+                lower::amd64::loadFloatState(m_Assembler, m_HostFloat);
+            }
+
+            // In lowered blocks, around code that runs the title's x87 or MMX instructions as
+            // the host's own: puts the state use needs into the host's, and takes it back.
+            void enterHostFloat(lower::amd64::FloatUse use)
+            {
+                lower::amd64::loadFloatState(m_Assembler, use);
+                m_HostFloat = use;
+            }
+
+            // ended: whether the code before left the block, its ways out having put the
+            // state back.
+            void leaveHostFloat(bool ended)
+            {
+                if (!ended)
+                {
+                    lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                }
+                m_HostFloat = lower::amd64::FloatUse::None;
             }
 
             // Returns to the title address in R14D, as the host returns.
             void hostReturn()
             {
+                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
                 m_Assembler.ret();
             }
 
@@ -1365,7 +1392,7 @@ namespace bjit
                 {
                     m_Assembler.lea(marks::Last, x86::ptr(marks::Page, size - 1));
                 }
-                if (m_BMI2)
+                if (m_Features.BMI2)
                 {
                     m_Assembler.shrx(marks::Page, marks::Page, marks::Count);
                     if (last)
@@ -1647,8 +1674,12 @@ namespace bjit
 
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
+            // The title's floating state the host's holds, in lowered blocks, for code that
+            // runs its instructions as the host's own: put back in the context before every
+            // way out, and taken again after a call.
+            lower::amd64::FloatUse m_HostFloat = lower::amd64::FloatUse::None;
             bool m_Based;
-            bool m_BMI2;
+            HostFeatures m_Features;
             std::vector<CodeSpan>* m_Spans;
             std::vector<ReturnCheck>& m_ReturnChecks;
             std::vector<ColdPath> m_Cold;
@@ -1815,6 +1846,35 @@ namespace bjit
             Native& m_Native;
             std::uint32_t m_First;
         };
+
+        // The title's floating state an instruction run as the host's own reads or writes:
+        // the MMX registers where it names one, as EMMS clears them; the x87's where it is an
+        // x87 instruction or saves or restores the x87's state.
+        lower::amd64::FloatUse floatUseOf(const DecodedInstruction& instruction)
+        {
+            const ZydisDecodedInstruction& decoded = instruction.Instruction;
+            const auto names = [&](ZydisRegisterClass kind)
+            {
+                for (std::uint8_t i = 0; i < decoded.operand_count; i++)
+                {
+                    const ZydisDecodedOperand& operand = instruction.Operands[i];
+                    if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && ZydisRegisterGetClass(operand.reg.value) == kind)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (decoded.meta.isa_ext == ZYDIS_ISA_EXT_MMX || names(ZYDIS_REGCLASS_MMX))
+            {
+                return lower::amd64::FloatUse::MMX;
+            }
+            if (decoded.meta.isa_ext == ZYDIS_ISA_EXT_X87 || decoded.meta.isa_set == ZYDIS_ISA_SET_FXSAVE || names(ZYDIS_REGCLASS_X87))
+            {
+                return lower::amd64::FloatUse::X87;
+            }
+            return lower::amd64::FloatUse::None;
+        }
 
         class LoweringTranslation final : public lower::amd64::BlockTranslation
         {
@@ -2043,7 +2103,7 @@ namespace bjit
                 }
                 magnum::isolateInstructions(s_Lifted, natives);
                 magnum::optimize(s_Lifted);
-                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.bmi2(), s_Code);
+                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.features(), s_Code);
                 if (!failed)
                 {
                     LoweringTranslation translation(builder, translator, block.subspan(index + count), &segment);
@@ -2245,7 +2305,7 @@ namespace bjit
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {} };
-        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features.BMI2, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
+        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
         if (!check)
         {
@@ -2282,8 +2342,14 @@ namespace bjit
             }
             if (watched)
             {
+                // In lowered blocks, a hook there finds the title's x87 state in the host's.
+                if (lowering)
+                {
+                    builder.enterHostFloat(lower::amd64::FloatUse::X87);
+                }
+                block.PatchPoints.emplace_back(static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize), address);
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
-                block.PatchPoints.emplace_back(offset, address);
+                builder.leaveHostFloat(false);
             }
         };
         bool ended = false;
@@ -2298,15 +2364,20 @@ namespace bjit
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
         };
+        // Runs an instruction of a lowered segment as the per-instruction lowering runs it, or
+        // as it is, the title's floating state it uses in the host's meanwhile.
         auto nativeAt = [&](std::uint32_t index)
         {
             const DecodedInstruction& instruction = decoded[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
-            if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount))
+            builder.enterHostFloat(floatUseOf(instruction));
+            std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount);
+            if (!outcome)
             {
-                return *outcome;
+                outcome = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, nullptr, marks[index], flagsLiveAfter) == Outcome::EndBlock ? lower::amd64::Outcome::EndBlock : lower::amd64::Outcome::Continue;
             }
-            return builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, nullptr, marks[index], flagsLiveAfter) == Outcome::EndBlock ? lower::amd64::Outcome::EndBlock : lower::amd64::Outcome::Continue;
+            builder.leaveHostFloat(*outcome == lower::amd64::Outcome::EndBlock);
+            return *outcome;
         };
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
@@ -2322,6 +2393,12 @@ namespace bjit
                 continue;
             }
             beginAt(index);
+            // In lowered blocks, a rule's code, and the instruction run as it is where the rule
+            // declines, find the title's x87 state in the host's.
+            if (lowering)
+            {
+                builder.enterHostFloat(lower::amd64::FloatUse::X87);
+            }
             if (ruling != rulings.end() && ruling->Index == index)
             {
                 // The rule's x86-64 translation, or else its bIL's, lowered op by op; or else
@@ -2337,6 +2414,7 @@ namespace bjit
                 if (outcome)
                 {
                     ended = *outcome == Outcome::EndBlock;
+                    builder.leaveHostFloat(ended);
                     index += count - 1;
                     continue;
                 }
@@ -2344,6 +2422,7 @@ namespace bjit
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
+            builder.leaveHostFloat(ended);
         }
         if (!ended)
         {

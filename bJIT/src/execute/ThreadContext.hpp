@@ -17,6 +17,10 @@ namespace bjit
 
     // How many values one lowered instruction's ops may have.
     inline constexpr std::size_t LoweredValueCount = 256;
+    // How many f80 values a selected block may keep: see FloatSpill.
+    inline constexpr std::size_t FloatSpillCount = 32;
+    // How many values a selected block's registers may spill: see BlockSpill.
+    inline constexpr std::size_t BlockSpillCount = 256;
 
     // The state of one title thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on x86-64
@@ -96,6 +100,13 @@ namespace bjit
         std::uint64_t FlagsImage;
         alignas(16) std::uint8_t FloatImage[512];
         alignas(16) std::uint8_t LoweredValue[LoweredValueCount][16];
+        // amd64's block selection: f80 values the host's x87 computed, kept for more than
+        // one use, as FSTP writes them.
+        alignas(16) std::uint8_t FloatSpill[FloatSpillCount][16];
+        // amd64's block selection: the values its register allocation spills, apart from
+        // LoweredValue, which the instructions a selected block runs as they are lowered
+        // one by one use in between.
+        alignas(16) std::uint8_t BlockSpill[BlockSpillCount][16];
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
@@ -103,5 +114,5 @@ namespace bjit
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
     static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, DoubleFPR) % 8 == 0 && offsetof(ThreadContext, FPR) % 16 == 0);
-    static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, LoweredValue) % 16 == 0);
+    static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, LoweredValue) % 16 == 0 && offsetof(ThreadContext, FloatSpill) % 16 == 0 && offsetof(ThreadContext, BlockSpill) % 16 == 0);
 }

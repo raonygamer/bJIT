@@ -1,8 +1,10 @@
 #include "lower/amd64/BlockSelector.hpp"
 
 #include "bil/FlagIdiom.hpp"
+#include "execute/ThreadContext.hpp"
 #include "lift/i386/StringIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/X87Constant.hpp"
 #include "lower/amd64/StringForm.hpp"
 
 #include <algorithm>
@@ -103,11 +105,26 @@ namespace bjit::lower::amd64
             return type == Type::V128 || type == Type::F32;
         }
 
+        bool isFloatRegisterSlot(std::uint32_t slot)
+        {
+            return slot >= slots::FPR && slot < slots::FPR + RegisterCount;
+        }
+
+        // The x87 state lowered blocks keep in the context (see FloatState.hpp), which ops
+        // read and write there: TOP, the tags and the registers.
+        bool isContextSlot(std::uint32_t slot)
+        {
+            return slot == slots::FPUTop || slot == slots::FPUTags || isFloatRegisterSlot(slot);
+        }
+
         // The ops the block selector has patterns for, as the lifter writes them.
         constexpr Opcode SelectableTable[] = {
             Opcode::Const,
             Opcode::GetState,
             Opcode::SetState,
+            // The x87 registers'.
+            Opcode::GetStateAt,
+            Opcode::SetStateAt,
             Opcode::Extract,
             Opcode::Insert,
             Opcode::ShiftLeft,
@@ -152,6 +169,11 @@ namespace bjit::lower::amd64
             Opcode::FRound,
             Opcode::FloatToInt,
             Opcode::IntToFloat,
+            // x87, on f80s.
+            Opcode::FNeg,
+            Opcode::FAbs,
+            Opcode::FScale,
+            Opcode::FConvert,
             Opcode::FCmpEqual,
             Opcode::FCmpLess,
             Opcode::FCmpUnordered,
@@ -187,6 +209,26 @@ namespace bjit::lower::amd64
             Opcode::CallIndirect,
             Opcode::Return,
             Opcode::Stop,
+        };
+
+        // The ops that may compute f80s, on the host's x87.
+        constexpr Opcode X87TypeTable[] = {
+            Opcode::Const,
+            Opcode::GetState,
+            Opcode::SetState,
+            Opcode::GetStateAt,
+            Opcode::SetStateAt,
+            Opcode::FAdd,
+            Opcode::FSub,
+            Opcode::FMul,
+            Opcode::FDiv,
+            Opcode::FSqrt,
+            Opcode::FNeg,
+            Opcode::FAbs,
+            Opcode::FScale,
+            Opcode::FRound,
+            Opcode::IntToFloat,
+            Opcode::FConvert,
         };
 
         // DIV and IDIV of EDX:EAX by a 32-bit operand, as Lifter::divide lifts them: the
@@ -470,12 +512,13 @@ namespace bjit::lower::amd64
         class BlockSelector
         {
         public:
-            BlockSelector(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, bool bmi2, MachineBlock& code) :
+            BlockSelector(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, const HostFeatures& features, MachineBlock& code) :
                 m_Block(block),
                 m_Ops(block.Ops),
                 m_Instructions(instructions),
                 m_Based(based),
-                m_BMI2(bmi2),
+                m_BMI2(features.BMI2),
+                m_SSE3(features.SSE3),
                 m_Code(code)
             {
             }
@@ -506,6 +549,7 @@ namespace bjit::lower::amd64
                         }
                         continue;
                     }
+                    m_TemporaryCount = 0;
                     if (!statement(op))
                     {
                         return m_Failed;
@@ -621,7 +665,7 @@ namespace bjit::lower::amd64
                         m_FirstSlot[op.Operands[0]] = slot;
                         replaced[slot] = true;
                     }
-                    else if (op.Code == Opcode::Store || op.Code == Opcode::Indirect || op.Code == Opcode::CallIndirect || op.Code == Opcode::Return)
+                    else if (op.Code == Opcode::Store || op.Code == Opcode::Indirect || op.Code == Opcode::CallIndirect || op.Code == Opcode::Return || op.Code == Opcode::SetStateAt || (op.Code == Opcode::SetState && isContextSlot(slot)))
                     {
                         needs = true;
                     }
@@ -672,6 +716,11 @@ namespace bjit::lower::amd64
                 // from, and used nowhere else: one instruction on memory.
                 m_StoredInto.assign(count, Nothing);
                 m_StoreDone.assign(count, false);
+                m_Spill.assign(count, Nothing);
+                m_SpillCount = 0;
+                m_FlagCell = Nothing;
+                m_FlagsSaved = false;
+                m_TemporaryCount = 0;
                 for (std::uint32_t j = 0; j < count; j++)
                 {
                     const Op& store = m_Ops[j];
@@ -1697,6 +1746,7 @@ namespace bjit::lower::amd64
             // Enters the title instruction at source.
             bool enter(Address source)
             {
+                restoreFlags();
                 m_Source = source;
                 const auto first = m_Instruction;
                 std::uint32_t index = m_At == 0 ? 0 : m_Instruction + 1;
@@ -1775,9 +1825,83 @@ namespace bjit::lower::amd64
                         }
                     }
                     restart(seenOf(written));
-                    return true;
+                    return instruction.Native || saveFlags();
                 }
                 add(Kind::Begin);
+                return saveFlags();
+            }
+
+            // RFLAGS kept across an instruction that leaves EFLAGS as they are but whose
+            // bookkeeping does not, the x87's of TOP, the tags and its registers' cells,
+            // where what it holds is read after.
+            bool saveFlags()
+            {
+                bool keeps = false;
+                std::uint32_t last = m_At;
+                for (; last < m_Ops.size() && m_Ops[last].Source == m_Source; last++)
+                {
+                    const Op& op = m_Ops[last];
+                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                    const bool state = op.Code == Opcode::GetState || op.Code == Opcode::SetState;
+                    if (op.Code == Opcode::SetState && flagOfSlot(slot))
+                    {
+                        return true;
+                    }
+                    keeps = keeps || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt || (state && (slot == slots::FPUTop || slot == slots::FPUTags));
+                }
+                bool live = false;
+                for (std::uint32_t flag = 0; flag < FlagCount && keeps; flag++)
+                {
+                    live = live || (m_Held[flag].What != Held::Kind::Garbage && flagReadAfter(flag, last));
+                }
+                if (!live)
+                {
+                    return true;
+                }
+                if (m_FlagCell == Nothing)
+                {
+                    const std::optional<std::uint32_t> cell = newSpillCell();
+                    if (!cell)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    m_FlagCell = *cell;
+                }
+                inst(x86::Inst::kIdPushfq, {});
+                inst(x86::Inst::kIdPop, { spillCell(m_FlagCell, 8) });
+                m_FlagsSaved = true;
+                m_SavedHeld = m_Held;
+                return true;
+            }
+
+            void restoreFlags()
+            {
+                if (!m_FlagsSaved)
+                {
+                    return;
+                }
+                inst(x86::Inst::kIdPush, { spillCell(m_FlagCell, 8) });
+                inst(x86::Inst::kIdPopfq, {});
+                m_Held = m_SavedHeld;
+                m_FlagsSaved = false;
+            }
+
+            // Whether flag's slot may be read from op from on: read, or reached by the
+            // block's end or a barrier, before it is written.
+            bool flagReadAfter(std::uint32_t flag, std::uint32_t from) const
+            {
+                for (std::uint32_t i = from; i < m_Ops.size(); i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && op.Immediate == FlagSlotTable[flag])
+                    {
+                        return op.Code == Opcode::GetState;
+                    }
+                    if (op.Code == Opcode::Barrier || bil::info(op.Code).Terminator)
+                    {
+                        return true;
+                    }
+                }
                 return true;
             }
 
@@ -1799,10 +1923,22 @@ namespace bjit::lower::amd64
                         m_Value[m_At] = *reg;
                         return true;
                     }
-                    // MXCSR's rounding control, which CVTSS2SI follows as the title's.
-                    return flagOfSlot(slot).has_value() || slot == slots::MXCSR || failed(m_Instruction);
+                    if (isContextSlot(slot))
+                    {
+                        return getContext(slot) || failed(m_Instruction);
+                    }
+                    // MXCSR's and the control word's, the environment the host's rounds in.
+                    return flagOfSlot(slot).has_value() || slot == slots::MXCSR || slot == slots::FPUControl || failed(m_Instruction);
                 case Opcode::SetState:
+                    if (isContextSlot(slot))
+                    {
+                        return setContext(op) || failed(m_Instruction);
+                    }
                     return setState(slot, op.Operands[0]);
+                case Opcode::GetStateAt:
+                    return keepX87(m_At) || failed(m_Instruction);
+                case Opcode::SetStateAt:
+                    return setContext(op) || failed(m_Instruction);
                 case Opcode::Load:
                     if (m_Foldable[m_At] || !m_Needed[m_At])
                     {
@@ -1825,7 +1961,19 @@ namespace bjit::lower::amd64
                     {
                         return end(op);
                     }
-                    // Pure ops are computed where they are used.
+                    // Pure ops are computed where they are used, but for f80s used where
+                    // what they read may have changed.
+                    if (op.DataType == Type::F80)
+                    {
+                        return keepX87(m_At) || failed(m_Instruction);
+                    }
+                    // and integers from them, which read the x87's where they are, but for
+                    // those FISTP stores.
+                    const bool stored = m_Users[m_At] == 1 && m_Ops[m_User[m_At]].Code == Opcode::Store && m_Ops[m_User[m_At]].Operands[1] == m_At;
+                    if (op.Code == Opcode::FloatToInt && m_Needed[m_At] && m_Value[m_At] == Nothing && opOf(op.Operands[0]).DataType == Type::F80 && !stored)
+                    {
+                        return compute(m_At).has_value() || failed(m_Instruction);
+                    }
                     return true;
                 }
             }
@@ -2218,6 +2366,11 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const std::uint32_t value = op.Operands[1];
+                // Singles from f80s are the x87's to store, the others SSE's.
+                if (const std::optional<bool> stored = storeX87(op))
+                {
+                    return *stored || failed(m_Instruction);
+                }
                 if (const std::optional<bool> stored = storeVector(op))
                 {
                     return *stored || failed(m_Instruction);
@@ -2396,6 +2549,7 @@ namespace bjit::lower::amd64
                         return failed(m_Instruction);
                     }
                 }
+                restoreFlags();
                 if (!home())
                 {
                     return false;
@@ -2522,6 +2676,17 @@ namespace bjit::lower::amd64
                     reg = fresh();
                     inst(x86::Inst::kIdMov, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(static_cast<std::uint32_t>(op.Immediate))) });
                     break;
+                case Opcode::GetState: {
+                    // The control word or MXCSR, the host's, while it is still what was read.
+                    const std::optional<std::uint32_t> cell = newTemporaryCell();
+                    if (!cell || !storeControl(value, spillCell(*cell, width / 8)))
+                    {
+                        return std::nullopt;
+                    }
+                    reg = fresh();
+                    inst(width == 32 ? x86::Inst::kIdMov : x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, width / 8) });
+                    break;
+                }
                 case Opcode::Load: {
                     AddressForm form;
                     const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], width / 8, form);
@@ -2554,6 +2719,11 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::And:
                 case Opcode::Or:
+                    if (const std::optional<std::uint32_t> bit = bitSet(value))
+                    {
+                        return bit;
+                    }
+                    return clobbering(value);
                 case Opcode::Xor:
                 case Opcode::Neg:
                     return clobbering(value);
@@ -2720,6 +2890,10 @@ namespace bjit::lower::amd64
                     break;
                 }
                 case Opcode::FloatToInt: {
+                    if (opOf(op.Operands[0]).DataType == Type::F80)
+                    {
+                        return integerOfX87(value);
+                    }
                     // CVTTSS2SI, or CVTSS2SI where the single is rounded as MXCSR says, which
                     // is the title's.
                     std::uint32_t single = op.Operands[0];
@@ -2781,6 +2955,596 @@ namespace bjit::lower::amd64
                 default:
                     return std::nullopt;
                 }
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // x87, on the host's: an f80 is computed on its stack from what it reads where
+            // it is used, and kept in a FloatSpill cell where it is used more than once or
+            // where what it reads may change before. The host's control word is the title's,
+            // so ops that round in the title's are its instructions. TOP, the tags and the
+            // registers are in the context, read and written there.
+
+            x86::Mem contextField(std::size_t offset, std::uint32_t size) const
+            {
+                return x86::ptr(x86::r15, static_cast<std::int32_t>(offset), size);
+            }
+
+            x86::Mem spillCell(std::uint32_t cell, std::uint32_t size) const
+            {
+                return contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ cell } * 16, size);
+            }
+
+            // Cells kept for the block, from the first up, and for one statement's code, from
+            // the last down.
+            std::optional<std::uint32_t> newSpillCell()
+            {
+                if (m_SpillCount + m_TemporaryCount == FloatSpillCount)
+                {
+                    return std::nullopt;
+                }
+                return m_SpillCount++;
+            }
+
+            std::optional<std::uint32_t> newTemporaryCell()
+            {
+                if (m_SpillCount + m_TemporaryCount == FloatSpillCount)
+                {
+                    return std::nullopt;
+                }
+                m_TemporaryCount++;
+                return static_cast<std::uint32_t>(FloatSpillCount - m_TemporaryCount);
+            }
+
+            // Whether value is slot's as m_At reads it: read from it, with neither a change of
+            // it nor a barrier that names it since.
+            bool isCurrent(std::uint32_t value, std::uint32_t slot) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code != Opcode::GetState || op.Immediate != slot)
+                {
+                    return false;
+                }
+                for (std::uint32_t i = value + 1; i < m_At; i++)
+                {
+                    const Op& between = m_Ops[i];
+                    if ((between.Code == Opcode::Barrier && bil::namesSlot(between, slot)) || (between.Code == Opcode::SetState && between.Immediate == slot))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // Whether value is the control word's rounding control, as FRound takes it.
+            bool isX87Rounding(std::uint32_t value) const
+            {
+                const Op& mode = opOf(value);
+                return mode.Code == Opcode::Extract && mode.Immediate == 10 && mode.Auxiliary == 2 && isCurrent(mode.Operands[0], slots::FPUControl);
+            }
+
+            // Whether title memory or an x87 register may change after from and before to.
+            bool clobberedBetween(std::uint32_t from, std::uint32_t to) const
+            {
+                constexpr Opcode WriteTable[] = { Opcode::Store, Opcode::AtomicRMW, Opcode::CmpXchg, Opcode::Barrier, Opcode::Fence, Opcode::SetStateAt };
+                for (std::uint32_t i = from + 1; i < to; i++)
+                {
+                    const Op& op = m_Ops[i];
+                    const bool writes = std::ranges::find(WriteTable, op.Code) != std::end(WriteTable);
+                    if (writes || (op.Code == Opcode::SetState && isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate))))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            // Whether an f80 may be computed where it is used: its one use, or every use of
+            // a register's read, comes before what it reads may change.
+            bool fusable(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code == Opcode::Const || m_Users[value] == 0)
+                {
+                    return true;
+                }
+                const bool read = op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt;
+                return (m_Users[value] == 1 || read) && !clobberedBetween(value, m_User[value]);
+            }
+
+            // The f80 at value, computed now and kept where it is not fusable.
+            bool keepX87(std::uint32_t value)
+            {
+                if (!m_Needed[value] || fusable(value) || m_Spill[value] != Nothing)
+                {
+                    return true;
+                }
+                const std::optional<std::uint32_t> cell = newSpillCell();
+                if (!cell || !pushX87(value, 0))
+                {
+                    return false;
+                }
+                m_Spill[value] = *cell;
+                inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                return true;
+            }
+
+            // An x87 register's cell, of a getstate, setstate, getstateat or setstateat: at
+            // its physical number, modulo 8.
+            std::optional<x86::Mem> registerCell(const Op& op)
+            {
+                if (op.Code == Opcode::GetState || op.Code == Opcode::SetState)
+                {
+                    return contextField(offsetof(ThreadContext, FPR) + (op.Immediate - slots::FPR) * 16, 10);
+                }
+                const std::optional<std::uint32_t> index = compute(op.Operands[0]);
+                if (!index)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t offset = newRegister(RegisterClass::General);
+                copy(gpOf(offset, 64), gpOf(*index, 64));
+                inst(x86::Inst::kIdAnd, { gpOf(offset, 32), Imm(static_cast<std::int64_t>(RegisterCount - 1)) });
+                garble(AllFlags);
+                inst(x86::Inst::kIdLea, { gpOf(offset, 64), x86::ptr(gpOf(offset, 64), gpOf(offset, 64)) });
+                return x86::ptr(x86::r15, gpOf(offset, 64), 3, static_cast<std::int32_t>(offsetof(ThreadContext, FPR)), 10);
+            }
+
+            // TOP or the tags, read now, before the block changes them; or a register.
+            bool getContext(std::uint32_t slot)
+            {
+                if (isFloatRegisterSlot(slot))
+                {
+                    return keepX87(m_At);
+                }
+                if (!m_Needed[m_At])
+                {
+                    return true;
+                }
+                const std::uint32_t reg = hinted(m_At);
+                if (slot == slots::FPUTop)
+                {
+                    inst(x86::Inst::kIdMov, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUTop), 4) });
+                }
+                else
+                {
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUTags), 1) });
+                }
+                m_Value[m_At] = reg;
+                return true;
+            }
+
+            // TOP, the tags or a register, written now.
+            bool setContext(const Op& op)
+            {
+                const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                if (op.Code == Opcode::SetStateAt || isFloatRegisterSlot(slot))
+                {
+                    const std::optional<x86::Mem> cell = registerCell(op);
+                    if (!cell || !pushX87(op.Code == Opcode::SetStateAt ? op.Operands[1] : op.Operands[0], 0))
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFstp, { *cell });
+                    return true;
+                }
+                const std::uint32_t value = op.Operands[0];
+                const bool top = slot == slots::FPUTop;
+                const std::uint32_t width = top ? 32 : 8;
+                const x86::Mem home = contextField(top ? offsetof(ThreadContext, FPUTop) : offsetof(ThreadContext, FPUTags), width / 8);
+                if (opOf(value).Code == Opcode::Const)
+                {
+                    inst(x86::Inst::kIdMov, { home, Imm(static_cast<std::int64_t>(opOf(value).Immediate & (top ? 0xFFFFFFFFu : 0xFFu))) });
+                    return true;
+                }
+                const std::optional<std::uint32_t> reg = compute(value);
+                if (!reg)
+                {
+                    return false;
+                }
+                inst(x86::Inst::kIdMov, { home, gpOf(*reg, width) });
+                return true;
+            }
+
+            // A single, double or integer the x87 reads from memory, as an f80: a load that
+            // folds, or a register's value put in a cell.
+            struct X87Source
+            {
+                x86::Mem Memory;
+                bool Integer = false;
+            };
+
+            std::optional<X87Source> x87Source(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                if (op.Code != Opcode::FConvert && op.Code != Opcode::IntToFloat)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t source = op.Operands[0];
+                const Op& from = opOf(source);
+                const std::uint32_t size = widthOf(from.DataType) / 8;
+                const bool integer = op.Code == Opcode::IntToFloat;
+                if (size != 2 && size != 4 && size != 8)
+                {
+                    return std::nullopt;
+                }
+                if (from.Code == Opcode::Load && m_Foldable[source])
+                {
+                    AddressForm form;
+                    const std::optional<x86::Mem> memory = memoryOf(from.Operands[0], size, form);
+                    if (!memory)
+                    {
+                        return std::nullopt;
+                    }
+                    return X87Source{ .Memory = *memory, .Integer = integer };
+                }
+                // A single in an XMM register, or an integer in a general one.
+                if (size == 8 || (!integer && from.DataType != Type::F32))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> reg = compute(source);
+                const std::optional<std::uint32_t> cell = newTemporaryCell();
+                if (!reg || !cell)
+                {
+                    return std::nullopt;
+                }
+                const x86::Mem memory = spillCell(*cell, size);
+                if (integer)
+                {
+                    inst(x86::Inst::kIdMov, { memory, gpOf(*reg, size * 8) });
+                }
+                else
+                {
+                    inst(x86::Inst::kIdMovss, { memory, vecOf(*reg) });
+                }
+                return X87Source{ .Memory = memory, .Integer = integer };
+            }
+
+            // An f80 constant, which FLDZ and FLD1 load exactly; others from a cell.
+            bool pushConstant(const Op& op)
+            {
+                namespace constants = lift::x87constants;
+                constexpr std::pair<lift::X87Constant, InstId> LoadTable[] = { { constants::Zero, x86::Inst::kIdFldz }, { constants::One, x86::Inst::kIdFld1 } };
+                for (const auto& [constant, id] : LoadTable)
+                {
+                    if (op.Immediate == constant.Significand && op.Auxiliary == constant.Top)
+                    {
+                        inst(id, {});
+                        return true;
+                    }
+                }
+                const std::optional<std::uint32_t> cell = newTemporaryCell();
+                if (!cell)
+                {
+                    return false;
+                }
+                const std::uint32_t reg = newRegister(RegisterClass::General);
+                inst(x86::Inst::kIdMov, { gpOf(reg, 64), Imm(static_cast<std::int64_t>(op.Immediate)) });
+                inst(x86::Inst::kIdMov, { spillCell(*cell, 8), gpOf(reg, 64) });
+                inst(x86::Inst::kIdMov, { contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ *cell } * 16 + 8, 2), Imm(static_cast<std::int64_t>(op.Auxiliary & 0xFFFF)) });
+                inst(x86::Inst::kIdFld, { spillCell(*cell, 10) });
+                return true;
+            }
+
+            struct X87Arithmetic
+            {
+                Opcode Code;
+                InstId Real;
+                InstId Integer;
+                InstId Popping;
+            };
+
+            static constexpr X87Arithmetic X87ArithmeticTable[] = {
+                { Opcode::FAdd, x86::Inst::kIdFadd, x86::Inst::kIdFiadd, x86::Inst::kIdFaddp },
+                { Opcode::FSub, x86::Inst::kIdFsub, x86::Inst::kIdFisub, x86::Inst::kIdFsubp },
+                { Opcode::FMul, x86::Inst::kIdFmul, x86::Inst::kIdFimul, x86::Inst::kIdFmulp },
+                { Opcode::FDiv, x86::Inst::kIdFdiv, x86::Inst::kIdFidiv, x86::Inst::kIdFdivp },
+            };
+
+            // value pushed onto the host's x87 stack, which holds depth values below it.
+            bool pushX87(std::uint32_t value, std::uint32_t depth)
+            {
+                if (depth >= RegisterCount)
+                {
+                    return false;
+                }
+                if (m_Spill[value] != Nothing)
+                {
+                    inst(x86::Inst::kIdFld, { spillCell(m_Spill[value], 10) });
+                    return true;
+                }
+                const Op& op = opOf(value);
+                const auto unary = [&](InstId id)
+                {
+                    if (!pushX87(op.Operands[0], depth))
+                    {
+                        return false;
+                    }
+                    inst(id, {});
+                    return true;
+                };
+                switch (op.Code)
+                {
+                case Opcode::Const:
+                    return pushConstant(op);
+                case Opcode::GetState:
+                case Opcode::GetStateAt: {
+                    const std::optional<x86::Mem> cell = registerCell(op);
+                    if (!cell)
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFld, { *cell });
+                    return true;
+                }
+                case Opcode::FConvert:
+                case Opcode::IntToFloat: {
+                    // An f80 rounded to a single or double, as FSTP stores it, and back.
+                    const Op& from = opOf(op.Operands[0]);
+                    const bool narrowed = op.Code == Opcode::FConvert && from.Code == Opcode::FConvert && opOf(from.Operands[0]).DataType == Type::F80;
+                    if (narrowed && m_Value[op.Operands[0]] == Nothing)
+                    {
+                        const std::optional<std::uint32_t> cell = newTemporaryCell();
+                        const std::uint32_t size = widthOf(from.DataType) / 8;
+                        if (!cell || !isCurrent(from.Operands[1], slots::FPUControl) || !pushX87(from.Operands[0], depth))
+                        {
+                            return false;
+                        }
+                        inst(x86::Inst::kIdFstp, { spillCell(*cell, size) });
+                        inst(x86::Inst::kIdFld, { spillCell(*cell, size) });
+                        return true;
+                    }
+                    const std::optional<X87Source> source = x87Source(value);
+                    if (!source)
+                    {
+                        return false;
+                    }
+                    inst(source->Integer ? x86::Inst::kIdFild : x86::Inst::kIdFld, { source->Memory });
+                    return true;
+                }
+                case Opcode::FAdd:
+                case Opcode::FSub:
+                case Opcode::FMul:
+                case Opcode::FDiv: {
+                    if (!isCurrent(op.Operands[2], slots::FPUControl) || !pushX87(op.Operands[0], depth))
+                    {
+                        return false;
+                    }
+                    const X87Arithmetic& form = *std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
+                    // A single, a double or a 16- or 32-bit integer from memory, as the
+                    // instruction's operand.
+                    const std::uint32_t right = op.Operands[1];
+                    const Op& rightOp = opOf(right);
+                    const bool fromMemory = m_Spill[right] == Nothing && (rightOp.Code == Opcode::FConvert || (rightOp.Code == Opcode::IntToFloat && widthOf(opOf(rightOp.Operands[0]).DataType) != 64));
+                    if (fromMemory)
+                    {
+                        if (const std::optional<X87Source> source = x87Source(right))
+                        {
+                            inst(source->Integer ? form.Integer : form.Real, { source->Memory });
+                            return true;
+                        }
+                    }
+                    if (!pushX87(right, depth + 1))
+                    {
+                        return false;
+                    }
+                    // ST(1) op ST(0), into ST(1), popped.
+                    inst(form.Popping, { x86::st1 });
+                    return true;
+                }
+                case Opcode::FSqrt:
+                    return isCurrent(op.Operands[1], slots::FPUControl) && unary(x86::Inst::kIdFsqrt);
+                case Opcode::FNeg:
+                    return unary(x86::Inst::kIdFchs);
+                case Opcode::FAbs:
+                    return unary(x86::Inst::kIdFabs);
+                case Opcode::FRound:
+                    return isX87Rounding(op.Operands[1]) && unary(x86::Inst::kIdFrndint);
+                case Opcode::FScale:
+                    // ST(0) scaled by ST(1), which is popped after.
+                    if (!pushX87(op.Operands[1], depth) || !pushX87(op.Operands[0], depth + 1))
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFscale, {});
+                    inst(x86::Inst::kIdFstp, { x86::st1 });
+                    return true;
+                default:
+                    return false;
+                }
+            }
+
+            // An integer from an f80, as FISTP stores it, rounded as the control word says,
+            // or as SSE3's FISTTP does, truncated.
+            struct X87Integer
+            {
+                std::uint32_t Operand = Nothing;
+                InstId Store = x86::Inst::kIdNone;
+            };
+
+            std::optional<X87Integer> x87Integer(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code != Opcode::FloatToInt || opOf(op.Operands[0]).DataType != Type::F80)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t operand = op.Operands[0];
+                const Op& rounded = opOf(operand);
+                if (rounded.Code == Opcode::FRound && m_Spill[operand] == Nothing && isX87Rounding(rounded.Operands[1]))
+                {
+                    return X87Integer{ .Operand = rounded.Operands[0], .Store = x86::Inst::kIdFistp };
+                }
+                if (m_SSE3)
+                {
+                    return X87Integer{ .Operand = operand, .Store = x86::Inst::kIdFisttp };
+                }
+                return std::nullopt;
+            }
+
+            // An f80 as an integer register's value, through FISTP.
+            std::optional<std::uint32_t> integerOfX87(std::uint32_t value)
+            {
+                const std::uint32_t width = widthOf(opOf(value).DataType);
+                const std::optional<X87Integer> integer = x87Integer(value);
+                if (!integer || width == 64)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> cell = newTemporaryCell();
+                if (!cell || !pushX87(integer->Operand, 0))
+                {
+                    return std::nullopt;
+                }
+                inst(integer->Store, { spillCell(*cell, width / 8) });
+                const std::uint32_t reg = hinted(value);
+                inst(width == 32 ? x86::Inst::kIdMov : x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, width / 8) });
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // The control word, by FNSTCW, or MXCSR, by STMXCSR, stored to memory where value
+            // is what the title's is now.
+            bool storeControl(std::uint32_t value, const x86::Mem& memory)
+            {
+                const Op& op = opOf(value);
+                const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                if (op.Code != Opcode::GetState || (slot != slots::FPUControl && slot != slots::MXCSR) || !isCurrent(value, slot))
+                {
+                    return false;
+                }
+                inst(slot == slots::FPUControl ? x86::Inst::kIdFnstcw : x86::Inst::kIdStmxcsr, { memory });
+                return true;
+            }
+
+            // A store of an f80 as a single or double, rounded in the title's control word,
+            // or as an integer, by FSTP, FISTP and FISTTP. Whether it was stored, or nothing
+            // where it is not such a store.
+            std::optional<bool> storeX87(const Op& op)
+            {
+                const std::uint32_t value = op.Operands[1];
+                const Op& stored = opOf(value);
+                if (stored.Code == Opcode::GetState && (stored.Immediate == slots::FPUControl || stored.Immediate == slots::MXCSR))
+                {
+                    AddressForm form;
+                    const std::uint32_t size = widthOf(stored.DataType) / 8;
+                    const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
+                    if (!memory || !storeControl(value, *memory))
+                    {
+                        return false;
+                    }
+                    if (!form.Stack)
+                    {
+                        pendMarks(form, size);
+                    }
+                    return true;
+                }
+                std::uint32_t operand = Nothing;
+                InstId id = x86::Inst::kIdNone;
+                if (stored.Code == Opcode::FConvert && opOf(stored.Operands[0]).DataType == Type::F80)
+                {
+                    if (!isCurrent(stored.Operands[1], slots::FPUControl))
+                    {
+                        return false;
+                    }
+                    operand = stored.Operands[0];
+                    id = x86::Inst::kIdFstp;
+                }
+                else if (stored.Code == Opcode::FloatToInt && opOf(stored.Operands[0]).DataType == Type::F80)
+                {
+                    const std::optional<X87Integer> integer = x87Integer(value);
+                    if (!integer)
+                    {
+                        return false;
+                    }
+                    operand = integer->Operand;
+                    id = integer->Store;
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t size = widthOf(stored.DataType) / 8;
+                AddressForm form;
+                const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
+                if (!memory || !pushX87(operand, 0))
+                {
+                    return false;
+                }
+                inst(id, { *memory });
+                if (!form.Stack)
+                {
+                    pendMarks(form, size);
+                }
+                return true;
+            }
+
+            // Whether value is known to be below limit: a constant, or masked by one, through
+            // truncations and zero extensions.
+            bool below(std::uint32_t value, std::uint32_t limit) const
+            {
+                const Op* at = &opOf(value);
+                while (at->Code == Opcode::Truncate || at->Code == Opcode::ZeroExtend)
+                {
+                    at = &opOf(at->Operands[0]);
+                }
+                const Op& op = *at;
+                if (op.Code == Opcode::Const)
+                {
+                    return op.Immediate < limit;
+                }
+                return op.Code == Opcode::And && opOf(op.Operands[1]).Code == Opcode::Const && opOf(op.Operands[1]).Immediate < limit;
+            }
+
+            // A register's bit set or cleared, as the tags are: or(x, shl(1, n)) and
+            // and(x, not(shl(1, n))), by BTS and BTR.
+            std::optional<std::uint32_t> bitSet(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const auto shiftOf = [&](std::uint32_t operand) -> std::optional<std::uint32_t>
+                {
+                    const Op& shift = opOf(operand);
+                    if (shift.Code != Opcode::ShiftLeft || !isConstant(shift.Operands[0], 1))
+                    {
+                        return std::nullopt;
+                    }
+                    return shift.Operands[1];
+                };
+                std::uint32_t whole = Nothing;
+                std::optional<std::uint32_t> count;
+                if (op.Code == Opcode::Or)
+                {
+                    for (std::uint32_t i = 0; i < 2 && !count; i++)
+                    {
+                        count = shiftOf(op.Operands[i]);
+                        whole = op.Operands[1 - i];
+                    }
+                }
+                else if (op.Code == Opcode::And && opOf(op.Operands[1]).Code == Opcode::Not)
+                {
+                    count = shiftOf(opOf(op.Operands[1]).Operands[0]);
+                    whole = op.Operands[0];
+                }
+                // shl takes its count modulo the value's width, BTS and BTR modulo the
+                // register's: a byte's or a word's count must be known to be below it.
+                const std::uint32_t width = widthOf(op.DataType);
+                if (!count || (width < 32 && !below(*count, width)))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> source = compute(whole);
+                const std::optional<std::uint32_t> bit = compute(*count);
+                if (!source || !bit)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t size = std::max(width, 32u);
+                const std::uint32_t reg = hinted(value);
+                copy(gpOf(reg, 64), gpOf(*source, 64));
+                inst(op.Code == Opcode::Or ? x86::Inst::kIdBts : x86::Inst::kIdBtr, { gpOf(reg, size), gpOf(*bit, size) });
+                garble(AllFlags);
                 m_Value[value] = reg;
                 return reg;
             }
@@ -2928,6 +3692,13 @@ namespace bjit::lower::amd64
                     return x86::Inst::kIdNone;
                 };
                 std::uint32_t reg = Nothing;
+                // An op that rounds does so in MXCSR, the host's, which must be the title's
+                // as the op reads it.
+                const bil::Shape shape = bil::info(op.Code).Shape;
+                if ((shape == bil::Shape::RoundedBinary || shape == bil::Shape::RoundedUnary) && !isCurrent(op.Operands[bil::info(op.Code).OperandCount - 1], slots::MXCSR))
+                {
+                    return std::nullopt;
+                }
                 if (const InstId id = find(ScalarTable); id != x86::Inst::kIdNone && op.DataType == Type::F32)
                 {
                     return vectorTwoAddress(id, value, op.Operands[0], vectorOperandOf(op.Operands[1], 4));
@@ -3771,6 +4542,7 @@ namespace bjit::lower::amd64
             std::span<const BlockInstruction> m_Instructions;
             bool m_Based;
             bool m_BMI2;
+            bool m_SSE3;
             MachineBlock& m_Code;
 
             std::uint32_t m_At = 0;
@@ -3817,6 +4589,16 @@ namespace bjit::lower::amd64
             std::vector<std::uint32_t>& m_StoredInto = s_StoredInto;
             // The stores their operation did on memory.
             std::vector<bool>& m_StoreDone = s_StoreDone;
+            static thread_local inline std::vector<std::uint32_t> s_Spill;
+            // The FloatSpill cell each f80 value is kept in, once computed, if any.
+            std::vector<std::uint32_t>& m_Spill = s_Spill;
+            std::uint32_t m_SpillCount = 0;
+            std::uint32_t m_TemporaryCount = 0;
+            // The FloatSpill cell RFLAGS is kept in across an x87 instruction's bookkeeping,
+            // whether it is, and what it held.
+            std::uint32_t m_FlagCell = Nothing;
+            bool m_FlagsSaved = false;
+            std::array<Held, FlagCount> m_SavedHeld{};
 
             std::array<std::uint32_t, RegisterCount> m_Entry{};
             std::array<std::uint32_t, RegisterCount> m_Slot{};
@@ -3852,23 +4634,37 @@ namespace bjit::lower::amd64
                 return earlier.Code == Opcode::SetState && earlier.Immediate == slots::DF;
             });
             const bool direction = sets || reads;
-            // MXCSR is read for its rounding control.
-            const bool rounding = op.Code == Opcode::GetState && slot == slots::MXCSR;
-            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding)
+            // MXCSR and the x87's control word are read as the environment the host's
+            // instructions round in, which is the title's.
+            const bool rounding = op.Code == Opcode::GetState && (slot == slots::MXCSR || slot == slots::FPUControl);
+            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding && !isContextSlot(slot))
             {
                 return false;
             }
-            // 64-bit values only as the wide forms of shifts and IMUL and as an XMM
-            // register's halves, which patterns take whole; others fail selection where they
-            // would need a register. The x87's f80s and doubles are not selected.
-            if (op.DataType == Type::F64 || op.DataType == Type::F80)
+            if ((op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt) && op.Immediate != slots::FPR)
             {
                 return false;
             }
-            // Conversions and comparisons of singles, as SSE's: the x87's are of doubles.
+            // f80s, on the host's x87, and doubles only loaded into them or stored from them.
+            if (op.DataType == Type::F80 && std::ranges::find(X87TypeTable, op.Code) == std::end(X87TypeTable))
+            {
+                return false;
+            }
+            if (op.DataType == Type::F64 && op.Code != Opcode::Load && op.Code != Opcode::FConvert && op.Code != Opcode::Store)
+            {
+                return false;
+            }
+            // Conversions and comparisons of singles, as SSE's, and of f80s, as the x87's.
+            const Type operand = bil::info(op.Code).OperandCount != 0 ? block.Ops[op.Operands[0]].DataType : Type::I32;
             const bool fromFloat = op.Code == Opcode::FloatToInt || op.Code == Opcode::FCmpEqual || op.Code == Opcode::FCmpLess || op.Code == Opcode::FCmpUnordered;
             const bool toFloat = op.Code == Opcode::FRound || op.Code == Opcode::IntToFloat;
-            if ((fromFloat && block.Ops[op.Operands[0]].DataType != Type::F32) || (toFloat && op.DataType != Type::F32))
+            const bool fromX87 = op.Code == Opcode::FloatToInt && operand == Type::F80;
+            if ((fromFloat && operand != Type::F32 && !fromX87) || (toFloat && op.DataType != Type::F32 && op.DataType != Type::F80))
+            {
+                return false;
+            }
+            // Between f80 and singles or doubles.
+            if (op.Code == Opcode::FConvert && (op.DataType == Type::F80) == (operand == Type::F80))
             {
                 return false;
             }
@@ -3876,9 +4672,9 @@ namespace bjit::lower::amd64
         return true;
     }
 
-    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, bool bmi2, MachineBlock& code)
+    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, const HostFeatures& features, MachineBlock& code)
     {
-        BlockSelector selector(block, instructions, based, bmi2, code);
+        BlockSelector selector(block, instructions, based, features, code);
         return selector.select();
     }
 }
