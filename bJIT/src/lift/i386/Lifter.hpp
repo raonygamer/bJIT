@@ -1,0 +1,201 @@
+#pragma once
+
+#include "bil/Builder.hpp"
+#include "translate/DecodedInstruction.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <Zydis/Zydis.h>
+
+#include <cstdint>
+#include <optional>
+#include <span>
+
+// The i386 lifter: title instructions into bIL, over the slots of TitleLayout. Every read
+// of title state is a getstate and every write a setstate, as the instruction does them;
+// keeping values in between is for bIL's passes, not the lifter.
+//
+// Flags are computed as the i386 defines them: CF, PF, AF, ZF, SF and OF each to its slot
+// when the instruction defines it. Where the i386 leaves a flag undefined, the lifter
+// leaves the slot as it was.
+namespace bjit::lift
+{
+    // The bIL type of an integer of width bits: 1, 8, 16, 32 or 64.
+    bil::Type typeOfWidth(std::uint32_t width);
+
+    enum class Outcome
+    {
+        Continue,
+        EndBlock
+    };
+
+    // Lifts the instructions of one bIL block.
+    class Lifter
+    {
+    public:
+        // block's Layout must be titleLayout().
+        explicit Lifter(bil::Block& block) noexcept :
+            m_Block(block),
+            m_Builder(block)
+        {
+        }
+
+        // Lifts instructions, from the first, up to the first that ends the bIL block: a
+        // control transfer, a call too, a repeated string instruction, or one the lifter
+        // does not lift, which stops the thread there. Where they run out first, the block
+        // jumps on to the address after the last. Returns how many it lifted.
+        std::uint32_t lift(std::span<const DecodedInstruction> instructions);
+
+    private:
+        // Where an operand is: its memory address, computed once, for an operand that reads
+        // and writes it.
+        struct Place
+        {
+            const ZydisDecodedOperand* Operand;
+            std::optional<bil::Value> Address;
+        };
+
+        Outcome liftInstruction(const DecodedInstruction& decoded);
+        Outcome unsupported();
+
+        bil::Builder& b() noexcept
+        {
+            return m_Builder;
+        }
+
+        const ZydisDecodedOperand& operand(std::uint32_t index) const noexcept
+        {
+            return m_Decoded->Operands[index];
+        }
+
+        const ZydisDecodedInstruction& instruction() const noexcept
+        {
+            return m_Decoded->Instruction;
+        }
+
+        Address address() const noexcept
+        {
+            return m_Decoded->Address;
+        }
+
+        Address next() const noexcept
+        {
+            return m_Decoded->next();
+        }
+
+        bool locked() const noexcept
+        {
+            return (instruction().attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
+        }
+
+        // Whether the visible operands are the title's general registers, immediates and
+        // memory through them, flat or FS-relative.
+        bool operandsSupported() const;
+
+        // Values.
+        bil::Value constant(std::uint32_t width, std::uint64_t value);
+        bil::Value zeroExtend(bil::Value value, std::uint32_t width);
+        bil::Value signExtend(bil::Value value, std::uint32_t width);
+        bil::Value truncate(bil::Value value, std::uint32_t width);
+        // The bit at index of value, as an i1.
+        bil::Value bit(bil::Value value, std::uint32_t index);
+        // An i1 as value's width, 0 or 1.
+        bil::Value fromBit(bil::Value bit, std::uint32_t width);
+        std::uint32_t widthOf(bil::Value value) const;
+
+        // Registers: a general register of any width, as a value of that width.
+        bil::Value readRegister(ZydisRegister reg);
+        void writeRegister(ZydisRegister reg, bil::Value value);
+        // The low width bits of general register slot.
+        bil::Value readPart(std::uint32_t slot, std::uint32_t width);
+        void writePart(std::uint32_t slot, bil::Value value);
+        // The flag slot's value, and a new one.
+        bil::Value flag(std::uint32_t slot);
+        void setFlag(std::uint32_t slot, bil::Value value);
+        void setFlag(std::uint32_t slot, bool value);
+
+        // Operands.
+        // A memory operand's title address: flat, or past the KPCR where FS-relative.
+        bil::Value address(const ZydisDecodedOperand& operand);
+        static bil::Ordering ordering(const ZydisDecodedOperand& operand);
+        Place place(const ZydisDecodedOperand& operand);
+        // A register, memory or immediate operand's value in width bits, its own where
+        // width is zero; an immediate is sign-extended or cut to it.
+        bil::Value read(const Place& place, std::uint32_t width = 0);
+        void write(const Place& place, bil::Value value);
+        bil::Value readOperand(std::uint32_t index, std::uint32_t width = 0);
+
+        // Flags.
+        // PF of a result: whether its low byte has an even number of ones.
+        bil::Value parity(bil::Value result);
+        // ZF, SF and PF from a result.
+        void setResultFlags(bil::Value result);
+        // AF: the carry out of bit 3 of left op right = result.
+        void setAdjustFlag(bil::Value left, bil::Value right, bil::Value result);
+        // Whether the i386 condition code holds, as Jcc, SETcc and CMOVcc encode it.
+        bil::Value condition(std::uint32_t code);
+
+        // Stack.
+        void push(bil::Value value);
+        bil::Value pop(std::uint32_t width);
+
+        // Arithmetic.cpp
+        Outcome move();
+        Outcome extend();
+        Outcome loadAddress();
+        Outcome exchange();
+        Outcome binary();
+        Outcome increment();
+        Outcome negate();
+        Outcome complement();
+        Outcome multiply();
+        Outcome widen(bool signedness);
+        Outcome divide(bool signedness);
+        Outcome exchangeAdd();
+        Outcome compareExchange();
+        Outcome bitTest();
+        Outcome bitScan();
+        Outcome byteSwap();
+        Outcome convertAccumulator();
+        Outcome setCondition();
+        Outcome conditionalMove();
+        Outcome translateByte();
+        Outcome loadFlags();
+        Outcome storeFlags();
+        Outcome carryFlag();
+        Outcome directionFlag();
+
+        // Shift.cpp
+        // The count of a shift or rotate, masked to 5 bits as the i386 masks it.
+        bil::Value shiftCount(std::uint32_t index);
+        // Each flag slot set to its new value where the count is not zero, and kept where
+        // it is.
+        void setFlagUnlessZero(std::uint32_t slot, bil::Value count, bil::Value value);
+        Outcome shift();
+        Outcome rotate();
+        Outcome rotateThroughCarry();
+        Outcome doubleShift();
+
+        // String.cpp
+        Outcome string();
+
+        // Control.cpp
+        std::optional<Address> branchTarget() const;
+        Outcome conditionalBranch();
+        Outcome jump();
+        Outcome call();
+        Outcome ret();
+        Outcome pushOperand();
+        Outcome popOperand();
+        Outcome pushFlags();
+        Outcome popFlags();
+        Outcome pushAll();
+        Outcome popAll();
+        Outcome leave();
+        Outcome readTimeStampCounter();
+
+        bil::Block& m_Block;
+        bil::Builder m_Builder;
+        const DecodedInstruction* m_Decoded = nullptr;
+    };
+}

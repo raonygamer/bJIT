@@ -51,6 +51,8 @@ namespace bjit::bil
 
         void barrier();
         void faultIf(Value condition, FaultKind kind);
+        void exitIf(Value condition, Address target);
+        void fence();
 
         void jump(Address target);
         void branch(Value condition, Address taken, Address notTaken);

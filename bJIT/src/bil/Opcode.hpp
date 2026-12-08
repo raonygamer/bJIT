@@ -94,6 +94,11 @@ namespace bjit::bil
         // Stops with FaultKind Immediate, at this op's source instruction, when the i1
         // operand 0 is set.
         FaultIf,
+        // Leaves the block for Immediate, as Jump does, when the i1 operand 0 is set; title
+        // state is at its homes there.
+        ExitIf,
+        // Orders every earlier access before every later one, as MFENCE does.
+        Fence,
         // The ops below end a block, and only they do.
         // Goes on at Immediate, through a jump that may be linked.
         Jump,
@@ -238,6 +243,8 @@ namespace bjit::bil
         { Opcode::CmpXchg, "cmpxchg", Shape::CmpXchg, 3, true, false, IntegerTypes },
         { Opcode::Barrier, "barrier", Shape::Plain, 0, false, false, 0 },
         { Opcode::FaultIf, "faultif", Shape::Conditional, 1, false, false, 0 },
+        { Opcode::ExitIf, "exitif", Shape::Conditional, 1, false, false, 0 },
+        { Opcode::Fence, "fence", Shape::Plain, 0, false, false, 0 },
         { Opcode::Jump, "jump", Shape::Plain, 0, false, true, 0 },
         { Opcode::Branch, "branch", Shape::Conditional, 1, false, true, 0 },
         { Opcode::Exit, "exit", Shape::Plain, 0, false, true, 0 },

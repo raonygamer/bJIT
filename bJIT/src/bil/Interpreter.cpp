@@ -762,6 +762,21 @@ namespace bjit::bil
             return nullptr;
         }
 
+        const Instruction* exitIf(const Instruction* instruction, Frame& frame) noexcept
+        {
+            if (get<bool>(frame, instruction->Operands[0]))
+            {
+                return leave(frame, ExitKind::Jump, static_cast<Address>(instruction->Immediate));
+            }
+            return instruction + 1;
+        }
+
+        const Instruction* fence(const Instruction* instruction, Frame&) noexcept
+        {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            return instruction + 1;
+        }
+
         const Instruction* jump(const Instruction* instruction, Frame& frame) noexcept
         {
             return leave(frame, ExitKind::Jump, static_cast<Address>(instruction->Immediate));
@@ -929,6 +944,8 @@ namespace bjit::bil
             table[at(Opcode::CmpXchg)] = integers<CompareExchange>();
             table[at(Opcode::Barrier)] = every(&barrier);
             table[at(Opcode::FaultIf)] = every(&faultIf);
+            table[at(Opcode::ExitIf)] = every(&exitIf);
+            table[at(Opcode::Fence)] = every(&fence);
             table[at(Opcode::Jump)] = every(&jump);
             table[at(Opcode::Branch)] = every(&branch);
             table[at(Opcode::Exit)] = every(&exitTo);

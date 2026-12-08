@@ -104,6 +104,16 @@ namespace bjit::bil
         append({ .Code = Opcode::FaultIf, .Operands = { condition.Index }, .Immediate = static_cast<std::uint64_t>(kind) });
     }
 
+    void Builder::exitIf(Value condition, Address target)
+    {
+        append({ .Code = Opcode::ExitIf, .Operands = { condition.Index }, .Immediate = target });
+    }
+
+    void Builder::fence()
+    {
+        append({ .Code = Opcode::Fence });
+    }
+
     void Builder::jump(Address target)
     {
         append({ .Code = Opcode::Jump, .Immediate = target });

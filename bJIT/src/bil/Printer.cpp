@@ -136,6 +136,9 @@ namespace bjit::bil
         case Opcode::FaultIf:
             std::format_to(out, " {}, {}", operand(0), faultName(op.Immediate));
             break;
+        case Opcode::ExitIf:
+            std::format_to(out, " {}, 0x{:08X}", operand(0), op.Immediate);
+            break;
         case Opcode::Jump:
         case Opcode::Exit:
             std::format_to(out, " 0x{:08X}", op.Immediate);

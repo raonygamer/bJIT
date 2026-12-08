@@ -28,6 +28,12 @@ set(BJIT_SOURCES
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
     src/hook/HookActivity.cpp
+    src/lift/i386/Arithmetic.cpp
+    src/lift/i386/Control.cpp
+    src/lift/i386/Lifter.cpp
+    src/lift/i386/Shift.cpp
+    src/lift/i386/String.cpp
+    src/lift/i386/TitleLayout.cpp
     src/hook/HookManager.cpp
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp

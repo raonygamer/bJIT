@@ -1,0 +1,742 @@
+#include "Check.hpp"
+#include "SyntheticXBE.hpp"
+
+#include "bil/Interpreter.hpp"
+#include "bil/Printer.hpp"
+#include "execute/ThreadContext.hpp"
+#include "lift/i386/Lifter.hpp"
+#include "lift/i386/TitleLayout.hpp"
+#include "translate/DecodedInstruction.hpp"
+
+#include <bjit/Execution.hpp>
+#include <bjit/Memory.hpp>
+#include <bjit/Recompiler.hpp>
+
+#include <asmjit/x86.h>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <print>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// The i386 lifter, against the host: each case runs natively, as the translation runs it
+// on x86-64, and lifted and interpreted, from the same registers, flags and memory; what
+// they leave in the general registers, the flags the case defines and the memory around
+// its buffer must match.
+namespace bjit::tests
+{
+    namespace
+    {
+        namespace x86 = asmjit::x86;
+        using A = x86::Assembler;
+
+        constexpr Address Buffer = SyntheticXBE::DataAddress + 0x100;
+        // Where the case's flags are stored as it ends.
+        constexpr Address FlagsAt = Buffer + 0x80;
+        // The memory the cases may change, which is set before each run and compared after.
+        constexpr Address Region = Buffer - 0x40;
+        constexpr std::uint32_t RegionSize = 0x100;
+        // The interpreted run's stack, at the end of .data.
+        constexpr Address StackTop = SyntheticXBE::DataAddress + 0x1F00;
+        constexpr std::uint32_t ArithmeticFlags = 0x8D5;
+
+        struct Inputs
+        {
+            // EAX, ECX, EDX, EBX, and, skipping ESP, EBP, ESI, EDI.
+            std::array<std::uint32_t, 8> Registers;
+            std::uint32_t Flags;
+        };
+
+        constexpr Inputs InputSets[] = {
+            { { 0x7FFFFFFF, 0x00000001, 0x80000000, 0xFFFFFFFF, 0, 0x12345678, 0x00000000, 0x00000003 }, 0x202 },
+            { { 0xDEADBEEF, 0x0000001F, 0x00000081, 0x7FFF8000, 0, 0xFFFF0001, 0x55AA55AA, 0x00000020 }, 0xAD7 },
+            { { 0x00000000, 0x00000002, 0xFFFFFFFE, 0x00000080, 0, 0x00008000, 0x00000001, 0x00000010 }, 0x203 },
+            { { 0x80000000, 0x00000007, 0x00000000, 0x0000FFFF, 0, 0x80000001, 0x7FFFFFFF, 0xFFFFFF80 }, 0xA96 },
+        };
+
+        void resetMemory()
+        {
+            for (std::uint32_t i = 0; i < RegionSize; i += 4)
+            {
+                store<std::uint32_t>(Region + i, 0x9E3779B9u * (i + 1) ^ (i << 20));
+            }
+        }
+
+        std::vector<std::uint8_t> regionBytes()
+        {
+            std::vector<std::uint8_t> bytes(RegionSize);
+            for (std::uint32_t i = 0; i < RegionSize; i++)
+            {
+                bytes[i] = load<std::uint8_t>(Region + i);
+            }
+            return bytes;
+        }
+
+        struct Outcome
+        {
+            std::array<std::uint32_t, 8> Registers{};
+            std::vector<std::uint8_t> Memory;
+            bool Finished = false;
+            std::string Problem;
+        };
+
+        // Decodes the block at address as the translator does, up to the first instruction
+        // that ends it.
+        std::vector<DecodedInstruction> decodeBlock(const ZydisDecoder& decoder, Address address)
+        {
+            std::vector<DecodedInstruction> block;
+            for (std::uint32_t count = 0; count < 64; count++)
+            {
+                DecodedInstruction& decoded = block.emplace_back();
+                decoded.Address = address;
+                if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, toPointer<const void>(address), ZYDIS_MAX_INSTRUCTION_LENGTH, &decoded.Instruction, decoded.Operands.data())))
+                {
+                    block.pop_back();
+                    break;
+                }
+                address += decoded.Instruction.length;
+                if (endsBlock(decoded.Instruction))
+                {
+                    break;
+                }
+            }
+            return block;
+        }
+
+        // Runs the title code at entry lifted and interpreted, block after block, until it
+        // returns to ThreadExitAddress.
+        Outcome interpret(const Inputs& inputs)
+        {
+            ZydisDecoder decoder;
+            ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+            ThreadContext context{};
+            context.GPR[4] = StackTop - 4;
+            store<std::uint32_t>(StackTop - 4, ThreadExitAddress);
+            context.EIP = SyntheticXBE::TextAddress;
+            context.EFLAGS = inputs.Flags;
+            bil::Interpreter interpreter;
+            Outcome outcome;
+            for (std::uint32_t blocks = 0; blocks < 100'000; blocks++)
+            {
+                if (context.EIP == ThreadExitAddress)
+                {
+                    outcome.Finished = true;
+                    break;
+                }
+                const std::vector<DecodedInstruction> decoded = decodeBlock(decoder, context.EIP);
+                bil::Block block{ .Layout = &lift::titleLayout() };
+                lift::Lifter lifter(block);
+                lifter.lift(decoded);
+                auto prepared = bil::Interpreter::prepare(block);
+                if (!prepared)
+                {
+                    outcome.Problem = prepared.error().Message + "\n" + bil::print(block);
+                    break;
+                }
+                const bil::BlockExit exit = interpreter.run(*prepared, &context);
+                if (exit.Kind == bil::ExitKind::Stop)
+                {
+                    outcome.Problem = std::format("stopped, reason {} at 0x{:08X}\n{}", static_cast<unsigned>(exit.Reason), exit.Source, bil::print(block));
+                    break;
+                }
+                context.EIP = exit.Target;
+            }
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                outcome.Registers[i] = context.GPR[i];
+            }
+            outcome.Memory = regionBytes();
+            return outcome;
+        }
+
+        // The flags the code leaves defined, as Zydis says each instruction defines them, from
+        // all being defined at its start.
+        std::uint32_t definedFlags(std::span<const std::uint8_t> code)
+        {
+            ZydisDecoder decoder;
+            ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+            std::uint32_t defined = ArithmeticFlags;
+            std::size_t offset = 0;
+            ZydisDecodedInstruction instruction;
+            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+            while (offset < code.size() && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code.data() + offset, code.size() - offset, &instruction, operands)))
+            {
+                if (instruction.cpu_flags != nullptr)
+                {
+                    const std::uint32_t undefined = instruction.cpu_flags->undefined;
+                    const std::uint32_t written = instruction.cpu_flags->modified | instruction.cpu_flags->set_0 | instruction.cpu_flags->set_1;
+                    defined = ((defined & ~undefined) | (written & ~undefined)) & ArithmeticFlags;
+                }
+                offset += instruction.length;
+            }
+            return defined;
+        }
+
+        constexpr const char* RegisterNames[] = { "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI" };
+
+        // Runs body natively and interpreted from each input set, and compares. ignored are
+        // flags the case leaves undefined in ways Zydis does not tell.
+        void expectSame(std::string_view name, const std::function<void(A&)>& body, std::uint32_t ignored = 0)
+        {
+            // The body alone, to find the flags it defines.
+            asmjit::CodeHolder bodyHolder;
+            bodyHolder.init(asmjit::Environment(asmjit::Arch::kX86), SyntheticXBE::TextAddress);
+            A bodyAssembler(&bodyHolder);
+            body(bodyAssembler);
+            const asmjit::CodeBuffer& bodyBuffer = bodyHolder.text_section()->buffer();
+            const std::uint32_t compared = definedFlags({ bodyBuffer.data(), bodyBuffer.size() }) & ~ignored;
+
+            for (std::size_t set = 0; set < std::size(InputSets); set++)
+            {
+                const Inputs& inputs = InputSets[set];
+                asmjit::CodeHolder holder;
+                holder.init(asmjit::Environment(asmjit::Arch::kX86), SyntheticXBE::TextAddress);
+                A a(&holder);
+                a.push(inputs.Flags);
+                a.popfd();
+                const x86::Gp registers[] = { x86::eax, x86::ecx, x86::edx, x86::ebx, x86::esp, x86::ebp, x86::esi, x86::edi };
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    if (i != 4)
+                    {
+                        a.mov(registers[i], inputs.Registers[i]);
+                    }
+                }
+                body(a);
+                a.pushfd();
+                a.pop(x86::dword_ptr(FlagsAt));
+                a.ret();
+                // Label addresses taken as values are relocations until the code is placed.
+                holder.relocate_to_base(SyntheticXBE::TextAddress);
+                const asmjit::CodeBuffer& buffer = holder.text_section()->buffer();
+                const std::vector<std::uint8_t> bytes(buffer.data(), buffer.data() + buffer.size());
+                BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
+
+                Recompiler recompiler;
+                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
+                resetMemory();
+                const auto stop = recompiler.run();
+                BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+                if (!stop || stop->Reason != StopReason::ThreadExit)
+                {
+                    std::println(stderr, "{} [{}]: native run did not finish", name, set);
+                    continue;
+                }
+                Outcome native;
+                const RegisterState& out = stop->Registers;
+                native.Registers = { out.EAX, out.ECX, out.EDX, out.EBX, out.ESP, out.EBP, out.ESI, out.EDI };
+                native.Memory = regionBytes();
+
+                resetMemory();
+                const Outcome lifted = interpret(inputs);
+                if (!lifted.Finished)
+                {
+                    BJIT_CHECK(lifted.Finished);
+                    std::println(stderr, "{} [{}]: {}", name, set, lifted.Problem);
+                    continue;
+                }
+                bool same = true;
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    if (i != 4 && native.Registers[i] != lifted.Registers[i])
+                    {
+                        std::println(stderr, "{} [{}]: {} native {:#010x} lifted {:#010x}", name, set, RegisterNames[i], native.Registers[i], lifted.Registers[i]);
+                        same = false;
+                    }
+                }
+                const std::uint32_t flagsOffset = FlagsAt - Region;
+                for (std::uint32_t i = 0; i < RegionSize; i++)
+                {
+                    const bool flags = i >= flagsOffset && i < flagsOffset + 4;
+                    if (!flags && native.Memory[i] != lifted.Memory[i])
+                    {
+                        std::println(stderr, "{} [{}]: memory {:#x} native {:#04x} lifted {:#04x}", name, set, Region + i, native.Memory[i], lifted.Memory[i]);
+                        same = false;
+                    }
+                }
+                const auto flagsOf = [&](const Outcome& outcome)
+                {
+                    std::uint32_t value = 0;
+                    for (std::uint32_t i = 0; i < 4; i++)
+                    {
+                        value |= std::uint32_t{ outcome.Memory[flagsOffset + i] } << (i * 8);
+                    }
+                    return value;
+                };
+                if ((flagsOf(native) & compared) != (flagsOf(lifted) & compared))
+                {
+                    std::println(stderr, "{} [{}]: flags native {:#05x} lifted {:#05x}, compared {:#05x}", name, set, flagsOf(native) & compared, flagsOf(lifted) & compared, compared);
+                    same = false;
+                }
+                BJIT_CHECK(same);
+            }
+        }
+
+        const auto dword = [](Address address)
+        {
+            return x86::dword_ptr(address);
+        };
+
+        const TestCase s_Arithmetic("Lifted ALU instructions match the host's", []
+        {
+            const std::pair<const char*, std::function<void(A&, const x86::Gp&, const x86::Gp&)>> Operations[] = {
+                { "add", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.add(d, s);
+            } },
+                { "or", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.or_(d, s);
+            } },
+                { "adc", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.adc(d, s);
+            } },
+                { "sbb", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.sbb(d, s);
+            } },
+                { "and", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.and_(d, s);
+            } },
+                { "sub", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.sub(d, s);
+            } },
+                { "xor", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.xor_(d, s);
+            } },
+                { "cmp", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.cmp(d, s);
+            } },
+                { "test", [](A& a, const x86::Gp& d, const x86::Gp& s)
+            {
+                a.test(d, s);
+            } },
+            };
+            for (const auto& [name, emit] : Operations)
+            {
+                expectSame(std::format("{} eax, ebx", name), [&](A& a)
+                {
+                    emit(a, x86::eax, x86::ebx);
+                });
+                expectSame(std::format("{} ah, cl", name), [&](A& a)
+                {
+                    emit(a, x86::ah, x86::cl);
+                });
+                expectSame(std::format("{} dx, si", name), [&](A& a)
+                {
+                    emit(a, x86::dx, x86::si);
+                });
+            }
+            expectSame("add eax, -1", [](A& a)
+            {
+                a.add(x86::eax, -1);
+            });
+            expectSame("sub ecx, 0x7F", [](A& a)
+            {
+                a.sub(x86::ecx, 0x7F);
+            });
+            expectSame("adc [buffer], edx", [](A& a)
+            {
+                a.adc(dword(Buffer), x86::edx);
+            });
+            expectSame("sbb ebx, [buffer + 4]", [](A& a)
+            {
+                a.sbb(x86::ebx, dword(Buffer + 4));
+            });
+            expectSame("cmp byte [buffer + 1], al", [](A& a)
+            {
+                a.cmp(x86::byte_ptr(Buffer + 1), x86::al);
+            });
+            expectSame("xor word [buffer + 2], 0x1234", [](A& a)
+            {
+                a.xor_(x86::word_ptr(Buffer + 2), 0x1234);
+            });
+            expectSame("inc, dec", [](A& a)
+            {
+                a.inc(x86::eax);
+                a.dec(x86::bl);
+                a.inc(dword(Buffer));
+            });
+            expectSame("neg eax", [](A& a)
+            {
+                a.neg(x86::eax);
+            });
+            expectSame("neg cl; not edx", [](A& a)
+            {
+                a.neg(x86::cl);
+                a.not_(x86::edx);
+            });
+            expectSame("lock add, xadd, cmpxchg, xchg", [](A& a)
+            {
+                a.lock().add(dword(Buffer), x86::eax);
+                a.lock().xadd(dword(Buffer + 4), x86::ebx);
+                a.lock().cmpxchg(dword(Buffer + 8), x86::ecx);
+                a.xchg(dword(Buffer + 12), x86::edx);
+                a.lock().dec(dword(Buffer + 16));
+                a.lock().and_(dword(Buffer + 20), x86::esi);
+            });
+            expectSame("cmpxchg matching", [](A& a)
+            {
+                a.mov(x86::eax, dword(Buffer));
+                a.cmpxchg(dword(Buffer), x86::ecx);
+                a.cmpxchg(x86::ebx, x86::edx);
+                a.mov(x86::eax, x86::esi);
+                a.cmpxchg(x86::esi, x86::edi);
+            });
+            expectSame("xadd, xchg registers", [](A& a)
+            {
+                a.xadd(x86::eax, x86::ecx);
+                a.xchg(x86::ebx, x86::edx);
+                a.xchg(x86::al, x86::ah);
+            });
+        });
+
+        const TestCase s_Multiply("Lifted multiplication and division match the host's", []
+        {
+            expectSame("imul eax, ebx", [](A& a)
+            {
+                a.imul(x86::eax, x86::ebx);
+            });
+            expectSame("imul dx, cx, 300", [](A& a)
+            {
+                a.imul(x86::dx, x86::cx, 300);
+            });
+            expectSame("imul esi, [buffer], -7", [](A& a)
+            {
+                a.imul(x86::esi, dword(Buffer), -7);
+            });
+            expectSame("mul ebx", [](A& a)
+            {
+                a.mul(x86::ebx);
+            });
+            expectSame("imul ecx", [](A& a)
+            {
+                a.imul(x86::ecx);
+            });
+            expectSame("mul cl; imul byte [buffer]", [](A& a)
+            {
+                a.mul(x86::cl);
+                a.mov(x86::ebx, x86::eax);
+                a.imul(x86::byte_ptr(Buffer));
+            });
+            expectSame("mul si", [](A& a)
+            {
+                a.mul(x86::si);
+            });
+            expectSame("div", [](A& a)
+            {
+                a.mov(x86::edx, 3);
+                a.mov(x86::ecx, 0x10001);
+                a.div(x86::ecx);
+                a.mov(x86::ebx, x86::eax);
+                a.mov(x86::eax, 1000);
+                a.mov(x86::cl, 7);
+                a.div(x86::cl);
+                a.mov(x86::esi, x86::eax);
+                a.mov(x86::dx, 2);
+                a.mov(x86::ax, 0x1234);
+                a.mov(x86::cx, 0x100);
+                a.div(x86::cx);
+            });
+            expectSame("idiv", [](A& a)
+            {
+                a.mov(x86::eax, -1000);
+                a.cdq();
+                a.mov(x86::ecx, 7);
+                a.idiv(x86::ecx);
+                a.mov(x86::ebx, x86::edx);
+                a.mov(x86::ax, -100);
+                a.mov(x86::cl, -9);
+                a.idiv(x86::cl);
+            });
+        });
+
+        const TestCase s_Shift("Lifted shifts and rotates match the host's", []
+        {
+            // OF is defined for counts of 1 only.
+            constexpr std::uint32_t OF = 0x800;
+            expectSame("shl eax, 1; shr ebx, 1; sar edx, 1", [](A& a)
+            {
+                a.shl(x86::eax, 1);
+                a.shr(x86::ebx, 1);
+                a.sar(x86::edx, 1);
+            });
+            expectSame("shl eax, 5", [](A& a)
+            {
+                a.shl(x86::eax, 5);
+            }, OF);
+            expectSame("shr ebx, 31", [](A& a)
+            {
+                a.shr(x86::ebx, 31);
+            }, OF);
+            expectSame("sar edx, cl", [](A& a)
+            {
+                a.sar(x86::edx, x86::cl);
+            }, OF);
+            expectSame("shl esi, cl", [](A& a)
+            {
+                a.shl(x86::esi, x86::cl);
+            }, OF);
+            expectSame("shr ax, 3; shl dl, 2", [](A& a)
+            {
+                a.shr(x86::ax, 3);
+                a.shl(x86::dl, 2);
+            }, OF);
+            expectSame("sar byte [buffer + 3], 1", [](A& a)
+            {
+                a.sar(x86::byte_ptr(Buffer + 3), 1);
+            });
+            expectSame("rol eax, 1; ror ebx, 1", [](A& a)
+            {
+                a.rol(x86::eax, 1);
+                a.ror(x86::ebx, 1);
+            });
+            expectSame("rol edx, cl", [](A& a)
+            {
+                a.rol(x86::edx, x86::cl);
+            }, OF);
+            expectSame("ror al, 3; rol si, 12", [](A& a)
+            {
+                a.ror(x86::al, 3);
+                a.rol(x86::si, 12);
+            }, OF);
+            expectSame("rcl eax, 1; rcr ebx, 1", [](A& a)
+            {
+                a.rcl(x86::eax, 1);
+                a.rcr(x86::ebx, 1);
+            });
+            expectSame("rcl edx, cl", [](A& a)
+            {
+                a.rcl(x86::edx, x86::cl);
+            }, OF);
+            expectSame("rcr al, 5; rcl si, 9", [](A& a)
+            {
+                a.rcr(x86::al, 5);
+                a.rcl(x86::si, 9);
+            }, OF);
+            expectSame("shld eax, ebx, 8; shrd edx, esi, 1", [](A& a)
+            {
+                a.shld(x86::eax, x86::ebx, 8);
+                a.shrd(x86::edx, x86::esi, 1);
+            }, OF);
+            expectSame("shrd [buffer], edi, cl", [](A& a)
+            {
+                a.shrd(dword(Buffer), x86::edi, x86::cl);
+            }, OF);
+        });
+
+        const TestCase s_Bits("Lifted bit instructions match the host's", []
+        {
+            expectSame("bt, bts, btr, btc on registers", [](A& a)
+            {
+                a.bt(x86::eax, x86::ecx);
+                a.bts(x86::ebx, 3);
+                a.btr(x86::edx, x86::esi);
+                a.btc(x86::di, 15);
+            });
+            expectSame("bts, btc in memory, by register", [](A& a)
+            {
+                a.and_(x86::ecx, 0xFF);
+                a.and_(x86::edi, 0x3F);
+                a.and_(x86::edx, 0x7F);
+                a.bts(dword(Buffer), x86::ecx);
+                a.lock().btc(dword(Buffer + 8), x86::edi);
+                a.bt(dword(Buffer + 4), x86::edx);
+            });
+            expectSame("bsf, bsr", [](A& a)
+            {
+                a.bsf(x86::esi, x86::eax);
+                a.bsr(x86::edi, x86::ebx);
+                a.bsf(x86::dx, x86::cx);
+            });
+            expectSame("bswap, conversions", [](A& a)
+            {
+                a.bswap(x86::eax);
+                a.cbw();
+                a.cwde();
+                a.mov(x86::ebx, x86::eax);
+                a.mov(x86::eax, x86::edx);
+                a.cwd();
+                a.mov(x86::ecx, x86::edx);
+                a.cdq();
+            });
+            expectSame("movzx, movsx, lea", [](A& a)
+            {
+                a.movzx(x86::eax, x86::bh);
+                a.movsx(x86::ecx, x86::byte_ptr(Buffer + 3));
+                a.movsx(x86::dx, x86::bl);
+                a.movzx(x86::esi, x86::word_ptr(Buffer + 6));
+                a.lea(x86::edi, x86::ptr(x86::ebx, x86::edi, 2, -12));
+                a.lea(x86::bx, x86::ptr(x86::eax, 0x10000));
+            });
+            expectSame("lahf, sahf, clc, stc, cmc", [](A& a)
+            {
+                a.lahf();
+                a.mov(x86::ebx, x86::eax);
+                a.mov(x86::ah, 0xD5);
+                a.sahf();
+                a.cmc();
+                a.setc(x86::cl);
+                a.stc();
+                a.setc(x86::ch);
+                a.clc();
+            });
+            expectSame("xlat", [](A& a)
+            {
+                a.mov(x86::ebx, Buffer);
+                a.and_(x86::eax, 0x3F);
+                a.xlatb();
+            });
+        });
+
+        const TestCase s_Conditions("Lifted conditions match the host's", []
+        {
+            for (std::uint32_t code = 0; code < 16; code++)
+            {
+                expectSame(std::format("setcc {} after cmp", code), [code](A& a)
+                {
+                    a.cmp(x86::eax, x86::ebx);
+                    const auto cond = static_cast<x86::CondCode>(code);
+                    a.emit(x86::Inst::setcc_from_cond(cond), x86::cl);
+                    a.cmp(x86::dl, x86::bl);
+                    a.emit(x86::Inst::setcc_from_cond(cond), x86::ch);
+                    a.emit(x86::Inst::cmovcc_from_cond(cond), x86::esi, x86::edi);
+                });
+            }
+        });
+
+        const TestCase s_Stack("Lifted stack instructions match the host's", []
+        {
+            expectSame("push, pop", [](A& a)
+            {
+                a.push(x86::eax);
+                a.push(dword(Buffer));
+                a.push(-5);
+                a.push(x86::esp);
+                a.pop(x86::ebx);
+                a.sub(x86::ebx, x86::esp);
+                a.pop(dword(Buffer + 8));
+                a.pop(x86::ecx);
+                a.pop(x86::edx);
+            });
+            expectSame("pushad, popad", [](A& a)
+            {
+                a.pushad();
+                a.mov(x86::eax, 1);
+                a.mov(x86::esi, 2);
+                a.mov(x86::ebx, x86::ptr(x86::esp, 12));
+                a.sub(x86::ebx, x86::esp);
+                a.mov(dword(Buffer), x86::ebx);
+                a.popad();
+            });
+            expectSame("pushfd, popfd", [](A& a)
+            {
+                a.pushfd();
+                a.pop(x86::eax);
+                a.and_(x86::eax, 0x8D5);
+                // Only the arithmetic flags and DF: TF would trap.
+                a.and_(x86::ebx, 0xCD5);
+                a.or_(x86::ebx, 0x202);
+                a.push(x86::ebx);
+                a.popfd();
+                a.std();
+                a.pushfd();
+                a.pop(x86::ecx);
+                a.cld();
+            });
+            expectSame("enter-like frame, leave", [](A& a)
+            {
+                a.push(x86::ebp);
+                a.mov(x86::ebp, x86::esp);
+                a.push(x86::eax);
+                a.push(x86::ebx);
+                a.mov(x86::ecx, x86::ptr(x86::ebp, -4));
+                a.leave();
+                a.mov(x86::edx, x86::ebp);
+            });
+        });
+
+        const TestCase s_Strings("Lifted string instructions match the host's", []
+        {
+            expectSame("rep movsd, rep stosb", [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, Buffer + 0x40);
+                a.mov(x86::ecx, 5);
+                a.rep().movsd();
+                a.mov(x86::ecx, 7);
+                a.rep().stosb();
+                a.mov(x86::ecx, 0);
+                a.rep().movsb();
+            });
+            expectSame("std; lodsw; stosd; cld", [](A& a)
+            {
+                a.mov(x86::esi, Buffer + 0x10);
+                a.mov(x86::edi, Buffer + 0x30);
+                a.std();
+                a.lodsw();
+                a.stosd();
+                a.cld();
+            });
+            expectSame("repe cmpsb, repne scasb", [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, Buffer);
+                a.mov(x86::ecx, 6);
+                a.repe().cmpsb();
+                a.mov(x86::ebx, x86::ecx);
+                a.mov(x86::edi, Buffer);
+                a.mov(x86::al, x86::byte_ptr(Buffer + 9));
+                a.mov(x86::ecx, 0x20);
+                a.repne().scasb();
+            });
+        });
+
+        const TestCase s_Control("Lifted branches, calls and returns match the host's", []
+        {
+            expectSame("jcc, loop, jecxz", [](A& a)
+            {
+                asmjit::Label top = a.new_label();
+                asmjit::Label skip = a.new_label();
+                asmjit::Label done = a.new_label();
+                a.and_(x86::ecx, 7);
+                a.jecxz(done);
+                a.bind(top);
+                a.add(x86::ebx, x86::ecx);
+                a.cmp(x86::ebx, x86::eax);
+                a.jl(skip);
+                a.inc(x86::edx);
+                a.bind(skip);
+                a.loop(top);
+                a.bind(done);
+            });
+            expectSame("call, ret, indirect", [](A& a)
+            {
+                asmjit::Label function = a.new_label();
+                asmjit::Label over = a.new_label();
+                asmjit::Label target = a.new_label();
+                a.call(function);
+                a.lea(x86::esi, x86::ptr(target));
+                a.call(x86::esi);
+                a.lea(x86::edi, x86::ptr(over));
+                a.jmp(x86::edi);
+                a.bind(function);
+                a.add(x86::eax, 3);
+                a.ret();
+                a.bind(target);
+                a.inc(x86::ecx);
+                a.ret();
+                a.bind(over);
+            });
+        });
+    }
+}
