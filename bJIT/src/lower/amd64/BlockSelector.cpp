@@ -238,11 +238,12 @@ namespace bjit::lower::amd64
         class BlockSelector
         {
         public:
-            BlockSelector(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, MachineBlock& code) :
+            BlockSelector(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, bool bmi2, MachineBlock& code) :
                 m_Block(block),
                 m_Ops(block.Ops),
                 m_Instructions(instructions),
                 m_Based(based),
+                m_BMI2(bmi2),
                 m_Code(code)
             {
             }
@@ -297,6 +298,15 @@ namespace bjit::lower::amd64
                 m_FinalSlot.assign(count, Nothing);
                 m_Groups.clear();
                 m_GroupAt.assign(count, Nothing);
+                m_InsertedInto.assign(count, Nothing);
+                for (std::uint32_t i = 0; i < count; i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code == Opcode::Insert && op.Immediate == 0 && (op.Auxiliary == 8 || op.Auxiliary == 16) && op.DataType == Type::I32)
+                    {
+                        m_InsertedInto[op.Operands[1]] = i;
+                    }
+                }
                 // The flags each instruction writes, and the ops that compute them, which
                 // RFLAGS holds rather than registers.
                 for (std::uint32_t first = 0; first < count;)
@@ -1213,7 +1223,7 @@ namespace bjit::lower::amd64
                 case Opcode::Extract: {
                     if (op.Code == Opcode::Extract && op.Immediate != 0)
                     {
-                        return std::nullopt;
+                        return extractHigh(value);
                     }
                     if (op.Code == Opcode::Extract && op.Auxiliary != width && op.Auxiliary != 8 && op.Auxiliary != 16)
                     {
@@ -1297,6 +1307,11 @@ namespace bjit::lower::amd64
                     {
                         return std::nullopt;
                     }
+                    // The part's operation, done in place.
+                    if (m_Value[value] != Nothing)
+                    {
+                        return m_Value[value];
+                    }
                     reg = fresh();
                     copy(gpOf(reg, 64), gpOf(*whole, 64));
                     inst(x86::Inst::kIdMov, { gpOf(reg, op.Auxiliary), *part });
@@ -1358,11 +1373,6 @@ namespace bjit::lower::amd64
                         id = form;
                     }
                 }
-                const std::optional<std::uint32_t> left = compute(op.Operands[0]);
-                if (!left)
-                {
-                    return std::nullopt;
-                }
                 std::optional<Operand> right;
                 if (op.Code != Opcode::Neg)
                 {
@@ -1372,19 +1382,49 @@ namespace bjit::lower::amd64
                         return std::nullopt;
                     }
                 }
-                const std::uint8_t hint = m_FinalSlot[value] != Nothing ? HomeTable[m_FinalSlot[value]] : 0xFF;
-                const std::uint32_t reg = newRegister(RegisterClass::General, hint);
-                copy(gpOf(reg, 64), gpOf(*left, 64));
-                if (right)
+                const std::optional<std::uint32_t> reg = twoAddress(id, value, op.Operands[0], op.Code == Opcode::Neg ? Nothing : op.Operands[1], width, right);
+                garble(AllFlags);
+                return reg;
+            }
+
+            // Host instruction id on a copy of left, with right, the operand of value right
+            // where it has one; the copy becomes result. Where result goes back into the low
+            // byte or word of the register left was taken from, the copy is of that whole
+            // register, which becomes the Insert's value too; where right is left, the copy
+            // is both operands, so that left need not outlive it.
+            std::optional<std::uint32_t> twoAddress(InstId id, std::uint32_t result, std::uint32_t left, std::uint32_t rightValue, std::uint32_t width, const std::optional<Operand>& right)
+            {
+                const std::uint32_t inserted = result != Nothing ? m_InsertedInto[result] : Nothing;
+                const bool inPlace = inserted != Nothing && m_Value[inserted] == Nothing && width < 32 && isLowPartOf(left, opOf(inserted).Operands[0], width);
+                const std::uint32_t target = inPlace ? inserted : result;
+                const std::optional<std::uint32_t> source = compute(inPlace ? opOf(inserted).Operands[0] : left);
+                if (!source)
                 {
-                    inst(id, { gpOf(reg, width), *right });
+                    return std::nullopt;
                 }
-                else
+                const std::uint8_t hint = target != Nothing && m_FinalSlot[target] != Nothing ? HomeTable[m_FinalSlot[target]] : 0xFF;
+                const std::uint32_t reg = newRegister(RegisterClass::General, hint);
+                copy(gpOf(reg, 64), gpOf(*source, 64));
+                if (rightValue == Nothing)
                 {
                     inst(id, { gpOf(reg, width) });
                 }
-                garble(AllFlags);
-                m_Value[value] = reg;
+                else if (rightValue == left && right->is_reg())
+                {
+                    inst(id, { gpOf(reg, width), gpOf(reg, width) });
+                }
+                else
+                {
+                    inst(id, { gpOf(reg, width), *right });
+                }
+                if (result != Nothing)
+                {
+                    m_Value[result] = reg;
+                }
+                if (inPlace)
+                {
+                    m_Value[inserted] = reg;
+                }
                 return reg;
             }
 
@@ -1467,28 +1507,9 @@ namespace bjit::lower::amd64
                     }
                     inst(group.Kind == Form::Sub ? x86::Inst::kIdCmp : x86::Inst::kIdTest, { first, second });
                 }
-                else
+                else if (!twoAddress(info.Id, group.Result, group.Left, unary ? Nothing : group.Right, width, right))
                 {
-                    const std::optional<std::uint32_t> left = compute(group.Left);
-                    if (!left)
-                    {
-                        return failed(m_Instruction);
-                    }
-                    const std::uint8_t hint = group.Result != Nothing && m_FinalSlot[group.Result] != Nothing ? HomeTable[m_FinalSlot[group.Result]] : 0xFF;
-                    const std::uint32_t reg = newRegister(RegisterClass::General, hint);
-                    copy(gpOf(reg, 64), gpOf(*left, 64));
-                    if (unary)
-                    {
-                        inst(info.Id, { gpOf(reg, width) });
-                    }
-                    else
-                    {
-                        inst(info.Id, { gpOf(reg, width), *right });
-                    }
-                    if (group.Result != Nothing)
-                    {
-                        m_Value[group.Result] = reg;
-                    }
+                    return failed(m_Instruction);
                 }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
@@ -1532,6 +1553,44 @@ namespace bjit::lower::amd64
             {
                 const Op& op = opOf(value);
                 return (op.Code == Opcode::GetState && op.Immediate == slots::ESP) || m_Slot[slots::ESP] == value;
+            }
+
+            // A byte or word from above bit 0, as AH and its kind: RORX brings it to the
+            // bottom without changing the flags.
+            std::optional<std::uint32_t> extractHigh(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                const std::uint32_t field = op.Auxiliary;
+                if (!m_BMI2 || (field != 8 && field != 16) || op.Immediate + field > widthOf(opOf(op.Operands[0]).DataType) || width < field)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> source = compute(op.Operands[0]);
+                if (!source)
+                {
+                    return std::nullopt;
+                }
+                const std::uint8_t hint = m_FinalSlot[value] != Nothing ? HomeTable[m_FinalSlot[value]] : 0xFF;
+                const std::uint32_t reg = newRegister(RegisterClass::General, hint);
+                inst(x86::Inst::kIdRorx, { gpOf(reg, 32), gpOf(*source, 32), Imm(static_cast<std::int64_t>(op.Immediate)) });
+                if (width > field)
+                {
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, field) });
+                }
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // Whether part is whole's low width bits.
+            bool isLowPartOf(std::uint32_t part, std::uint32_t whole, std::uint32_t width) const
+            {
+                const Op& op = opOf(part);
+                if (op.Operands[0] != whole || widthOf(op.DataType) != width)
+                {
+                    return false;
+                }
+                return op.Code == Opcode::Truncate || (op.Code == Opcode::Extract && op.Immediate == 0);
             }
 
             // Whether value can be computed later by one LEA, from values already in
@@ -1713,6 +1772,7 @@ namespace bjit::lower::amd64
             const std::vector<Op>& m_Ops;
             std::span<const BlockInstruction> m_Instructions;
             bool m_Based;
+            bool m_BMI2;
             MachineBlock& m_Code;
 
             std::uint32_t m_At = 0;
@@ -1730,6 +1790,7 @@ namespace bjit::lower::amd64
             static thread_local inline std::vector<Group> s_Groups;
             static thread_local inline std::vector<PendingMarks> s_PendingMarks;
             static thread_local inline std::vector<std::uint32_t> s_GroupAt;
+            static thread_local inline std::vector<std::uint32_t> s_InsertedInto;
 
             std::vector<std::uint32_t>& m_Value = s_Value;
             std::vector<bool>& m_Covered = s_Covered;
@@ -1739,6 +1800,8 @@ namespace bjit::lower::amd64
             std::vector<Group>& m_Groups = s_Groups;
             std::vector<PendingMarks>& m_PendingMarks = s_PendingMarks;
             std::vector<std::uint32_t>& m_GroupAt = s_GroupAt;
+            // The Insert that puts each value into a register's low byte or word, if any.
+            std::vector<std::uint32_t>& m_InsertedInto = s_InsertedInto;
 
             std::array<std::uint32_t, RegisterCount> m_Entry{};
             std::array<std::uint32_t, RegisterCount> m_Slot{};
@@ -1769,9 +1832,9 @@ namespace bjit::lower::amd64
         return true;
     }
 
-    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, MachineBlock& code)
+    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, bool bmi2, MachineBlock& code)
     {
-        BlockSelector selector(block, instructions, based, code);
+        BlockSelector selector(block, instructions, based, bmi2, code);
         return selector.select();
     }
 }

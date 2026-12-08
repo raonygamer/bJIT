@@ -343,7 +343,29 @@ namespace bjit::tests
                 {
                     emit(a, x86::dx, x86::si);
                 });
+                expectSame(std::format("{} bl, dl", name), [&](A& a)
+                {
+                    emit(a, x86::bl, x86::dl);
+                });
+                expectSame(std::format("{} edx, edx", name), [&](A& a)
+                {
+                    emit(a, x86::edx, x86::edx);
+                });
             }
+            expectSame("movsx edx, bh; movzx eax, ch; mov si, dx", [](A& a)
+            {
+                a.movsx(x86::edx, x86::bh);
+                a.movzx(x86::eax, x86::ch);
+                a.mov(x86::si, x86::dx);
+            });
+            expectSame("mov eax, ebx; add eax, ecx; mov edx, eax; mov eax, 0; cmp esi, edi", [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.add(x86::eax, x86::ecx);
+                a.mov(x86::edx, x86::eax);
+                a.mov(x86::eax, 0);
+                a.cmp(x86::esi, x86::edi);
+            });
             expectSame("add eax, -1", [](A& a)
             {
                 a.add(x86::eax, -1);

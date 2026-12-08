@@ -39,7 +39,7 @@ namespace bjit::lower::amd64
     // up to end, as lifted: every op is of a kind it has patterns for.
     bool selectable(const bil::Block& block, std::uint32_t first, std::uint32_t end) noexcept;
 
-    // Selects block, whose ops come from instructions, into code. Where it cannot, returns
-    // the index of the instruction to run natively instead.
-    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, MachineBlock& code);
+    // Selects block, whose ops come from instructions, into code; bmi2, whether the host has
+    // BMI2. Where it cannot, returns the index of the instruction to run natively instead.
+    std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, bool bmi2, MachineBlock& code);
 }

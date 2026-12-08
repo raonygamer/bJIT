@@ -169,14 +169,14 @@ namespace bjit
         class BlockBuilder
         {
         public:
-            // shrx is whether the host has BMI2's SHRX, which marks writes without the flags.
+            // bmi2 is whether the host has BMI2, whose SHRX marks writes without the flags.
             // spans, where not null, gets the spans of what the translation adds; returnChecks
             // gets the calls' checks where they return.
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool shrx, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
+            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, bool bmi2, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
                 m_Assembler(assembler),
                 m_ExitStub(exitStub),
                 m_Based(based),
-                m_Shrx(shrx),
+                m_BMI2(bmi2),
                 m_Spans(spans),
                 m_ReturnChecks(returnChecks)
             {
@@ -269,6 +269,11 @@ namespace bjit
             x86::Assembler& assembler() noexcept
             {
                 return m_Assembler;
+            }
+
+            bool bmi2() const noexcept
+            {
+                return m_BMI2;
             }
 
             bool based() const noexcept
@@ -1355,7 +1360,7 @@ namespace bjit
                 {
                     m_Assembler.lea(marks::Last, x86::ptr(marks::Page, size - 1));
                 }
-                if (m_Shrx)
+                if (m_BMI2)
                 {
                     m_Assembler.shrx(marks::Page, marks::Page, marks::Count);
                     if (last)
@@ -1638,7 +1643,7 @@ namespace bjit
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
             bool m_Based;
-            bool m_Shrx;
+            bool m_BMI2;
             std::vector<CodeSpan>* m_Spans;
             std::vector<ReturnCheck>& m_ReturnChecks;
             std::vector<ColdPath> m_Cold;
@@ -2028,7 +2033,7 @@ namespace bjit
                 }
                 magnum::isolateInstructions(s_Lifted, natives);
                 magnum::optimize(s_Lifted);
-                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), s_Code);
+                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.bmi2(), s_Code);
                 if (!failed)
                 {
                     LoweringTranslation translation(builder, translator, block.subspan(index + count), &segment);
@@ -2262,7 +2267,7 @@ namespace bjit
         code.init(m_Runtime.environment());
         x86::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {} };
-        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features.Shrx, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
+        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features.BMI2, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
         if (!check)
         {

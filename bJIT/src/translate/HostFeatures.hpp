@@ -13,8 +13,8 @@ namespace bjit
         static constexpr bool Optimizes = true;
 #endif
 
-        // x86-64: BMI2's SHRX, which marks writes without changing the flags.
-        bool Shrx = false;
+        // x86-64: BMI2, whose SHRX and RORX shift without changing the flags.
+        bool BMI2 = false;
         // A64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
         bool FlagM = false;
         // A64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.

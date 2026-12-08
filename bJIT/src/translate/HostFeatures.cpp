@@ -12,7 +12,7 @@ namespace bjit
         detected.FlagM = features.arm().has_flagm();
         detected.LSE = features.arm().has_lse();
 #else
-        detected.Shrx = features.x86().has_bmi2();
+        detected.BMI2 = features.x86().has_bmi2();
 #endif
         return detected;
     }
