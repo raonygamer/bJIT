@@ -51,15 +51,25 @@ These stay as they are: decoding, block boundaries, `BlockLinker`'s linkable jum
 
 **Types:** `i1`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64` and `v128`. There is no `f80`: x87 stays FP64 as decided, and 80-bit formats are host helpers.
 
-**Title state** is accessed only through explicit ops. Passes can then reason about it:
+**No x86 in the IL.** bIL names no register, flag or instruction of any architecture. Everything specific to i386 lives in two places outside it: the lifter, which says what each instruction does in generic ops, and each lowering's state map, which says where each piece of title state lives on that host.
+
+**Title state** is a set of numbered **slots**, declared by the lifter in a state layout: each slot's type, size, and place in the context. To bIL, slot 3 is an `i32` slot; only the i386 lifter's layout calls it EBX. State is accessed only through explicit ops, so passes can reason about it:
 
 | Op | Meaning |
 | --- | --- |
-| `GetReg r` / `SetReg r, v` | EAX…EDI; partial registers (AL, AH, AX) are extract and insert ops around them |
-| `GetFlag f` / `SetFlags kind, a, b, result` | flags are stored as the operation that produced them ("lazy flags") and computed only where read |
-| `GetXMM`, `SetXMM`, `GetMM`, `SetMM` | vector registers |
-| `X87Get i`, `X87Set i, v`, `X87Push`, `X87Pop` | the stack relative to TOP, resolved statically by a pass where possible |
-| `GetControl`, `SetControl` | the FPU control word, MXCSR and DF |
+| `GetState s` / `SetState s, v` | a slot's value |
+| `GetStateAt base, i` / `SetStateAt base, i, v` | a slot of an array of slots, at a computed index; a pass resolves indices that turn out constant |
+| `Extract v, offset, width` / `Insert v, offset, width, part` | bitfields, for state narrower than its slot |
+
+How the i386 lifter uses them:
+
+- **Registers:** EAX…EDI are eight `i32` slots; AL, AH and AX are extracts and inserts on them.
+- **Flags:** CF, ZF, SF, OF and PF are `i1` slots, DF one more. Arithmetic ops can produce a carry and an overflow alongside their result, and there are generic compares and `PopCount`; the lifter computes each flag from those and stores it. A flag nobody reads is a dead store that a generic pass removes. EFLAGS as `pushfd` sees it is packed from the slots with ordinary bit ops.
+- **x87:** the stack is an array of eight `f64` slots indexed by TOP, which is a slot too. Precision control is the generic `RoundFloat v, bits` op, with bits chosen from the control word.
+- **Vectors and control:** XMM0–7 are `v128` slots, MM0–7 `i64` slots; MXCSR and the FPU control word are slots.
+- **Segments:** an FS-relative access is an add of the KPCR, which the lifter reads from its slot.
+
+**Names in logs.** The printer shows bIL's own name beside the layout's, so logs stay readable without the IL knowing any: `%4 = GetState s3 (EBX)`, `SetState s9 (ZF), %7`. The names come from the lifter's layout; the IL stores only slot numbers.
 
 **Memory:** `Load`, `Store`, `AtomicRMW` and `CmpXchg`. Each carries a width, an address value, and an **ordering class**:
 
@@ -79,15 +89,15 @@ A store's write mark is an attribute, not separate code, so a pass can merge mar
 
 There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `SSE.cpp`, `MMX.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR ops. The behaviours found along the way carry over as IR rules:
 
-- x87 precision control: rounding to 24 or 53 bits is an op the back end lowers (`RoundPrecision`), kept as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
+- x87 precision control: rounding to 24 or 53 bits is `RoundFloat`, which lowerings implement as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
 - Parity across blocks, CF inverted after subtraction (an A64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
 
 ## Passes
 
 Ordered roughly by expected gain on BLACK, from the 2026-12-08 phone profile:
 
-1. **x87 stack in registers.** Within a block, TOP is known after the first FPU instruction, so `X87Get`/`X87Set` become plain SSA values in FP registers. The context is written only at exits and barriers. This is the largest single cost on aarch64 today (`sin`/`cos` alone were 4.4% of title time on amd64).
-2. **Lazy flags and dead flag elimination.** `GetFlag` reads the producing operation; flags never read are never computed. This generalizes the current liveness mask, including across `CMP`/`Jcc` pairs, which fuse into one compare and branch.
+1. **State arrays in registers.** Within a block, TOP is known after the first FPU instruction, so the x87 stack's `GetStateAt`/`SetStateAt` resolve to fixed slots, and those slots become plain SSA values in FP registers. The context is written only at exits and barriers. This is the largest single cost on aarch64 today (`sin`/`cos` alone were 4.4% of title time on amd64).
+2. **Dead state elimination.** A slot written and written again before anything reads it, or never read before the block ends and the next block overwrites it, is never computed: flags nobody reads cost nothing. This generalizes the current flag liveness mask. Lowerings recognise flags computed from one operation and branched on, and emit one compare and branch.
 3. **Ordering elision.** `Local` accesses carry no barrier. For `Shared` accesses the back end picks the cheapest correct lowering by capability (below), and adjacent `Shared` accesses share one barrier where TSO allows it.
 4. **Register state promotion.** Guest registers stay pinned to W19–W26 as now, so this mainly removes redundant extract and insert ops on partial registers, and redundant address arithmetic.
 5. **Write-mark merging.** Port `MarkPlan`: stores to the same page in a block mark it once.
@@ -112,7 +122,7 @@ The goal is to emit what the re-encoder emits now wherever the IR is unchanged, 
 
   The first rule is what a hook or watch barrier does today for all title state, here for one instruction's inputs.
 
-- **Pattern lowering.** IR ops from one i386 instruction lower back to that instruction where its operands allow it, with the memory operand rebased as now. An ALU op whose flags are read keeps the host's native flags, which are the title's, so lazy flags cost nothing here.
+- **Pattern lowering.** IR ops from one i386 instruction lower back to that instruction where its operands allow it, with the memory operand rebased as now. An operation whose flag slots are read lowers to the host's flag-setting instruction, whose flags are the title's, so flags cost nothing here.
 - **Fixed homes.** Title registers in their host registers, ESP in R9, as `amd64/Translator.cpp` keeps them now.
 - **Magnum on IR.** Stack forwarding becomes an IR pass; the stash registers XMM12–XMM15 stay reserved for it.
 - **Check:** the IR path must match today's code size and speed on the bJIT benchmarks and in BLACK's uncapped frame rate before the re-encoder is deleted.
