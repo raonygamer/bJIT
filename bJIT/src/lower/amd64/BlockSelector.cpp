@@ -388,13 +388,13 @@ namespace bjit::lower::amd64
             bool Signed = false;
         };
 
-        // An unsigned division or remainder of 64 bits by a constant other than zero, which
-        // cannot fault: FBSTP's by ten.
+        // An unsigned division or remainder of 32 or 64 bits by a constant other than zero,
+        // which cannot fault: FBSTP's by ten, RCL's and RCR's count by the bits they rotate.
         bool constantDivision(const bil::Block& block, const Op& op)
         {
             const bool unsigned_ = op.Code == Opcode::DivUnsigned || op.Code == Opcode::RemUnsigned;
             const Op& divisor = block.Ops[op.Operands[1]];
-            return unsigned_ && op.DataType == Type::I64 && divisor.Code == Opcode::Const && divisor.Immediate != 0;
+            return unsigned_ && (op.DataType == Type::I32 || op.DataType == Type::I64) && divisor.Code == Opcode::Const && divisor.Immediate != 0;
         }
 
         // The division the ops from first up to end are, where they are one.
@@ -3076,10 +3076,12 @@ namespace bjit::lower::amd64
             bool end(const Op& op)
             {
                 std::optional<x86::CondCode> condition;
-                if (op.Code == Opcode::Branch)
+                const std::optional<CountTest> count = op.Code == Opcode::Branch ? countTestOf(op.Operands[0]) : std::nullopt;
+                if (op.Code == Opcode::Branch && (!count || count->Flag != Nothing))
                 {
+                    const std::uint32_t tested = count ? count->Flag : op.Operands[0];
                     restoreFlags();
-                    condition = conditionOf(op.Operands[0]);
+                    condition = conditionOf(tested);
                     if (!condition)
                     {
                         // Of flags RFLAGS does not hold yet.
@@ -3087,7 +3089,7 @@ namespace bjit::lower::amd64
                         {
                             return false;
                         }
-                        condition = conditionOf(op.Operands[0]);
+                        condition = conditionOf(tested);
                     }
                     if (!condition)
                     {
@@ -3131,7 +3133,7 @@ namespace bjit::lower::amd64
                         kind = ending;
                     }
                 }
-                MachineInstruction& ending = add(kind);
+                MachineInstruction& ending = add(count ? Kind::CountBranch : kind);
                 ending.Reads = AllHomes | (target ? maskOf(x86::r14) : 0);
                 ending.Target = static_cast<Address>(op.Immediate);
                 ending.Other = op.Auxiliary;
@@ -3141,7 +3143,66 @@ namespace bjit::lower::amd64
                 {
                     ending.Condition = *condition;
                 }
+                if (count)
+                {
+                    // JECXZ's goes to the target where ECX is zero and on where it is not;
+                    // LOOP's on where it is zero, and to the target where it is not, or where
+                    // its flag condition holds too.
+                    ending.Immediate = count->WhereZero ? op.Immediate : op.Auxiliary;
+                    if (count->WhereZero)
+                    {
+                        ending.Target = op.Auxiliary;
+                    }
+                    else if (count->Flag == Nothing)
+                    {
+                        ending.Other = ending.Target;
+                    }
+                }
                 return true;
+            }
+
+            // A branch on ECX against zero, which JECXZ takes without the flags: ECX's
+            // value where the block leaves is zero (WhereZero), or is not, and where Flag is
+            // a value, that holds too.
+            struct CountTest
+            {
+                bool WhereZero = false;
+                std::uint32_t Flag = Nothing;
+            };
+
+            std::optional<CountTest> countTestOf(std::uint32_t value) const
+            {
+                const auto ofCount = [&](std::uint32_t compare, Opcode code)
+                {
+                    const Op& op = opOf(compare);
+                    if (op.Code != code)
+                    {
+                        return false;
+                    }
+                    const Op& zero = opOf(op.Operands[1]);
+                    return zero.Code == Opcode::Const && zero.Immediate == 0 && current(op.Operands[0], slots::ECX);
+                };
+                const Op& op = opOf(value);
+                if (ofCount(value, Opcode::Equal))
+                {
+                    return CountTest{ .WhereZero = true };
+                }
+                if (ofCount(value, Opcode::NotEqual))
+                {
+                    return CountTest{};
+                }
+                if (op.Code != Opcode::And || opOf(op.Operands[0]).DataType != Type::I1)
+                {
+                    return std::nullopt;
+                }
+                for (std::uint32_t side = 0; side < 2; side++)
+                {
+                    if (ofCount(op.Operands[side], Opcode::NotEqual))
+                    {
+                        return CountTest{ .Flag = op.Operands[1 - side] };
+                    }
+                }
+                return std::nullopt;
             }
 
             // Conditions, of the flags RFLAGS holds.
@@ -3243,6 +3304,9 @@ namespace bjit::lower::amd64
                     reg = fresh();
                     inst(x86::Inst::kIdMov, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(static_cast<std::uint32_t>(op.Immediate))) });
                     break;
+                case Opcode::DivUnsigned:
+                case Opcode::RemUnsigned:
+                    return constantDivision(m_Block, op) ? divideByConstant(value) : std::nullopt;
                 case Opcode::GetState: {
                     // The title's FS base, the thread's KPCR, from its home in the context.
                     if (op.Immediate == slots::KPCR)
@@ -5844,6 +5908,10 @@ namespace bjit::lower::amd64
             // saveFlags.
             bool emitGroup(Group& group)
             {
+                if (!keepUndefined(group))
+                {
+                    return false;
+                }
                 if (!m_SetsFlags)
                 {
                     return selectGroup(group);
@@ -5856,6 +5924,31 @@ namespace bjit::lower::amd64
                 }
                 m_GuardFlags = true;
                 m_GuardFrom = m_At + 1;
+                return true;
+            }
+
+            // The flags group's host instruction leaves undefined that the title's leaves
+            // as they were (AND's AF), where RFLAGS holds them and an op after reads them:
+            // computed as bits first, which the flags' reconciliation merges back.
+            bool keepUndefined(const Group& group)
+            {
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    const std::uint32_t current = m_FlagSlot[flag];
+                    if ((group.Undefined & bitOf(flag)) == 0 || group.Written[flag] != Nothing || current == AtEntry || m_Value[current] != Nothing || !holdsCurrent(flag))
+                    {
+                        continue;
+                    }
+                    const bool read = std::ranges::any_of(std::span(m_Ops).subspan(m_At + 1), [&](const Op& op)
+                    {
+                        const std::uint32_t count = bil::info(op.Code).OperandCount;
+                        return op.Code != Opcode::SetState && std::ranges::find(std::span(op.Operands).first(count), current) != std::span(op.Operands).first(count).end();
+                    });
+                    if (read && !computeBit(current))
+                    {
+                        return false;
+                    }
+                }
                 return true;
             }
 
@@ -6206,18 +6299,18 @@ namespace bjit::lower::amd64
                 // AND, OR and XOR whose old value only the instruction's flags read: the locked
                 // form is their group's host instruction, which sets them from the result.
                 Group* flagged = nullptr;
-                if (!returns && m_Needed[value])
+                if (!returns)
                 {
                     constexpr std::pair<AtomicOperation, Form> GroupTable[] = { { AtomicOperation::And, Form::And }, { AtomicOperation::Or, Form::Or }, { AtomicOperation::Xor, Form::Xor } };
                     const std::uint32_t at = m_GroupAt[value];
                     Group* group = at != Nothing ? &m_Groups[at] : nullptr;
                     const auto kind = std::ranges::find(GroupTable, operation, &std::pair<AtomicOperation, Form>::first);
                     const bool only = group && !group->Emitted && group->Kind == kind->second && group->Left == value && group->Right == op.Operands[1] && m_Users[value] == 1 && m_User[value] == group->Result && !m_Needed[group->Result];
-                    if (!only)
+                    if (!only && m_Needed[value])
                     {
                         return false;
                     }
-                    flagged = group;
+                    flagged = only ? group : nullptr;
                 }
                 const std::optional<Operand> argument = operandOf(op.Operands[1], width, !returns, false);
                 AddressForm address;
@@ -6242,15 +6335,31 @@ namespace bjit::lower::amd64
                     }
                     m_Value[value] = reg;
                 }
+                else if (flagged)
+                {
+                    // As emitGroup does.
+                    if (!keepUndefined(*flagged))
+                    {
+                        return false;
+                    }
+                    if (m_SetsFlags)
+                    {
+                        restoreFlags();
+                    }
+                    lockedInst(form->second, { *memory, *argument });
+                    garble(AllFlags);
+                    flagged->Emitted = true;
+                    holdFlags(*flagged);
+                    if (m_SetsFlags)
+                    {
+                        m_GuardFlags = true;
+                        m_GuardFrom = m_At + 1;
+                    }
+                }
                 else
                 {
                     lockedInst(form->second, { *memory, *argument });
                     garble(AllFlags);
-                    if (flagged)
-                    {
-                        flagged->Emitted = true;
-                        holdFlags(*flagged);
-                    }
                 }
                 if (!address.Stack)
                 {
@@ -6417,7 +6526,7 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::DivUnsigned:
                 case Opcode::RemUnsigned:
-                    return constantDivision(m_Block, op) ? divide64(value) : std::nullopt;
+                    return constantDivision(m_Block, op) ? divideByConstant(value) : std::nullopt;
                 case Opcode::ExtractLane:
                     return laneOf(value);
                 case Opcode::FloatToInt:
@@ -6429,11 +6538,12 @@ namespace bjit::lower::amd64
                 return reg;
             }
 
-            // An unsigned division of 64 bits by a constant, by DIV of RDX:RAX, which gives
+            // An unsigned division by a constant, by DIV of RDX:RAX or EDX:EAX, which gives
             // the quotient and the remainder of every such op on the same operands.
-            std::optional<std::uint32_t> divide64(std::uint32_t value)
+            std::optional<std::uint32_t> divideByConstant(std::uint32_t value)
             {
                 const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
                 const std::optional<std::uint32_t> dividend = compute(op.Operands[0]);
                 const std::optional<std::uint32_t> divisor = dividend ? compute(op.Operands[1]) : std::nullopt;
                 if (!divisor)
@@ -6444,13 +6554,13 @@ namespace bjit::lower::amd64
                 inst(x86::Inst::kIdMov, { gpOf(zero, 32), Imm(0) });
                 copy(x86::rax, gpOf(*dividend, 64));
                 copy(x86::rdx, gpOf(zero, 64));
-                inst(x86::Inst::kIdDiv, { x86::rdx, x86::rax, gpOf(*divisor, 64) });
+                inst(x86::Inst::kIdDiv, { width == 32 ? x86::edx : x86::rdx, width == 32 ? x86::eax : x86::rax, gpOf(*divisor, width) });
                 garble(AllFlags);
                 for (std::uint32_t i = 0; i < m_Ops.size(); i++)
                 {
                     const Op& other = m_Ops[i];
                     const bool quotient = other.Code == Opcode::DivUnsigned;
-                    if ((!quotient && other.Code != Opcode::RemUnsigned) || other.DataType != Type::I64 || other.Operands[0] != op.Operands[0] || other.Operands[1] != op.Operands[1] || m_Value[i] != Nothing)
+                    if ((!quotient && other.Code != Opcode::RemUnsigned) || other.DataType != op.DataType || other.Operands[0] != op.Operands[0] || other.Operands[1] != op.Operands[1] || m_Value[i] != Nothing)
                     {
                         continue;
                     }

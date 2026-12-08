@@ -1026,6 +1026,27 @@ namespace bjit
                 linkableExit(taken);
             }
 
+            // Goes on at zero where ECX is zero, else as branchOn, or at taken without a
+            // condition. JECXZ reaches only a short way, so it jumps over a jump.
+            void branchOnCount(Address zero, std::optional<x86::CondCode> condition, Address taken, Address notTaken)
+            {
+                Label isZero = m_Assembler.new_label();
+                Label notZero = m_Assembler.new_label();
+                m_Assembler.jecxz(x86::ecx, isZero);
+                m_Assembler.jmp(notZero);
+                m_Assembler.bind(isZero);
+                linkableExit(zero);
+                m_Assembler.bind(notZero);
+                if (condition)
+                {
+                    branchOn(*condition, taken, notTaken);
+                }
+                else
+                {
+                    linkableExit(taken);
+                }
+            }
+
             // Write marks for a store of size bytes at the title address LEA computes from
             // address: its pages before it, and their marks after it.
             void preparePagesOf(x86::Mem address, std::int32_t size)
@@ -1931,6 +1952,11 @@ namespace bjit
             void branch(x86::CondCode condition, Address taken, Address notTaken) override
             {
                 m_Builder.branchOn(condition, taken, notTaken);
+            }
+
+            void branchOnCount(Address zero, std::optional<x86::CondCode> condition, Address taken, Address notTaken) override
+            {
+                m_Builder.branchOnCount(zero, condition, taken, notTaken);
             }
 
             void preparePages(const x86::Mem& address, std::int32_t size) override

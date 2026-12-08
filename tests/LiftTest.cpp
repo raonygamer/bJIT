@@ -1519,6 +1519,23 @@ namespace bjit::tests
                 a.loop(top);
                 a.bind(done);
             });
+            expectSame("loope, loopne", [](A& a)
+            {
+                asmjit::Label equal = a.new_label();
+                asmjit::Label differ = a.new_label();
+                a.and_(x86::ecx, 7);
+                a.inc(x86::ecx);
+                a.mov(x86::esi, x86::ecx);
+                a.bind(equal);
+                a.inc(x86::ebx);
+                a.cmp(x86::ebx, x86::eax);
+                a.loope(equal);
+                a.mov(x86::ecx, x86::esi);
+                a.bind(differ);
+                a.add(x86::edx, x86::ecx);
+                a.test(x86::edx, 3);
+                a.loopne(differ);
+            });
             expectSame("call, ret, indirect", [](A& a)
             {
                 asmjit::Label function = a.new_label();

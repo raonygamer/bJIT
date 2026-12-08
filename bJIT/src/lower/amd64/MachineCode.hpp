@@ -63,9 +63,12 @@ namespace bjit::lower::amd64
             // Ways out, title state at its homes: as Translation's, to Target, and for
             // Branch to Other where Condition does not hold. Indirect and Return go to the
             // title address in R14D; Call to it where it has no Target, its return to
-            // Other; Stop for StopReason Immediate at Source.
+            // Other; Stop for StopReason Immediate at Source. CountBranch goes to the title
+            // address Immediate where ECX is zero, and is otherwise Branch, or Jump where
+            // Target is Other.
             Jump,
             Branch,
+            CountBranch,
             Exit,
             Indirect,
             Call,

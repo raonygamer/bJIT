@@ -835,6 +835,11 @@ namespace bjit::lower::amd64
                 case Kind::Branch:
                     m_Translation.branch(instruction.Condition, instruction.Target, instruction.Other);
                     return Outcome::EndBlock;
+                case Kind::CountBranch: {
+                    const bool conditional = instruction.Target != instruction.Other;
+                    m_Translation.branchOnCount(static_cast<Address>(instruction.Immediate), conditional ? std::optional(instruction.Condition) : std::nullopt, instruction.Target, instruction.Other);
+                    return Outcome::EndBlock;
+                }
                 case Kind::Exit:
                     m_Translation.exit(instruction.Target);
                     return Outcome::EndBlock;

@@ -56,6 +56,10 @@ namespace bjit::lower::amd64
         // Goes on at taken where condition holds of the title's flags, at notTaken
         // otherwise, both through jumps that may be linked.
         virtual void branch(asmjit::x86::CondCode condition, Address taken, Address notTaken) = 0;
+        // Goes on at zero where ECX, in its home, is zero; otherwise at taken where condition
+        // holds of the title's flags, or where there is none, at notTaken otherwise. Leaves
+        // the flags as they are, as JECXZ and LOOP do.
+        virtual void branchOnCount(Address zero, std::optional<asmjit::x86::CondCode> condition, Address taken, Address notTaken) = 0;
         // Before a store of size bytes at the title address that LEA computes from address:
         // the pages it writes; after it, their marks. See amd64/WriteMarks.hpp.
         virtual void preparePages(const asmjit::x86::Mem& address, std::int32_t size) = 0;
