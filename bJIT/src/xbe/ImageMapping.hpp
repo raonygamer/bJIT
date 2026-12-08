@@ -14,7 +14,8 @@ namespace bjit
 {
     // Places an XBE image at its base address, as the Xbox kernel does: the headers and
     // preloaded sections are mapped at once, other sections when the title loads them.
-    // Sections can share their first and last pages, so pages are reference counted.
+    // Sections can share their first and last pages, so pages are reference counted, as
+    // title pages: the reservation keeps the host's committed while any of theirs is.
     //
     // Loading and unloading must be serialized by the owner. Reading which sections are
     // loaded is safe at any time: translation does so on every instruction without locking.
@@ -36,7 +37,8 @@ namespace bjit
         }
 
     private:
-        static constexpr std::uint32_t s_PageSize = 0x1000;
+        // The title's pages, which the reservation maps onto the host's.
+        static constexpr std::uint32_t PageSize = CommitMap::TitlePageSize;
 
         ImageMapping(const XBEImage& image, AddressReservation reservation);
 

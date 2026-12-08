@@ -29,6 +29,7 @@ set(BJIT_SOURCES
     src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp
     src/memory/AddressReservation.cpp
+    src/memory/CommitMap.cpp
     src/memory/TitleArena.cpp
     src/memory/TitleMemory.cpp
     src/memory/WriteWatch.cpp

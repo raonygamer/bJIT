@@ -255,7 +255,18 @@ namespace bjit
         return s_Granularity;
     }
 
-    Result<void> AddressReservation::commit(Address address, std::size_t size)
+    std::size_t AddressReservation::pageSize() noexcept
+    {
+        static const std::size_t s_PageSize = []
+        {
+            SYSTEM_INFO info;
+            GetSystemInfo(&info);
+            return static_cast<std::size_t>(info.dwPageSize);
+        }();
+        return s_PageSize;
+    }
+
+    Result<void> AddressReservation::commitHostPages(Address address, std::size_t size)
     {
         // A section's pages, once committed through one view, are committed in every view.
         if (!VirtualAlloc(toPointer<void>(address), size, MEM_COMMIT, PAGE_READWRITE))
@@ -265,7 +276,7 @@ namespace bjit
         return {};
     }
 
-    void AddressReservation::decommit(Address address, std::size_t size) noexcept
+    void AddressReservation::decommitHostPages(Address address, std::size_t size) noexcept
     {
         if (!m_Mirror)
         {

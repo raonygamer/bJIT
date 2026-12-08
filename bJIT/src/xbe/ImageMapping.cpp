@@ -17,11 +17,11 @@ namespace bjit
     Result<ImageMapping> ImageMapping::map(const XBEImage& image)
     {
         const std::size_t granularity = AddressReservation::granularity();
-        if (s_PageSize % granularity != 0 && granularity % s_PageSize != 0)
+        if (granularity % PageSize != 0)
         {
-            return fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is incompatible with 4 KB pages", granularity));
+            return fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is not a multiple of 4 KB", granularity));
         }
-        auto reservation = AddressReservation::reserve(image.baseAddress(), alignUp(image.imageSize(), std::max<std::size_t>(granularity, s_PageSize)));
+        auto reservation = AddressReservation::reserve(image.baseAddress(), alignUp(image.imageSize(), std::max<std::size_t>(granularity, PageSize)));
         if (!reservation)
         {
             return std::unexpected(std::move(reservation.error()));
@@ -52,7 +52,7 @@ namespace bjit
     ImageMapping::ImageMapping(const XBEImage& image, AddressReservation reservation) :
         m_Image(&image),
         m_Reservation(std::move(reservation)),
-        m_PageReferences(alignUp(image.imageSize(), s_PageSize) / s_PageSize),
+        m_PageReferences(alignUp(image.imageSize(), PageSize) / PageSize),
         m_SectionLoaded(std::make_unique<std::atomic<bool>[]>(image.sections().size()))
     {
     }
@@ -109,8 +109,8 @@ namespace bjit
         {
             return {};
         }
-        const std::size_t first = (address - m_Image->baseAddress()) / s_PageSize;
-        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / s_PageSize;
+        const std::size_t first = (address - m_Image->baseAddress()) / PageSize;
+        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / PageSize;
         // Commit runs of pages that nothing references yet.
         for (std::size_t page = first; page <= last;)
         {
@@ -124,8 +124,8 @@ namespace bjit
             {
                 end++;
             }
-            const Address start = m_Image->baseAddress() + Address(page * s_PageSize);
-            if (auto result = m_Reservation.commit(start, (end - page) * s_PageSize); !result)
+            const Address start = m_Image->baseAddress() + Address(page * PageSize);
+            if (auto result = m_Reservation.commit(start, (end - page) * PageSize); !result)
             {
                 return result;
             }
@@ -144,13 +144,13 @@ namespace bjit
         {
             return;
         }
-        const std::size_t first = (address - m_Image->baseAddress()) / s_PageSize;
-        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / s_PageSize;
+        const std::size_t first = (address - m_Image->baseAddress()) / PageSize;
+        const std::size_t last = (address - m_Image->baseAddress() + size - 1) / PageSize;
         for (std::size_t page = first; page <= last; page++)
         {
             if (--m_PageReferences[page] == 0)
             {
-                m_Reservation.decommit(m_Image->baseAddress() + Address(page * s_PageSize), s_PageSize);
+                m_Reservation.decommit(m_Image->baseAddress() + Address(page * PageSize), PageSize);
             }
         }
     }

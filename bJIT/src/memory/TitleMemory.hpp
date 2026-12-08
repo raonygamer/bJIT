@@ -18,8 +18,9 @@ namespace bjit
     class TitleMemory
     {
     public:
-        // The granularity of commits and decommits.
-        static constexpr std::uint32_t PageSize = 0x1000;
+        // The granularity of commits and decommits: the title's pages, which the host's may
+        // be larger than. See AddressReservation.
+        static constexpr std::uint32_t PageSize = CommitMap::TitlePageSize;
 
         // Reserves size bytes, rounded up to the reservation granularity, at the lowest free
         // address within [low, high).

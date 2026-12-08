@@ -1,6 +1,7 @@
 #include "memory/AddressReservation.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <utility>
 
@@ -26,7 +27,8 @@ namespace bjit
         m_Size(std::exchange(other.m_Size, 0)),
         m_Mirror(std::exchange(other.m_Mirror, 0)),
         m_Backing(std::exchange(other.m_Backing, NoBacking)),
-        m_Tracked(std::exchange(other.m_Tracked, false))
+        m_Tracked(std::exchange(other.m_Tracked, false)),
+        m_Commits(std::exchange(other.m_Commits, {}))
     {
     }
 
@@ -40,8 +42,46 @@ namespace bjit
             m_Mirror = std::exchange(other.m_Mirror, 0);
             m_Backing = std::exchange(other.m_Backing, NoBacking);
             m_Tracked = std::exchange(other.m_Tracked, false);
+            m_Commits = std::exchange(other.m_Commits, {});
         }
         return *this;
+    }
+
+    Result<void> AddressReservation::commit(Address address, std::size_t size)
+    {
+        const std::size_t offset = address - m_Base;
+        if (size == 0 || offset % CommitMap::TitlePageSize != 0 || size % CommitMap::TitlePageSize != 0 || offset + size > m_Size)
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("cannot commit {:#x}+{:#x} in {:#x}+{:#x}", address, size, m_Base, m_Size));
+        }
+        for (const CommitMap::Range& pages : m_Commits.hostPagesToCommit(offset, size))
+        {
+            if (auto committed = commitHostPages(m_Base + Address(pages.Offset), pages.Size); !committed)
+            {
+                return committed;
+            }
+        }
+        m_Commits.markCommitted(offset, size);
+        return {};
+    }
+
+    void AddressReservation::decommit(Address address, std::size_t size)
+    {
+        const std::size_t offset = address - m_Base;
+        if (size == 0 || offset % CommitMap::TitlePageSize != 0 || size % CommitMap::TitlePageSize != 0 || offset + size > m_Size)
+        {
+            return;
+        }
+        const CommitMap::Decommit decommit = m_Commits.decommit(offset, size);
+        for (const CommitMap::Range& pages : decommit.HostPages)
+        {
+            decommitHostPages(m_Base + Address(pages.Offset), pages.Size);
+        }
+        // Title pages that share a host page with committed ones; a mirror shares the memory.
+        for (const CommitMap::Range& pages : decommit.Cleared)
+        {
+            std::memset(toPointer<void>(m_Base + Address(pages.Offset)), 0, pages.Size);
+        }
     }
 
     AddressReservation::~AddressReservation()

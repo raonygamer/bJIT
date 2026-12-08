@@ -195,11 +195,16 @@ namespace bjit
 
     std::size_t AddressReservation::granularity() noexcept
     {
+        return pageSize();
+    }
+
+    std::size_t AddressReservation::pageSize() noexcept
+    {
         static const std::size_t s_PageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
         return s_PageSize;
     }
 
-    Result<void> AddressReservation::commit(Address address, std::size_t size)
+    Result<void> AddressReservation::commitHostPages(Address address, std::size_t size)
     {
         for (const Address view : { address, m_Mirror ? address - m_Base + m_Mirror : Address(0) })
         {
@@ -211,7 +216,7 @@ namespace bjit
         return {};
     }
 
-    void AddressReservation::decommit(Address address, std::size_t size) noexcept
+    void AddressReservation::decommitHostPages(Address address, std::size_t size) noexcept
     {
         if (!m_Mirror)
         {
