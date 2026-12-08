@@ -49,10 +49,6 @@ namespace bjit::lower::amd64
             // Title instruction Instruction, run as the per-instruction lowering runs it,
             // title state at its homes before and after.
             Native,
-            // Title instruction Instruction as the host's own encoding, with Operands, as
-            // many as Count, in place of its operands that are general registers or memory:
-            // bit i of Immediate says that it reads operand i, bit 4 + i that it writes it.
-            Encoded,
             // Before a store of Immediate bytes at the title address in Operands[0]: the
             // pages it writes, in R11 and R8; after it, their marks.
             PreparePages,

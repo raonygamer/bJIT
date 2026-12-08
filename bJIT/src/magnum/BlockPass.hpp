@@ -46,11 +46,8 @@ namespace bjit::magnum
     // isolated, so that no pass forwards anything into them or out of them: those a
     // lowering runs as they are, rather than from their ops. The one before names the
     // slots the instruction reads, the one after those it reads or writes, and both every
-    // slot where it may leave the block partway. Those at the addresses in hosted, which a
-    // lowering runs as its own instructions with the block's values for the slots values
-    // names, are isolated the same way but for those: their barriers name none of them, so
-    // that their values flow through the instruction's ops.
-    void isolateInstructions(bil::Block& block, std::span<const Address> isolated, std::span<const Address> hosted = {}, std::uint64_t values = 0);
+    // slot where it may leave the block partway.
+    void isolateInstructions(bil::Block& block, std::span<const Address> isolated);
 
     // The passes every lifted block runs, in order.
     void optimize(bil::Block& block);

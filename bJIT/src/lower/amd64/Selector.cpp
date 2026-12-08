@@ -5,6 +5,7 @@
 #include "lift/i386/TitleLayout.hpp"
 #include "lift/i386/WideIdiom.hpp"
 #include "lift/i386/X87Idiom.hpp"
+#include "lower/amd64/StringForm.hpp"
 
 #include <array>
 #include <bit>
@@ -3308,33 +3309,6 @@ namespace bjit::lower::amd64
 
     namespace
     {
-        // A string instruction's operands, in the host instruction's order.
-        enum class StringOperand : std::uint8_t
-        {
-            Source,
-            Destination,
-            Accumulator
-        };
-
-        struct StringForm
-        {
-            InstId Id;
-            StringOperand First;
-            StringOperand Second;
-        };
-
-        // AL, AX and EAX, by the log2 of the element's size.
-        const x86::Gp AccumulatorRegister[] = { x86::al, x86::ax, x86::eax };
-
-        // By lift::StringOperation.
-        constexpr std::array<StringForm, 5> StringFormTable = { {
-            { x86::Inst::kIdMovs, StringOperand::Destination, StringOperand::Source },
-            { x86::Inst::kIdStos, StringOperand::Destination, StringOperand::Accumulator },
-            { x86::Inst::kIdLods, StringOperand::Accumulator, StringOperand::Source },
-            { x86::Inst::kIdCmps, StringOperand::Source, StringOperand::Destination },
-            { x86::Inst::kIdScas, StringOperand::Accumulator, StringOperand::Destination },
-        } };
-
         // A string instruction, lifted whole, as the host's own: through ESI and EDI, which
         // with based addressing get the base for it, and ECX, a repeated one in one
         // instruction rather than a pass per element. What it stores is marked as one
@@ -3348,7 +3322,7 @@ namespace bjit::lower::amd64
             }
             x86::Assembler& a = translation.assembler();
             const bool based = translation.based();
-            const StringForm& form = StringFormTable[static_cast<std::size_t>(match->Operation)];
+            const StringForm& form = stringFormOf(match->Operation);
             const std::int32_t size = static_cast<std::int32_t>(match->Size);
             const bool stores = match->Operation == lift::StringOperation::Move || match->Operation == lift::StringOperation::Store;
             const bool repeated = match->Repeat != lift::StringRepeat::None;
