@@ -40,7 +40,9 @@ namespace bjit::magnum
     void numberValues(bil::Block& block);
 
     // Removes setstates whose value nothing reads: those of a slot written again before any
-    // read, barrier, side exit or fault raised.
+    // read, barrier, side exit or fault raised; and setstateats of an array whose length is
+    // a power of two, at an index that a later write reaches as surely, by as wide a value,
+    // before anything reads the array.
     void eliminateDeadState(bil::Block& block);
 
     // Removes ops whose value is unused and that do nothing else, and numbers the rest

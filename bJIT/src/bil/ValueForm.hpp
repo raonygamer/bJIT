@@ -20,6 +20,11 @@ namespace bjit::bil
     // An i32 value through the adds and subtracts of constants that compute it.
     Offset offsetOf(const Block& block, std::uint32_t value);
 
+    // An index into length slots, a power of two, which getstateat and setstateat take
+    // modulo length: through the adds and subtracts of constants that compute it, and the
+    // masks that keep its low bits, its Constant modulo length.
+    Offset indexOf(const Block& block, std::uint32_t value, std::uint32_t length);
+
     // The value whose bits are value's low width bits, where an op already computes them:
     // value itself where it is that wide, the value an extension or truncation took them
     // from, or the part an insert put there. 0xFFFFFFFF where none does.

@@ -33,4 +33,16 @@ namespace bjit::bil
         }
         return nullptr;
     }
+
+    const SlotArray* StateLayout::arrayOf(std::uint32_t slot) const noexcept
+    {
+        for (const SlotArray& array : m_Arrays)
+        {
+            if (slot >= array.First && slot - array.First < array.Length)
+            {
+                return &array;
+            }
+        }
+        return nullptr;
+    }
 }

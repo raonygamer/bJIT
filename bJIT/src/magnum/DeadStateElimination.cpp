@@ -1,7 +1,11 @@
 #include "magnum/BlockPass.hpp"
 
+#include "bil/ValueForm.hpp"
+
 #include <algorithm>
+#include <bit>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace bjit::magnum
@@ -10,6 +14,26 @@ namespace bjit::magnum
     {
         using bil::Op;
         using bil::Opcode;
+
+        // A slot of an array a later write covers, before anything reads the array: at an
+        // index of the form At, by a value of Width bits.
+        struct Covered
+        {
+            std::uint32_t Array;
+            bil::Offset At;
+            unsigned Width;
+        };
+
+        // The index of an array whose length is a power of two, in a form two indexes of the
+        // same slot share; another array's, or a write past its slots, is never covered.
+        std::optional<bil::Offset> coverable(const bil::Block& block, const bil::SlotArray& array, std::uint32_t index)
+        {
+            if (!std::has_single_bit(array.Length))
+            {
+                return std::nullopt;
+            }
+            return bil::indexOf(block, index, array.Length);
+        }
 
         // The ops where every slot is seen at its home: side exits, faults raised and the
         // ways out of the block. A barrier sees those it names.
@@ -25,39 +49,91 @@ namespace bjit::magnum
         thread_local std::vector<bool> s_Read;
         std::vector<bool>& read = s_Read;
         read.assign(slotCount, true);
+        thread_local std::vector<Covered> s_Covered;
+        std::vector<Covered>& covered = s_Covered;
+        covered.clear();
+        const auto uncover = [&](std::uint32_t array)
+        {
+            std::erase_if(covered, [&](const Covered& entry)
+            {
+                return entry.Array == array;
+            });
+        };
+        // Whether a write of width bits to the array's slot at is covered, and if not, that
+        // it covers the slot for the writes before it.
+        const auto cover = [&](std::uint32_t array, bil::Offset at, unsigned width)
+        {
+            const bool found = std::ranges::any_of(covered, [&](const Covered& entry)
+            {
+                return entry.Array == array && entry.At.Base == at.Base && entry.At.Constant == at.Constant && entry.Width >= width;
+            });
+            if (!found)
+            {
+                covered.push_back({ .Array = array, .At = at, .Width = width });
+            }
+            return found;
+        };
+        const auto dead = [&](Op& op)
+        {
+            // A constant nothing uses takes its place, for eliminateDeadOps to remove.
+            op = { .Code = Opcode::Const, .DataType = bil::Type::I1, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = op.Source };
+        };
         for (std::uint32_t at = static_cast<std::uint32_t>(block.Ops.size()); at-- > 0;)
         {
             Op& op = block.Ops[at];
             const auto slot = static_cast<std::uint32_t>(op.Immediate);
             if (op.Code == Opcode::SetState)
             {
-                if (!read[slot])
+                const unsigned width = bil::bitWidth(op.DataType);
+                const bil::SlotArray* array = block.Layout->arrayOf(slot);
+                // A slot of an array, written at its number, covers the indexes that reach it.
+                const bool covers = array && std::has_single_bit(array->Length) && cover(array->First, { .Base = bil::Offset::Absolute, .Constant = slot - array->First }, width);
+                if (!read[slot] || covers)
                 {
-                    // A constant nothing uses takes its place, for eliminateDeadOps to
-                    // remove.
-                    op = { .Code = Opcode::Const, .DataType = bil::Type::I1, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = op.Source };
+                    dead(op);
                 }
                 read[slot] = false;
+            }
+            else if (op.Code == Opcode::SetStateAt)
+            {
+                const bil::SlotArray* array = block.Layout->arrayAt(slot);
+                if (const std::optional<bil::Offset> at = coverable(block, *array, op.Operands[0]); at && cover(array->First, *at, bil::bitWidth(op.DataType)))
+                {
+                    dead(op);
+                }
             }
             else if (op.Code == Opcode::GetState)
             {
                 read[slot] = true;
+                if (const bil::SlotArray* array = block.Layout->arrayOf(slot))
+                {
+                    uncover(array->First);
+                }
             }
             else if (op.Code == Opcode::GetStateAt)
             {
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
                 std::fill_n(read.begin() + array->First, array->Length, true);
+                uncover(array->First);
             }
             else if (op.Code == Opcode::Barrier)
             {
                 for (std::uint32_t named = 0; named < slotCount; named++)
                 {
-                    read[named] = read[named] || bil::namesSlot(op, named);
+                    if (bil::namesSlot(op, named))
+                    {
+                        read[named] = true;
+                        if (const bil::SlotArray* array = block.Layout->arrayOf(named))
+                        {
+                            uncover(array->First);
+                        }
+                    }
                 }
             }
             else if (seesAllState(op.Code))
             {
                 std::fill(read.begin(), read.end(), true);
+                covered.clear();
             }
         }
     }

@@ -59,6 +59,8 @@ namespace bjit::bil
 
         // The array whose first slot is first.
         const SlotArray* arrayAt(std::uint32_t first) const noexcept;
+        // The array slot is one of, if any.
+        const SlotArray* arrayOf(std::uint32_t slot) const noexcept;
 
     private:
         std::vector<Slot> m_Slots;

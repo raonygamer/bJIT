@@ -38,6 +38,49 @@ namespace bjit::bil
         }
     }
 
+    Offset indexOf(const Block& block, std::uint32_t value, std::uint32_t length)
+    {
+        const std::uint64_t low = length - 1;
+        Offset offset{ .Base = value, .Constant = 0 };
+        for (;;)
+        {
+            const Op& op = block.Ops[offset.Base];
+            if (op.Code == Opcode::Const)
+            {
+                offset.Constant = static_cast<std::uint32_t>((offset.Constant + op.Immediate) & low);
+                offset.Base = Offset::Absolute;
+                return offset;
+            }
+            const Op& left = block.Ops[op.Operands[0]];
+            const Op& right = block.Ops[op.Operands[1]];
+            const bool integer = isIn(op.DataType, IntegerTypeMask);
+            if (integer && op.Code == Opcode::And && right.Code == Opcode::Const && (right.Immediate & low) == low)
+            {
+                offset.Base = op.Operands[0];
+            }
+            else if (integer && op.Code == Opcode::And && left.Code == Opcode::Const && (left.Immediate & low) == low)
+            {
+                offset.Base = op.Operands[1];
+            }
+            else if (integer && (op.Code == Opcode::Add || op.Code == Opcode::Sub) && right.Code == Opcode::Const)
+            {
+                const auto constant = static_cast<std::uint32_t>(right.Immediate);
+                offset.Constant += op.Code == Opcode::Add ? constant : 0u - constant;
+                offset.Base = op.Operands[0];
+            }
+            else if (integer && op.Code == Opcode::Add && left.Code == Opcode::Const)
+            {
+                offset.Constant += static_cast<std::uint32_t>(left.Immediate);
+                offset.Base = op.Operands[1];
+            }
+            else
+            {
+                offset.Constant &= static_cast<std::uint32_t>(low);
+                return offset;
+            }
+        }
+    }
+
     std::uint32_t lowBits(const Block& block, std::uint32_t value, std::uint32_t width)
     {
         const Op& op = block.Ops[value];
