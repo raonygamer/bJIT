@@ -5466,6 +5466,31 @@ namespace bjit::lower::amd64
                     garble(AllFlags);
                     break;
                 }
+                case Opcode::Select: {
+                    // The bits first, then the condition, tested where RFLAGS holds none.
+                    const std::optional<std::uint32_t> chosen = computeBit(op.Operands[1]);
+                    const std::optional<std::uint32_t> otherwise = chosen ? computeBit(op.Operands[2]) : std::nullopt;
+                    std::optional<x86::CondCode> condition = otherwise ? flagCondition(op.Operands[0]) : std::nullopt;
+                    if (otherwise && !condition)
+                    {
+                        const std::optional<std::uint32_t> bit = computeBit(op.Operands[0]);
+                        if (!bit)
+                        {
+                            return std::nullopt;
+                        }
+                        inst(x86::Inst::kIdTest, { gpOf(*bit, 32), gpOf(*bit, 32) });
+                        garble(AllFlags);
+                        condition = x86::CondCode::kNE;
+                    }
+                    if (!condition)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    copy(gpOf(reg, 64), gpOf(*otherwise, 64));
+                    inst(cmovOf(*condition), { gpOf(reg, 32), gpOf(*chosen, 32) });
+                    break;
+                }
                 case Opcode::Equal:
                 case Opcode::NotEqual: {
                     if (const std::optional<std::uint32_t> bit = bitTest(value))
@@ -5491,7 +5516,8 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::Extract:
                 case Opcode::Truncate: {
-                    if (widthOf(opOf(op.Operands[0]).DataType) > 32)
+                    const std::uint32_t from = widthOf(opOf(op.Operands[0]).DataType);
+                    if (from > 64)
                     {
                         return std::nullopt;
                     }
@@ -5504,7 +5530,7 @@ namespace bjit::lower::amd64
                     copy(gpOf(reg, 64), gpOf(*source, 64));
                     if (op.Code == Opcode::Extract && op.Immediate != 0)
                     {
-                        inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(op.Immediate)) });
+                        inst(x86::Inst::kIdShr, { gpOf(reg, from == 64 ? 64 : 32), Imm(static_cast<std::int64_t>(op.Immediate)) });
                     }
                     inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(1) });
                     garble(AllFlags);
@@ -6036,19 +6062,29 @@ namespace bjit::lower::amd64
                 return reg;
             }
 
-            // A shift by a count in a register, known to be below the width, by BMI2's SHLX,
-            // SHRX and SARX, which leave the flags alone; a byte or word extended first.
+            // A shift by a count in a register: by BMI2's SHLX, SHRX and SARX, which leave the
+            // flags alone, or by CL. bIL's shifts take the count modulo the width, as the
+            // host's of 32 and 64 bits do; a byte's or word's, extended first, must be known
+            // to be below it.
             std::optional<std::uint32_t> variableShift(std::uint32_t value)
             {
                 const Op& op = opOf(value);
                 const std::uint32_t width = widthOf(op.DataType);
-                constexpr std::pair<Opcode, InstId> ShiftTable[] = {
-                    { Opcode::ShiftLeft, x86::Inst::kIdShlx },
-                    { Opcode::ShiftRight, x86::Inst::kIdShrx },
-                    { Opcode::ShiftRightArithmetic, x86::Inst::kIdSarx },
+
+                struct VariableShift
+                {
+                    Opcode Code;
+                    InstId Flagless;
+                    InstId ByCL;
                 };
-                const auto form = std::ranges::find(ShiftTable, op.Code, &std::pair<Opcode, InstId>::first);
-                if (!m_BMI2 || form == std::end(ShiftTable) || !below(op.Operands[1], width))
+
+                constexpr VariableShift ShiftTable[] = {
+                    { Opcode::ShiftLeft, x86::Inst::kIdShlx, x86::Inst::kIdShl },
+                    { Opcode::ShiftRight, x86::Inst::kIdShrx, x86::Inst::kIdShr },
+                    { Opcode::ShiftRightArithmetic, x86::Inst::kIdSarx, x86::Inst::kIdSar },
+                };
+                const auto form = std::ranges::find(ShiftTable, op.Code, &VariableShift::Code);
+                if (form == std::end(ShiftTable) || (width < 32 && !below(op.Operands[1], width)))
                 {
                     return std::nullopt;
                 }
@@ -6066,7 +6102,17 @@ namespace bjit::lower::amd64
                     inst(op.Code == Opcode::ShiftRight ? x86::Inst::kIdMovzx : x86::Inst::kIdMovsx, { gpOf(from, 32), gpOf(*source, width) });
                 }
                 const std::uint32_t reg = hinted(value);
-                inst(form->second, { gpOf(reg, size), gpOf(from, size), gpOf(*count, size) });
+                if (m_BMI2)
+                {
+                    inst(form->Flagless, { gpOf(reg, size), gpOf(from, size), gpOf(*count, size) });
+                }
+                else
+                {
+                    copy(gpOf(reg, 64), gpOf(from, 64));
+                    copy(x86::rcx, gpOf(*count, 64));
+                    inst(form->ByCL, { gpOf(reg, size), x86::cl });
+                    garble(AllFlags);
+                }
                 m_Value[value] = reg;
                 return reg;
             }
@@ -6153,9 +6199,25 @@ namespace bjit::lower::amd64
                 const auto operation = static_cast<AtomicOperation>(op.Immediate);
                 const auto form = std::ranges::find(LockedTable, operation, &std::pair<AtomicOperation, InstId>::first);
                 const bool returns = operation == AtomicOperation::Add || operation == AtomicOperation::Exchange;
-                if (form == std::end(LockedTable) || width > 32 || (!returns && m_Needed[value]))
+                if (form == std::end(LockedTable) || width > 32)
                 {
                     return false;
+                }
+                // AND, OR and XOR whose old value only the instruction's flags read: the locked
+                // form is their group's host instruction, which sets them from the result.
+                Group* flagged = nullptr;
+                if (!returns && m_Needed[value])
+                {
+                    constexpr std::pair<AtomicOperation, Form> GroupTable[] = { { AtomicOperation::And, Form::And }, { AtomicOperation::Or, Form::Or }, { AtomicOperation::Xor, Form::Xor } };
+                    const std::uint32_t at = m_GroupAt[value];
+                    Group* group = at != Nothing ? &m_Groups[at] : nullptr;
+                    const auto kind = std::ranges::find(GroupTable, operation, &std::pair<AtomicOperation, Form>::first);
+                    const bool only = group && !group->Emitted && group->Kind == kind->second && group->Left == value && group->Right == op.Operands[1] && m_Users[value] == 1 && m_User[value] == group->Result && !m_Needed[group->Result];
+                    if (!only)
+                    {
+                        return false;
+                    }
+                    flagged = group;
                 }
                 const std::optional<Operand> argument = operandOf(op.Operands[1], width, !returns, false);
                 AddressForm address;
@@ -6184,6 +6246,11 @@ namespace bjit::lower::amd64
                 {
                     lockedInst(form->second, { *memory, *argument });
                     garble(AllFlags);
+                    if (flagged)
+                    {
+                        flagged->Emitted = true;
+                        holdFlags(*flagged);
+                    }
                 }
                 if (!address.Stack)
                 {
