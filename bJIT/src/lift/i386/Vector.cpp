@@ -43,13 +43,15 @@ namespace bjit::lift
             return lanes;
         }
 
-        // PSHUFW's order as VShuffle's, of the first four of eight i16 lanes.
+        // PSHUFW's order as VShuffle's, of the first four of eight i16 lanes; the other
+        // four, which PSHUFW leaves out, stay where they are, as SSE2's PSHUFLW keeps them.
         std::uint64_t shuffleWords(std::uint32_t order)
         {
             std::uint64_t lanes = 0;
             for (std::uint32_t i = 0; i < 4; i++)
             {
                 lanes |= std::uint64_t{ (order >> (i * 2)) & 3 } << (i * 4);
+                lanes |= std::uint64_t{ i + 4 } << ((i + 4) * 4);
             }
             return lanes;
         }
