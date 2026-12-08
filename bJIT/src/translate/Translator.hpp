@@ -94,10 +94,8 @@ namespace bjit
             return HostFeatures::Optimizes;
         }
 
-        // For tests: from now on, every instruction is lifted to bIL and lowered op by op
-        // wherever the lowering takes it, rather than re-encoded, and Magnum plans nothing.
-        // Process-wide; amd64's only, ignored elsewhere.
-        static void forceLowering(bool forced) noexcept;
+        // Whether every instruction is lifted to bIL and lowered wherever the lowering takes
+        // it, rather than re-encoded, and Magnum plans nothing: ExecutionMode::Lowered.
         static bool loweringForced() noexcept;
 
         // Records the spans of translations from now on, for a code map.

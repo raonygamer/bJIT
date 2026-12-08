@@ -1,6 +1,7 @@
 #include "BenchmarkImage.hpp"
 #include "CodeGenerator.hpp"
 
+#include <bjit/Execution.hpp>
 #include <bjit/HookManager.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/Recompiler.hpp>
@@ -250,7 +251,8 @@ namespace bjit::benchmarks
 
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
-// --based for based title addressing, --magnum or --magnum-background for the optimizer.
+// --based for based title addressing, --lowered for every instruction lowered from bIL,
+// --magnum or --magnum-background for the optimizer.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -266,6 +268,11 @@ int main(int argc, char** argv)
                 std::println(stderr, "cannot use based addressing: {}", set.error().Message);
                 return 1;
             }
+            continue;
+        }
+        if (argument == "--lowered")
+        {
+            bjit::setExecutionMode(bjit::ExecutionMode::Lowered);
             continue;
         }
         if (argument == "--magnum")

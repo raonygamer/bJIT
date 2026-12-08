@@ -45,13 +45,16 @@ namespace bjit
         Arithmetic
     };
 
-    // How title code runs. Translated: as host code, block by block. Interpreted: lifted to
-    // bIL and interpreted block by block, many times slower, for checking the lifter against
-    // whole titles. Interpreted code is no translation: watched instructions get no patch
-    // points, and translation rules are not asked.
+    // How title code runs. Translated: as host code, block by block. Lowered: translated,
+    // with every instruction the lifter takes lifted to bIL and lowered rather than
+    // re-encoded, and Magnum planning nothing; amd64's only, Translated elsewhere.
+    // Interpreted: lifted to bIL and interpreted block by block, many times slower, for
+    // checking the lifter against whole titles. Interpreted code is no translation: watched
+    // instructions get no patch points, and translation rules are not asked.
     enum class ExecutionMode
     {
         Translated,
+        Lowered,
         Interpreted
     };
 

@@ -85,7 +85,7 @@ int main(int argc, char** argv)
         }
         else if (argument == "--lowered")
         {
-            bjit::Translator::forceLowering(true);
+            bjit::setExecutionMode(bjit::ExecutionMode::Lowered);
         }
         else
         {

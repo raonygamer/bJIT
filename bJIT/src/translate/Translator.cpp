@@ -9,7 +9,9 @@
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/WatchTable.hpp"
+
 #include "xbe/ImageMapping.hpp"
+#include <bjit/Execution.hpp>
 
 #include <algorithm>
 #include <array>
@@ -34,17 +36,11 @@ namespace bjit
         // deep.
         thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
 
-        std::atomic<bool> s_LoweringForced = false;
-    }
-
-    void Translator::forceLowering(bool forced) noexcept
-    {
-        s_LoweringForced.store(forced, std::memory_order_relaxed);
     }
 
     bool Translator::loweringForced() noexcept
     {
-        return s_LoweringForced.load(std::memory_order_relaxed);
+        return executionMode() == ExecutionMode::Lowered;
     }
 
     Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
