@@ -96,6 +96,11 @@ namespace bjit::bil
                 {
                     return std::format("constant 0x{:X} does not fit {}", op.Immediate, typeName(op.DataType));
                 }
+                // An f80's sign and exponent are in Auxiliary.
+                if (op.DataType == Type::F80 && op.Auxiliary > 0xFFFF)
+                {
+                    return std::format("sign and exponent 0x{:X} do not fit f80", op.Auxiliary);
+                }
                 return std::nullopt;
             case Shape::GetState:
                 if (auto problem = checkSlot(block, op.Immediate))
@@ -243,7 +248,7 @@ namespace bjit::bil
                 {
                     return problem;
                 }
-                if (op.Immediate == 0 || op.Immediate > (op.DataType == Type::F32 ? 24u : 53u))
+                if (op.Immediate == 0 || op.Immediate > significandWidth(op.DataType))
                 {
                     return std::format("{} bits do not fit {}", op.Immediate, typeName(op.DataType));
                 }
@@ -280,7 +285,7 @@ namespace bjit::bil
                 }
                 return expectType(operand(1), Type::I16, "the sign and exponent");
             case Shape::PackF80:
-                return expectType(operand(0), Type::F64, "the operand");
+                return expectType(operand(0), Type::F80, "the operand");
             default:
                 return checkVector(block, op);
             }

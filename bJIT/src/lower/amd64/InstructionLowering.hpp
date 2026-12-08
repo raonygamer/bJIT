@@ -26,9 +26,9 @@
 // - where the instruction reads or writes the x87, MMX, SSE or MXCSR state, all of it is
 //   in the context's FloatImage, as FXSAVE writes it, and the x87 is the code's to convert
 //   with. Where it reads or writes the x87 or MMX registers or TOP, they are in the
-//   context's PhysicalFPR by their physical numbers, as bIL numbers them, while TOP
-//   moves; an x87 register is converted to and from its f64 as it is read and written,
-//   registers the stack pops are tagged empty, and those written valid.
+//   context's FPR by their physical numbers, as bIL numbers them, while TOP moves: f80s,
+//   as FXSAVE writes them; registers the stack pops are tagged empty, and those written
+//   valid.
 //
 // Both images go back into the host's state where the instruction ends and wherever it
 // leaves. An access to title memory that faults midway leaves the title's flags and

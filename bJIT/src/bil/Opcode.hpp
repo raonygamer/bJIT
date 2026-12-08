@@ -135,13 +135,12 @@ namespace bjit::bil
         FloatToInt,
         // The signed integer operand as the float type of the result, rounded to nearest.
         IntToFloat,
-        // Between f32 and f64, rounded to nearest.
+        // Between two float types, rounded to nearest.
         FConvert,
         // The operand's bits as the result's type, of the same width.
         Bitcast,
-        // An 80-bit extended float, its significand the i64 operand 0 and its sign and
-        // exponent the i16 operand 1, as an f64, rounded to nearest; and the parts of an f64
-        // as one.
+        // The f80 whose significand is the i64 operand 0 and whose sign and exponent are the
+        // i16 operand 1; and the significand and the sign and exponent of an f80.
         UnpackF80,
         PackF80Low,
         PackF80High,
@@ -384,11 +383,11 @@ namespace bjit::bil
 
     // In Opcode's order, which the static_assert below keeps.
     inline constexpr std::array<OpcodeInfo, OpcodeCount> OpcodeTable = { {
-        { Opcode::Const, "const", Shape::Constant, 0, true, false, 0xFF },
-        { Opcode::GetState, "getstate", Shape::GetState, 0, true, false, 0xFF },
-        { Opcode::SetState, "setstate", Shape::SetState, 1, false, false, 0xFF },
-        { Opcode::GetStateAt, "getstateat", Shape::GetStateAt, 1, true, false, 0xFF & ~maskOf(Type::I1) },
-        { Opcode::SetStateAt, "setstateat", Shape::SetStateAt, 2, false, false, 0xFF & ~maskOf(Type::I1) },
+        { Opcode::Const, "const", Shape::Constant, 0, true, false, AllTypeMask },
+        { Opcode::GetState, "getstate", Shape::GetState, 0, true, false, AllTypeMask },
+        { Opcode::SetState, "setstate", Shape::SetState, 1, false, false, AllTypeMask },
+        { Opcode::GetStateAt, "getstateat", Shape::GetStateAt, 1, true, false, AllTypeMask & ~maskOf(Type::I1) },
+        { Opcode::SetStateAt, "setstateat", Shape::SetStateAt, 2, false, false, AllTypeMask & ~maskOf(Type::I1) },
         { Opcode::Extract, "extract", Shape::Extract, 1, true, false, BitTypeMask },
         { Opcode::Insert, "insert", Shape::Insert, 2, true, false, IntegerTypeMask },
         { Opcode::Add, "add", Shape::Binary, 2, true, false, IntegerTypeMask },
@@ -423,7 +422,7 @@ namespace bjit::bil
         { Opcode::LessEqualUnsigned, "leu", Shape::Compare, 2, true, false, IntegerTypeMask },
         { Opcode::LessSigned, "lts", Shape::Compare, 2, true, false, IntegerTypeMask },
         { Opcode::LessEqualSigned, "les", Shape::Compare, 2, true, false, IntegerTypeMask },
-        { Opcode::Select, "select", Shape::Select, 3, true, false, 0xFF },
+        { Opcode::Select, "select", Shape::Select, 3, true, false, AllTypeMask },
         { Opcode::AddCarry, "addcarry", Shape::Flag, 3, true, false, IntegerTypeMask },
         { Opcode::AddOverflow, "addoverflow", Shape::Flag, 3, true, false, IntegerTypeMask },
         { Opcode::SubBorrow, "subborrow", Shape::Flag, 3, true, false, IntegerTypeMask },
@@ -462,7 +461,7 @@ namespace bjit::bil
         { Opcode::IntToFloat, "itof", Shape::IntToFloat, 1, true, false, FloatTypeMask },
         { Opcode::FConvert, "fconvert", Shape::FloatConvert, 1, true, false, FloatTypeMask },
         { Opcode::Bitcast, "bitcast", Shape::Bitcast, 1, true, false, maskOf(Type::I32) | maskOf(Type::I64) | FloatTypeMask },
-        { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F64) },
+        { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F80) },
         { Opcode::PackF80Low, "packf80lo", Shape::PackF80, 1, true, false, maskOf(Type::I64) },
         { Opcode::PackF80High, "packf80hi", Shape::PackF80, 1, true, false, maskOf(Type::I16) },
         { Opcode::VAdd, "vadd", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
@@ -502,7 +501,7 @@ namespace bjit::bil
         { Opcode::VShiftLeft, "vshl", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
         { Opcode::VShiftRight, "vshr", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
         { Opcode::VShiftRightArithmetic, "vsar", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
-        { Opcode::ExtractLane, "extractlane", Shape::ExtractLane, 1, true, false, 0xFF & ~maskOf(Type::I1) & ~maskOf(Type::V128) },
+        { Opcode::ExtractLane, "extractlane", Shape::ExtractLane, 1, true, false, IntegerTypeMask | maskOf(Type::F32) | maskOf(Type::F64) },
         { Opcode::InsertLane, "insertlane", Shape::InsertLane, 2, true, false, maskOf(Type::V128) },
         { Opcode::SignMask, "signmask", Shape::SignMask, 1, true, false, maskOf(Type::I32) },
         { Opcode::Barrier, "barrier", Shape::Plain, 0, false, false, 0 },

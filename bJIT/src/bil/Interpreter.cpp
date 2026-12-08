@@ -699,6 +699,13 @@ namespace bjit::bil
             return instruction + 1;
         }
 
+        // An f80's: its sign and exponent are in Auxiliary.
+        const Instruction* constant80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { instruction->Immediate, instruction->Auxiliary };
+            return instruction + 1;
+        }
+
         // Truncation: Immediate is the result's bits.
         const Instruction* mask(const Instruction* instruction, Frame& frame) noexcept
         {
@@ -846,6 +853,8 @@ namespace bjit::bil
             table[at(Type::F32)] = Access<4>::run;
             table[at(Type::F64)] = Access<8>::run;
             table[at(Type::V128)] = Access<16>::run;
+            // An f80's home is 16 bytes, as FXSAVE's registers are.
+            table[at(Type::F80)] = Access<16>::run;
             return table;
         }
 
@@ -877,6 +886,7 @@ namespace bjit::bil
         {
             HandlerTable table{};
             table[at(Opcode::Const)] = every(&constant);
+            table[at(Opcode::Const)][at(Type::F80)] = &constant80;
             table[at(Opcode::GetState)] = bySize<GetState>();
             table[at(Opcode::GetState)][at(Type::I1)] = &getStateBit;
             table[at(Opcode::SetState)] = bySize<SetState>();
@@ -1054,6 +1064,13 @@ namespace bjit::bil
             return s_HandlerTable[at(op.Code)][at(op.DataType)];
         }
 
+        // fconvert: Auxiliary is the operand's type.
+        Handler floatConversion(const Block& block, const Op& op, Instruction& instruction)
+        {
+            instruction.Auxiliary = static_cast<std::uint32_t>(block.Ops[op.Operands[0]].DataType);
+            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+        }
+
         Handler byLaneFormat(const Block&, const Op& op, Instruction&)
         {
             return vectorUnit()[at(op.Code)][op.Auxiliary];
@@ -1084,6 +1101,7 @@ namespace bjit::bil
             }
             table[at(Opcode::FloatToInt)] = &floatToInt;
             table[at(Opcode::IntToFloat)] = &intToFloat;
+            table[at(Opcode::FConvert)] = &floatConversion;
             for (std::size_t code = 0; code < OpcodeCount; code++)
             {
                 switch (OpcodeTable[code].Shape)

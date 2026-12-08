@@ -46,7 +46,7 @@ namespace bjit::lift
             layout.add("C3", Type::I1, statusHome(14));
             layout.add("FPUControl", Type::I16, { offsetof(ThreadContext, FPUControl), 0 });
             layout.add("MXCSR", Type::I32, { offsetof(ThreadContext, MXCSR), 0 });
-            layout.addArray("FPR", Type::F64, 8, offsetof(ThreadContext, FPR), 8);
+            layout.addArray("FPR", Type::F80, 8, offsetof(ThreadContext, FPR), 16);
             layout.addArray("XMM", Type::V128, 8, offsetof(ThreadContext, XMM), 16);
             const std::uint32_t mm = layout.addArray("MM", Type::I64, 8, offsetof(ThreadContext, MM), 8);
             const std::uint32_t last = layout.add("FPUTags", Type::I8, { offsetof(ThreadContext, FPUTags), 0 });

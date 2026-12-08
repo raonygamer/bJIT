@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bil/Builder.hpp"
+#include "lift/i386/X87Constant.hpp"
 #include "translate/DecodedInstruction.hpp"
 
 #include <bjit/Memory.hpp>
@@ -225,7 +226,7 @@ namespace bjit::lift
         Outcome readTimeStampCounter();
 
         // X87.cpp
-        bil::Value floatConstant(double value);
+        bil::Value floatConstant(const X87Constant& value);
         bil::Value stackTop();
         // ST(index) of the stack whose top is top: the register's number, modulo 8 where it
         // is used, its value, and its value written, which tags it valid; storeStack leaves
@@ -247,6 +248,8 @@ namespace bjit::lift
         bil::Value loadInteger(const ZydisDecodedOperand& operand);
         // An arithmetic result rounded as the control word's precision control says.
         bil::Value roundAsPrecision(bil::Value value);
+        // An f80's sign bit.
+        bil::Value signOf(bil::Value value);
         // The control word's rounding control, as FRound takes it.
         bil::Value roundingMode();
         void setConditions(bool c0, bool c1, bool c2, bool c3);

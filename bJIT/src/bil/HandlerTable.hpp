@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bil/Float80.hpp"
 #include "bil/Interpreter.hpp"
 
 #include <array>
@@ -61,6 +62,19 @@ namespace bjit::bil::handlers
     void putFloat(Frame& frame, std::uint32_t value, F result) noexcept
     {
         frame.Values[value] = { std::bit_cast<FloatBitType<F>>(result), 0 };
+    }
+
+    // An f80's value, and an f80 into one: its significand low, its sign and exponent in
+    // the low 16 bits of High.
+    inline Float80 getFloat80(const Frame& frame, std::uint32_t value) noexcept
+    {
+        const Cell& cell = frame.Values[value];
+        return { cell.Low, static_cast<std::uint16_t>(cell.High) };
+    }
+
+    inline void putFloat80(Frame& frame, std::uint32_t value, Float80 result) noexcept
+    {
+        frame.Values[value] = { result.Significand, result.Top };
     }
 
     template <typename U>

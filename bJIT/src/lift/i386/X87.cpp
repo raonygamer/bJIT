@@ -1,18 +1,15 @@
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/TitleLayout.hpp"
-
-#include <bit>
-#include <cmath>
-#include <limits>
-#include <numbers>
+#include "lift/i386/X87Constant.hpp"
 
 // x87, as the slots FPR, FPUTop, FPUTags, C0 to C3 and FPUControl hold it: its registers
-// are f64s, ST(i) being FPR (FPUTop + i) modulo 8. The control word's precision control is
-// followed where it narrows results to 24 bits, as Direct3D sets it, and its rounding
-// control where results become integers, by FRNDINT and FIST. Tags are kept as the i386
-// keeps them: a register written is valid, one popped or freed empty. Exceptions are
-// masked, and the stack faults their masks leave are not: a push overwrites ST(7) whatever
-// its tag, and an empty register reads as whatever it last held.
+// are f80s, ST(i) being FPR (FPUTop + i) modulo 8, and its arithmetic is f80's, its
+// results' significands rounded to the control word's precision control, their exponents
+// kept as the x87 keeps them. Its rounding control is followed where results become
+// integers, by FRNDINT and FIST. Tags are kept as the i386 keeps them: a register written
+// is valid, one popped or freed empty. Exceptions are masked, and the stack faults their
+// masks leave are not: a push overwrites ST(7) whatever its tag, and an empty register
+// reads as whatever it last held.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -59,9 +56,9 @@ namespace bjit::lift
         }
     }
 
-    Value Lifter::floatConstant(double value)
+    Value Lifter::floatConstant(const X87Constant& value)
     {
-        return b().constant(Type::F64, std::bit_cast<std::uint64_t>(value));
+        return b().constant80(value.Significand, value.Top);
     }
 
     Value Lifter::stackTop()
@@ -125,13 +122,13 @@ namespace bjit::lift
         switch (operand.size)
         {
         case 32:
-            return b().emit(Opcode::FConvert, Type::F64, { b().load(Type::F32, at, ordering(operand)) });
+            return b().emit(Opcode::FConvert, Type::F80, { b().load(Type::F32, at, ordering(operand)) });
         case 64:
-            return b().load(Type::F64, at, ordering(operand));
+            return b().emit(Opcode::FConvert, Type::F80, { b().load(Type::F64, at, ordering(operand)) });
         default: {
             const Value significand = b().load(Type::I64, at, ordering(operand));
             const Value top = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), ordering(operand));
-            return b().emit(Opcode::UnpackF80, Type::F64, { significand, top });
+            return b().emit(Opcode::UnpackF80, Type::F80, { significand, top });
         }
         }
     }
@@ -144,7 +141,7 @@ namespace bjit::lift
             b().store(at, b().emit(Opcode::FConvert, Type::F32, { value }), order);
             break;
         case 64:
-            b().store(at, value, order);
+            b().store(at, b().emit(Opcode::FConvert, Type::F64, { value }), order);
             break;
         default:
             b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { value }), order);
@@ -156,15 +153,21 @@ namespace bjit::lift
     Value Lifter::loadInteger(const ZydisDecodedOperand& operand)
     {
         const Value value = b().load(typeOfWidth(operand.size), address(operand), ordering(operand));
-        return b().emit(Opcode::IntToFloat, Type::F64, { value });
+        return b().emit(Opcode::IntToFloat, Type::F80, { value });
     }
 
     Value Lifter::roundAsPrecision(Value value)
     {
-        // PC is the control word's bits 8 and 9: 00 is 24 bits, as Direct3D sets it, so that
-        // results compare equal to the floats the title stores; 10 and 11 keep f64's 53.
-        const Value doubled = bit(b().getState(slots::FPUControl), 9);
-        return b().select(doubled, value, b().emit(Opcode::RoundFloat, Type::F64, { value }, 24));
+        // PC is the control word's bits 8 and 9: 00 is 24 bits, as Direct3D sets it, 10 is
+        // 53 and 11 all 64; 01, reserved, is taken as 24.
+        const Value control = b().getState(slots::FPUControl);
+        const Value doubled = b().select(bit(control, 8), value, b().emit(Opcode::RoundFloat, Type::F80, { value }, 53));
+        return b().select(bit(control, 9), doubled, b().emit(Opcode::RoundFloat, Type::F80, { value }, 24));
+    }
+
+    Value Lifter::signOf(Value value)
+    {
+        return bit(b().emit(Opcode::PackF80High, Type::I16, { value }), 15);
     }
 
     Value Lifter::roundingMode()
@@ -256,10 +259,10 @@ namespace bjit::lift
     {
         // 01 zero; 10 NaN, infinity or denormal; 00 the rest.
         const Value magnitude = b().unary(Opcode::FAbs, value);
-        const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(0.0));
+        const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(x87constants::Zero));
         const Value nan = b().compare(Opcode::FCmpUnordered, value, value);
-        const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(std::numeric_limits<double>::infinity()));
-        const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(std::numeric_limits<double>::min()));
+        const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(x87constants::Infinity));
+        const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(x87constants::LeastNormal));
         const Value special = b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), b().binary(Opcode::And, tiny, b().unary(Opcode::Not, zero)));
         return b().select(zero, constant(16, 1), b().select(special, constant(16, 2), constant(16, 0)));
     }
@@ -302,7 +305,7 @@ namespace bjit::lift
             value = b().binary(Opcode::Mul, value, constant(64, 100));
             value = b().binary(Opcode::Add, value, b().binary(Opcode::Add, b().binary(Opcode::Mul, high, constant(64, 10)), low));
         }
-        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F64, { value });
+        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F80, { value });
         const Value sign = bit(b().load(Type::I8, b().binary(Opcode::Add, at, constant(32, 9)), ordering(operand)), 7);
         pushStack(b().select(sign, b().unary(Opcode::FNeg, magnitude), magnitude));
     }
@@ -311,7 +314,7 @@ namespace bjit::lift
     {
         const Value at = address(operand);
         const Value top = stackTop();
-        const Value rounded = b().emit(Opcode::FRound, Type::F64, { readStack(top, 0), constant(32, 0) });
+        const Value rounded = b().emit(Opcode::FRound, Type::F80, { readStack(top, 0), constant(32, 0) });
         Value magnitude = b().emit(Opcode::FloatToInt, Type::I64, { b().unary(Opcode::FAbs, rounded) });
         const Value ten = constant(64, 10);
         for (std::uint32_t i = 0; i < 9; i++)
@@ -323,7 +326,7 @@ namespace bjit::lift
             const Value byte = truncate(b().binary(Opcode::Or, b().binary(Opcode::ShiftLeft, high, constant(64, 4)), low), 8);
             b().store(b().binary(Opcode::Add, at, constant(32, i)), byte, ordering(operand));
         }
-        const Value sign = bit(b().emit(Opcode::Bitcast, Type::I64, { rounded }), 63);
+        const Value sign = signOf(rounded);
         b().store(b().binary(Opcode::Add, at, constant(32, 9)), b().select(sign, constant(8, 0x80), constant(8, 0)), ordering(operand));
         popStack(top, 1);
     }
@@ -335,9 +338,9 @@ namespace bjit::lift
         const Value dividend = readStack(top, 0);
         const Value divisor = readStack(top, 1);
         writeStack(top, 0, b().binary(nearest ? Opcode::FRemNearest : Opcode::FRem, dividend, divisor));
-        const Value whole = b().emit(Opcode::FRound, Type::F64, { b().binary(Opcode::FDiv, dividend, divisor), constant(32, nearest ? 0 : 3) });
+        const Value whole = b().emit(Opcode::FRound, Type::F80, { b().binary(Opcode::FDiv, dividend, divisor), constant(32, nearest ? 0 : 3) });
         // Out of range, the quotient's bits are those of the most negative i32: zero.
-        const Value low = b().binary(Opcode::FRem, b().unary(Opcode::FAbs, whole), floatConstant(8.0));
+        const Value low = b().binary(Opcode::FRem, b().unary(Opcode::FAbs, whole), floatConstant(x87constants::Eight));
         const Value quotient = b().emit(Opcode::FloatToInt, Type::I32, { low });
         setFlag(slots::C0, bit(quotient, 2));
         setFlag(slots::C1, bit(quotient, 0));
@@ -351,16 +354,16 @@ namespace bjit::lift
         const Value value = readStack(top, 0);
         const Value magnitude = b().unary(Opcode::FAbs, value);
         const Value nan = b().compare(Opcode::FCmpUnordered, value, value);
-        const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(std::numeric_limits<double>::infinity()));
-        const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(0.0));
-        const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(std::numeric_limits<double>::min()));
+        const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(x87constants::Infinity));
+        const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(x87constants::Zero));
+        const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(x87constants::LeastNormal));
         const Value subnormal = b().binary(Opcode::And, tiny, b().unary(Opcode::Not, zero));
         const Value tagBit = b().binary(Opcode::ShiftLeft, constant(8, 1), truncate(top, 8));
         const Value empty = b().compare(Opcode::Equal, b().binary(Opcode::And, b().getState(slots::FPUTags), tagBit), constant(8, 0));
         // C3, C2 and C0: 001 NaN, 010 normal, 011 infinity, 100 zero, 110 denormal, 101
         // empty; C1 the sign.
         setFlag(slots::C0, b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), empty));
-        setFlag(slots::C1, bit(b().emit(Opcode::Bitcast, Type::I64, { value }), 63));
+        setFlag(slots::C1, signOf(value));
         setFlag(slots::C2, b().binary(Opcode::And, b().unary(Opcode::Not, b().binary(Opcode::Or, nan, zero)), b().unary(Opcode::Not, empty)));
         setFlag(slots::C3, b().binary(Opcode::Or, b().binary(Opcode::Or, zero, subnormal), empty));
     }
@@ -411,7 +414,7 @@ namespace bjit::lift
             const Value top = stackTop();
             if (mnemonic == ZYDIS_MNEMONIC_FTST)
             {
-                right = floatConstant(0.0);
+                right = floatConstant(x87constants::Zero);
             }
             else if (!memory)
             {
@@ -443,7 +446,7 @@ namespace bjit::lift
             Value value = readStack(top, 0);
             if (!truncate)
             {
-                value = b().emit(Opcode::FRound, Type::F64, { value, roundingMode() });
+                value = b().emit(Opcode::FRound, Type::F80, { value, roundingMode() });
             }
             b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first));
             if (popAfter)
@@ -483,25 +486,25 @@ namespace bjit::lift
             loadDecimal(first);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLD1:
-            pushStack(floatConstant(1.0));
+            pushStack(floatConstant(x87constants::One));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDZ:
-            pushStack(floatConstant(0.0));
+            pushStack(floatConstant(x87constants::Zero));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDPI:
-            pushStack(floatConstant(std::numbers::pi));
+            pushStack(floatConstant(x87constants::Pi));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDL2E:
-            pushStack(floatConstant(std::numbers::log2e));
+            pushStack(floatConstant(x87constants::Log2E));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDL2T:
-            pushStack(floatConstant(std::log2(10.0)));
+            pushStack(floatConstant(x87constants::Log2Ten));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDLG2:
-            pushStack(floatConstant(std::log10(2.0)));
+            pushStack(floatConstant(x87constants::Log10Two));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDLN2:
-            pushStack(floatConstant(std::numbers::ln2));
+            pushStack(floatConstant(x87constants::Ln2));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FST:
         case ZYDIS_MNEMONIC_FSTP: {
@@ -632,7 +635,7 @@ namespace bjit::lift
                 const Value element = b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize));
                 const Value significand = b().load(Type::I64, element, ordering(first));
                 const Value exponent = b().load(Type::I16, b().binary(Opcode::Add, element, constant(32, 8)), ordering(first));
-                storeStack(top, i, b().emit(Opcode::UnpackF80, Type::F64, { significand, exponent }));
+                storeStack(top, i, b().emit(Opcode::UnpackF80, Type::F80, { significand, exponent }));
             }
             return Outcome::Continue;
         }
@@ -654,7 +657,7 @@ namespace bjit::lift
         }
         case ZYDIS_MNEMONIC_FRNDINT: {
             const Value top = stackTop();
-            writeStack(top, 0, b().emit(Opcode::FRound, Type::F64, { readStack(top, 0), roundingMode() }));
+            writeStack(top, 0, b().emit(Opcode::FRound, Type::F80, { readStack(top, 0), roundingMode() }));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSIN:
@@ -674,7 +677,7 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FPTAN: {
             const Value top = stackTop();
             writeStack(top, 0, b().unary(Opcode::FTan, readStack(top, 0)));
-            writeStack(moveTop(top, -1), 0, floatConstant(1.0));
+            writeStack(moveTop(top, -1), 0, floatConstant(x87constants::One));
             setConditions(false, false, false, false);
             return Outcome::Continue;
         }
@@ -693,12 +696,12 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FYL2XP1:
             intoSecond([&](Value y, Value x)
             {
-                return b().binary(Opcode::FMul, y, b().unary(Opcode::FLog2, b().binary(Opcode::FAdd, x, floatConstant(1.0))));
+                return b().binary(Opcode::FMul, y, b().unary(Opcode::FLog2, b().binary(Opcode::FAdd, x, floatConstant(x87constants::One))));
             });
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_F2XM1: {
             const Value top = stackTop();
-            writeStack(top, 0, b().binary(Opcode::FSub, b().unary(Opcode::FExp2, readStack(top, 0)), floatConstant(1.0)));
+            writeStack(top, 0, b().binary(Opcode::FSub, b().unary(Opcode::FExp2, readStack(top, 0)), floatConstant(x87constants::One)));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSCALE: {

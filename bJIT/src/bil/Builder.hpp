@@ -25,6 +25,8 @@ namespace bjit::bil
         }
 
         Value constant(Type type, std::uint64_t value);
+        // An f80: its significand, and its sign and exponent.
+        Value constant80(std::uint64_t significand, std::uint16_t top);
 
         // Any op, of a result type, operands, and immediates as Opcode describes; for the
         // ops that have no method of their own.

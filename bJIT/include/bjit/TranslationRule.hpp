@@ -137,7 +137,9 @@ namespace bjit
         I32,
         I64,
         F32,
-        F64
+        F64,
+        // The x87's 80-bit extended float.
+        F80
     };
 
     // A value of a rule's bIL, as its emitter numbers it.
@@ -250,7 +252,7 @@ namespace bjit
         virtual IRValue readRegister(ZydisRegister reg) = 0;
         virtual void writeRegister(ZydisRegister reg, IRValue value) = 0;
 
-        // The x87 stack: ST(index) as an F64, a new value for it, which tags it valid, and
+        // The x87 stack: ST(index) as an F80, a new value for it, which tags it valid, and
         // pushing and popping, which tags the registers popped empty.
         virtual IRValue readX87(std::uint32_t index) = 0;
         virtual void writeX87(std::uint32_t index, IRValue value) = 0;

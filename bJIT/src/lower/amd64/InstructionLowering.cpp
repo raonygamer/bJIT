@@ -49,6 +49,12 @@ namespace bjit::lower::amd64
             return field(offsetof(ThreadContext, LoweredValue) + std::size_t{ value } * 16, size);
         }
 
+        // The high half of a value's cell: an f80's sign and exponent.
+        x86::Mem cellHigh(std::uint32_t value, std::uint32_t size = 8)
+        {
+            return field(offsetof(ThreadContext, LoweredValue) + std::size_t{ value } * 16 + 8, size);
+        }
+
         x86::Mem image(std::uint32_t offset, std::uint32_t size)
         {
             return field(offsetof(ThreadContext, FloatImage) + offset, size);
@@ -229,7 +235,7 @@ namespace bjit::lower::amd64
                 return m_Block.Ops[value].DataType;
             }
 
-            // Copies the x87 registers from the image's ST order into PhysicalFPR's
+            // Copies the x87 registers from the image's ST order into FPR's
             // physical order, or back, by the image's TOP.
             void moveRegisters(bool toPhysical)
             {
@@ -242,7 +248,7 @@ namespace bjit::lower::amd64
                     a.and_(s_A.r32(), 7);
                     a.shl(s_A.r32(), 4);
                     const x86::Mem entry = imageEntry(s_A, ImageRegisters, 16);
-                    const x86::Mem home = field(offsetof(ThreadContext, PhysicalFPR) + physical * 16, 16);
+                    const x86::Mem home = field(offsetof(ThreadContext, FPR) + physical * 16, 16);
                     a.movdqu(s_Vector, toPhysical ? entry : home);
                     a.movdqu(toPhysical ? home : entry, s_Vector);
                 }
@@ -354,7 +360,8 @@ namespace bjit::lower::amd64
             {
                 m_Assembler.mov(s_A, op.Immediate);
                 m_Assembler.mov(cell(index), s_A);
-                m_Assembler.mov(field(offsetof(ThreadContext, LoweredValue) + std::size_t{ index } * 16 + 8, 8), 0);
+                // An f80's sign and exponent, in the high half.
+                m_Assembler.mov(cellHigh(index), op.DataType == Type::F80 ? op.Auxiliary : 0);
             }
 
             void copy(std::uint32_t index, const Op& op)
@@ -795,13 +802,13 @@ namespace bjit::lower::amd64
                 m_Assembler.and_(reg.r32(), 7);
             }
 
-            // The x87 register whose physical number is in C, of size bytes, in
-            // PhysicalFPR; A holds its offset there.
+            // The x87 register whose physical number is in C, of size bytes, in FPR; A
+            // holds its offset there.
             x86::Mem physicalRegister(std::uint32_t at, std::uint32_t size)
             {
                 m_Assembler.mov(s_A.r32(), s_C.r32());
                 m_Assembler.shl(s_A.r32(), 4);
-                return x86::ptr(s_Context, s_A.r64(), 0, static_cast<std::int32_t>(offsetof(ThreadContext, PhysicalFPR) + at), size);
+                return x86::ptr(s_Context, s_A.r64(), 0, static_cast<std::int32_t>(offsetof(ThreadContext, FPR) + at), size);
             }
 
             // Element C of the array that starts at slot first, read into the result.
@@ -818,8 +825,11 @@ namespace bjit::lower::amd64
                 }
                 if (first == slots::FPR)
                 {
-                    a.fld(physicalRegister(0, 10));
-                    a.fstp(cell(index, 8));
+                    // An f80, its sign and exponent alone in the high half.
+                    a.mov(s_A, physicalRegister(0, 8));
+                    a.mov(cell(index), s_A);
+                    a.movzx(s_B.r32(), physicalRegister(8, 2));
+                    a.mov(cellHigh(index), s_B);
                 }
                 else
                 {
@@ -842,8 +852,10 @@ namespace bjit::lower::amd64
                 }
                 if (first == slots::FPR)
                 {
-                    a.fld(cell(value, 8));
-                    a.fstp(physicalRegister(0, 10));
+                    a.mov(s_B, cell(value));
+                    a.mov(physicalRegister(0, 8), s_B);
+                    a.mov(s_B.r32(), cellHigh(value, 4));
+                    a.mov(physicalRegister(8, 2), s_B.r16());
                     return;
                 }
                 // An MMX register, its exponent all ones; what it does to TOP and the tags

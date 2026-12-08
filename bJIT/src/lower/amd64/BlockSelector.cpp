@@ -3860,8 +3860,8 @@ namespace bjit::lower::amd64
             }
             // 64-bit values only as the wide forms of shifts and IMUL and as an XMM
             // register's halves, which patterns take whole; others fail selection where they
-            // would need a register. The x87's doubles are not selected.
-            if (op.DataType == Type::F64)
+            // would need a register. The x87's f80s and doubles are not selected.
+            if (op.DataType == Type::F64 || op.DataType == Type::F80)
             {
                 return false;
             }

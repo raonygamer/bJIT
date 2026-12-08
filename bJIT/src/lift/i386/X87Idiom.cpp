@@ -2,11 +2,9 @@
 
 #include "bil/FlagIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/X87Constant.hpp"
 
 #include <array>
-#include <bit>
-#include <cmath>
-#include <numbers>
 #include <vector>
 
 namespace bjit::lift
@@ -21,19 +19,19 @@ namespace bjit::lift
 
         struct ConstantPlace
         {
-            double Value;
+            X87Constant Value;
             X87Place Place;
         };
 
         // What each FLD constant pushes, as Lifter::x87 has it.
-        const std::array<ConstantPlace, 7> ConstantPlaceTable = { {
-            { 0.0, X87Place::Zero },
-            { 1.0, X87Place::One },
-            { std::numbers::pi, X87Place::Pi },
-            { std::numbers::log2e, X87Place::Log2E },
-            { std::log2(10.0), X87Place::Log2Ten },
-            { std::log10(2.0), X87Place::Log10Two },
-            { std::numbers::ln2, X87Place::Ln2 },
+        constexpr std::array<ConstantPlace, 7> ConstantPlaceTable = { {
+            { x87constants::Zero, X87Place::Zero },
+            { x87constants::One, X87Place::One },
+            { x87constants::Pi, X87Place::Pi },
+            { x87constants::Log2E, X87Place::Log2E },
+            { x87constants::Log2Ten, X87Place::Log2Ten },
+            { x87constants::Log10Two, X87Place::Log10Two },
+            { x87constants::Ln2, X87Place::Ln2 },
         } };
 
         struct Arithmetic
@@ -270,7 +268,7 @@ namespace bjit::lift
                 return op.Operands[0];
             }
 
-            // Where an f64 the instruction reads comes from.
+            // Where an f80 the instruction reads comes from.
             std::optional<Source> source(std::uint32_t value) const
             {
                 if (const std::optional<std::uint32_t> index = read(value))
@@ -278,18 +276,18 @@ namespace bjit::lift
                     return Source{ .Place = X87Place::Stack, .Index = *index };
                 }
                 const Op& op = opOf(value);
-                if (const std::optional<std::uint32_t> at = loadOf(value, Type::F64))
+                if (op.Code == Opcode::FConvert && op.DataType == Type::F80)
                 {
-                    return Source{ .Place = X87Place::Real64, .Address = *at };
-                }
-                if (op.Code == Opcode::FConvert && op.DataType == Type::F64)
-                {
+                    if (const std::optional<std::uint32_t> at = loadOf(op.Operands[0], Type::F64))
+                    {
+                        return Source{ .Place = X87Place::Real64, .Address = *at };
+                    }
                     if (const std::optional<std::uint32_t> at = loadOf(op.Operands[0], Type::F32))
                     {
                         return Source{ .Place = X87Place::Real32, .Address = *at };
                     }
                 }
-                if (op.Code == Opcode::IntToFloat && op.DataType == Type::F64)
+                if (op.Code == Opcode::IntToFloat && op.DataType == Type::F80)
                 {
                     constexpr std::array<std::pair<Type, X87Place>, 3> Integers = { { { Type::I16, X87Place::Integer16 }, { Type::I32, X87Place::Integer32 }, { Type::I64, X87Place::Integer64 } } };
                     for (const auto& [type, place] : Integers)
@@ -309,11 +307,11 @@ namespace bjit::lift
                         return Source{ .Place = X87Place::Real80, .Address = *at };
                     }
                 }
-                if (op.Code == Opcode::Const && op.DataType == Type::F64)
+                if (op.Code == Opcode::Const && op.DataType == Type::F80)
                 {
                     for (const ConstantPlace& constant : ConstantPlaceTable)
                     {
-                        if (op.Immediate == std::bit_cast<std::uint64_t>(constant.Value))
+                        if (op.Immediate == constant.Value.Significand && op.Auxiliary == constant.Value.Top)
                         {
                             return Source{ .Place = constant.Place };
                         }
@@ -329,22 +327,45 @@ namespace bjit::lift
                 return op.Code == Opcode::Add && op.Operands[0] == base && opOf(op.Operands[1]).Code == Opcode::Const && opOf(op.Operands[1]).Immediate == offset;
             }
 
-            // The value inside roundAsPrecision.
-            std::optional<std::uint32_t> rounded(std::uint32_t value) const
+            // Whether value is bit of the control word.
+            bool isControlBit(std::uint32_t value, std::uint32_t bit) const
             {
                 const Op& op = opOf(value);
-                if (op.Code != Opcode::Select)
+                return op.Code == Opcode::Extract && op.Immediate == bit && op.Auxiliary == 1 && opOf(op.Operands[0]).Code == Opcode::GetState && opOf(op.Operands[0]).Immediate == slots::FPUControl;
+            }
+
+            // Whether value is select(control bit, kept, roundfloat(kept's operand, bits)), and
+            // what it keeps.
+            std::optional<std::uint32_t> narrowed(std::uint32_t value, std::uint32_t bit, std::uint32_t bits) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code != Opcode::Select || !isControlBit(op.Operands[0], bit))
                 {
                     return std::nullopt;
                 }
-                const Op& doubled = opOf(op.Operands[0]);
-                const Op& narrowed = opOf(op.Operands[2]);
-                const bool precision = doubled.Code == Opcode::Extract && doubled.Immediate == 9 && doubled.Auxiliary == 1 && opOf(doubled.Operands[0]).Code == Opcode::GetState && opOf(doubled.Operands[0]).Immediate == slots::FPUControl;
-                if (!precision || narrowed.Code != Opcode::RoundFloat || narrowed.Immediate != 24 || narrowed.Operands[0] != op.Operands[1])
+                const Op& round = opOf(op.Operands[2]);
+                if (round.Code != Opcode::RoundFloat || round.Immediate != bits)
                 {
                     return std::nullopt;
                 }
                 return op.Operands[1];
+            }
+
+            // The value inside roundAsPrecision: rounded to 24 bits unless PC's bit 9 is set,
+            // then to 53 unless bit 8 is too.
+            std::optional<std::uint32_t> rounded(std::uint32_t value) const
+            {
+                const std::optional<std::uint32_t> doubled = narrowed(value, 9, 24);
+                const std::optional<std::uint32_t> kept = doubled ? narrowed(*doubled, 8, 53) : std::nullopt;
+                const auto roundsKept = [&](std::uint32_t select)
+                {
+                    return opOf(opOf(select).Operands[2]).Operands[0] == *kept;
+                };
+                if (!kept || !roundsKept(value) || !roundsKept(*doubled))
+                {
+                    return std::nullopt;
+                }
+                return kept;
             }
 
             // FRound by the control word's rounding control.
@@ -576,7 +597,7 @@ namespace bjit::lift
                     return true;
                 }
                 found.Operation = X87Operation::Store;
-                if (store.DataType == Type::F64 && isRead(value, 0))
+                if (stored.Code == Opcode::FConvert && store.DataType == Type::F64 && isRead(stored.Operands[0], 0))
                 {
                     found.Place = X87Place::Real64;
                     return true;

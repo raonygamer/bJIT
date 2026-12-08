@@ -10,7 +10,7 @@
 #include <limits>
 #include <numbers>
 
-// x87: its registers are the context's FPR, doubles, ST(i) being FPR[(FPUTop + i) % 8], and
+// x87: its registers are the context's DoubleFPR, ST(i) being DoubleFPR[(FPUTop + i) % 8], and
 // its status word's C0 to C3 the context's FPUStatus. The control word's precision control is
 // not followed, everything being computed in double precision; its rounding control is, where
 // it gives integers, by FRNDINT and FIST. Exceptions are masked. Tags are not kept: no
@@ -37,7 +37,7 @@ namespace bjit::a64translation
 
         double& st(ThreadContext& context, std::uint32_t i)
         {
-            return context.FPR[(context.FPUTop + i) & 7];
+            return context.DoubleFPR[(context.FPUTop + i) & 7];
         }
 
         void push(ThreadContext& context, double value)
@@ -373,7 +373,7 @@ namespace bjit::a64translation
             m_Assembler.and_(scratch.w(), scratch.w(), 7);
             m_Assembler.add(scratch.x(), Context, scratch.w(), a64::uxtw(3));
         }
-        return a64::ptr(scratch.x(), static_cast<std::int32_t>(offsetof(ThreadContext, FPR)));
+        return a64::ptr(scratch.x(), static_cast<std::int32_t>(offsetof(ThreadContext, DoubleFPR)));
     }
 
     void BlockBuilder::moveTop(std::int32_t by)

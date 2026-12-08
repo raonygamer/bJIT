@@ -17,7 +17,7 @@
 // title address an indirect branch or a return goes to.
 //
 // XMM0 to XMM7 are in V16 to V23, MM0 to MM7 in V24 to V31's low halves; the x87 registers
-// stay in the context (ThreadContext's FPR), as doubles. FPCR follows MXCSR's rounding and
+// stay in the context (ThreadContext's DoubleFPR), as doubles. FPCR follows MXCSR's rounding and
 // flush to zero. V0 to V7 are scratch, and V8 to V15 untouched.
 //
 // SP is the host's, and holds a return frame of 16 bytes for each title call, its LR at the

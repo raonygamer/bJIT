@@ -14,6 +14,11 @@ namespace bjit::bil
         return append({ .Code = Opcode::Const, .DataType = type, .Immediate = value });
     }
 
+    Value Builder::constant80(std::uint64_t significand, std::uint16_t top)
+    {
+        return append({ .Code = Opcode::Const, .DataType = Type::F80, .Immediate = significand, .Auxiliary = top });
+    }
+
     Value Builder::emit(Opcode code, Type type, std::initializer_list<Value> operands, std::uint64_t immediate, std::uint32_t auxiliary)
     {
         Op op{ .Code = code, .DataType = type, .Immediate = immediate, .Auxiliary = auxiliary };

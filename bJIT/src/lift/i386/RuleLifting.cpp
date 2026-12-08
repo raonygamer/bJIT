@@ -16,7 +16,7 @@ namespace bjit::lift
 
     namespace
     {
-        constexpr Type TypeTable[] = { Type::I1, Type::I8, Type::I16, Type::I32, Type::I64, Type::F32, Type::F64 };
+        constexpr Type TypeTable[] = { Type::I1, Type::I8, Type::I16, Type::I32, Type::I64, Type::F32, Type::F64, Type::F80 };
 
         // What an operation takes and gives.
         enum class Shape : std::uint8_t
@@ -81,7 +81,7 @@ namespace bjit::lift
 
         constexpr bool isFloat(Type type)
         {
-            return type == Type::F32 || type == Type::F64;
+            return type == Type::F32 || type == Type::F64 || type == Type::F80;
         }
 
         // Whether a value of type from may be converted to type to, by IRConversion.
@@ -265,7 +265,7 @@ namespace bjit::lift
 
         void writeX87(std::uint32_t index, IRValue value) override
         {
-            if (!usable() || index >= 8 || !owns(value) || typeOf(value) != Type::F64)
+            if (!usable() || index >= 8 || !owns(value) || typeOf(value) != Type::F80)
             {
                 m_Valid = false;
                 return;
@@ -275,7 +275,7 @@ namespace bjit::lift
 
         void pushX87(IRValue value) override
         {
-            if (!usable() || !owns(value) || typeOf(value) != Type::F64)
+            if (!usable() || !owns(value) || typeOf(value) != Type::F80)
             {
                 m_Valid = false;
                 return;

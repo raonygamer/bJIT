@@ -67,7 +67,14 @@ namespace bjit::bil
         {
         case Shape::Constant:
             typed(op.DataType);
-            std::format_to(out, " 0x{:X}", op.Immediate);
+            if (op.DataType == Type::F80)
+            {
+                std::format_to(out, " 0x{:04X}:{:016X}", op.Auxiliary, op.Immediate);
+            }
+            else
+            {
+                std::format_to(out, " 0x{:X}", op.Immediate);
+            }
             break;
         case Shape::GetState:
             std::format_to(out, "{} {}", opcode.Name, slotName(block, op.Immediate));

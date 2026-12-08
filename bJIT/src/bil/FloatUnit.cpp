@@ -1,12 +1,15 @@
 #include "bil/HandlerTable.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
-// The interpreter's float handlers: f32 and f64 as the host's float and double, which
-// round to nearest, ties to even, as the host runs them by default.
+// The interpreter's float handlers: f32 and f64 as the host's float and double, which round
+// to nearest, ties to even, as the host runs them by default, and f80 as Float80 computes
+// it, the same on every host. f80's transcendentals are computed as f64s'.
 namespace bjit::bil::handlers
 {
     namespace
@@ -116,24 +119,20 @@ namespace bjit::bil::handlers
             }
         };
 
-        // Negation and absolute value change the sign bit alone, NaNs included.
-        struct FNeg
+        // Negation and absolute value change the sign bit alone, NaNs included: an f80's is
+        // bit 15 of its high half.
+        template <bool Absolute>
+        struct Sign
         {
             template <typename F>
-            static F apply(F value) noexcept
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                using U = FloatBitType<F>;
-                return std::bit_cast<F>(static_cast<U>(std::bit_cast<U>(value) ^ (U{ 1 } << (sizeof(F) * 8 - 1))));
-            }
-        };
-
-        struct FAbs
-        {
-            template <typename F>
-            static F apply(F value) noexcept
-            {
-                using U = FloatBitType<F>;
-                return std::bit_cast<F>(static_cast<U>(std::bit_cast<U>(value) & ~(U{ 1 } << (sizeof(F) * 8 - 1))));
+                Cell cell = frame.Values[instruction->Operands[0]];
+                std::uint64_t& word = std::is_same_v<F, Float80> ? cell.High : cell.Low;
+                const std::uint64_t bit = std::uint64_t{ 1 } << (std::is_same_v<F, Float80> ? 15 : sizeof(F) * 8 - 1);
+                word = Absolute ? word & ~bit : word ^ bit;
+                frame.Values[instruction->Result] = cell;
+                return instruction + 1;
             }
         };
 
@@ -259,20 +258,22 @@ namespace bjit::bil::handlers
             template <typename F>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                using U = FloatBitType<F>;
-                constexpr unsigned Significand = std::numeric_limits<F>::digits;
-                constexpr unsigned ExponentShift = Significand - 1;
-                constexpr U ExponentMask = static_cast<U>((U{ 1 } << (sizeof(F) * 8 - 1)) - 1) >> ExponentShift;
-                U bits = static_cast<U>(frame.Values[instruction->Operands[0]].Low);
-                const unsigned dropped = Significand - static_cast<unsigned>(instruction->Immediate);
-                if (dropped != 0 && ((bits >> ExponentShift) & ExponentMask) != ExponentMask)
                 {
-                    const U half = U{ 1 } << (dropped - 1);
-                    const U kept = (bits >> dropped) & 1;
-                    bits = static_cast<U>((bits + half - 1 + kept) & ~((U{ 1 } << dropped) - 1));
+                    using U = FloatBitType<F>;
+                    constexpr unsigned Significand = std::numeric_limits<F>::digits;
+                    constexpr unsigned ExponentShift = Significand - 1;
+                    constexpr U ExponentMask = static_cast<U>((U{ 1 } << (sizeof(F) * 8 - 1)) - 1) >> ExponentShift;
+                    U bits = static_cast<U>(frame.Values[instruction->Operands[0]].Low);
+                    const unsigned dropped = Significand - static_cast<unsigned>(instruction->Immediate);
+                    if (dropped != 0 && ((bits >> ExponentShift) & ExponentMask) != ExponentMask)
+                    {
+                        const U half = U{ 1 } << (dropped - 1);
+                        const U kept = (bits >> dropped) & 1;
+                        bits = static_cast<U>((bits + half - 1 + kept) & ~((U{ 1 } << dropped) - 1));
+                    }
+                    frame.Values[instruction->Result] = { bits, 0 };
+                    return instruction + 1;
                 }
-                frame.Values[instruction->Result] = { bits, 0 };
-                return instruction + 1;
             }
         };
 
@@ -332,9 +333,9 @@ namespace bjit::bil::handlers
             template <typename F>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                const double value = getFloat<F>(frame, instruction->Operands[0]);
+                const F value = getFloat<F>(frame, instruction->Operands[0]);
                 const unsigned width = instruction->Auxiliary;
-                const double limit = std::ldexp(1.0, static_cast<int>(width - 1));
+                const F limit = std::ldexp(F(1), static_cast<int>(width - 1));
                 std::uint64_t result = std::uint64_t{ 1 } << (width - 1);
                 if (value > -limit - 1 && value < limit)
                 {
@@ -358,88 +359,147 @@ namespace bjit::bil::handlers
             }
         };
 
-        // To the result's type from the other.
+        // To the result's type from the operand's, which Auxiliary is, rounded once: f32 and
+        // f64 by the host's, f80 by Float80's.
         struct Convert
         {
             template <typename F>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                using From = std::conditional_t<std::is_same_v<F, float>, double, float>;
-                putFloat<F>(frame, instruction->Result, static_cast<F>(getFloat<From>(frame, instruction->Operands[0])));
+                if (static_cast<Type>(instruction->Auxiliary) != Type::F80)
+                {
+                    using From = std::conditional_t<std::is_same_v<F, float>, double, float>;
+                    putFloat<F>(frame, instruction->Result, static_cast<F>(getFloat<From>(frame, instruction->Operands[0])));
+                    return instruction + 1;
+                }
+                const Float80 value = getFloat80(frame, instruction->Operands[0]);
+                if constexpr (std::is_same_v<F, float>)
+                {
+                    put<std::uint32_t>(frame, instruction->Result, Float80::toFloat32(value));
+                }
+                else
+                {
+                    put<std::uint64_t>(frame, instruction->Result, Float80::toFloat64(value));
+                }
                 return instruction + 1;
             }
         };
 
-        // An 80-bit extended float from its significand, with its explicit integer bit, and
-        // its sign and exponent.
-        const Instruction* unpackF80(const Instruction* instruction, Frame& frame) noexcept
+        // f80s, as Float80 computes them.
+        Float80 asFloat80(const Frame& frame, std::uint32_t value, Type type) noexcept
         {
-            const std::uint64_t significand = frame.Values[instruction->Operands[0]].Low;
-            const auto top = static_cast<std::uint16_t>(frame.Values[instruction->Operands[1]].Low);
-            const bool negative = (top >> 15) != 0;
-            const int exponent = top & 0x7FFF;
-            double value;
-            if (exponent == 0x7FFF)
+            if (type == Type::F32)
             {
-                const std::uint64_t fraction = significand << 1;
-                if (fraction == 0)
-                {
-                    value = std::numeric_limits<double>::infinity();
-                }
-                else
-                {
-                    // A quiet NaN, keeping what of the payload fits.
-                    value = std::bit_cast<double>(0x7FF8'0000'0000'0000ull | (fraction >> 12));
-                }
+                return Float80::fromFloat32(get<std::uint32_t>(frame, value));
             }
-            else
-            {
-                // Exact but for the rounding of the significand to 53 bits.
-                value = std::ldexp(static_cast<double>(significand), exponent - 16383 - 63);
-            }
-            putFloat<double>(frame, instruction->Result, negative ? -value : value);
+            return Float80::fromFloat64(get<std::uint64_t>(frame, value));
+        }
+
+        const Instruction* convertTo80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            putFloat80(frame, instruction->Result, asFloat80(frame, instruction->Operands[0], static_cast<Type>(instruction->Auxiliary)));
             return instruction + 1;
         }
 
-        struct Extended
+        template <Float80 (*Operation)(Float80, Float80, Rounding)>
+        const Instruction* binary80(const Instruction* instruction, Frame& frame) noexcept
         {
-            std::uint64_t Significand;
-            std::uint16_t Top;
-        };
+            putFloat80(frame, instruction->Result, Operation(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1]), Rounding::Nearest));
+            return instruction + 1;
+        }
 
-        Extended toExtended(double value) noexcept
+        const Instruction* squareRoot80(const Instruction* instruction, Frame& frame) noexcept
         {
-            const auto bits = std::bit_cast<std::uint64_t>(value);
-            const auto sign = static_cast<std::uint16_t>((bits >> 63) << 15);
-            const auto exponent = static_cast<std::int32_t>((bits >> 52) & 0x7FF);
-            const std::uint64_t fraction = bits & ((std::uint64_t{ 1 } << 52) - 1);
-            constexpr std::uint64_t Integer = std::uint64_t{ 1 } << 63;
-            if (exponent == 0x7FF)
-            {
-                return { fraction == 0 ? Integer : (Integer | (fraction << 11)), static_cast<std::uint16_t>(sign | 0x7FFF) };
-            }
-            if (exponent == 0)
-            {
-                if (fraction == 0)
-                {
-                    return { 0, sign };
-                }
-                // A denormal double is a normal extended float.
-                const int zeros = std::countl_zero(fraction);
-                return { fraction << zeros, static_cast<std::uint16_t>(sign | (63 - 1074 - zeros + 16383)) };
-            }
-            return { Integer | (fraction << 11), static_cast<std::uint16_t>(sign | (exponent - 1023 + 16383)) };
+            putFloat80(frame, instruction->Result, Float80::squareRoot(getFloat80(frame, instruction->Operands[0])));
+            return instruction + 1;
+        }
+
+        const Instruction* scale80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            putFloat80(frame, instruction->Result, Float80::scale(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1])));
+            return instruction + 1;
+        }
+
+        template <bool Nearest>
+        const Instruction* remainder80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            putFloat80(frame, instruction->Result, Float80::remainder(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1]), Nearest));
+            return instruction + 1;
+        }
+
+        const Instruction* round80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const auto rounding = static_cast<Rounding>(get<std::uint32_t>(frame, instruction->Operands[1]) & 3);
+            putFloat80(frame, instruction->Result, Float80::roundToIntegral(getFloat80(frame, instruction->Operands[0]), rounding));
+            return instruction + 1;
+        }
+
+        const Instruction* precision80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            putFloat80(frame, instruction->Result, Float80::roundSignificand(getFloat80(frame, instruction->Operands[0]), static_cast<unsigned>(instruction->Immediate)));
+            return instruction + 1;
+        }
+
+        template <bool (*Predicate)(Float80, Float80)>
+        const Instruction* compare80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            put<bool>(frame, instruction->Result, Predicate(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1])));
+            return instruction + 1;
+        }
+
+        bool unordered80(Float80 left, Float80 right) noexcept
+        {
+            return left.isUnordered() || right.isUnordered();
+        }
+
+        const Instruction* toInteger80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { Float80::toInteger(getFloat80(frame, instruction->Operands[0]), instruction->Auxiliary), 0 };
+            return instruction + 1;
+        }
+
+        const Instruction* fromInteger80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const unsigned shift = 64 - instruction->Auxiliary;
+            const std::int64_t value = static_cast<std::int64_t>(frame.Values[instruction->Operands[0]].Low << shift) >> shift;
+            putFloat80(frame, instruction->Result, Float80::fromInteger(value));
+            return instruction + 1;
+        }
+
+        // The transcendentals, as f64s'.
+        template <typename Operation>
+        const Instruction* unary80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const double value = std::bit_cast<double>(Float80::toFloat64(getFloat80(frame, instruction->Operands[0])));
+            putFloat80(frame, instruction->Result, Float80::fromFloat64(std::bit_cast<std::uint64_t>(Operation::template apply<double>(value))));
+            return instruction + 1;
+        }
+
+        template <typename Operation>
+        const Instruction* binaryAsDouble80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const double left = std::bit_cast<double>(Float80::toFloat64(getFloat80(frame, instruction->Operands[0])));
+            const double right = std::bit_cast<double>(Float80::toFloat64(getFloat80(frame, instruction->Operands[1])));
+            putFloat80(frame, instruction->Result, Float80::fromFloat64(std::bit_cast<std::uint64_t>(Operation::template apply<double>(left, right))));
+            return instruction + 1;
+        }
+
+        // An f80 from its parts, and its parts.
+        const Instruction* unpackF80(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].Low, frame.Values[instruction->Operands[1]].Low & 0xFFFF };
+            return instruction + 1;
         }
 
         const Instruction* packF80Low(const Instruction* instruction, Frame& frame) noexcept
         {
-            frame.Values[instruction->Result] = { toExtended(getFloat<double>(frame, instruction->Operands[0])).Significand, 0 };
+            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].Low, 0 };
             return instruction + 1;
         }
 
         const Instruction* packF80High(const Instruction* instruction, Frame& frame) noexcept
         {
-            frame.Values[instruction->Result] = { toExtended(getFloat<double>(frame, instruction->Operands[0])).Top, 0 };
+            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].High & 0xFFFF, 0 };
             return instruction + 1;
         }
 
@@ -466,8 +526,8 @@ namespace bjit::bil::handlers
         table[at(Opcode::FRemNearest)] = floatRow<Binary<FRemNearest>>();
         table[at(Opcode::FAtan2)] = floatRow<Binary<FAtan2>>();
         table[at(Opcode::FSqrt)] = floatRow<Unary<FSqrt>>();
-        table[at(Opcode::FNeg)] = floatRow<Unary<FNeg>>();
-        table[at(Opcode::FAbs)] = floatRow<Unary<FAbs>>();
+        table[at(Opcode::FNeg)] = floatRow<Sign<false>>();
+        table[at(Opcode::FAbs)] = floatRow<Sign<true>>();
         table[at(Opcode::FRecip)] = floatRow<Unary<FRecip>>();
         table[at(Opcode::FRSqrt)] = floatRow<Unary<FRSqrt>>();
         table[at(Opcode::FSin)] = floatRow<Unary<FSin>>();
@@ -486,7 +546,33 @@ namespace bjit::bil::handlers
         // By the result's type; the operand's width is in Auxiliary.
         table[at(Opcode::IntToFloat)] = floatRow<FromInt>();
         table[at(Opcode::FConvert)] = floatRow<Convert>();
-        table[at(Opcode::UnpackF80)][at(Type::F64)] = &unpackF80;
+        table[at(Opcode::UnpackF80)][at(Type::F80)] = &unpackF80;
+        // f80s.
+        table[at(Opcode::FAdd)][at(Type::F80)] = &binary80<&Float80::add>;
+        table[at(Opcode::FSub)][at(Type::F80)] = &binary80<&Float80::subtract>;
+        table[at(Opcode::FMul)][at(Type::F80)] = &binary80<&Float80::multiply>;
+        table[at(Opcode::FDiv)][at(Type::F80)] = &binary80<&Float80::divide>;
+        table[at(Opcode::FSqrt)][at(Type::F80)] = &squareRoot80;
+        table[at(Opcode::FScale)][at(Type::F80)] = &scale80;
+        table[at(Opcode::FRem)][at(Type::F80)] = &remainder80<false>;
+        table[at(Opcode::FRemNearest)][at(Type::F80)] = &remainder80<true>;
+        table[at(Opcode::FNeg)][at(Type::F80)] = &Sign<false>::run<Float80>;
+        table[at(Opcode::FAbs)][at(Type::F80)] = &Sign<true>::run<Float80>;
+        table[at(Opcode::FRound)][at(Type::F80)] = &round80;
+        table[at(Opcode::RoundFloat)][at(Type::F80)] = &precision80;
+        table[at(Opcode::FCmpEqual)][at(Type::F80)] = &compare80<&Float80::equal>;
+        table[at(Opcode::FCmpLess)][at(Type::F80)] = &compare80<&Float80::less>;
+        table[at(Opcode::FCmpLessEqual)][at(Type::F80)] = &compare80<&Float80::lessEqual>;
+        table[at(Opcode::FCmpUnordered)][at(Type::F80)] = &compare80<&unordered80>;
+        table[at(Opcode::FloatToInt)][at(Type::F80)] = &toInteger80;
+        table[at(Opcode::IntToFloat)][at(Type::F80)] = &fromInteger80;
+        table[at(Opcode::FConvert)][at(Type::F80)] = &convertTo80;
+        table[at(Opcode::FSin)][at(Type::F80)] = &unary80<FSin>;
+        table[at(Opcode::FCos)][at(Type::F80)] = &unary80<FCos>;
+        table[at(Opcode::FTan)][at(Type::F80)] = &unary80<FTan>;
+        table[at(Opcode::FLog2)][at(Type::F80)] = &unary80<FLog2>;
+        table[at(Opcode::FExp2)][at(Type::F80)] = &unary80<FExp2>;
+        table[at(Opcode::FAtan2)][at(Type::F80)] = &binaryAsDouble80<FAtan2>;
         table[at(Opcode::PackF80Low)][at(Type::I64)] = &packF80Low;
         table[at(Opcode::PackF80High)][at(Type::I16)] = &packF80High;
     }

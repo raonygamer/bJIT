@@ -69,11 +69,15 @@ namespace bjit
         // to the enter stub's sentinel. See ExecutionStubTable.
         std::uint64_t StackLimit;
         alignas(16) std::uint8_t XMM[8][16];
+        // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
+        // FPR[(FPUTop + i) % 8].
+        alignas(16) std::uint8_t FPR[8][16];
         // A64's only, whose translated code keeps the title's MMX and x87 state apart from
         // the host's. MM0 to MM7.
         std::uint64_t MM[8];
-        // The x87 registers, as doubles: ST(i) is FPR[(FPUTop + i) % 8].
-        double FPR[8];
+        // A64's direct translation only: the x87 registers as doubles, ST(i) being
+        // DoubleFPR[(FPUTop + i) % 8].
+        double DoubleFPR[8];
         std::uint32_t FPUTop;
         // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
         std::uint16_t FPUStatus;
@@ -86,12 +90,11 @@ namespace bjit
         // amd64's lowered code: see lower/amd64/InstructionLowering.hpp. The helper stub it
         // runs host functions through; the title's flags while the instruction being run
         // computes with the host's; its floating state as FXSAVE writes it, where it reads or
-        // writes any, and the x87 registers by their physical numbers, where it reads or
-        // writes those or TOP; and its ops' values, as bil::Cell.
+        // writes any, with the x87 registers in FPR where it reads or writes those or TOP;
+        // and its ops' values, as bil::Cell.
         std::uint64_t HelperStub;
         std::uint64_t FlagsImage;
         alignas(16) std::uint8_t FloatImage[512];
-        alignas(16) std::uint8_t PhysicalFPR[8][16];
         alignas(16) std::uint8_t LoweredValue[LoweredValueCount][16];
     };
 
@@ -99,6 +102,6 @@ namespace bjit
     static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
-    static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, FPR) % 8 == 0);
+    static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, DoubleFPR) % 8 == 0 && offsetof(ThreadContext, FPR) % 16 == 0);
     static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, LoweredValue) % 16 == 0);
 }
