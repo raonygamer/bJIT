@@ -128,13 +128,23 @@ namespace bjit::lift
                 return found;
             }
 
-            // The source operand: a title register, extended to 64 bits.
+            // The source operand: a title register, or the block's one load, extended to 64
+            // bits.
             bool source(std::uint32_t value, Opcode extension, WideMatch& found) const noexcept
             {
                 const Op& extended = m_Block.Ops[value];
                 const std::uint32_t read = extended.Operands[0];
                 const Op& state = m_Block.Ops[read];
-                if (extended.Code != extension || state.Code != Opcode::GetState || state.DataType != Type::I32 || state.Immediate > slots::EDI || !original(read, static_cast<std::uint32_t>(state.Immediate)))
+                if (extended.Code != extension || state.DataType != Type::I32)
+                {
+                    return false;
+                }
+                if (state.Code == Opcode::Load)
+                {
+                    found.Address = state.Operands[0];
+                    return read == m_Load;
+                }
+                if (m_Load != Nothing || state.Code != Opcode::GetState || state.Immediate > slots::EDI || !original(read, static_cast<std::uint32_t>(state.Immediate)))
                 {
                     return false;
                 }
@@ -166,8 +176,16 @@ namespace bjit::lift
                         }
                         m_FirstSet = m_FirstSet == Nothing ? i : m_FirstSet;
                         break;
+                    case Opcode::Load:
+                        // The source's, before anything is set.
+                        if (m_Load != Nothing || m_FirstSet != Nothing)
+                        {
+                            return false;
+                        }
+                        m_Load = i;
+                        break;
                     default:
-                        if (!bil::OpcodeTable[static_cast<std::size_t>(op.Code)].HasResult || op.Code == Opcode::Load || op.Code == Opcode::AtomicRMW || op.Code == Opcode::CmpXchg)
+                        if (!bil::OpcodeTable[static_cast<std::size_t>(op.Code)].HasResult || op.Code == Opcode::AtomicRMW || op.Code == Opcode::CmpXchg)
                         {
                             return false;
                         }
@@ -238,6 +256,7 @@ namespace bjit::lift
             std::uint32_t m_Carry = Nothing;
             std::uint32_t m_Overflow = Nothing;
             std::uint32_t m_FirstSet = Nothing;
+            std::uint32_t m_Load = Nothing;
         };
     }
 

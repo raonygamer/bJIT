@@ -563,6 +563,47 @@ namespace bjit::lower::amd64
                 return false;
             }
 
+            // MUL and IMUL into EDX:EAX, and DIV and IDIV of it, lifted whole, as the host's
+            // one, which leaves the flags x86 leaves undefined as it does. A division's #DE
+            // fault, which changes nothing, is the title's through the fault handler.
+            bool planWide(const lift::WideMatch& match)
+            {
+                if (!analyze())
+                {
+                    return false;
+                }
+                // The flags the multiply writes are the host instruction's, not a group's.
+                m_Group = {};
+                m_At = static_cast<std::uint32_t>(m_Ops.size() - 1);
+                std::ranges::fill(m_Remaining, 0);
+                Instruction selected;
+                Operand source;
+                if (match.Address == Nothing)
+                {
+                    source = pinned(match.Source).r32();
+                }
+                else
+                {
+                    const std::optional<Memory> memory = memoryOf(match.Address, 4);
+                    if (!memory)
+                    {
+                        return false;
+                    }
+                    source = memory->Access;
+                    if (memory->Borrowed)
+                    {
+                        selected.Released.push_back(*memory->Borrowed);
+                    }
+                }
+                const InstId id = WideFormTable[static_cast<std::size_t>(match.Operation)][match.Signed];
+                selected.Selected = instruction(id, { x86::edx, x86::eax, source });
+                if (!finish(std::move(selected)))
+                {
+                    return false;
+                }
+                return end(m_Ops.back());
+            }
+
             // An x87 instruction lifted whole, as the host's one: everything it does is that
             // instruction's.
             bool planX87(const lift::X87Match& match)
@@ -1010,8 +1051,13 @@ namespace bjit::lower::amd64
                     return match.Idiom == FlagIdiom::Zero && match.Root == root;
                 case slots::SF:
                     return match.Idiom == FlagIdiom::Bit && match.Root == root && match.Index == bil::bitWidth(opOf(root).DataType) - 1;
-                default:
-                    return match.Idiom == FlagIdiom::Parity && match.Root == root;
+                default: {
+                    // Parity is of the low byte, which an 8-bit result truncated from a wider
+                    // one shares with it.
+                    const Op& result = opOf(root);
+                    const bool truncated = result.Code == Opcode::Truncate && result.DataType == Type::I8 && match.Root == result.Operands[0];
+                    return match.Idiom == FlagIdiom::Parity && (match.Root == root || truncated);
+                }
                 }
             }
 
@@ -3400,44 +3446,27 @@ namespace bjit::lower::amd64
         }
     }
 
-    namespace
-    {
-        // MUL and IMUL into EDX:EAX, and DIV and IDIV of it, by a register: the host's, which
-        // leaves the flags x86 leaves undefined as it does. A division's #DE fault, which
-        // changes nothing, is the title's through the fault handler.
-        std::optional<Outcome> selectWide(Translation& translation, const bil::Block& block, Address next, bool continues)
-        {
-            const std::optional<lift::WideMatch> match = lift::matchWide(block, next);
-            if (!match)
-            {
-                return std::nullopt;
-            }
-            x86::Assembler& a = translation.assembler();
-            const x86::Gp source = pinned(match->Source).r32();
-            const InstId id = WideFormTable[static_cast<std::size_t>(match->Operation)][match->Signed];
-            a.emit(id, x86::edx, x86::eax, source);
-            if (continues)
-            {
-                return Outcome::Continue;
-            }
-            translation.jump(next);
-            return Outcome::EndBlock;
-        }
-    }
-
     std::optional<Outcome> selectInstruction(Translation& translation, const bil::Block& block, Address next, bool continues)
     {
         if (const std::optional<Outcome> outcome = selectString(translation, block, next, continues))
         {
             return outcome;
         }
-        if (const std::optional<Outcome> outcome = selectWide(translation, block, next, continues))
-        {
-            return outcome;
-        }
         Selector selector(block, translation.based());
-        const std::optional<lift::X87Match> x87 = lift::matchX87(block, next);
-        if (x87 ? !selector.planX87(*x87) : !selector.plan())
+        bool planned = false;
+        if (const std::optional<lift::WideMatch> wide = lift::matchWide(block, next))
+        {
+            planned = selector.planWide(*wide);
+        }
+        else if (const std::optional<lift::X87Match> x87 = lift::matchX87(block, next))
+        {
+            planned = selector.planX87(*x87);
+        }
+        else
+        {
+            planned = selector.plan();
+        }
+        if (!planned)
         {
             return std::nullopt;
         }
