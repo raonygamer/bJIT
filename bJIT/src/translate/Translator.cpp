@@ -111,6 +111,13 @@ namespace bjit
         }
     }
 
+    bool Translator::flagsLiveAt(Address entry) const
+    {
+        thread_local std::vector<DecodedInstruction> s_Block;
+        static_cast<void>(decode(entry, s_Block));
+        return flagsLiveAtEntry(s_Block);
+    }
+
     bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const
     {
         ZydisAccessedFlagsMask written = 0;

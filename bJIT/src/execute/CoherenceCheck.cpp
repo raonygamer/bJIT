@@ -133,9 +133,19 @@ namespace bjit
         auto* const actual = reinterpret_cast<std::byte*>(&context);
         const auto* const expected = reinterpret_cast<const std::byte*>(m_Expected.get());
         bool differs = false;
+        const auto [live, unseen] = m_FlagsLive.try_emplace(address, false);
+        if (unseen)
+        {
+            live->second = m_Environment.BlockTranslator.flagsLiveAt(address);
+        }
         for (std::uint32_t number = 0; number < layout.size(); number++)
         {
             const bil::Slot& slot = layout.slot(number);
+            const bool arithmeticFlag = number >= lift::slots::CF && number <= lift::slots::OF && number != lift::slots::DF;
+            if (arithmeticFlag && !live->second)
+            {
+                continue;
+            }
             const std::uint32_t offset = slot.Home.Offset;
             if (slot.DataType == bil::Type::I1)
             {

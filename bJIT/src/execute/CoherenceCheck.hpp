@@ -67,6 +67,9 @@ namespace bjit
         bil::Interpreter m_Interpreter;
         bil::StoreJournal m_Journal;
         std::unordered_map<Address, Reference> m_References;
+        // Whether the arithmetic flags matter where code is entered, by address: translations
+        // leave them as they are where they do not.
+        std::unordered_map<Address, bool> m_FlagsLive;
         // The block the thread entered last, and its translation.
         Address m_Last = 0;
         std::uintptr_t m_LastChecked = 0;
