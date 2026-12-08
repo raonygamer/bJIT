@@ -14,6 +14,13 @@ namespace bjit::tests
     {
         TestCase(std::string_view name, std::function<void()> body);
     };
+
+    // Registers a test case of translations themselves, host code and what is told of it,
+    // which main skips where title code is interpreted.
+    struct TranslationTestCase
+    {
+        TranslationTestCase(std::string_view name, std::function<void()> body);
+    };
 }
 
 #define BJIT_CHECK(condition) ::bjit::tests::check(static_cast<bool>(condition), #condition)

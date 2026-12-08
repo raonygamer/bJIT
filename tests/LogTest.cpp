@@ -23,7 +23,7 @@ namespace bjit::tests
             std::string Text;
         };
 
-        const TestCase s_LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
+        const TranslationTestCase s_LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
         {
             if (!logBuilt())
             {

@@ -1,5 +1,6 @@
 #include "Check.hpp"
 
+#include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/Memory.hpp>
 
@@ -16,6 +17,7 @@ namespace bjit::tests
         {
             std::string Name;
             std::function<void()> Body;
+            bool TranslationOnly;
         };
 
         std::vector<Registered>& registry()
@@ -38,12 +40,17 @@ namespace bjit::tests
 
     TestCase::TestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body) });
+        registry().push_back({ std::string(name), std::move(body), false });
+    }
+
+    TranslationTestCase::TranslationTestCase(std::string_view name, std::function<void()> body)
+    {
+        registry().push_back({ std::string(name), std::move(body), true });
     }
 }
 
 // --based runs every test with based title addressing, --magnum with blocks optimized as
-// they are translated.
+// they are translated, --interpreted with title code interpreted.
 int main(int argc, char** argv)
 {
     for (int i = 1; i < argc; i++)
@@ -61,6 +68,10 @@ int main(int argc, char** argv)
         {
             bjit::magnum::setMode(bjit::magnum::Mode::AtTranslation);
         }
+        else if (argument == "--interpreted")
+        {
+            bjit::setExecutionMode(bjit::ExecutionMode::Interpreted);
+        }
         else
         {
             std::println(stderr, "unknown option {}", argument);
@@ -69,6 +80,11 @@ int main(int argc, char** argv)
     }
     for (const auto& test : bjit::tests::registry())
     {
+        if (test.TranslationOnly && bjit::executionMode() == bjit::ExecutionMode::Interpreted)
+        {
+            std::println("skip {}", test.Name);
+            continue;
+        }
         const int before = bjit::tests::s_Failures;
         test.Body();
         std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);

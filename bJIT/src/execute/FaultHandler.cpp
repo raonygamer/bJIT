@@ -4,6 +4,26 @@
 
 namespace bjit
 {
+    namespace
+    {
+        thread_local FaultRecovery* s_Recovery = nullptr;
+    }
+
+    FaultRecovery::Scope::Scope(FaultRecovery& recovery) noexcept :
+        m_Outer(std::exchange(s_Recovery, &recovery))
+    {
+    }
+
+    FaultRecovery::Scope::~Scope()
+    {
+        s_Recovery = m_Outer;
+    }
+
+    FaultRecovery* FaultRecovery::current() noexcept
+    {
+        return s_Recovery;
+    }
+
     FaultHandler::FaultHandler(FaultHandler&& other) noexcept :
         m_Installed(std::exchange(other.m_Installed, false))
     {

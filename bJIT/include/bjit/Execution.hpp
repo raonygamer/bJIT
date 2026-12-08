@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bjit/Export.hpp>
 #include <bjit/Memory.hpp>
 
 #include <cstdint>
@@ -22,7 +23,7 @@ namespace bjit
     enum class StopReason : std::uint32_t
     {
         None,
-        // The CPU raised an exception in translated code; FaultKind says which.
+        // Title code raised an exception, as the CPU would; FaultKind says which.
         Fault,
         // The instruction at EIP has no translation yet.
         UnsupportedInstruction,
@@ -43,6 +44,21 @@ namespace bjit
         IllegalInstruction,
         Arithmetic
     };
+
+    // How title code runs. Translated: as host code, block by block. Interpreted: lifted to
+    // bIL and interpreted block by block, many times slower, for checking the lifter against
+    // whole titles. Interpreted code is no translation: watched instructions get no patch
+    // points, and translation rules are not asked.
+    enum class ExecutionMode
+    {
+        Translated,
+        Interpreted
+    };
+
+    // Chooses how title code runs, for the whole process: a Recompiler takes it when its
+    // title first runs.
+    BJIT_API void setExecutionMode(ExecutionMode mode) noexcept;
+    BJIT_API ExecutionMode executionMode() noexcept;
 
     // The title's registers at the point execution stopped.
     struct RegisterState

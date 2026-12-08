@@ -85,6 +85,18 @@ namespace bjit
             }
             return {};
         }
+
+        std::atomic<ExecutionMode> s_ExecutionMode = ExecutionMode::Translated;
+    }
+
+    void setExecutionMode(ExecutionMode mode) noexcept
+    {
+        s_ExecutionMode.store(mode, std::memory_order_relaxed);
+    }
+
+    ExecutionMode executionMode() noexcept
+    {
+        return s_ExecutionMode.load(std::memory_order_relaxed);
     }
 
     // Members are destroyed in reverse order: the threads first, then what they run with.
@@ -169,7 +181,8 @@ namespace bjit
         {
             describeCode();
         }
-        if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground)
+        const ExecutionMode mode = executionMode();
+        if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground && mode == ExecutionMode::Translated)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }
@@ -186,6 +199,7 @@ namespace bjit
             .Hooks = Activity,
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
+            .Mode = mode,
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
@@ -544,7 +558,8 @@ namespace bjit
     std::optional<Translation> Recompiler::translationAt(Address entry) const
     {
         const TranslatedBlock* block = m_State->Cache.find(entry);
-        if (!block)
+        // An interpreted block is no host code.
+        if (!block || block->Interpreted)
         {
             return std::nullopt;
         }

@@ -109,6 +109,10 @@ The Recompiler also:
 
 For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read. Each title instruction is named by its address, with the write marks, return checks and indirect lookups its translation adds, and the blocks' indirect entries and the execution stubs are each named apart, so that a profile tells the title's own work from bJIT's.
 
+### Interpreting
+
+`setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift title code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole titles before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a title access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and translation rules don't apply to them.
+
 ### Magnum
 
 Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that it runs faster on the host while keeping the title's semantics.
@@ -181,7 +185,7 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based` and `--magnum` rerun them with based addressing and with Magnum |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum` and `--interpreted` rerun them with based addressing, with Magnum and interpreted, skipping those that check translated code |
 | [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--functions`, `--seed`, `--scale` |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |

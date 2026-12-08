@@ -1,6 +1,11 @@
 #include "translate/Translator.hpp"
 
+#include "bil/Interpreter.hpp"
+#include "bil/Printer.hpp"
 #include "execute/BindingTable.hpp"
+#include "lift/i386/Lifter.hpp"
+#include "lift/i386/TitleLayout.hpp"
+#include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/WatchTable.hpp"
@@ -10,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <vector>
 
@@ -46,14 +52,14 @@ namespace bjit
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
-    Translator::BlockEnd Translator::decode(Address entry, std::vector<DecodedInstruction>& decoded) const
+    Translator::BlockEnd Translator::decode(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst) const
     {
         decoded.clear();
         Address address = entry;
         for (std::uint32_t count = 0;; count++)
         {
             const std::size_t readable = m_Mapping.readableBytes(address);
-            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && (m_Bindings.contains(address) || (hookedFirst && m_InstructionHooks.contains(address)))))
             {
                 return { address, false };
             }
@@ -130,6 +136,46 @@ namespace bjit
             }
         }
         return std::nullopt;
+    }
+
+    Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass) const
+    {
+        if (m_Mapping.readableBytes(entry) == 0)
+        {
+            return std::nullopt;
+        }
+        thread_local std::vector<DecodedInstruction> s_Lifted;
+        std::vector<DecodedInstruction>& decoded = s_Lifted;
+        static_cast<void>(decode(entry, decoded, true));
+        bil::Block block{ .Layout = &lift::titleLayout(), .Start = entry, .Ops = {} };
+        lift::Lifter lifter(block);
+        std::uint32_t count = 0;
+        if (decoded.empty())
+        {
+            lifter.undecodable(entry);
+        }
+        else
+        {
+            count = lifter.lift(decoded);
+        }
+        auto prepared = bil::Interpreter::prepare(block);
+        if (!prepared)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot interpret the block at {:#x}: {}\n{}", entry, prepared.error().Message, bil::print(block)));
+        }
+        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {} };
+        lifted.Instructions.reserve(std::max<std::uint32_t>(count, 1));
+        for (std::uint32_t i = 0; i < count; i++)
+        {
+            lifted.Instructions.emplace_back(0, decoded[i].Address);
+        }
+        if (count == 0)
+        {
+            lifted.Instructions.emplace_back(0, entry);
+        }
+        lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
+        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, count, block.Ops.size());
+        return lifted;
     }
 
     void Translator::discard(std::uintptr_t hostStart) const noexcept

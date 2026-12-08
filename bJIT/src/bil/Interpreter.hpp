@@ -71,6 +71,8 @@ namespace bjit::bil
         // The state the layout's homes are offsets into.
         std::byte* State;
         BlockExit* Exit;
+        // The instruction running.
+        const Instruction* Current;
     };
 
     // A block made ready to interpret.
@@ -96,9 +98,20 @@ namespace bjit::bil
         static Result<PreparedBlock> prepare(const Block& block);
 
         // Runs block against state, the base of the layout's homes.
+        //
+        // An access to title memory that faults does not return here: the host's fault
+        // handling takes the thread elsewhere, with title state as the ops before it left it.
         BlockExit run(const PreparedBlock& block, void* state);
+
+        // The title instruction of the op that ran last: after a fault, the faulting one's.
+        Address source() const noexcept
+        {
+            return m_Frame.Current != nullptr ? m_Frame.Current->Source : 0;
+        }
 
     private:
         std::vector<Cell> m_Values;
+        Frame m_Frame{};
+        BlockExit m_Exit;
     };
 }

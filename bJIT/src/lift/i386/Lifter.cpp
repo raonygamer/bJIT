@@ -91,6 +91,13 @@ namespace bjit::lift
         return static_cast<std::uint32_t>(instructions.size());
     }
 
+    void Lifter::undecodable(Address address)
+    {
+        m_Block.Start = address;
+        m_Builder.setSource(address);
+        b().stop(StopReason::UndecodableInstruction);
+    }
+
     Outcome Lifter::unsupported()
     {
         b().stop(StopReason::UnsupportedInstruction);

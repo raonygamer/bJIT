@@ -3,6 +3,7 @@
 #include <bjit/Magnum.hpp>
 
 #include <algorithm>
+#include <csetjmp>
 #include <cstring>
 #include <span>
 #include <utility>
@@ -216,6 +217,23 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
+        // Interpreted, a fault in title memory comes back here, from any block this loop
+        // runs; a nested loop's own come back to it.
+        const bool interpreted = m_Environment.Mode == ExecutionMode::Interpreted;
+        FaultRecovery recovery;
+        const FaultRecovery::Scope recovering(recovery);
+        if (interpreted)
+        {
+            if (setjmp(recovery.Point) != 0)
+            {
+                context.EIP = m_Interpreter.source();
+                context.Fault = recovery.Kind;
+                context.FaultAddress = recovery.FaultAddress;
+                stop(StopReason::Fault);
+                return LoopEnd::Stopped;
+            }
+        }
+
         for (;;)
         {
             if (m_Stop)
@@ -252,6 +270,14 @@ namespace bjit
             {
                 stop(StopReason::KernelCall);
                 return LoopEnd::Stopped;
+            }
+            if (interpreted)
+            {
+                if (!interpret(address, bypass, recovery))
+                {
+                    return LoopEnd::Stopped;
+                }
+                continue;
             }
 
             auto block = blockAt(address, bypass);
@@ -583,6 +609,76 @@ namespace bjit
             optimizer->track(cached);
         }
         return &cached;
+    }
+
+    bool Dispatcher::interpret(Address address, bool bypass, FaultRecovery& recovery)
+    {
+        ThreadContext& context = *m_Context;
+        // What is bound runs from here, as from the call stub; it returns to the loop at the
+        // EIP it leaves.
+        if (!bypass && m_Environment.Bindings.contains(address))
+        {
+            static_cast<void>(callBound());
+            return !m_Stop;
+        }
+        auto found = liftedBlockAt(address, bypass);
+        if (!found)
+        {
+            m_Stop = std::unexpected(std::move(found.error()));
+            return false;
+        }
+        if (!*found)
+        {
+            stop(StopReason::InvalidTarget);
+            return false;
+        }
+        const InterpretedBlock& block = *(*found)->Interpreted;
+        // A hooked instruction starts its block, so that its hooks run before it.
+        if (m_Environment.InstructionHooks.contains(address))
+        {
+            context.HookNext = block.FirstNext;
+            if (runInstructionHooks() != 0)
+            {
+                return !m_Stop;
+            }
+        }
+        context.Service = ServiceRequest::None;
+        recovery.Armed = true;
+        const bil::BlockExit exit = m_Interpreter.run(block.Code, &context);
+        recovery.Armed = false;
+        if (exit.Kind == bil::ExitKind::Stop)
+        {
+            context.EIP = exit.Source;
+            context.Fault = exit.Fault;
+            context.FaultAddress = 0;
+            stop(exit.Reason);
+            return false;
+        }
+        context.EIP = exit.Target;
+        if (context.Service != ServiceRequest::None)
+        {
+            serve(std::exchange(context.Service, ServiceRequest::None));
+        }
+        return true;
+    }
+
+    Result<const TranslatedBlock*> Dispatcher::liftedBlockAt(Address address, bool bypass) const
+    {
+        if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
+        {
+            return cached;
+        }
+        auto lifted = m_Environment.BlockTranslator.lift(address, bypass);
+        if (!lifted)
+        {
+            return std::unexpected(std::move(lifted.error()));
+        }
+        if (!*lifted)
+        {
+            return nullptr;
+        }
+        // Another thread's, where it lifted the same block first.
+        return &m_Environment.Cache.insert(std::move(**lifted), m_Environment.Watches).first;
     }
 
     void Dispatcher::stop(StopReason reason)

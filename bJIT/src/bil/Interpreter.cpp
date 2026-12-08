@@ -1142,13 +1142,16 @@ namespace bjit::bil
         {
             m_Values.resize(block.Instructions.size());
         }
-        BlockExit exit;
-        Frame frame{ m_Values.data(), static_cast<std::byte*>(state), &exit };
+        m_Exit = {};
+        m_Frame = { .Values = m_Values.data(), .State = static_cast<std::byte*>(state), .Exit = &m_Exit, .Current = nullptr };
         const Instruction* next = block.Instructions.data();
         while (next != nullptr)
         {
-            next = next->Run(next, frame);
+            // In the frame, which every handler is given, so that it is stored before each
+            // runs: a fault does not return here.
+            m_Frame.Current = next;
+            next = next->Run(next, m_Frame);
         }
-        return exit;
+        return m_Exit;
     }
 }

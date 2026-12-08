@@ -359,16 +359,18 @@ namespace bjit::tests
         const TestCase s_WriteCode("Written code runs once retranslated", []
         {
             Recompiler recompiler = loadCode(s_AddTwo);
+            // Interpreted code has no translations to look at.
+            const bool translated = executionMode() == ExecutionMode::Translated;
             BJIT_CHECK(eaxOf(run(recompiler)) == 3);
-            BJIT_CHECK(recompiler.translationAt(SyntheticXBE::TextAddress).has_value());
+            BJIT_CHECK(!translated || recompiler.translationAt(SyntheticXBE::TextAddress).has_value());
             constexpr std::uint8_t addSeven[] = { 0x83, 0xC0, 0x07 };
             BJIT_CHECK(recompiler.writeCode(s_Hooked, addSeven));
             BJIT_CHECK(!recompiler.translationAt(SyntheticXBE::TextAddress).has_value());
             BJIT_CHECK(eaxOf(run(recompiler)) == 8);
 
             const auto translation = recompiler.translationAt(SyntheticXBE::TextAddress);
-            BJIT_CHECK(translation && translation->Instructions == 4);
-            BJIT_CHECK(translation && recompiler.titleAddressAt(translation->Code) == SyntheticXBE::TextAddress);
+            BJIT_CHECK(!translated || (translation && translation->Instructions == 4));
+            BJIT_CHECK(!translated || (translation && recompiler.titleAddressAt(translation->Code) == SyntheticXBE::TextAddress));
             const auto instruction = recompiler.disassemble(s_Hooked);
             BJIT_CHECK(instruction && instruction->Length == 3 && instruction->Text == "add eax, 0x07");
             BJIT_CHECK(recompiler.writeCode(SyntheticXBE::DataAddress + 0x4000, addSeven).error().Code == ErrorCode::InvalidArgument);

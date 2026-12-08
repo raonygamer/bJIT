@@ -67,6 +67,11 @@ namespace bjit
         // Translates the block at entry; empty when entry is not loaded title code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
 
+        // Lifts the block at entry to bIL for the interpreter, the title's own code at a bound
+        // address where bypass; empty when entry is not loaded title code. A hooked
+        // instruction starts the block it is in, for the hooks to run before the block.
+        Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass) const;
+
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;
 
@@ -119,8 +124,9 @@ namespace bjit
         // there and returns as the title function would; see ExecutionStubs.
         Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
 
-        // Decodes the block at entry, up to the first instruction that always ends it.
-        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
+        // Decodes the block at entry, up to the first instruction that always ends it, and
+        // where hookedFirst, before a hooked instruction but the first.
+        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst = false) const;
 
         // Follows the flags through block, depth calls in, with written those already
         // written: true where one of the rest is read first, false where all are written

@@ -64,7 +64,7 @@ namespace bjit::tests
 #endif
         }
 
-        const TestCase s_PatchPoint("A watched instruction's translation starts with a patch point", []
+        const TranslationTestCase s_PatchPoint("A watched instruction's translation starts with a patch point", []
         {
             Recompiler recompiler = loadCode(s_Code);
             std::vector<void*> told;
@@ -86,7 +86,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.patchPointsOf(s_Watched + 1).empty());
         });
 
-        const TestCase s_Hook("Code written over a patch point sees and changes the title's registers", []
+        const TranslationTestCase s_Hook("Code written over a patch point sees and changes the title's registers", []
         {
             Recompiler recompiler = loadCode(s_Code);
             // add eax, 10: five bytes, the patch point's size.
@@ -99,7 +99,7 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Registers.EBX == 13);
         });
 
-        const TestCase s_Rewatch("Watching a translated instruction translates it again", []
+        const TranslationTestCase s_Rewatch("Watching a translated instruction translates it again", []
         {
             Recompiler recompiler = loadCode(s_Code);
             const auto before = run(recompiler);

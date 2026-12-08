@@ -46,6 +46,10 @@ namespace bjit::lift
         // jumps on to the address after the last. Returns how many it lifted.
         std::uint32_t lift(std::span<const DecodedInstruction> instructions);
 
+        // A block of one instruction at address that does not decode, which stops the
+        // thread there.
+        void undecodable(Address address);
+
     private:
         // Where an operand is: its memory address, computed once, for an operand that reads
         // and writes it.
