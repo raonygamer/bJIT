@@ -164,7 +164,7 @@ An **IR interpreter**, built on every host, runs a block's IR against a `ThreadC
 - **Front-end correctness** is checked on the desktop. `SemanticsTest` and `FloatingPointTest` run three ways: native amd64 (the reference), IR interpreted, and aarch64 (on the phone or in the 16 KB VM).
 - **Differential testing:** random instruction sequences run natively and interpreted, with the results compared. Most front-end bugs then never reach the phone.
 
-The interpreter is a test tool, not an execution mode: bJIT keeps translating, never interpreting, as its execution model requires.
+The interpreter is also an **execution mode**, off by default, for fun and as a reference: with it, bJIT lifts each block and interprets it instead of lowering it, and so runs a whole title, BLACK included, with nothing generated at all. It runs one handler per op from a dispatch table, as an execution unit dispatches, never one `switch`. The dispatcher keeps the lifted blocks in a cache invalidated as translations are; title calls to bound host functions, hooks, watches and host calls into title code go through the same paths as translated code. Expect it to be slow, likely tens of times slower than translation; how slow is the point. Translation stays the default and the only mode BLACK ships with.
 
 ## Migration
 
@@ -173,7 +173,7 @@ Every step keeps all tests passing on amd64 and aarch64.
 1. **IR core:** types, ops, a builder, a printer for logs and code maps, and the interpreter. No translator uses it yet.
 2. **i386 front end for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64.
 3. **aarch64 back end for that subset**, behind a `BJIT_IR` option. Blocks it can't handle fall back to the direct translator. Measure against the direct translator on the phone.
-4. **x87, SSE and MMX** front end, with pass 1 (x87 in registers). Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
+4. **x87, SSE and MMX** lifting, with pass 1 (x87 in registers). With everything lifted, the interpreter's execution mode runs BLACK too, to see how slow that is. Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
 5. **Remaining passes**, then capability-based ordering.
 6. **amd64 back end**, with coherent lowering, behind the same option, until it matches the re-encoder (benchmarks and BLACK uncapped). Magnum moves to an IR pass.
 7. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
