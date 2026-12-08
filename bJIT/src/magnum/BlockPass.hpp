@@ -35,7 +35,9 @@ namespace bjit::magnum
 
     // Puts a barrier before and after the ops of each title instruction at the addresses in
     // isolated, so that no pass forwards anything into them or out of them: those a
-    // lowering runs as they are, rather than from their ops.
+    // lowering runs as they are, rather than from their ops. The one before names the
+    // slots the instruction reads, the one after those it writes, and both every slot where
+    // it may leave the block partway.
     void isolateInstructions(bil::Block& block, std::span<const Address> isolated);
 
     // The passes every lifted block runs, in order.

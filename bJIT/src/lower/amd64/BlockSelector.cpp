@@ -32,6 +32,10 @@ namespace bjit::lower::amd64
 
         constexpr RegisterMask AllHomes = 0b1110'1111u | (1u << 9);
 
+        // What an instruction run as it is may write besides the homes of the title
+        // registers it writes: R8, R11 to R14, and the vector registers.
+        constexpr RegisterMask NativeScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFFFF'0000u;
+
         // The status flags, as selection tracks them, and their slots.
         constexpr std::uint32_t FlagCount = 6;
         constexpr std::uint32_t FlagSlotTable[FlagCount] = { slots::CF, slots::PF, slots::AF, slots::ZF, slots::SF, slots::OF };
@@ -240,6 +244,40 @@ namespace bjit::lower::amd64
             std::int64_t End = 0;
         };
 
+        // The title registers and flags something sees at their homes, as masks: registers
+        // by slot, flags by bitOf.
+        struct Seen
+        {
+            std::uint8_t Registers = 0xFF;
+            std::uint8_t Flags = AllFlags;
+        };
+
+        Seen seenOf(std::uint64_t named)
+        {
+            Seen seen{ .Registers = static_cast<std::uint8_t>(named & 0xFF), .Flags = 0 };
+            for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+            {
+                if (((named >> FlagSlotTable[flag]) & 1) != 0)
+                {
+                    seen.Flags |= bitOf(flag);
+                }
+            }
+            return seen;
+        }
+
+        RegisterMask homesOf(std::uint8_t registers)
+        {
+            RegisterMask homes = 0;
+            for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
+            {
+                if ((registers & (1u << slot)) != 0)
+                {
+                    homes |= 1u << HomeTable[slot];
+                }
+            }
+            return homes;
+        }
+
         // Sums of up to two values' registers, one shifted, and a displacement.
         struct AddressForm
         {
@@ -410,7 +448,10 @@ namespace bjit::lower::amd64
                     bool needs = m_Needed[i];
                     if (op.Code == Opcode::Barrier)
                     {
-                        replaced.fill(false);
+                        for (std::uint32_t named = 0; named < RegisterCount; named++)
+                        {
+                            replaced[named] = replaced[named] && !bil::namesSlot(op, named);
+                        }
                     }
                     if (op.Code == Opcode::SetState && isRegisterSlot(slot))
                     {
@@ -842,7 +883,8 @@ namespace bjit::lower::amd64
 
             // The wide shapes of Lifter::shift and Lifter::multiply: trunc(shl(zext(v),
             // zext(c))), trunc(shr(shr(shl(ext(v), 1), zext(c)), 1)) and trunc(mul(sext(l),
-            // sext(r))), shifts by a constant other than zero.
+            // sext(r))), shifts by a constant other than zero, where v, l and r are of the
+            // result's type: the passes may have made an extension of an extension one.
             std::optional<WideShape> wideShape(std::uint32_t root) const
             {
                 const Op& op = opOf(root);
@@ -852,6 +894,12 @@ namespace bjit::lower::amd64
                 }
                 const std::uint32_t width = widthOf(op.DataType);
                 const Op& inner = opOf(op.Operands[0]);
+                // The value an extension by code extends, where that is of the result's type.
+                const auto extendedFrom = [&](std::uint32_t extended, Opcode code)
+                {
+                    const Op& extension = opOf(extended);
+                    return extension.Code == code && opOf(extension.Operands[0]).DataType == op.DataType ? extension.Operands[0] : Nothing;
+                };
                 const auto constantCount = [&](std::uint32_t counted, WideShape& shape)
                 {
                     const Op& extended = opOf(counted);
@@ -865,26 +913,23 @@ namespace bjit::lower::amd64
                 WideShape shape;
                 if (inner.Code == Opcode::Mul)
                 {
-                    const Op& left = opOf(inner.Operands[0]);
-                    const Op& right = opOf(inner.Operands[1]);
-                    if (width == 8 || left.Code != Opcode::SignExtend || right.Code != Opcode::SignExtend)
+                    shape.Left = extendedFrom(inner.Operands[0], Opcode::SignExtend);
+                    shape.Right = extendedFrom(inner.Operands[1], Opcode::SignExtend);
+                    if (width == 8 || shape.Left == Nothing || shape.Right == Nothing)
                     {
                         return std::nullopt;
                     }
                     shape.Kind = Form::Multiply;
-                    shape.Left = left.Operands[0];
-                    shape.Right = right.Operands[0];
                     return shape;
                 }
                 if (inner.Code == Opcode::ShiftLeft)
                 {
-                    const Op& extended = opOf(inner.Operands[0]);
-                    if (extended.Code != Opcode::ZeroExtend || !constantCount(inner.Operands[1], shape))
+                    shape.Left = extendedFrom(inner.Operands[0], Opcode::ZeroExtend);
+                    if (shape.Left == Nothing || !constantCount(inner.Operands[1], shape))
                     {
                         return std::nullopt;
                     }
                     shape.Kind = Form::ShiftLeft;
-                    shape.Left = extended.Operands[0];
                     return shape;
                 }
                 if ((inner.Code == Opcode::ShiftRight || inner.Code == Opcode::ShiftRightArithmetic) && isConstant(inner.Operands[1], 1))
@@ -897,12 +942,16 @@ namespace bjit::lower::amd64
                     }
                     const Op& doubled = opOf(shift.Operands[0]);
                     const Opcode extension = arithmetic ? Opcode::SignExtend : Opcode::ZeroExtend;
-                    if (doubled.Code != Opcode::ShiftLeft || !isConstant(doubled.Operands[1], 1) || opOf(doubled.Operands[0]).Code != extension)
+                    if (doubled.Code != Opcode::ShiftLeft || !isConstant(doubled.Operands[1], 1))
+                    {
+                        return std::nullopt;
+                    }
+                    shape.Left = extendedFrom(doubled.Operands[0], extension);
+                    if (shape.Left == Nothing)
                     {
                         return std::nullopt;
                     }
                     shape.Kind = arithmetic ? Form::ShiftRightArithmetic : Form::ShiftRight;
-                    shape.Left = opOf(doubled.Operands[0]).Operands[0];
                     shape.Shifted = inner.Operands[0];
                     return shape;
                 }
@@ -1138,13 +1187,19 @@ namespace bjit::lower::amd64
             // Regions: from the block's start, and from wherever title state was at its
             // homes and may have changed there.
 
-            void restart()
+            // Takes the slots seen names from their homes. A flag it does not name stays as
+            // RFLAGS held it where that was its slot's value, and may not be read where not.
+            void restart(Seen seen = {})
             {
                 // With based addresses, R9 is ESP plus the base, which is 4 GB aligned: ESP is
                 // its low half, read once the other registers are out of their homes.
                 constexpr std::uint32_t OrderTable[RegisterCount] = { slots::EAX, slots::ECX, slots::EDX, slots::EBX, slots::EBP, slots::ESI, slots::EDI, slots::ESP };
                 for (const std::uint32_t slot : OrderTable)
                 {
+                    if ((seen.Registers & (1u << slot)) == 0)
+                    {
+                        continue;
+                    }
                     const std::uint32_t reg = newRegister(RegisterClass::General, HomeTable[slot]);
                     if (slot == slots::ESP && m_Based)
                     {
@@ -1159,19 +1214,26 @@ namespace bjit::lower::amd64
                 }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
-                    m_Held[flag] = {};
-                    m_FlagSlot[flag] = AtEntry;
+                    if ((seen.Flags & bitOf(flag)) != 0)
+                    {
+                        m_Held[flag] = {};
+                        m_FlagSlot[flag] = AtEntry;
+                    }
+                    else if (!holdsCurrent(flag))
+                    {
+                        m_Held[flag] = { .What = Held::Kind::Garbage, .Op = Nothing, .Instruction = m_Instruction };
+                    }
                 }
             }
 
-            // Title state to its homes: the registers by copies, the flags as RFLAGS must
-            // already hold them.
-            bool home()
+            // Title state to its homes, of the slots seen names: the registers by copies,
+            // the flags as RFLAGS must already hold them.
+            bool home(Seen seen = {})
             {
                 markPending();
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
-                    if (!holdsCurrent(flag))
+                    if ((seen.Flags & bitOf(flag)) != 0 && !holdsCurrent(flag))
                     {
                         return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
                     }
@@ -1181,6 +1243,10 @@ namespace bjit::lower::amd64
                 std::array<std::uint32_t, RegisterCount> regs{};
                 for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
                 {
+                    if ((seen.Registers & (1u << slot)) == 0)
+                    {
+                        continue;
+                    }
                     const std::optional<std::uint32_t> reg = slotRegister(slot);
                     if (!reg)
                     {
@@ -1190,6 +1256,10 @@ namespace bjit::lower::amd64
                 }
                 for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
                 {
+                    if ((seen.Registers & (1u << slot)) == 0)
+                    {
+                        continue;
+                    }
                     const std::uint32_t reg = regs[slot];
                     if (slot == slots::ESP && m_Based)
                     {
@@ -1264,7 +1334,22 @@ namespace bjit::lower::amd64
                 const BlockInstruction& instruction = m_Instructions[index];
                 if (instruction.Barrier || instruction.Native)
                 {
-                    if (!home())
+                    // What its code reads and writes of title state: all of it at a hook or
+                    // watch, and for one run as it is, what its barriers name, the one before
+                    // its ops and the one after.
+                    std::uint64_t read = bil::AllSlots;
+                    std::uint64_t written = bil::AllSlots;
+                    std::uint32_t last = m_At;
+                    while (last + 1 < m_Ops.size() && m_Ops[last + 1].Source == source)
+                    {
+                        last++;
+                    }
+                    if (!instruction.Barrier && m_Ops[m_At].Code == Opcode::Barrier && m_Ops[last].Code == Opcode::Barrier && last != m_At)
+                    {
+                        read = m_Ops[m_At].Immediate;
+                        written = m_Ops[last].Immediate;
+                    }
+                    if (!home(seenOf(read)))
                     {
                         return false;
                     }
@@ -1277,10 +1362,10 @@ namespace bjit::lower::amd64
                     if (instruction.Native)
                     {
                         MachineInstruction& native = add(Kind::Native);
-                        native.Reads = AllHomes;
-                        native.Writes = ~RegisterMask{ 0 };
+                        native.Reads = homesOf(seenOf(read).Registers);
+                        native.Writes = written == bil::AllSlots ? ~RegisterMask{ 0 } : homesOf(seenOf(written).Registers) | NativeScratch;
                     }
-                    restart();
+                    restart(seenOf(written));
                     return true;
                 }
                 add(Kind::Begin);

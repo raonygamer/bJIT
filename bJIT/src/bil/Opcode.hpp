@@ -208,7 +208,9 @@ namespace bjit::bil
         InsertLane,
         // The lanes' sign bits, lane i at bit i of an i32.
         SignMask,
-        // Title state is at its homes here: a hook or watch may read or change it.
+        // Title state in the slots Immediate names is at its homes here, and may be read or
+        // changed there: bit i names slot i, and slots from 64 on are always named. A hook
+        // or watch's names every slot; an instruction a lowering runs as it is, its own.
         Barrier,
         // Stops with FaultKind Immediate, at this op's source instruction, when the i1
         // operand 0 is set.

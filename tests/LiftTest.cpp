@@ -444,6 +444,14 @@ namespace bjit::tests
             {
                 a.imul(x86::esi, dword(Buffer), -7);
             });
+            // The passes make sext(sext(bh)) one extension, which IMUL's operand is not.
+            expectSame("movsx edx, bh; imul edi, edx, 0xB6784BBF; movzx ecx, bl; shl ecx, 3", [](A& a)
+            {
+                a.movsx(x86::edx, x86::bh);
+                a.imul(x86::edi, x86::edx, 0xB6784BBF);
+                a.movzx(x86::ecx, x86::bl);
+                a.shl(x86::ecx, 3);
+            });
             expectSame("mul ebx", [](A& a)
             {
                 a.mul(x86::ebx);
@@ -1114,6 +1122,22 @@ namespace bjit::tests
                     a.movups(x86::xmmword_ptr(Out + 16), x86::xmm3);
                 });
             }
+            // Values and flags that cross an instruction run as it is, which sees only the
+            // registers it reads and writes at their homes.
+            expectSame("mov eax, ebx; add eax, ecx; cvtsi2ss xmm0, edx; cmp esi, edi; cvtsi2ss xmm1, eax; lea ebx, [eax + ecx]; setb dl; mov ecx, 3", [](A& a)
+            {
+                ssePrologue(a);
+                a.mov(x86::eax, x86::ebx);
+                a.add(x86::eax, x86::ecx);
+                a.cvtsi2ss(x86::xmm0, x86::edx);
+                a.cmp(x86::esi, x86::edi);
+                a.cvtsi2ss(x86::xmm1, x86::eax);
+                a.lea(x86::ebx, x86::ptr(x86::eax, x86::ecx));
+                a.setb(x86::dl);
+                a.mov(x86::ecx, 3);
+                a.movups(x86::xmmword_ptr(Out), x86::xmm0);
+                a.movups(x86::xmmword_ptr(Out + 16), x86::xmm1);
+            });
             expectSame("comiss, ucomiss", [](A& a)
             {
                 ssePrologue(a);

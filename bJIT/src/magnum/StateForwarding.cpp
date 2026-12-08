@@ -82,10 +82,21 @@ namespace bjit::magnum
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
                 forget(array->First, array->Length);
             }
-            else if (op.Code == Opcode::Barrier || op.Code == Opcode::Call || op.Code == Opcode::CallIndirect)
+            else if (op.Code == Opcode::Barrier)
             {
-                // A hook may read or change anything there; a call's return comes back to
-                // another block.
+                // A hook may read or change anything it names, as may an instruction run as
+                // it is.
+                for (std::uint32_t named = 0; named < slotCount; named++)
+                {
+                    if (bil::namesSlot(op, named))
+                    {
+                        known[named] = Unknown;
+                    }
+                }
+            }
+            else if (op.Code == Opcode::Call || op.Code == Opcode::CallIndirect)
+            {
+                // A call's return comes back to another block.
                 forget(0, slotCount);
             }
         }
