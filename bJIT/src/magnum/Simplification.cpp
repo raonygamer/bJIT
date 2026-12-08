@@ -200,21 +200,60 @@ namespace bjit::magnum
             return constantOf(block, op.Operands[0]) != 0 ? op.Operands[1] : op.Operands[2];
         }
 
-        constexpr std::pair<Opcode, Rule> RuleTable[] = {
-            { Opcode::Select, select },
-            { Opcode::Truncate, truncate },
-            { Opcode::Extract, extract },
-            { Opcode::ZeroExtend, extend },
-            { Opcode::SignExtend, extend },
+        // and(and(x, a), b) where b keeps every bit of a: and(x, a). The x87's register
+        // indices are masked so at each read.
+        std::uint32_t mask(bil::Block& block, std::uint32_t at)
+        {
+            const Op& op = block.Ops[at];
+            const std::uint32_t inner = op.Operands[0];
+            const Op& innerOp = block.Ops[inner];
+            if (!isConstant(block, op.Operands[1]) || innerOp.Code != Opcode::And || !isConstant(block, innerOp.Operands[1]))
+            {
+                return Unchanged;
+            }
+            const std::uint64_t kept = constantOf(block, innerOp.Operands[1]);
+            return (kept & constantOf(block, op.Operands[1])) == kept ? inner : Unchanged;
+        }
+
+        // unpackf80(packf80lo(x), packf80hi(x)): x, as FRSTOR reads what FNSAVE wrote.
+        std::uint32_t unpack(bil::Block& block, std::uint32_t at)
+        {
+            const Op& op = block.Ops[at];
+            const Op& low = block.Ops[op.Operands[0]];
+            const Op& high = block.Ops[op.Operands[1]];
+            if (low.Code != Opcode::PackF80Low || high.Code != Opcode::PackF80High || low.Operands[0] != high.Operands[0])
+            {
+                return Unchanged;
+            }
+            return low.Operands[0];
+        }
+
+        struct RuleEntry
+        {
+            Opcode Code;
+            Rule Apply;
+            // Whether it applies to values a flag's computation reads, whose idioms name
+            // the op they describe.
+            bool Described;
         };
 
-        Rule ruleOf(Opcode code)
+        constexpr RuleEntry RuleTable[] = {
+            { Opcode::Select, select, true },
+            { Opcode::Truncate, truncate, true },
+            { Opcode::Extract, extract, true },
+            { Opcode::ZeroExtend, extend, true },
+            { Opcode::SignExtend, extend, true },
+            { Opcode::And, mask, false },
+            { Opcode::UnpackF80, unpack, true },
+        };
+
+        Rule ruleOf(Opcode code, bool described)
         {
-            for (const auto& [ruled, rule] : RuleTable)
+            for (const RuleEntry& entry : RuleTable)
             {
-                if (ruled == code)
+                if (entry.Code == code && (entry.Described || !described))
                 {
-                    return rule;
+                    return entry.Apply;
                 }
             }
             return nullptr;
@@ -256,7 +295,7 @@ namespace bjit::magnum
             {
                 fold(block, at);
             }
-            if (const Rule rule = ruleOf(op.Code))
+            if (const Rule rule = ruleOf(op.Code, described[at]))
             {
                 const std::uint32_t same = rule(block, at);
                 if (same != Unchanged && block.Ops[same].DataType == op.DataType)
