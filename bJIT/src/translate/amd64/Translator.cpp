@@ -2060,11 +2060,21 @@ namespace bjit
             return lower::amd64::lowerInstruction(translation, s_Ruled, *prepared, last.next(), continues) == lower::amd64::Outcome::EndBlock ? Outcome::EndBlock : Outcome::Continue;
         }
 
+        // What a block's lowered segments came to, for its log lines.
+        struct LoweringCounts
+        {
+            // Instructions run by the generic lowering.
+            std::uint32_t Generic = 0;
+            // bIL ops lifted, and left after Magnum's passes.
+            std::uint32_t Lifted = 0;
+            std::uint32_t Optimized = 0;
+        };
+
         // The block's instructions from index up to the first that ends a bIL block, or up to
         // end, lifted, optimized by Magnum and lowered whole, with those the block selector
         // does not take run by segment as the per-instruction lowering runs them. count is
         // how many it took.
-        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, std::uint32_t& genericCount)
+        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, LoweringCounts& counts)
         {
             const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
             thread_local bil::Block s_Lifted;
@@ -2128,6 +2138,7 @@ namespace bjit
                     instruction.String = instruction.String && !instruction.GenericLowering;
                 }
                 magnum::isolateInstructions(s_Lifted, genericLowering);
+                const auto lifted = static_cast<std::uint32_t>(s_Lifted.Ops.size());
                 magnum::optimize(s_Lifted);
                 std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.features(), s_Code);
                 if (!failed)
@@ -2137,7 +2148,9 @@ namespace bjit
                     const std::expected<lower::amd64::Outcome, std::uint32_t> emitted = lower::amd64::emitBlock(translation, s_Code, builder.based(), last.next(), !endsBlock(last.Instruction) || last.Instruction.meta.category == ZYDIS_CATEGORY_CALL);
                     if (emitted)
                     {
-                        genericCount += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
+                        counts.Lifted += lifted;
+                        counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Ops.size());
+                        counts.Generic += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
                         {
                             return instruction.GenericLowering;
                         }));
@@ -2381,7 +2394,7 @@ namespace bjit
         bool ended = false;
         std::uint32_t loweredCount = 0;
         std::uint32_t selectedCount = 0;
-        std::uint32_t genericCount = 0;
+        LoweringCounts counts;
         auto ruling = rulings.begin();
         // Instruction index begun, and run as the per-instruction lowering runs it.
         auto beginAt = [&](std::uint32_t index)
@@ -2413,7 +2426,7 @@ namespace bjit
                 const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
                 InstructionSegment segment(beginAt, genericLoweringAt, index);
                 std::uint32_t count = 0;
-                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, genericCount) == lower::amd64::Outcome::EndBlock;
+                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, counts) == lower::amd64::Outcome::EndBlock;
                 index += count - 1;
                 loweredCount += count;
                 continue;
@@ -2487,7 +2500,9 @@ namespace bjit
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (lowering)
             {
-                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} generic, {} of those by patterns", entry, loweredCount, block.Instructions.size(), genericCount, selectedCount);
+                m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, loweredCount, counts.Lifted);
+                m_Log.print(LogCategory::Optimization, "0x{:08X}: {} ops, {} after", entry, counts.Lifted, counts.Optimized);
+                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} generic, {} of those by patterns", entry, loweredCount, block.Instructions.size(), counts.Generic, selectedCount);
             }
             if (stashed != 0 || rebuilt != 0)
             {

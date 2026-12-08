@@ -221,7 +221,8 @@ namespace bjit
             lifted.Instructions.emplace_back(0, entry);
         }
         lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
-        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops, {} after Magnum", entry, count, liftedOps, block.Ops.size());
+        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, count, liftedOps);
+        m_Log.print(LogCategory::Optimization, "0x{:08X}: {} ops, {} after", entry, liftedOps, block.Ops.size());
         return lifted;
     }
 
