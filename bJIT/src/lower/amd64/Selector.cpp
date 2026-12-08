@@ -3,6 +3,7 @@
 #include "bil/FlagIdiom.hpp"
 #include "lift/i386/StringIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/X87Idiom.hpp"
 
 #include <array>
 #include <bit>
@@ -112,6 +113,89 @@ namespace bjit::lower::amd64
             }
             return x86::Inst::kIdNone;
         }
+
+        // An x87 instruction's host forms: on registers and real memory, popping after, and
+        // on integer memory.
+        struct X87Form
+        {
+            lift::X87Operation Operation;
+            bool Reversed;
+            InstId Id;
+            InstId Popped;
+            InstId Integer;
+            InstId IntegerPopped;
+        };
+
+        constexpr X87Form X87FormTable[] = {
+            { lift::X87Operation::Load, false, x86::Inst::kIdFld, x86::Inst::kIdNone, x86::Inst::kIdFild, x86::Inst::kIdNone },
+            { lift::X87Operation::Store, false, x86::Inst::kIdFst, x86::Inst::kIdFstp, x86::Inst::kIdFist, x86::Inst::kIdFistp },
+            { lift::X87Operation::StoreTruncated, false, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdFisttp },
+            { lift::X87Operation::Add, false, x86::Inst::kIdFadd, x86::Inst::kIdFaddp, x86::Inst::kIdFiadd, x86::Inst::kIdNone },
+            { lift::X87Operation::Subtract, false, x86::Inst::kIdFsub, x86::Inst::kIdFsubp, x86::Inst::kIdFisub, x86::Inst::kIdNone },
+            { lift::X87Operation::Subtract, true, x86::Inst::kIdFsubr, x86::Inst::kIdFsubrp, x86::Inst::kIdFisubr, x86::Inst::kIdNone },
+            { lift::X87Operation::Multiply, false, x86::Inst::kIdFmul, x86::Inst::kIdFmulp, x86::Inst::kIdFimul, x86::Inst::kIdNone },
+            { lift::X87Operation::Divide, false, x86::Inst::kIdFdiv, x86::Inst::kIdFdivp, x86::Inst::kIdFidiv, x86::Inst::kIdNone },
+            { lift::X87Operation::Divide, true, x86::Inst::kIdFdivr, x86::Inst::kIdFdivrp, x86::Inst::kIdFidivr, x86::Inst::kIdNone },
+            // With exceptions masked, FCOM and FUCOM set C0 to C3 alike.
+            { lift::X87Operation::Compare, false, x86::Inst::kIdFcom, x86::Inst::kIdFcomp, x86::Inst::kIdFicom, x86::Inst::kIdFicomp },
+            { lift::X87Operation::Negate, false, x86::Inst::kIdFchs, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Absolute, false, x86::Inst::kIdFabs, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::SquareRoot, false, x86::Inst::kIdFsqrt, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Round, false, x86::Inst::kIdFrndint, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Sine, false, x86::Inst::kIdFsin, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Cosine, false, x86::Inst::kIdFcos, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Exchange, false, x86::Inst::kIdFxch, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::StoreStatus, false, x86::Inst::kIdFnstsw, x86::Inst::kIdNone, x86::Inst::kIdFnstsw, x86::Inst::kIdNone },
+            { lift::X87Operation::LoadControl, false, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdFldcw, x86::Inst::kIdNone },
+            { lift::X87Operation::StoreControl, false, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdFnstcw, x86::Inst::kIdNone },
+            { lift::X87Operation::IncrementTop, false, x86::Inst::kIdFincstp, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::DecrementTop, false, x86::Inst::kIdFdecstp, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+        };
+
+        bool isArithmetic(lift::X87Operation operation)
+        {
+            return operation == lift::X87Operation::Add || operation == lift::X87Operation::Subtract || operation == lift::X87Operation::Multiply || operation == lift::X87Operation::Divide;
+        }
+
+        const X87Form* x87FormOf(const lift::X87Match& match)
+        {
+            for (const X87Form& form : X87FormTable)
+            {
+                if (form.Operation == match.Operation && form.Reversed == match.Reversed)
+                {
+                    return &form;
+                }
+            }
+            return nullptr;
+        }
+
+        struct X87PlaceInfo
+        {
+            // Its size in memory, or zero; whether it is an integer there.
+            std::uint32_t Size;
+            bool Integer;
+            // What pushes it, for the constants.
+            InstId Load;
+        };
+
+        // By lift::X87Place.
+        constexpr X87PlaceInfo X87PlaceTable[] = {
+            { 0, false, x86::Inst::kIdNone },
+            { 4, false, x86::Inst::kIdNone },
+            { 8, false, x86::Inst::kIdNone },
+            { 10, false, x86::Inst::kIdNone },
+            { 2, true, x86::Inst::kIdNone },
+            { 4, true, x86::Inst::kIdNone },
+            { 8, true, x86::Inst::kIdNone },
+            { 0, false, x86::Inst::kIdNone },
+            { 0, false, x86::Inst::kIdFldz },
+            { 0, false, x86::Inst::kIdFld1 },
+            { 0, false, x86::Inst::kIdFldpi },
+            { 0, false, x86::Inst::kIdFldl2e },
+            { 0, false, x86::Inst::kIdFldl2t },
+            { 0, false, x86::Inst::kIdFldlg2 },
+            { 0, false, x86::Inst::kIdFldln2 },
+        };
 
         bool isStatusSlot(std::uint32_t slot)
         {
@@ -342,6 +426,126 @@ namespace bjit::lower::amd64
                     }
                 }
                 return false;
+            }
+
+            // An x87 instruction lifted whole, as the host's one: everything it does is that
+            // instruction's.
+            bool planX87(const lift::X87Match& match)
+            {
+                if (!analyze())
+                {
+                    return false;
+                }
+                const X87Form* form = x87FormOf(match);
+                if (form == nullptr)
+                {
+                    return false;
+                }
+                m_At = static_cast<std::uint32_t>(m_Ops.size() - 1);
+                std::ranges::fill(m_Remaining, 0);
+                const X87PlaceInfo& place = X87PlaceTable[static_cast<std::size_t>(match.Place)];
+                const bool pops = match.Pops != 0;
+                InstId id = pops ? form->Popped : form->Id;
+                Instruction selected;
+                Step& step = selected.Selected;
+                if (match.Operation == lift::X87Operation::LoadControl || match.Operation == lift::X87Operation::StoreControl || (match.Operation == lift::X87Operation::StoreStatus && match.Place != lift::X87Place::Accumulator))
+                {
+                    const std::optional<Memory> memory = memoryOf(match.Address, 2);
+                    if (!memory)
+                    {
+                        return false;
+                    }
+                    step = instruction(form->Integer, { memory->Access });
+                    if (match.Operation != lift::X87Operation::LoadControl)
+                    {
+                        selected.Stored = memory;
+                        selected.StoredSize = 2;
+                    }
+                    if (memory->Borrowed)
+                    {
+                        selected.Released.push_back(*memory->Borrowed);
+                    }
+                }
+                else if (match.Operation == lift::X87Operation::StoreStatus)
+                {
+                    step = instruction(id, { x86::ax });
+                }
+                else if (place.Size != 0)
+                {
+                    const std::optional<Memory> memory = memoryOf(match.Address, place.Size);
+                    if (!memory)
+                    {
+                        return false;
+                    }
+                    if (place.Integer)
+                    {
+                        id = pops ? form->IntegerPopped : form->Integer;
+                    }
+                    step = instruction(id, { memory->Access });
+                    if (match.Operation == lift::X87Operation::Store || match.Operation == lift::X87Operation::StoreTruncated)
+                    {
+                        selected.Stored = memory;
+                        selected.StoredSize = static_cast<std::int32_t>(place.Size);
+                    }
+                    if (memory->Borrowed)
+                    {
+                        selected.Released.push_back(*memory->Borrowed);
+                    }
+                }
+                else if (place.Load != x86::Inst::kIdNone)
+                {
+                    // The FLD constants, and FTST against zero.
+                    const bool test = match.Operation == lift::X87Operation::Compare;
+                    if (match.Operation != lift::X87Operation::Load && (!test || match.Place != lift::X87Place::Zero))
+                    {
+                        return false;
+                    }
+                    step = instruction(test ? x86::Inst::kIdFtst : place.Load, {});
+                }
+                else if (match.Operation == lift::X87Operation::Compare && match.Pops == 2)
+                {
+                    step = instruction(x86::Inst::kIdFcompp, {});
+                }
+                else if (match.Operation == lift::X87Operation::Load || match.Operation == lift::X87Operation::Store || match.Operation == lift::X87Operation::Exchange || match.Operation == lift::X87Operation::Compare)
+                {
+                    step = instruction(id, { x86::st(match.Index) });
+                }
+                else if (isArithmetic(match.Operation))
+                {
+                    // Arithmetic between ST(0) and ST(i): into ST(0), or into ST(i).
+                    if (pops)
+                    {
+                        step = instruction(id, { x86::st(match.Target) });
+                    }
+                    else if (match.Target == 0)
+                    {
+                        step = instruction(id, { x86::st0, x86::st(match.Index) });
+                    }
+                    else
+                    {
+                        step = instruction(id, { x86::st(match.Target), x86::st0 });
+                    }
+                }
+                else
+                {
+                    step = instruction(id, {});
+                }
+                if (step.Id == x86::Inst::kIdNone)
+                {
+                    return false;
+                }
+                // bIL keeps no tags, and its push overwrites ST(7) whatever it held: EMMS,
+                // FFREE and the like lift to nothing, and leave the host's tags full where the
+                // title's are empty. The register the push takes is freed for it.
+                if (match.Operation == lift::X87Operation::Load)
+                {
+                    m_Steps.push_back(instruction(x86::Inst::kIdFfree, { x86::st7 }));
+                }
+                if (!finish(std::move(selected)))
+                {
+                    return false;
+                }
+                return end(m_Ops.back());
             }
 
             Outcome emit(Translation& translation, Address next, bool continues) const
@@ -2451,7 +2655,8 @@ namespace bjit::lower::amd64
             return outcome;
         }
         Selector selector(block, translation.based());
-        if (!selector.plan())
+        const std::optional<lift::X87Match> x87 = lift::matchX87(block, next);
+        if (x87 ? !selector.planX87(*x87) : !selector.plan())
         {
             return std::nullopt;
         }

@@ -626,6 +626,22 @@ namespace bjit::tests
             }, { 0x00000000, 0x3ff40000, 0x00000000, 0xbff80000, 0x00000000, 0x3ff80000, 0x00000000, 0xbfd80000, 0x00000000, 0x40000000, 0xdb6db6db, 0x3fcb6db6, 0xbfc00000, 0x54442d18, 0xc00121fb, 0x00000000, 0x3ffc0000, 0x1409212e, 0x3ff3988e, 0x00000000, 0x40160000, 0x00000000 });
         });
 
+        const TestCase s_X87IntoRegister("x87 arithmetic into ST(i) computes ST(i) op ST(0), reversed the other way round", []
+        {
+            expect("x87 into register", { bits(6.0f), bits(2.0f) }, [](A& a)
+            {
+                a.fld(in(0));
+                a.fld(in(1));
+                a.fsub(x86::st1, x86::st0);
+                a.fsubr(x86::st1, x86::st0);
+                a.fdiv(x86::st1, x86::st0);
+                a.fdivr(x86::st1, x86::st0);
+                a.fmul(x86::st1, x86::st0);
+                a.fstp(x86::st0);
+                a.fstp(out(0));
+            }, { bits(-4.0f) });
+        });
+
         const TestCase s_X87Integers("x87 integer stores round as the control word says and give the integer indefinite where they do not fit", []
         {
             expect("x87 integers", join({ bits(2.5), bits(-2.5), bits(1e10), bits(DoubleNaN), { 0x067F, 0x0A7F, 0x0E7F, 0x027F } }), [](A& a)
