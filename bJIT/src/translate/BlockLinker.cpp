@@ -102,7 +102,7 @@ namespace bjit
             m_Table[indexOf(block->Entry)].compare_exchange_strong(expected, m_MissTarget, std::memory_order_relaxed);
             for (const ReturnCheck& check : block->ReturnChecks)
             {
-                store(block->HostStart + check.Offset, static_cast<std::int32_t>(check.Retired));
+                store(block->HostStart + check.Offset, static_cast<std::uint32_t>(check.Retired));
             }
         }
     }
@@ -113,6 +113,7 @@ namespace bjit
     {
         constexpr std::uint32_t BranchOpcode = 0x14000000;
         constexpr std::uint32_t BranchOffsetMask = 0x03FFFFFF;
+        constexpr std::int64_t BranchReach = std::int64_t{ 1 } << 27;
     }
 
     std::uintptr_t BlockLinker::destinationOf(std::uintptr_t jump) noexcept
@@ -120,19 +121,33 @@ namespace bjit
         const auto instruction = std::atomic_ref(*reinterpret_cast<std::uint32_t*>(jump)).load(std::memory_order_relaxed);
         // Sign-extends the 26 bits.
         const auto offset = static_cast<std::int32_t>((instruction & BranchOffsetMask) << 6) >> 6;
-        return jump + static_cast<std::intptr_t>(offset) * 4;
+        const std::uintptr_t destination = jump + static_cast<std::intptr_t>(offset) * 4;
+        if (destination == jump + FarJumpOffset)
+        {
+            return std::atomic_ref(*reinterpret_cast<std::uint64_t*>(jump + FarTargetOffset)).load(std::memory_order_relaxed);
+        }
+        return destination;
     }
 
     bool BlockLinker::patch(std::uintptr_t jump, std::uintptr_t destination)
     {
+        const auto branch = [](std::uintptr_t from, std::uintptr_t to)
+        {
+            const auto displacement = static_cast<std::int64_t>(to) - static_cast<std::int64_t>(from);
+            return BranchOpcode | (static_cast<std::uint32_t>(displacement / 4) & BranchOffsetMask);
+        };
         const auto displacement = static_cast<std::int64_t>(destination) - static_cast<std::int64_t>(jump);
-        constexpr std::int64_t Reach = std::int64_t{ 1 } << 27;
-        if (displacement % 4 != 0 || displacement < -Reach || displacement >= Reach)
+        if (displacement % 4 != 0)
         {
             return false;
         }
-        const std::uint32_t instruction = BranchOpcode | (static_cast<std::uint32_t>(displacement / 4) & BranchOffsetMask);
-        return store(jump, static_cast<std::int32_t>(instruction));
+        if (displacement >= -BranchReach && displacement < BranchReach)
+        {
+            return store(jump, branch(jump, destination));
+        }
+        // Out of reach: the far form after the jump goes there, its literal written before
+        // the jump leads to it.
+        return store(jump + FarTargetOffset, static_cast<std::uint64_t>(destination)) && store(jump, branch(jump, jump + FarJumpOffset));
     }
 #else
     std::uintptr_t BlockLinker::destinationOf(std::uintptr_t jump) noexcept
@@ -148,11 +163,12 @@ namespace bjit
         {
             return false;
         }
-        return store(jump + 1, static_cast<std::int32_t>(displacement));
+        return store(jump + 1, static_cast<std::uint32_t>(static_cast<std::int32_t>(displacement)));
     }
 #endif
 
-    bool BlockLinker::store(std::uintptr_t code, std::int32_t value)
+    template <typename Value>
+    bool BlockLinker::store(std::uintptr_t code, Value value)
     {
         asmjit::JitAllocator::Span span;
         if (m_Allocator.query(asmjit::Out(span), reinterpret_cast<void*>(code)) != asmjit::Error::kOk)
@@ -162,7 +178,7 @@ namespace bjit
         // Written through the allocator's writable view, which is the executable one unless
         // the allocator maps code twice.
         auto* writable = static_cast<std::uint8_t*>(span.rw()) + (code - reinterpret_cast<std::uintptr_t>(span.rx()));
-        std::atomic_ref(*reinterpret_cast<std::int32_t*>(writable)).store(value, std::memory_order_release);
+        std::atomic_ref(*reinterpret_cast<Value*>(writable)).store(value, std::memory_order_release);
 #if defined(__aarch64__) || defined(_M_ARM64)
         // A64's instruction cache does not follow stores: the executable view is cleaned
         // and invalidated, which a single-instruction change needs no more of.

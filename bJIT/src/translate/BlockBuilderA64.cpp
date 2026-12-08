@@ -20,6 +20,12 @@ namespace bjit::a64translation
         return a64::ptr(Context, static_cast<std::int32_t>(offset));
     }
 
+    void branchToStub(a64::Assembler& assembler, std::size_t offset)
+    {
+        assembler.ldr(a64::x17, contextField(offset));
+        assembler.br(a64::x17);
+    }
+
     Imm condition(CondCode code)
     {
         return Imm(static_cast<std::uint32_t>(code));
@@ -325,16 +331,13 @@ namespace bjit::a64translation
         setCarry(false);
         m_Assembler.mov(a64::w16, address);
         m_Assembler.str(a64::w16, contextField(offsetof(ThreadContext, EIP)));
-        m_Assembler.b(Imm(reinterpret_cast<std::uint64_t>(m_ExitStub)));
+        branchToStub(m_Assembler, offsetof(ThreadContext, ExitStub));
     }
 
     void BlockBuilder::linkableExit(Address address)
     {
         setCarry(false);
-        Label jump = m_Assembler.new_label();
-        m_Assembler.bind(jump);
-        m_Assembler.embed_uint32(UnlinkedJump);
-        leaveUnlinked(address, jump);
+        linkableJump(address);
     }
 
     void BlockBuilder::stop(StopReason reason, Address address)
@@ -361,11 +364,8 @@ namespace bjit::a64translation
             case ColdKind::Call: {
                 // A return frame, then on to the callee: the jump is linked to it.
                 m_Assembler.str(a64::x30, a64::ptr_pre(a64::sp, -16));
-                Label jump = m_Assembler.new_label();
-                m_Assembler.bind(jump);
-                m_Assembler.embed_uint32(UnlinkedJump);
                 // The return frame is dropped with the others.
-                leaveUnlinked(cold.Target, jump);
+                linkableJump(cold.Target);
                 break;
             }
             case ColdKind::IndirectCall:
@@ -422,13 +422,29 @@ namespace bjit::a64translation
         return m_IndirectCall;
     }
 
-    void BlockBuilder::leaveUnlinked(Address address, Label jump)
+    void BlockBuilder::linkableJump(Address address)
     {
+        // The literal, 12 bytes after the jump, is 8-aligned, so that one store replaces it:
+        // blocks start 8-aligned.
+        if (m_Assembler.offset() % 8 != 4)
+        {
+            m_Assembler.embed_uint32(Nop);
+        }
+        Label jump = m_Assembler.new_label();
+        Label literal = m_Assembler.new_label();
+        Label unlinked = m_Assembler.new_label();
+        m_Assembler.bind(jump);
+        m_Assembler.b(unlinked);
+        m_Assembler.ldr(a64::x17, a64::ptr(literal));
+        m_Assembler.br(a64::x17);
+        m_Assembler.bind(literal);
+        m_Assembler.embed_uint64(0);
+        m_Assembler.bind(unlinked);
         m_Assembler.mov(a64::w16, address);
         m_Assembler.str(a64::w16, contextField(offsetof(ThreadContext, EIP)));
         m_Assembler.adr(a64::x16, jump);
         m_Assembler.str(a64::x16, contextField(offsetof(ThreadContext, ExitLink)));
-        m_Assembler.b(Imm(reinterpret_cast<std::uint64_t>(m_ExitStub)));
+        branchToStub(m_Assembler, offsetof(ThreadContext, ExitStub));
     }
 
     void BlockBuilder::lookUp()

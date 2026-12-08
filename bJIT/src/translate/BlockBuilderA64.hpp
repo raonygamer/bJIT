@@ -48,8 +48,6 @@ namespace bjit::a64translation
     constexpr std::uint32_t FrameIndex = 5;
     // A64's NOP, which a hook's branch replaces whole.
     constexpr std::uint32_t Nop = 0xD503201F;
-    // B to the instruction after it, until BlockLinker links it.
-    constexpr std::uint32_t UnlinkedJump = 0x14000001;
     // No title code lies at the address a retired return check accepts.
     constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
 
@@ -59,6 +57,10 @@ namespace bjit::a64translation
     constexpr ZydisAccessedFlagsMask ConditionFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
 
     a64::Mem contextField(std::size_t offset);
+
+    // Branches to the execution stub whose address the context holds at offset: ExitStub,
+    // HookStub or CallStub. Through X17, since the stub may be out of B's reach.
+    void branchToStub(a64::Assembler& assembler, std::size_t offset);
 
     Imm condition(CondCode code);
 
@@ -134,9 +136,8 @@ namespace bjit::a64translation
     class BlockBuilder
     {
     public:
-        BlockBuilder(a64::Assembler& assembler, void* exitStub, const HostFeatures& features, std::vector<CodeSpan>* spans) :
+        BlockBuilder(a64::Assembler& assembler, const HostFeatures& features, std::vector<CodeSpan>* spans) :
             m_Assembler(assembler),
-            m_ExitStub(exitStub),
             m_Features(features),
             m_Spans(spans)
         {
@@ -198,9 +199,11 @@ namespace bjit::a64translation
 
         Label indirectCall();
 
-        // After a linkable jump, which leads here until linked: leaves for the dispatcher,
-        // which goes on at address and links the jump.
-        void leaveUnlinked(Address address, Label jump);
+        // A linkable jump to the title's address, as BlockLinker expects it: a B that leads
+        // to code leaving for the dispatcher until it is linked, which goes on at address
+        // and links the jump, followed by its far form, for a target out of the B's reach:
+        // an LDR of the 8-aligned literal after it and a BR.
+        void linkableJump(Address address);
 
         // X16 = what the table has for the title address in W15: the indirect entry that
         // checks that it is the target's, or the table's miss code, which leaves for the
@@ -540,7 +543,6 @@ namespace bjit::a64translation
         };
 
         a64::Assembler& m_Assembler;
-        void* m_ExitStub;
         const HostFeatures& m_Features;
         std::vector<CodeSpan>* m_Spans;
         std::vector<ColdPath> m_Cold;

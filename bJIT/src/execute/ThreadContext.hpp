@@ -41,6 +41,12 @@ namespace bjit
         // a target not in it goes to; see BlockLinker.
         std::uint64_t IndirectTable;
         std::uint64_t IndirectMiss;
+        // The execution stubs translated code leaves through, as ExecutionStubs places them:
+        // A64's translated code branches to them through these, since its direct branches
+        // reach only 128 MB, and its code may be placed farther away.
+        std::uint64_t ExitStub;
+        std::uint64_t HookStub;
+        std::uint64_t CallStub;
         // The title's FS base: this thread's KPCR.
         Address KPCR;
         StopReason Stop;

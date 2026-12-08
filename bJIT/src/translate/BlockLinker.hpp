@@ -29,7 +29,8 @@ namespace bjit
     // A direct exit is a linkable jump, which first leads to code that leaves for the
     // dispatcher, right after it. On x86-64 it is E9, or E8 for a call, and a 32-bit
     // displacement, aligned so that one atomic store replaces it; on A64 it is a B, which
-    // one store replaces whole, the instruction cache made to see it after. Once the
+    // one store replaces whole, the instruction cache made to see it after, followed by a far
+    // form for targets out of its 128 MB reach: an LDR of a literal, and a BR. Once the
     // dispatcher has found the block it leads to, link points the jump at that block's code;
     // unlinking points it back. Indirect branches look their target up in a table of indirect
     // entries by the target's low address bits, and jump there; the entry checks that it
@@ -48,6 +49,9 @@ namespace bjit
         static constexpr std::size_t IndirectEntries = std::size_t(1) << IndirectIndexBits;
 #if defined(__aarch64__) || defined(_M_ARM64)
         static constexpr std::size_t JumpSize = 4;
+        // A jump's far form, and the literal it loads its target from, after the jump.
+        static constexpr std::size_t FarJumpOffset = 4;
+        static constexpr std::size_t FarTargetOffset = 12;
 #else
         static constexpr std::size_t JumpSize = 5;
 #endif
@@ -72,7 +76,9 @@ namespace bjit
         }
 
         // Points the linkable jump at host address jump to target's code. Fails where the
-        // title is stopping, target was invalidated, or its code is out of the jump's reach.
+        // title is stopping, target was invalidated, or, on x86-64, its code is out of the
+        // jump's reach; on A64, a target out of the B's reach is reached through the jump's
+        // far form.
         bool link(std::uintptr_t jump, const TranslatedBlock& target);
         // Adds block to the indirect branch table.
         void remember(const TranslatedBlock& block) noexcept;
@@ -99,10 +105,11 @@ namespace bjit
         static std::uintptr_t destinationOf(std::uintptr_t jump) noexcept;
         // Points the jump at destination, when it is within reach.
         bool patch(std::uintptr_t jump, std::uintptr_t destination);
-        // Stores the aligned 32-bit value at host address code through the code's writable
-        // view, so that threads running it see the old or the new one whole: code or data
-        // that translated code reads.
-        bool store(std::uintptr_t code, std::int32_t value);
+        // Stores the aligned value, 32 or 64 bits, at host address code through the code's
+        // writable view, so that threads running it see the old or the new one whole: code
+        // or data that translated code reads.
+        template <typename Value>
+        bool store(std::uintptr_t code, Value value);
 
         void clear(const Link& link)
         {

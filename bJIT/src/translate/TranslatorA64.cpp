@@ -57,7 +57,7 @@ namespace bjit
         const std::size_t check = emitIndirectEntry(assembler, entry);
         assembler.mov(a64::w16, entry);
         assembler.str(a64::w16, contextField(offsetof(ThreadContext, EIP)));
-        assembler.b(Imm(reinterpret_cast<std::uint64_t>(m_CallStub)));
+        branchToStub(assembler, offsetof(ThreadContext, CallStub));
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
@@ -93,7 +93,7 @@ namespace bjit
         code.set_error_handler(&errors);
         a64::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
-        BlockBuilder builder(assembler, m_ExitStub, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
+        BlockBuilder builder(assembler, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
         const std::size_t check = emitIndirectEntry(assembler, entry);
 
         const auto begin = [&](Address address, bool watched, std::optional<Address> hookedNext)
@@ -115,7 +115,7 @@ namespace bjit
                 assembler.str(a64::w16, contextField(offsetof(ThreadContext, HookNext)));
                 assembler.adr(a64::x16, resume);
                 assembler.str(a64::x16, contextField(offsetof(ThreadContext, HookResume)));
-                assembler.b(Imm(reinterpret_cast<std::uint64_t>(m_HookStub)));
+                branchToStub(assembler, offsetof(ThreadContext, HookStub));
                 assembler.bind(resume);
             }
             if (watched)
@@ -155,6 +155,12 @@ namespace bjit
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
+        }
+        // Linkable jumps' literals are placed 8-aligned from the block's start.
+        if (reinterpret_cast<std::uintptr_t>(host) % 8 != 0)
+        {
+            m_Runtime.release(host);
+            return fail(ErrorCode::Unsupported, std::format("the translation of {:#x} is not 8-aligned", entry));
         }
         for (const Label& label : builder.returnChecks())
         {

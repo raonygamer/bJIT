@@ -3,6 +3,9 @@ set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.
 # x86-64 translation's.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "X64")
     list(APPEND BJIT_TEST_SOURCES WatchTest.cpp MagnumTest.cpp LogTest.cpp)
+elseif(NOT WIN32)
+    # The A64 translation's far links, on code mapped far apart with mmap.
+    list(APPEND BJIT_TEST_SOURCES FarLinkTest.cpp)
 endif()
 add_executable(bJITTests ${BJIT_TEST_SOURCES})
 target_compile_features(bJITTests PRIVATE cxx_std_23)
