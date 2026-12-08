@@ -63,6 +63,10 @@ namespace bjit::lower::amd64
 
         constexpr std::uint8_t AllFlags = 0x3F;
 
+        // The flags' bits in EFLAGS, and DF's.
+        constexpr std::uint32_t FlagBitTable[] = { 0, 2, 4, 6, 7, 11 };
+        constexpr std::uint32_t DirectionBit = 10;
+
         constexpr std::uint8_t bitOf(std::uint32_t flag)
         {
             return static_cast<std::uint8_t>(1u << flag);
@@ -1797,13 +1801,6 @@ namespace bjit::lower::amd64
             bool home(Seen seen = {})
             {
                 markPending();
-                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
-                {
-                    if ((seen.Flags & bitOf(flag)) != 0 && !holdsCurrent(flag))
-                    {
-                        return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
-                    }
-                }
                 // Every value first, then the copies: values computed only now read
                 // registers the copies may write.
                 std::array<std::uint32_t, RegisterCount> regs{};
@@ -1835,6 +1832,19 @@ namespace bjit::lower::amd64
                         return failed(m_Instruction);
                     }
                     vectors[vector] = *reg;
+                }
+                // The flags, once the values that may change RFLAGS are computed: those it
+                // does not hold merged in.
+                if (!reconcileFlags(seen.Flags))
+                {
+                    return false;
+                }
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    if ((seen.Flags & bitOf(flag)) != 0 && !holdsCurrent(flag))
+                    {
+                        return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
+                    }
                 }
                 for (std::uint32_t vector = 0; vector < VectorCount; vector++)
                 {
@@ -1909,9 +1919,11 @@ namespace bjit::lower::amd64
             {
                 const Held& held = m_Held[flag];
                 const Op& op = opOf(value);
+                // The entry value, or what an instruction that left it undefined left there,
+                // which the host's leaves as an x86 may.
                 if (op.Code == Opcode::GetState && op.Immediate == FlagSlotTable[flag])
                 {
-                    return held.What == Held::Kind::Entry;
+                    return held.What == Held::Kind::Entry || (held.What == Held::Kind::Undefined && held.Op == AtEntry);
                 }
                 return held.What == Held::Kind::Value && held.Op == value;
             }
@@ -2055,7 +2067,7 @@ namespace bjit::lower::amd64
                 bool live = false;
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
-                    live = live || (m_Held[flag].What != Held::Kind::Garbage && flagReadAfter(flag, from));
+                    live = live || (m_Held[flag].What != Held::Kind::Garbage && (flagReadAfter(flag, from) || heldUsedFrom(flag, from)));
                 }
                 if (!live)
                 {
@@ -2092,6 +2104,123 @@ namespace bjit::lower::amd64
                 m_FlagsSaved = false;
             }
 
+            // Whether the flag's current value is a bit RFLAGS does not hold, which setState
+            // computed.
+            bool isPending(std::uint32_t flag) const
+            {
+                const std::uint32_t current = m_FlagSlot[flag];
+                return current != AtEntry && !holdsCurrent(flag) && m_Value[current] != Nothing && opOf(current).DataType == Type::I1;
+            }
+
+            // The flags of mask RFLAGS does not hold but has bits of, merged into it.
+            bool reconcileFlags(std::uint8_t mask)
+            {
+                std::vector<FlagBit> merged;
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    if ((mask & bitOf(flag)) != 0 && isPending(flag))
+                    {
+                        merged.push_back({ .Position = FlagBitTable[flag], .Flag = flag, .Value = m_FlagSlot[flag] });
+                    }
+                }
+                return merged.empty() || mergeFlags(merged);
+            }
+
+            struct FlagBit
+            {
+                std::uint32_t Position = 0;
+                // Its flag, or Nothing for DF.
+                std::uint32_t Flag = Nothing;
+                std::uint32_t Value = Nothing;
+            };
+
+            // Bits merged into RFLAGS at their places, the rest kept: by PUSHFQ, AND, OR and
+            // POPFQ, or into where RFLAGS is kept while it is.
+            bool mergeFlags(const std::vector<FlagBit>& merged)
+            {
+                std::vector<std::uint32_t> bits;
+                for (const FlagBit& bit : merged)
+                {
+                    const std::optional<std::uint32_t> reg = computeBit(bit.Value);
+                    if (!reg)
+                    {
+                        return false;
+                    }
+                    bits.push_back(*reg);
+                }
+                if (m_GuardFlags && !m_FlagsSaved)
+                {
+                    keepFlags(m_InstructionStart);
+                }
+                const std::array<Held, FlagCount> held = m_Held;
+                // RFLAGS as it is, before the image's code changes it.
+                const std::uint32_t flags = newRegister(RegisterClass::General);
+                if (!m_FlagsSaved)
+                {
+                    inst(x86::Inst::kIdPushfq, {});
+                    inst(x86::Inst::kIdPop, { gpOf(flags, 64) });
+                }
+                const std::uint32_t image = newRegister(RegisterClass::General);
+                inst(x86::Inst::kIdMov, { gpOf(image, 32), Imm(0) });
+                std::uint32_t mask = 0;
+                for (std::size_t i = 0; i < merged.size(); i++)
+                {
+                    const std::uint32_t shifted = newRegister(RegisterClass::General);
+                    copy(gpOf(shifted, 64), gpOf(bits[i], 64));
+                    if (merged[i].Position != 0)
+                    {
+                        inst(x86::Inst::kIdShl, { gpOf(shifted, 32), Imm(static_cast<std::int64_t>(merged[i].Position)) });
+                    }
+                    inst(x86::Inst::kIdOr, { gpOf(image, 32), gpOf(shifted, 32) });
+                    mask |= 1u << merged[i].Position;
+                }
+                const Imm kept(static_cast<std::int64_t>(static_cast<std::int32_t>(~mask)));
+                if (m_FlagsSaved)
+                {
+                    inst(x86::Inst::kIdAnd, { spillCell(m_FlagCell, 8), kept });
+                    inst(x86::Inst::kIdOr, { spillCell(m_FlagCell, 8), gpOf(image, 64) });
+                    garble(AllFlags);
+                    for (const FlagBit& bit : merged)
+                    {
+                        if (bit.Flag != Nothing)
+                        {
+                            m_SavedHeld[bit.Flag] = { .What = Held::Kind::Value, .Op = bit.Value, .Instruction = m_Instruction };
+                        }
+                    }
+                    return true;
+                }
+                inst(x86::Inst::kIdAnd, { gpOf(flags, 64), kept });
+                inst(x86::Inst::kIdOr, { gpOf(flags, 64), gpOf(image, 64) });
+                inst(x86::Inst::kIdPush, { gpOf(flags, 64) });
+                inst(x86::Inst::kIdPopfq, {});
+                m_Held = held;
+                for (const FlagBit& bit : merged)
+                {
+                    if (bit.Flag != Nothing)
+                    {
+                        m_Held[bit.Flag] = { .What = Held::Kind::Value, .Op = bit.Value, .Instruction = m_Instruction };
+                    }
+                }
+                return true;
+            }
+
+            // DF, RFLAGS', as a bit: read where the title reads it, before it may change.
+            bool readDirection()
+            {
+                if (!m_Needed[m_At])
+                {
+                    return true;
+                }
+                const std::uint32_t reg = hinted(m_At);
+                inst(x86::Inst::kIdPushfq, {});
+                inst(x86::Inst::kIdPop, { gpOf(reg, 64) });
+                inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(DirectionBit) });
+                inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(1) });
+                garble(AllFlags);
+                m_Value[m_At] = reg;
+                return true;
+            }
+
             // A condition of the title's flags: one RFLAGS holds, or one they hold again
             // reloaded from where they are kept.
             std::optional<x86::CondCode> flagCondition(std::uint32_t value)
@@ -2110,6 +2239,30 @@ namespace bjit::lower::amd64
                     m_Held = m_SavedHeld;
                 }
                 return condition;
+            }
+
+            // Whether the value RFLAGS holds for flag is used from op from on, by a value
+            // the passes forwarded it into rather than a read of the slot.
+            bool heldUsedFrom(std::uint32_t flag, std::uint32_t from) const
+            {
+                const Held& held = m_Held[flag];
+                if (held.What == Held::Kind::Value)
+                {
+                    return m_Users[held.Op] != 0 && m_User[held.Op] >= from;
+                }
+                if (held.What != Held::Kind::Entry)
+                {
+                    return false;
+                }
+                for (std::uint32_t i = 0; i < from && i < m_Ops.size(); i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code == Opcode::GetState && op.Immediate == FlagSlotTable[flag] && m_Users[i] != 0 && m_User[i] >= from)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             // Whether flag's slot may be read from op from on: read, or reached by the
@@ -2154,6 +2307,16 @@ namespace bjit::lower::amd64
                         return getContext(slot) || failed(m_Instruction);
                     }
                     // MXCSR's and the control word's, the environment the host's rounds in.
+                    if (const std::optional<std::uint32_t> flag = flagOfSlot(slot); flag && isPending(*flag))
+                    {
+                        // A flag whose value RFLAGS does not hold: its bit.
+                        m_Value[m_At] = m_Value[m_FlagSlot[*flag]];
+                        return true;
+                    }
+                    if (slot == slots::DF)
+                    {
+                        return readDirection() || failed(m_Instruction);
+                    }
                     return flagOfSlot(slot).has_value() || isControlSlot(slot) || failed(m_Instruction);
                 case Opcode::SetState:
                     if (isContextSlot(slot))
@@ -2566,11 +2729,16 @@ namespace bjit::lower::amd64
                     m_Slot[slot] = value;
                     return true;
                 }
-                // DF is RFLAGS', as the host's string instructions read it.
-                if (slot == slots::DF && opOf(value).Code == Opcode::Const)
+                // DF is RFLAGS', as the host's string instructions read it: CLD and STD, or
+                // POPFD's bit merged in.
+                if (slot == slots::DF)
                 {
-                    inst(opOf(value).Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld, {});
-                    return true;
+                    if (opOf(value).Code == Opcode::Const)
+                    {
+                        inst(opOf(value).Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld, {});
+                        return true;
+                    }
+                    return mergeFlags({ { .Position = DirectionBit, .Flag = Nothing, .Value = value } }) || failed(m_Instruction);
                 }
                 const std::optional<std::uint32_t> flag = flagOfSlot(slot);
                 if (!flag)
@@ -2580,7 +2748,15 @@ namespace bjit::lower::amd64
                 const std::uint32_t at = m_GroupAt[m_At];
                 if (at == Nothing || m_Groups[at].Kind == Form::None || m_Groups[at].Written[*flag] != value)
                 {
-                    return failed(m_Instruction);
+                    // Not a host instruction's: its bit, now, while what it reads is still
+                    // there, for RFLAGS to take where the title's flags must be in it.
+                    if (!computeBit(value))
+                    {
+                        return failed(m_Instruction);
+                    }
+                    m_FlagSlot[*flag] = value;
+                    m_Held[*flag] = { .What = Held::Kind::Garbage, .Op = Nothing, .Instruction = m_Instruction };
+                    return true;
                 }
                 if (!m_Groups[at].Emitted)
                 {
@@ -2777,6 +2953,15 @@ namespace bjit::lower::amd64
                 {
                     restoreFlags();
                     condition = conditionOf(op.Operands[0]);
+                    if (!condition)
+                    {
+                        // Of flags RFLAGS does not hold yet.
+                        if (!reconcileFlags(AllFlags))
+                        {
+                            return false;
+                        }
+                        condition = conditionOf(op.Operands[0]);
+                    }
                     if (!condition)
                     {
                         return failed(m_Instruction);
@@ -3021,7 +3206,11 @@ namespace bjit::lower::amd64
                             break;
                         }
                     }
-                    if (opOf(op.Operands[1]).Code != Opcode::Const || opOf(op.Operands[1]).Immediate >= width)
+                    if (opOf(op.Operands[1]).Code != Opcode::Const)
+                    {
+                        return variableShift(value);
+                    }
+                    if (opOf(op.Operands[1]).Immediate >= width)
                     {
                         return std::nullopt;
                     }
@@ -3134,6 +3323,10 @@ namespace bjit::lower::amd64
                     break;
                 }
                 case Opcode::Insert: {
+                    if (op.Immediate == 8 && op.Auxiliary == 8 && width == 32)
+                    {
+                        return insertHighByte(value);
+                    }
                     // A register's low byte or word replaced.
                     if (op.Immediate != 0 || (op.Auxiliary != 8 && op.Auxiliary != 16) || width != 32)
                     {
@@ -5029,6 +5222,33 @@ namespace bjit::lower::amd64
                 {
                     return conditionOfX87(value, *condition);
                 }
+                // A flag RFLAGS holds that no condition code reads, AF: from its image, or
+                // where RFLAGS is kept.
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    const bool live = holds(flag, value);
+                    std::swap(m_Held, m_SavedHeld);
+                    const bool kept = m_FlagsSaved && holds(flag, value);
+                    std::swap(m_Held, m_SavedHeld);
+                    if (!FlagConditionTable[flag] && (live || kept))
+                    {
+                        const std::uint32_t reg = hinted(value);
+                        if (live)
+                        {
+                            inst(x86::Inst::kIdPushfq, {});
+                            inst(x86::Inst::kIdPop, { gpOf(reg, 64) });
+                        }
+                        else
+                        {
+                            inst(x86::Inst::kIdMov, { gpOf(reg, 32), spillCell(m_FlagCell, 4) });
+                        }
+                        inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(FlagBitTable[flag])) });
+                        inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(1) });
+                        garble(AllFlags);
+                        m_Value[value] = reg;
+                        return reg;
+                    }
+                }
                 constexpr std::pair<Opcode, InstId> LogicTable[] = { { Opcode::Or, x86::Inst::kIdOr }, { Opcode::And, x86::Inst::kIdAnd }, { Opcode::Xor, x86::Inst::kIdXor } };
                 std::uint32_t reg = Nothing;
                 switch (op.Code)
@@ -5071,8 +5291,11 @@ namespace bjit::lower::amd64
                         return bit;
                     }
                     const std::uint32_t width = widthOf(opOf(op.Operands[0]).DataType);
-                    const std::optional<std::uint32_t> left = width <= 32 && width >= 8 ? compute(op.Operands[0]) : std::nullopt;
-                    const std::optional<Operand> right = left ? operandOf(op.Operands[1], width, true, false) : std::nullopt;
+                    const std::optional<std::uint32_t> left = width <= 64 && width >= 8 ? compute(op.Operands[0]) : std::nullopt;
+                    // A quadword's immediate only where it fits sign-extended.
+                    const std::uint64_t constant = opOf(op.Operands[1]).Immediate;
+                    const bool immediate = width < 64 || static_cast<std::int64_t>(constant) == static_cast<std::int32_t>(constant);
+                    const std::optional<Operand> right = left ? operandOf(op.Operands[1], width, immediate, false) : std::nullopt;
                     if (!right)
                     {
                         return std::nullopt;
@@ -5402,7 +5625,8 @@ namespace bjit::lower::amd64
                 group.Emitted = true;
                 const FormInfo& info = infoOf(group.Kind);
                 const std::uint32_t width = widthOf(opOf(group.Left).DataType);
-                if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn))
+                // A carry RFLAGS does not hold, merged into CF.
+                if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn) && !mergeFlags({ { .Position = FlagBitTable[Carry], .Flag = Carry, .Value = group.CarryIn } }))
                 {
                     return failed(m_Held[Carry].Instruction != Nothing ? m_Held[Carry].Instruction : m_Instruction);
                 }
@@ -5544,6 +5768,73 @@ namespace bjit::lower::amd64
                 return reg;
             }
 
+            // A shift by a count in a register, known to be below the width, by BMI2's SHLX,
+            // SHRX and SARX, which leave the flags alone; a byte or word extended first.
+            std::optional<std::uint32_t> variableShift(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                constexpr std::pair<Opcode, InstId> ShiftTable[] = {
+                    { Opcode::ShiftLeft, x86::Inst::kIdShlx },
+                    { Opcode::ShiftRight, x86::Inst::kIdShrx },
+                    { Opcode::ShiftRightArithmetic, x86::Inst::kIdSarx },
+                };
+                const auto form = std::ranges::find(ShiftTable, op.Code, &std::pair<Opcode, InstId>::first);
+                if (!m_BMI2 || form == std::end(ShiftTable) || !below(op.Operands[1], width))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> source = compute(op.Operands[0]);
+                const std::optional<std::uint32_t> count = source ? compute(op.Operands[1]) : std::nullopt;
+                if (!count)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t size = std::max(width, 32u);
+                std::uint32_t from = *source;
+                if (width < 32 && op.Code != Opcode::ShiftLeft)
+                {
+                    from = newRegister(RegisterClass::General);
+                    inst(op.Code == Opcode::ShiftRight ? x86::Inst::kIdMovzx : x86::Inst::kIdMovsx, { gpOf(from, 32), gpOf(*source, width) });
+                }
+                const std::uint32_t reg = hinted(value);
+                inst(form->second, { gpOf(reg, size), gpOf(from, size), gpOf(*count, size) });
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // A byte written into bits 8 to 15, as to AH: the rest kept, and with BMI2 the
+            // flags too.
+            std::optional<std::uint32_t> insertHighByte(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::optional<std::uint32_t> whole = compute(op.Operands[0]);
+                const std::optional<std::uint32_t> part = whole ? compute(op.Operands[1]) : std::nullopt;
+                if (!part)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t reg = hinted(value);
+                if (m_BMI2)
+                {
+                    // Rotated into the low byte and back, by RORX, leaving the flags alone.
+                    inst(x86::Inst::kIdRorx, { gpOf(reg, 32), gpOf(*whole, 32), Imm(8) });
+                    inst(x86::Inst::kIdMov, { gpOf(reg, 8), gpOf(*part, 8) });
+                    inst(x86::Inst::kIdRorx, { gpOf(reg, 32), gpOf(reg, 32), Imm(24) });
+                    m_Value[value] = reg;
+                    return reg;
+                }
+                const std::uint32_t byte = newRegister(RegisterClass::General);
+                inst(x86::Inst::kIdMovzx, { gpOf(byte, 32), gpOf(*part, 8) });
+                inst(x86::Inst::kIdShl, { gpOf(byte, 32), Imm(8) });
+                copy(gpOf(reg, 64), gpOf(*whole, 64));
+                inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(static_cast<std::int32_t>(0xFFFF00FFu))) });
+                inst(x86::Inst::kIdOr, { gpOf(reg, 32), gpOf(byte, 32) });
+                garble(AllFlags);
+                m_Value[value] = reg;
+                return reg;
+            }
+
             // 64-bit integers, in whole registers: FBLD's and FBSTP's BCD arithmetic.
             std::optional<std::uint32_t> compute64(std::uint32_t value)
             {
@@ -5579,7 +5870,11 @@ namespace bjit::lower::amd64
                 {
                     // Shifts by constants only, below the width, as bIL's and the host's agree.
                     const bool shift = op.Code == Opcode::ShiftLeft || op.Code == Opcode::ShiftRight || op.Code == Opcode::ShiftRightArithmetic;
-                    if (shift && (opOf(op.Operands[1]).Code != Opcode::Const || opOf(op.Operands[1]).Immediate >= 64))
+                    if (shift && opOf(op.Operands[1]).Code != Opcode::Const)
+                    {
+                        return variableShift(value);
+                    }
+                    if (shift && opOf(op.Operands[1]).Immediate >= 64)
                     {
                         return std::nullopt;
                     }
@@ -6074,12 +6369,8 @@ namespace bjit::lower::amd64
             }
             const auto slot = static_cast<std::uint32_t>(op.Immediate);
             // DF set to a constant, and read after, where the passes forward it.
-            const bool sets = op.Code == Opcode::SetState && slot == slots::DF && block.Ops[op.Operands[0]].Code == Opcode::Const;
-            const bool reads = op.Code == Opcode::GetState && slot == slots::DF && std::ranges::any_of(block.Ops.begin(), block.Ops.begin() + first, [](const Op& earlier)
-            {
-                return earlier.Code == Opcode::SetState && earlier.Immediate == slots::DF;
-            });
-            const bool direction = sets || reads;
+            // DF, RFLAGS'.
+            const bool direction = slot == slots::DF;
             // MXCSR and the x87's control word are the host's, which its instructions round in.
             const bool rounding = isControlSlot(slot);
             if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding && !isContextSlot(slot))
