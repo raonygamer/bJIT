@@ -37,6 +37,8 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "${_xwin_libs}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_xwin_libs}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_xwin_libs}")
 
+set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/xwin-rules.cmake")
+
 find_program(BJIT_WINE NAMES wine)
 if(BJIT_WINE)
     set(CMAKE_CROSSCOMPILING_EMULATOR "${BJIT_WINE}")
