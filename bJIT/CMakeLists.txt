@@ -50,6 +50,7 @@ set(BJIT_SOURCES
     src/magnum/InstructionIsolation.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
+    src/magnum/Simplification.cpp
     src/magnum/StackForwarding.cpp
     src/magnum/StateForwarding.cpp
     src/memory/AddressReservation.cpp

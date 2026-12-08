@@ -20,6 +20,11 @@ namespace bjit::magnum
     // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
     void forwardState(bil::Block& block);
 
+    // Values an op already computes, used in place of the op that recomputes them: the low
+    // bits of an extension, truncation or insert; and an extension of one of its own kind
+    // made one extension.
+    void simplify(bil::Block& block);
+
     // Removes setstates whose value nothing reads: those of a slot written again before any
     // read, barrier, side exit or fault raised.
     void eliminateDeadState(bil::Block& block);

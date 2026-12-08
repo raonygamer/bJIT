@@ -80,6 +80,12 @@ namespace bjit::lower::amd64
             Opcode::SetState,
             Opcode::Extract,
             Opcode::Insert,
+            Opcode::ShiftLeft,
+            Opcode::ShiftRight,
+            Opcode::ShiftRightArithmetic,
+            Opcode::RotateLeft,
+            Opcode::RotateRight,
+            Opcode::Mul,
             Opcode::Add,
             Opcode::Sub,
             Opcode::And,
@@ -124,7 +130,15 @@ namespace bjit::lower::amd64
             And,
             Or,
             Xor,
-            Negate
+            Negate,
+            // IMUL's low half, and shifts and rotates by a constant: their groups say which
+            // flags they define.
+            Multiply,
+            ShiftLeft,
+            ShiftRight,
+            ShiftRightArithmetic,
+            RotateLeft,
+            RotateRight
         };
 
         struct FormInfo
@@ -147,6 +161,12 @@ namespace bjit::lower::amd64
             { x86::Inst::kIdOr, AllFlags & ~bitOf(Adjust), bitOf(Adjust) },
             { x86::Inst::kIdXor, AllFlags & ~bitOf(Adjust), bitOf(Adjust) },
             { x86::Inst::kIdNeg, AllFlags, 0 },
+            { x86::Inst::kIdImul, 0, 0 },
+            { x86::Inst::kIdShl, 0, 0 },
+            { x86::Inst::kIdShr, 0, 0 },
+            { x86::Inst::kIdSar, 0, 0 },
+            { x86::Inst::kIdRol, 0, 0 },
+            { x86::Inst::kIdRor, 0, 0 },
         };
 
         const FormInfo& infoOf(Form form)
@@ -163,9 +183,26 @@ namespace bjit::lower::amd64
             std::uint32_t Right = Nothing;
             std::uint32_t CarryIn = Nothing;
             std::uint32_t Result = Nothing;
+            // A shift's or rotate's count.
+            std::uint32_t Count = 0;
             std::array<std::uint32_t, FlagCount> Written{ Nothing, Nothing, Nothing, Nothing, Nothing, Nothing };
             std::uint8_t Mask = 0;
+            // The flags its host instruction sets as the title's does, and those it leaves
+            // undefined.
+            std::uint8_t Defined = 0;
+            std::uint8_t Undefined = 0;
             bool Emitted = false;
+        };
+
+        // What the lifter computes shifts and IMUL from, wider than their result.
+        struct WideShape
+        {
+            Form Kind = Form::None;
+            std::uint32_t Left = Nothing;
+            std::uint32_t Right = Nothing;
+            std::uint32_t Count = 0;
+            // For SHR and SAR, the value shifted one bit short, whose bit 0 is CF.
+            std::uint32_t Shifted = Nothing;
         };
 
         // What RFLAGS holds for one flag.
@@ -251,6 +288,7 @@ namespace bjit::lower::amd64
             std::optional<std::uint32_t> select()
             {
                 m_Code.clear();
+                m_HintOwn.clear();
                 m_PendingMarks.clear();
                 m_Code.Homes = AllHomes;
                 prepare();
@@ -296,6 +334,7 @@ namespace bjit::lower::amd64
                 m_Needed.assign(count, false);
                 m_Foldable.assign(count, false);
                 m_FinalSlot.assign(count, Nothing);
+                m_FirstSlot.assign(count, Nothing);
                 m_Groups.clear();
                 m_GroupAt.assign(count, Nothing);
                 m_InsertedInto.assign(count, Nothing);
@@ -332,7 +371,7 @@ namespace bjit::lower::amd64
                     }
                     if (group.Mask != 0)
                     {
-                        if (classify(group))
+                        if (classify(group, first, end))
                         {
                             for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                             {
@@ -340,6 +379,11 @@ namespace bjit::lower::amd64
                                 {
                                     cover(group.Written[flag], first);
                                 }
+                            }
+                            // Parity's chain may reach a result truncated from a wider one.
+                            if (group.Result != Nothing)
+                            {
+                                m_Covered[group.Result] = false;
                             }
                         }
                         else
@@ -356,19 +400,28 @@ namespace bjit::lower::amd64
                     first = end;
                 }
                 // What is needed in registers: values that statements use, but not the
-                // flags RFLAGS holds or the conditions computed from them.
+                // flags RFLAGS holds or the conditions computed from them. A value is hinted
+                // at the home of the slot it is the value of where state next goes home.
+                std::array<bool, RegisterCount> replaced{};
                 for (std::uint32_t i = static_cast<std::uint32_t>(count); i-- > 0;)
                 {
                     const Op& op = m_Ops[i];
                     const auto slot = static_cast<std::uint32_t>(op.Immediate);
                     bool needs = m_Needed[i];
+                    if (op.Code == Opcode::Barrier)
+                    {
+                        replaced.fill(false);
+                    }
                     if (op.Code == Opcode::SetState && isRegisterSlot(slot))
                     {
                         needs = true;
-                        if (m_FinalSlot[op.Operands[0]] == Nothing)
+                        if (!replaced[slot] && m_FinalSlot[op.Operands[0]] == Nothing)
                         {
                             m_FinalSlot[op.Operands[0]] = slot;
                         }
+                        // Walking back, the last found is the first written.
+                        m_FirstSlot[op.Operands[0]] = slot;
+                        replaced[slot] = true;
                     }
                     else if (op.Code == Opcode::Store || op.Code == Opcode::Indirect || op.Code == Opcode::CallIndirect || op.Code == Opcode::Return)
                     {
@@ -390,41 +443,84 @@ namespace bjit::lower::amd64
                         m_Needed[op.Operands[operand]] = true;
                     }
                 }
+                // Each value's users, but the flag ops RFLAGS holds.
+                m_Users.assign(count, 0);
+                m_User.assign(count, Nothing);
+                for (std::uint32_t j = 0; j < count; j++)
+                {
+                    if (m_Covered[j])
+                    {
+                        continue;
+                    }
+                    const Op& op = m_Ops[j];
+                    const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+                    for (std::uint32_t operand = 0; operand < operandCount; operand++)
+                    {
+                        m_Users[op.Operands[operand]]++;
+                        m_User[op.Operands[operand]] = j;
+                    }
+                }
                 // A load used once, by an op of its own instruction with no access between,
                 // is that op's memory operand.
                 for (std::uint32_t i = 0; i < count; i++)
                 {
-                    if (m_Ops[i].Code != Opcode::Load)
+                    if (m_Ops[i].Code != Opcode::Load || m_Users[i] != 1 || m_Ops[m_User[i]].Source != m_Ops[i].Source)
                     {
                         continue;
                     }
-                    std::uint32_t users = 0;
-                    std::uint32_t user = Nothing;
-                    for (std::uint32_t j = i + 1; j < count; j++)
-                    {
-                        const Op& op = m_Ops[j];
-                        const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
-                        for (std::uint32_t operand = 0; operand < operandCount; operand++)
-                        {
-                            if (op.Operands[operand] == i && !m_Covered[j])
-                            {
-                                users++;
-                                user = j;
-                            }
-                        }
-                    }
-                    if (users != 1 || m_Ops[user].Source != m_Ops[i].Source)
-                    {
-                        continue;
-                    }
-                    bool accessed = false;
-                    for (std::uint32_t j = i + 1; j < user; j++)
-                    {
-                        const Opcode code = m_Ops[j].Code;
-                        accessed = accessed || code == Opcode::Store || code == Opcode::AtomicRMW || code == Opcode::CmpXchg || code == Opcode::Barrier || code == Opcode::Fence;
-                    }
-                    m_Foldable[i] = !accessed;
+                    m_Foldable[i] = !accessedBetween(i, m_User[i]);
                 }
+                // An operation on a load whose result is stored back where it was loaded
+                // from, and used nowhere else: one instruction on memory.
+                m_StoredInto.assign(count, Nothing);
+                m_StoreDone.assign(count, false);
+                for (std::uint32_t j = 0; j < count; j++)
+                {
+                    const Op& store = m_Ops[j];
+                    if (store.Code != Opcode::Store)
+                    {
+                        continue;
+                    }
+                    const std::uint32_t result = store.Operands[1];
+                    const Op& operation = m_Ops[result];
+                    if (m_Users[result] != 1 || bil::info(operation.Code).OperandCount == 0 || operation.Source != store.Source)
+                    {
+                        continue;
+                    }
+                    const std::uint32_t loaded = rmwLoad(result);
+                    if (loaded == Nothing || m_Ops[loaded].Operands[0] != store.Operands[0] || m_Ops[loaded].DataType != operation.DataType || m_Users[loaded] != 1 || accessedBetween(loaded, j))
+                    {
+                        continue;
+                    }
+                    m_StoredInto[result] = j;
+                }
+            }
+
+            // The load an operation works on in memory: its left operand, or for ADC and SBB
+            // that of the operation inside.
+            std::uint32_t rmwLoad(std::uint32_t result) const
+            {
+                const Op& operation = m_Ops[result];
+                std::uint32_t left = operation.Operands[0];
+                if (m_Ops[left].Code == operation.Code && m_Ops[operation.Operands[1]].Code == Opcode::ZeroExtend)
+                {
+                    left = m_Ops[left].Operands[0];
+                }
+                return m_Ops[left].Code == Opcode::Load ? left : Nothing;
+            }
+
+            // Whether an op after from and before to accesses memory or is a barrier.
+            bool accessedBetween(std::uint32_t from, std::uint32_t to) const
+            {
+                for (std::uint32_t j = from + 1; j < to; j++)
+                {
+                    const Opcode code = m_Ops[j].Code;
+                    if (code == Opcode::Load || code == Opcode::Store || code == Opcode::AtomicRMW || code == Opcode::CmpXchg || code == Opcode::Barrier || code == Opcode::Fence)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             // Marks flag value and the ops computing it, which the host instruction of its
@@ -479,7 +575,7 @@ namespace bjit::lower::amd64
 
             // The host instruction a title instruction's flags come from, by what the lifter
             // wrote them with: Lifter::arithmetic's, increment's and negate's shapes.
-            bool classify(Group& group) const
+            bool classify(Group& group, std::uint32_t first, std::uint32_t end) const
             {
                 const auto matchOf = [&](std::uint32_t flag)
                 {
@@ -562,10 +658,22 @@ namespace bjit::lower::amd64
                         group.Left = op.Operands[0];
                         group.Kind = Form::Negate;
                     }
+                    else if (op.Code == Opcode::Truncate)
+                    {
+                        return classifyShift(group, root);
+                    }
                     else
                     {
                         return false;
                     }
+                }
+                else if (carry.Idiom == FlagIdiom::Truncated)
+                {
+                    return classifyMultiply(group, carry);
+                }
+                else if (const std::uint32_t rotated = rotateOf(carry, overflow); rotated != Nothing)
+                {
+                    return classifyRotate(group, rotated);
                 }
                 else if (carry.Idiom == FlagIdiom::Carry || overflow.Idiom == FlagIdiom::Overflow)
                 {
@@ -583,6 +691,7 @@ namespace bjit::lower::amd64
                     {
                         group.Kind = adds ? Form::Add : Form::Sub;
                     }
+                    group.Result = resultOf(group, adds ? Opcode::Add : Opcode::Sub, first, end);
                 }
                 else
                 {
@@ -662,7 +771,297 @@ namespace bjit::lower::amd64
                         return false;
                     }
                 }
+                group.Defined = infoOf(group.Kind).Defined;
+                group.Undefined = infoOf(group.Kind).Undefined;
                 return true;
+            }
+
+            // The op of the instruction at [first, end) that computes what group's CF and OF
+            // describe, where one does: its result's other flags are dead.
+            std::uint32_t resultOf(const Group& group, Opcode code, std::uint32_t first, std::uint32_t end) const
+            {
+                for (std::uint32_t i = first; i < end; i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code != code)
+                    {
+                        continue;
+                    }
+                    if (group.CarryIn == Nothing && op.Operands[0] == group.Left && op.Operands[1] == group.Right)
+                    {
+                        return i;
+                    }
+                    if (group.CarryIn != Nothing && opOf(op.Operands[1]).Code == Opcode::ZeroExtend && opOf(op.Operands[1]).Operands[0] == group.CarryIn)
+                    {
+                        const Op& inner = opOf(op.Operands[0]);
+                        if (inner.Code == code && inner.Operands[0] == group.Left && inner.Operands[1] == group.Right)
+                        {
+                            return i;
+                        }
+                    }
+                }
+                return Nothing;
+            }
+
+            static bool isRotate(Opcode code)
+            {
+                return code == Opcode::RotateLeft || code == Opcode::RotateRight;
+            }
+
+            bool isBitOf(std::uint32_t value, std::uint32_t root, std::uint32_t index) const
+            {
+                const FlagMatch match = bil::matchFlag(m_Block, value);
+                return match.Idiom == FlagIdiom::Bit && match.Root == root && match.Index == index;
+            }
+
+            // Whether flag's written value is ZF, SF or PF of root.
+            bool isResultFlag(const Group& group, std::uint32_t flag, std::uint32_t root) const
+            {
+                const std::uint32_t value = group.Written[flag];
+                if (value == Nothing)
+                {
+                    return false;
+                }
+                const FlagMatch match = bil::matchFlag(m_Block, value);
+                const std::uint32_t width = widthOf(opOf(root).DataType);
+                switch (flag)
+                {
+                case Zero:
+                    return match.Idiom == FlagIdiom::Zero && match.Root == root;
+                case Sign:
+                    return match.Idiom == FlagIdiom::Bit && match.Root == root && match.Index == width - 1;
+                default: {
+                    // Parity is of the low byte, which an 8-bit result truncated from a wider
+                    // one shares with it.
+                    const Op& result = opOf(root);
+                    const bool truncated = result.Code == Opcode::Truncate && result.DataType == Type::I8 && match.Root == result.Operands[0];
+                    return match.Idiom == FlagIdiom::Parity && (match.Root == root || truncated);
+                }
+                }
+            }
+
+            // The wide shapes of Lifter::shift and Lifter::multiply: trunc(shl(zext(v),
+            // zext(c))), trunc(shr(shr(shl(ext(v), 1), zext(c)), 1)) and trunc(mul(sext(l),
+            // sext(r))), shifts by a constant other than zero.
+            std::optional<WideShape> wideShape(std::uint32_t root) const
+            {
+                const Op& op = opOf(root);
+                if (op.Code != Opcode::Truncate || opOf(op.Operands[0]).DataType != Type::I64 || !isWidth(root))
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t width = widthOf(op.DataType);
+                const Op& inner = opOf(op.Operands[0]);
+                const auto constantCount = [&](std::uint32_t counted, WideShape& shape)
+                {
+                    const Op& extended = opOf(counted);
+                    if (extended.Code != Opcode::ZeroExtend || opOf(extended.Operands[0]).Code != Opcode::Const)
+                    {
+                        return false;
+                    }
+                    shape.Count = static_cast<std::uint32_t>(opOf(extended.Operands[0]).Immediate);
+                    return shape.Count != 0;
+                };
+                WideShape shape;
+                if (inner.Code == Opcode::Mul)
+                {
+                    const Op& left = opOf(inner.Operands[0]);
+                    const Op& right = opOf(inner.Operands[1]);
+                    if (width == 8 || left.Code != Opcode::SignExtend || right.Code != Opcode::SignExtend)
+                    {
+                        return std::nullopt;
+                    }
+                    shape.Kind = Form::Multiply;
+                    shape.Left = left.Operands[0];
+                    shape.Right = right.Operands[0];
+                    return shape;
+                }
+                if (inner.Code == Opcode::ShiftLeft)
+                {
+                    const Op& extended = opOf(inner.Operands[0]);
+                    if (extended.Code != Opcode::ZeroExtend || !constantCount(inner.Operands[1], shape))
+                    {
+                        return std::nullopt;
+                    }
+                    shape.Kind = Form::ShiftLeft;
+                    shape.Left = extended.Operands[0];
+                    return shape;
+                }
+                if ((inner.Code == Opcode::ShiftRight || inner.Code == Opcode::ShiftRightArithmetic) && isConstant(inner.Operands[1], 1))
+                {
+                    const bool arithmetic = inner.Code == Opcode::ShiftRightArithmetic;
+                    const Op& shift = opOf(inner.Operands[0]);
+                    if (shift.Code != inner.Code || !constantCount(shift.Operands[1], shape))
+                    {
+                        return std::nullopt;
+                    }
+                    const Op& doubled = opOf(shift.Operands[0]);
+                    const Opcode extension = arithmetic ? Opcode::SignExtend : Opcode::ZeroExtend;
+                    if (doubled.Code != Opcode::ShiftLeft || !isConstant(doubled.Operands[1], 1) || opOf(doubled.Operands[0]).Code != extension)
+                    {
+                        return std::nullopt;
+                    }
+                    shape.Kind = arithmetic ? Form::ShiftRightArithmetic : Form::ShiftRight;
+                    shape.Left = opOf(doubled.Operands[0]).Operands[0];
+                    shape.Shifted = inner.Operands[0];
+                    return shape;
+                }
+                return std::nullopt;
+            }
+
+            // SHL, SHR and SAR by a constant: ZF, SF and PF of the result; CF the last bit
+            // out; OF, defined for a count of one, SF xor CF for SHL, the operand's top bit
+            // for SHR, clear for SAR. AF is undefined.
+            bool classifyShift(Group& group, std::uint32_t root) const
+            {
+                const std::optional<WideShape> shape = wideShape(root);
+                if (!shape || shape->Kind == Form::Multiply)
+                {
+                    return false;
+                }
+                const std::uint32_t width = widthOf(opOf(root).DataType);
+                if (!isResultFlag(group, Zero, root) || !isResultFlag(group, Sign, root) || !isResultFlag(group, Parity, root) || group.Written[Adjust] != Nothing || group.Written[Carry] == Nothing)
+                {
+                    return false;
+                }
+                const bool left = shape->Kind == Form::ShiftLeft;
+                if (!isBitOf(group.Written[Carry], left ? opOf(root).Operands[0] : shape->Shifted, left ? width : 0))
+                {
+                    return false;
+                }
+                group.Kind = shape->Kind;
+                group.Left = shape->Left;
+                group.Count = shape->Count;
+                group.Result = root;
+                group.Defined = bitOf(Carry) | bitOf(Parity) | bitOf(Zero) | bitOf(Sign);
+                group.Undefined = bitOf(Adjust);
+                if (shape->Count != 1)
+                {
+                    group.Undefined |= bitOf(Overflow);
+                    return true;
+                }
+                const std::uint32_t overflow = group.Written[Overflow];
+                if (overflow == Nothing)
+                {
+                    return false;
+                }
+                const FlagMatch match = bil::matchFlag(m_Block, overflow);
+                bool overflows = false;
+                if (left)
+                {
+                    overflows = match.Idiom == FlagIdiom::Difference && match.Right == group.Written[Carry] && isBitOf(match.Left, root, width - 1);
+                }
+                else if (shape->Kind == Form::ShiftRight)
+                {
+                    overflows = match.Idiom == FlagIdiom::Bit && match.Root == shape->Left && match.Index == width - 1;
+                }
+                else
+                {
+                    overflows = match.Idiom == FlagIdiom::Constant && match.Index == 0;
+                }
+                group.Defined |= bitOf(Overflow);
+                return overflows;
+            }
+
+            // IMUL with two or three operands: CF and OF where the product does not fit its
+            // low half; the others undefined.
+            bool classifyMultiply(Group& group, const FlagMatch& carry) const
+            {
+                const std::optional<WideShape> shape = wideShape(carry.Root);
+                if (!shape || shape->Kind != Form::Multiply || opOf(carry.Root).Operands[0] != carry.Wide || group.Written[Overflow] != group.Written[Carry])
+                {
+                    return false;
+                }
+                for (const std::uint32_t flag : { Parity, Adjust, Zero, Sign })
+                {
+                    if (group.Written[flag] != Nothing)
+                    {
+                        return false;
+                    }
+                }
+                group.Kind = Form::Multiply;
+                group.Left = shape->Left;
+                group.Right = shape->Right;
+                group.Result = carry.Root;
+                group.Defined = bitOf(Carry) | bitOf(Overflow);
+                group.Undefined = bitOf(Parity) | bitOf(Adjust) | bitOf(Zero) | bitOf(Sign);
+                return true;
+            }
+
+            // The rotate whose flags CF and OF are, from whichever of them the passes left.
+            std::uint32_t rotateOf(const FlagMatch& carry, const FlagMatch& overflow) const
+            {
+                if (carry.Idiom == FlagIdiom::Bit && isRotate(opOf(carry.Root).Code))
+                {
+                    return carry.Root;
+                }
+                if (overflow.Idiom == FlagIdiom::Difference)
+                {
+                    const FlagMatch top = bil::matchFlag(m_Block, overflow.Left);
+                    if (top.Idiom == FlagIdiom::Bit && isRotate(opOf(top.Root).Code))
+                    {
+                        return top.Root;
+                    }
+                }
+                return Nothing;
+            }
+
+            // ROL and ROR by a constant: CF is bit 0 of the result for ROL, its top bit for
+            // ROR; OF, defined for a count of one, the top bit xor CF for ROL and the top two
+            // bits' difference for ROR. They write no other flag; the passes may have left
+            // either of CF and OF unwritten.
+            bool classifyRotate(Group& group, std::uint32_t root) const
+            {
+                const Op& op = opOf(root);
+                if (!isWidth(root))
+                {
+                    return false;
+                }
+                const std::uint32_t width = widthOf(op.DataType);
+                const bool left = op.Code == Opcode::RotateLeft;
+                std::uint32_t count = op.Operands[1];
+                if (opOf(count).Code == Opcode::Truncate)
+                {
+                    count = opOf(count).Operands[0];
+                }
+                const Op& countOp = opOf(count);
+                if (countOp.Code != Opcode::Const || countOp.Immediate == 0)
+                {
+                    return false;
+                }
+                for (const std::uint32_t flag : { Parity, Adjust, Zero, Sign })
+                {
+                    if (group.Written[flag] != Nothing)
+                    {
+                        return false;
+                    }
+                }
+                const std::uint32_t carryBit = left ? 0 : width - 1;
+                if (group.Written[Carry] != Nothing && !isBitOf(group.Written[Carry], root, carryBit))
+                {
+                    return false;
+                }
+                group.Kind = left ? Form::RotateLeft : Form::RotateRight;
+                group.Left = op.Operands[0];
+                group.Count = static_cast<std::uint32_t>(countOp.Immediate);
+                group.Result = root;
+                group.Defined = bitOf(Carry);
+                if (group.Count != 1)
+                {
+                    group.Undefined = bitOf(Overflow);
+                    return true;
+                }
+                group.Defined |= bitOf(Overflow);
+                if (group.Written[Overflow] == Nothing)
+                {
+                    return true;
+                }
+                const FlagMatch overflow = bil::matchFlag(m_Block, group.Written[Overflow]);
+                if (overflow.Idiom != FlagIdiom::Difference)
+                {
+                    return false;
+                }
+                return left ? isBitOf(overflow.Left, root, width - 1) && isBitOf(overflow.Right, root, carryBit) : isBitOf(overflow.Left, root, carryBit) && isBitOf(overflow.Right, root, width - 2);
             }
 
             bool isWidth(std::uint32_t value) const
@@ -685,10 +1084,28 @@ namespace bjit::lower::amd64
                 return false;
             }
 
-            std::uint32_t newRegister(RegisterClass registerClass, std::uint8_t hint = 0xFF)
+            std::uint32_t newRegister(RegisterClass registerClass, std::uint8_t hint = 0xFF, bool own = true)
             {
                 m_Code.Registers.push_back({ registerClass, hint });
+                m_HintOwn.push_back(hint != 0xFF && own);
                 return static_cast<std::uint32_t>(m_Code.Registers.size() - 1);
+            }
+
+            // A general register for value: hinted at the home of the slot whose value it
+            // is where state next goes home, which is its own; otherwise at that of the
+            // first slot it is written to, as the title keeps it, which a copy it dies at may
+            // pass another.
+            std::uint32_t hinted(std::uint32_t value)
+            {
+                if (value != Nothing && m_FinalSlot[value] != Nothing)
+                {
+                    return newRegister(RegisterClass::General, HomeTable[m_FinalSlot[value]]);
+                }
+                if (value != Nothing && m_FirstSlot[value] != Nothing)
+                {
+                    return newRegister(RegisterClass::General, HomeTable[m_FirstSlot[value]], false);
+                }
+                return newRegister(RegisterClass::General);
             }
 
             MachineInstruction& add(Kind kind)
@@ -923,6 +1340,13 @@ namespace bjit::lower::amd64
                     {
                         return failed(m_Instruction);
                     }
+                    // Marks through the slot's old value are made now, as the title's
+                    // register changes, so that it need not outlive it.
+                    const std::uint32_t old = m_Slot[slot] == AtEntry ? m_Entry[slot] : m_Value[m_Slot[slot]];
+                    if (old != Nothing)
+                    {
+                        markThrough(old);
+                    }
                     m_Slot[slot] = value;
                     return true;
                 }
@@ -946,6 +1370,10 @@ namespace bjit::lower::amd64
 
             bool store(const Op& op)
             {
+                if (m_StoreDone[m_At])
+                {
+                    return true;
+                }
                 const std::uint32_t value = op.Operands[1];
                 const std::uint32_t width = widthOf(opOf(value).DataType);
                 if (width > 32)
@@ -963,6 +1391,11 @@ namespace bjit::lower::amd64
                     if (!reg)
                     {
                         return failed(m_Instruction);
+                    }
+                    // Its operation, done on memory.
+                    if (m_StoreDone[m_At])
+                    {
+                        return true;
                     }
                     source = gpOf(*reg, width);
                 }
@@ -1021,6 +1454,19 @@ namespace bjit::lower::amd64
                 MachineInstruction& mark = add(Kind::MarkPages);
                 mark.Immediate = size;
                 mark.Reads = maskOf(x86::r8) | maskOf(x86::r11);
+            }
+
+            void markThrough(std::uint32_t reg)
+            {
+                std::erase_if(m_PendingMarks, [&](const PendingMarks& pending)
+                {
+                    const bool through = pending.Base == reg || pending.Index == reg;
+                    if (through)
+                    {
+                        markPages(pending);
+                    }
+                    return through;
+                });
             }
 
             void markPending()
@@ -1165,10 +1611,9 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                const std::uint8_t hint = m_FinalSlot[value] != Nothing ? HomeTable[m_FinalSlot[value]] : 0xFF;
                 const auto fresh = [&]
                 {
-                    return newRegister(RegisterClass::General, hint);
+                    return hinted(value);
                 };
                 std::uint32_t reg = Nothing;
                 switch (op.Code)
@@ -1190,6 +1635,10 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::Add:
                 case Opcode::Sub: {
+                    if (const std::optional<std::uint32_t> carried = withCarry(value))
+                    {
+                        return carried;
+                    }
                     // LEA, which leaves the flags alone, where it can compute it.
                     if (width == 32)
                     {
@@ -1219,11 +1668,52 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdNot, { gpOf(reg, width) });
                     break;
                 }
+                case Opcode::RotateLeft:
+                case Opcode::RotateRight:
+                    return wide(value);
+                case Opcode::ShiftLeft:
+                case Opcode::ShiftRight:
+                case Opcode::ShiftRightArithmetic: {
+                    if (scaleOf(value))
+                    {
+                        AddressForm form;
+                        if (address(value, form))
+                        {
+                            reg = fresh();
+                            inst(x86::Inst::kIdLea, { gpOf(reg, 32), wideAddress(form) });
+                            break;
+                        }
+                    }
+                    if (opOf(op.Operands[1]).Code != Opcode::Const || opOf(op.Operands[1]).Immediate >= width)
+                    {
+                        return std::nullopt;
+                    }
+                    constexpr std::pair<Opcode, InstId> ShiftTable[] = {
+                        { Opcode::ShiftLeft, x86::Inst::kIdShl },
+                        { Opcode::ShiftRight, x86::Inst::kIdShr },
+                        { Opcode::ShiftRightArithmetic, x86::Inst::kIdSar },
+                    };
+                    InstId id = x86::Inst::kIdNone;
+                    for (const auto& [code, form] : ShiftTable)
+                    {
+                        if (code == op.Code)
+                        {
+                            id = form;
+                        }
+                    }
+                    const std::optional<std::uint32_t> shifted = twoAddress(id, value, op.Operands[0], Nothing, width, Imm(static_cast<std::int64_t>(opOf(op.Operands[1]).Immediate)));
+                    garble(AllFlags);
+                    return shifted;
+                }
                 case Opcode::Truncate:
                 case Opcode::Extract: {
                     if (op.Code == Opcode::Extract && op.Immediate != 0)
                     {
                         return extractHigh(value);
+                    }
+                    if (opOf(op.Operands[0]).DataType == Type::I64)
+                    {
+                        return wide(value);
                     }
                     if (op.Code == Opcode::Extract && op.Auxiliary != width && op.Auxiliary != 8 && op.Auxiliary != 16)
                     {
@@ -1301,6 +1791,18 @@ namespace bjit::lower::amd64
                     if (!whole)
                     {
                         return std::nullopt;
+                    }
+                    // SETcc into the low byte.
+                    const Op& partOp = opOf(op.Operands[1]);
+                    if (op.Auxiliary == 8 && partOp.Code == Opcode::ZeroExtend && opOf(partOp.Operands[0]).DataType == Type::I1)
+                    {
+                        if (const std::optional<x86::CondCode> condition = conditionOf(partOp.Operands[0]))
+                        {
+                            reg = fresh();
+                            copy(gpOf(reg, 64), gpOf(*whole, 64));
+                            inst(setccOf(*condition), { gpOf(reg, 8) });
+                            break;
+                        }
                     }
                     const std::optional<Operand> part = operandOf(op.Operands[1], op.Auxiliary, true, true);
                     if (!part)
@@ -1387,6 +1889,117 @@ namespace bjit::lower::amd64
                 return reg;
             }
 
+            // ADC and SBB whose flags nothing reads: (left op right) op zext(carry), where
+            // RFLAGS still holds carry once the operands are computed.
+            std::optional<std::uint32_t> withCarry(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const Op& outer = opOf(op.Operands[1]);
+                const Op& inner = opOf(op.Operands[0]);
+                if (outer.Code != Opcode::ZeroExtend || opOf(outer.Operands[0]).DataType != Type::I1 || inner.Code != op.Code || !isWidth(value))
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t width = widthOf(op.DataType);
+                if (!compute(inner.Operands[0]))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<Operand> right = operandOf(inner.Operands[1], width, true, true);
+                if (!right || !holds(Carry, outer.Operands[0]))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> reg = twoAddress(op.Code == Opcode::Add ? x86::Inst::kIdAdc : x86::Inst::kIdSbb, value, inner.Operands[0], inner.Operands[1], width, right);
+                garble(AllFlags);
+                return reg;
+            }
+
+            // A shift, rotate or IMUL whose flags nothing reads.
+            std::optional<std::uint32_t> wide(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                WideShape shape;
+                if (isRotate(op.Code))
+                {
+                    std::uint32_t count = op.Operands[1];
+                    if (opOf(count).Code == Opcode::Truncate)
+                    {
+                        count = opOf(count).Operands[0];
+                    }
+                    if (opOf(count).Code != Opcode::Const || !isWidth(value))
+                    {
+                        return std::nullopt;
+                    }
+                    shape = { .Kind = op.Code == Opcode::RotateLeft ? Form::RotateLeft : Form::RotateRight, .Left = op.Operands[0], .Count = static_cast<std::uint32_t>(opOf(count).Immediate) };
+                }
+                else if (const std::optional<WideShape> found = wideShape(value))
+                {
+                    shape = *found;
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+                std::optional<Operand> right = Imm(static_cast<std::int64_t>(shape.Count));
+                if (shape.Kind == Form::Multiply)
+                {
+                    right = operandOf(shape.Right, width, true, true);
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                }
+                const std::optional<std::uint32_t> reg = twoAddress(infoOf(shape.Kind).Id, value, shape.Left, shape.Kind == Form::Multiply ? shape.Right : Nothing, width, right);
+                garble(AllFlags);
+                return reg;
+            }
+
+            // Host instruction id on the memory left was loaded from, where result goes back
+            // there and nowhere else: whether it could, or nothing where it is not such an
+            // operation. The store is then done.
+            std::optional<bool> onMemory(InstId id, std::uint32_t result, std::uint32_t left, std::uint32_t width, const std::optional<Operand>& right)
+            {
+                constexpr InstId MemoryFormTable[] = {
+                    x86::Inst::kIdAdd,
+                    x86::Inst::kIdSub,
+                    x86::Inst::kIdAdc,
+                    x86::Inst::kIdSbb,
+                    x86::Inst::kIdAnd,
+                    x86::Inst::kIdOr,
+                    x86::Inst::kIdXor,
+                    x86::Inst::kIdInc,
+                    x86::Inst::kIdDec,
+                    x86::Inst::kIdNeg,
+                };
+                const std::uint32_t stored = result != Nothing ? m_StoredInto[result] : Nothing;
+                if (stored == Nothing || m_Value[left] != Nothing || opOf(left).Code != Opcode::Load || (right && right->is_mem()) || std::ranges::find(MemoryFormTable, id) == std::end(MemoryFormTable))
+                {
+                    return std::nullopt;
+                }
+                AddressForm form;
+                const std::optional<x86::Mem> memory = memoryOf(opOf(left).Operands[0], width / 8, form);
+                if (!memory)
+                {
+                    return false;
+                }
+                if (right)
+                {
+                    inst(id, { *memory, *right });
+                }
+                else
+                {
+                    inst(id, { *memory });
+                }
+                if (!form.Stack)
+                {
+                    pendMarks(form, width / 8);
+                }
+                m_StoreDone[stored] = true;
+                return true;
+            }
+
             // Host instruction id on a copy of left, with right, the operand of value right
             // where it has one; the copy becomes result. Where result goes back into the low
             // byte or word of the register left was taken from, the copy is of that whole
@@ -1394,6 +2007,10 @@ namespace bjit::lower::amd64
             // is both operands, so that left need not outlive it.
             std::optional<std::uint32_t> twoAddress(InstId id, std::uint32_t result, std::uint32_t left, std::uint32_t rightValue, std::uint32_t width, const std::optional<Operand>& right)
             {
+                if (const std::optional<bool> done = onMemory(id, result, left, width, right))
+                {
+                    return *done ? std::optional<std::uint32_t>(Nothing) : std::nullopt;
+                }
                 const std::uint32_t inserted = result != Nothing ? m_InsertedInto[result] : Nothing;
                 const bool inPlace = inserted != Nothing && m_Value[inserted] == Nothing && width < 32 && isLowPartOf(left, opOf(inserted).Operands[0], width);
                 const std::uint32_t target = inPlace ? inserted : result;
@@ -1402,10 +2019,27 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                const std::uint8_t hint = target != Nothing && m_FinalSlot[target] != Nothing ? HomeTable[m_FinalSlot[target]] : 0xFF;
-                const std::uint32_t reg = newRegister(RegisterClass::General, hint);
+                const std::uint32_t reg = hinted(target);
+                const std::uint8_t hint = m_Code.Registers[reg].Hint;
+                if (id == x86::Inst::kIdImul && right && right->is_imm() && !inPlace)
+                {
+                    // IMUL by a constant writes a register of its own.
+                    inst(id, { gpOf(reg, width), gpOf(*source, width), *right });
+                    if (result != Nothing)
+                    {
+                        m_Value[result] = reg;
+                    }
+                    return reg;
+                }
+                // Where the source dies at the copy, its register passes on: it may as well
+                // be the one the result wants. The last such copy is where it dies, unless
+                // it is a slot's value and has that slot's home.
+                if (!m_HintOwn[*source] && hint != 0xFF)
+                {
+                    m_Code.Registers[*source].Hint = hint;
+                }
                 copy(gpOf(reg, 64), gpOf(*source, 64));
-                if (rightValue == Nothing)
+                if (!right)
                 {
                     inst(id, { gpOf(reg, width) });
                 }
@@ -1480,8 +2114,13 @@ namespace bjit::lower::amd64
                 }
                 const bool needed = group.Result != Nothing && m_Needed[group.Result];
                 const bool unary = group.Kind == Form::Increment || group.Kind == Form::Decrement || group.Kind == Form::Negate;
+                const bool counted = group.Kind >= Form::ShiftLeft;
                 std::optional<Operand> right;
-                if (!unary)
+                if (counted)
+                {
+                    right = Imm(static_cast<std::int64_t>(group.Count));
+                }
+                else if (!unary)
                 {
                     right = operandOf(group.Right, width, true, true);
                     if (!right)
@@ -1507,22 +2146,22 @@ namespace bjit::lower::amd64
                     }
                     inst(group.Kind == Form::Sub ? x86::Inst::kIdCmp : x86::Inst::kIdTest, { first, second });
                 }
-                else if (!twoAddress(info.Id, group.Result, group.Left, unary ? Nothing : group.Right, width, right))
+                else if (!twoAddress(info.Id, group.Result, group.Left, unary || counted ? Nothing : group.Right, width, right))
                 {
                     return failed(m_Instruction);
                 }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const std::uint8_t bit = bitOf(flag);
-                    if ((info.Defined & bit) != 0 && group.Written[flag] != Nothing)
+                    if ((group.Defined & bit) != 0 && group.Written[flag] != Nothing)
                     {
                         m_Held[flag] = { .What = Held::Kind::Value, .Op = group.Written[flag], .Instruction = m_Instruction };
                     }
-                    else if ((info.Undefined & bit) != 0)
+                    else if ((group.Undefined & bit) != 0)
                     {
                         m_Held[flag] = { .What = Held::Kind::Undefined, .Op = m_FlagSlot[flag], .Instruction = m_Instruction };
                     }
-                    else if ((info.Defined & bit) != 0)
+                    else if ((group.Defined & bit) != 0)
                     {
                         m_Held[flag] = { .What = Held::Kind::Garbage, .Op = Nothing, .Instruction = m_Instruction };
                     }
@@ -1571,8 +2210,7 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                const std::uint8_t hint = m_FinalSlot[value] != Nothing ? HomeTable[m_FinalSlot[value]] : 0xFF;
-                const std::uint32_t reg = newRegister(RegisterClass::General, hint);
+                const std::uint32_t reg = hinted(value);
                 inst(x86::Inst::kIdRorx, { gpOf(reg, 32), gpOf(*source, 32), Imm(static_cast<std::int64_t>(op.Immediate)) });
                 if (width > field)
                 {
@@ -1602,10 +2240,11 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 std::uint32_t registers = 0;
-                return opOf(value).DataType == Type::I32 && !m_Covered[value] && splittable(value) && fitsLEA(value, registers);
+                std::uint32_t scaled = 0;
+                return opOf(value).DataType == Type::I32 && !m_Covered[value] && (splittable(value) || scaleOf(value)) && fitsLEA(value, registers, scaled);
             }
 
-            bool fitsLEA(std::uint32_t value, std::uint32_t& registers) const
+            bool fitsLEA(std::uint32_t value, std::uint32_t& registers, std::uint32_t& scaled) const
             {
                 const Op& op = opOf(value);
                 if (op.Code == Opcode::Const)
@@ -1615,6 +2254,12 @@ namespace bjit::lower::amd64
                 if (m_Value[value] != Nothing)
                 {
                     return ++registers <= 2;
+                }
+                if (scaleOf(value) && m_Value[op.Operands[0]] != Nothing)
+                {
+                    // The index: one register, and the only one scaled.
+                    scaled++;
+                    return ++registers <= 2 && scaled <= 1;
                 }
                 if (op.DataType != Type::I32 || m_Covered[value] || !splittable(value))
                 {
@@ -1627,9 +2272,26 @@ namespace bjit::lower::amd64
                 }
                 if (op.Code == Opcode::Add)
                 {
-                    return fitsLEA(op.Operands[0], registers) && fitsLEA(op.Operands[1], registers);
+                    return fitsLEA(op.Operands[0], registers, scaled) && fitsLEA(op.Operands[1], registers, scaled);
                 }
-                return fitsLEA(op.Operands[0], registers);
+                return fitsLEA(op.Operands[0], registers, scaled);
+            }
+
+            // Where value is an index scaled as an address scales it, a shift left by one to
+            // three not computed yet: the shift.
+            std::optional<std::uint32_t> scaleOf(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code != Opcode::ShiftLeft || op.DataType != Type::I32 || m_Value[value] != Nothing || m_Covered[value] || opOf(op.Operands[1]).Code != Opcode::Const)
+                {
+                    return std::nullopt;
+                }
+                const std::uint64_t shift = opOf(op.Operands[1]).Immediate;
+                if (shift < 1 || shift > 3)
+                {
+                    return std::nullopt;
+                }
+                return static_cast<std::uint32_t>(shift);
             }
 
             // Whether value is an address's arithmetic: an Add, or a Sub of a constant.
@@ -1668,6 +2330,11 @@ namespace bjit::lower::amd64
                 if (m_Value[value] == Nothing && !m_Covered[value] && splittable(value))
                 {
                     return split(value, form);
+                }
+                if (const std::optional<std::uint32_t> shift = scaleOf(value); shift && form.Index == Nothing)
+                {
+                    const std::optional<std::uint32_t> index = compute(op.Operands[0]);
+                    return index && place(form, *index, *shift);
                 }
                 const std::optional<std::uint32_t> reg = compute(value);
                 if (!reg)
@@ -1787,21 +2454,38 @@ namespace bjit::lower::amd64
             static thread_local inline std::vector<bool> s_Needed;
             static thread_local inline std::vector<bool> s_Foldable;
             static thread_local inline std::vector<std::uint32_t> s_FinalSlot;
+            static thread_local inline std::vector<std::uint32_t> s_FirstSlot;
             static thread_local inline std::vector<Group> s_Groups;
             static thread_local inline std::vector<PendingMarks> s_PendingMarks;
             static thread_local inline std::vector<std::uint32_t> s_GroupAt;
             static thread_local inline std::vector<std::uint32_t> s_InsertedInto;
+            static thread_local inline std::vector<bool> s_HintOwn;
+            static thread_local inline std::vector<std::uint32_t> s_Users;
+            static thread_local inline std::vector<std::uint32_t> s_User;
+            static thread_local inline std::vector<std::uint32_t> s_StoredInto;
+            static thread_local inline std::vector<bool> s_StoreDone;
 
             std::vector<std::uint32_t>& m_Value = s_Value;
             std::vector<bool>& m_Covered = s_Covered;
             std::vector<bool>& m_Needed = s_Needed;
             std::vector<bool>& m_Foldable = s_Foldable;
             std::vector<std::uint32_t>& m_FinalSlot = s_FinalSlot;
+            std::vector<std::uint32_t>& m_FirstSlot = s_FirstSlot;
             std::vector<Group>& m_Groups = s_Groups;
             std::vector<PendingMarks>& m_PendingMarks = s_PendingMarks;
             std::vector<std::uint32_t>& m_GroupAt = s_GroupAt;
             // The Insert that puts each value into a register's low byte or word, if any.
             std::vector<std::uint32_t>& m_InsertedInto = s_InsertedInto;
+            // Whether each register's hint is its own, not one passed back from a copy.
+            std::vector<bool>& m_HintOwn = s_HintOwn;
+            // How many ops use each value, flag ops RFLAGS holds aside, and the last of them.
+            std::vector<std::uint32_t>& m_Users = s_Users;
+            std::vector<std::uint32_t>& m_User = s_User;
+            // The store that puts each operation's result back where its operand came from,
+            // which the operation does on memory.
+            std::vector<std::uint32_t>& m_StoredInto = s_StoredInto;
+            // The stores their operation did on memory.
+            std::vector<bool>& m_StoreDone = s_StoreDone;
 
             std::array<std::uint32_t, RegisterCount> m_Entry{};
             std::array<std::uint32_t, RegisterCount> m_Slot{};
@@ -1824,7 +2508,9 @@ namespace bjit::lower::amd64
             {
                 return false;
             }
-            if (op.DataType == Type::I64 || op.DataType == Type::V128 || op.DataType == Type::F32 || op.DataType == Type::F64)
+            // 64-bit values only as the wide forms of shifts and IMUL, which patterns take
+            // whole; others fail selection where they would need a register.
+            if (op.DataType == Type::V128 || op.DataType == Type::F32 || op.DataType == Type::F64)
             {
                 return false;
             }
