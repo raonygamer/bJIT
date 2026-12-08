@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <print>
 #include <span>
@@ -909,6 +910,44 @@ namespace bjit::tests
                 a.fstp(x86::qword_ptr(Out + 16));
                 storeStatus(a);
             });
+            // BLACK's clock at 0xC460B: a product stored as a single, another value loaded
+            // into the register it was in, then the single loaded back and compared.
+            expectSame("fmul, fstp m32, fld, fld m32, fucomip", [](A& a)
+            {
+                x87Prologue(a, 0x007F);
+                a.mov(dword(Out + 8), 0x3A83126F);
+                a.mov(dword(Out + 12), 0x3F800000);
+                a.fild(input(0));
+                a.fmul(dword(Out + 8));
+                a.fstp(dword(Out));
+                a.fld(dword(Out + 12));
+                a.fld(dword(Out));
+                a.fucomip(x86::st1);
+                a.fstp(x86::st0);
+                a.setb(x86::al);
+                a.setz(x86::ah);
+                a.mov(dword(Out + 4), x86::eax);
+            });
+            // BLACK's fractional part at 0xC43C4: FIST rounds in the control word's mode,
+            // here in single precision as BLACK sets it, and in each rounding mode.
+            for (const std::uint16_t control : { 0x007F, 0x047F, 0x087F, 0x0C7F, 0x027F })
+            {
+                expectSame(std::format("fld, fist, fisub, fstp in {:#06x}", control), [control](A& a)
+                {
+                    x87Prologue(a, control);
+                    // 2.5, a tie, and -2.7.
+                    const std::uint32_t values[] = { 0x40200000, 0xC02CCCCD };
+                    for (std::uint32_t i = 0; i < 2; i++)
+                    {
+                        a.mov(dword(Out + i * 12), values[i]);
+                        a.fld(dword(Out + i * 12));
+                        a.fist(dword(Out + i * 12 + 4));
+                        a.fisub(dword(Out + i * 12 + 4));
+                        a.fstp(dword(Out + i * 12 + 8));
+                    }
+                    storeStatus(a);
+                });
+            }
             expectSame("fld and fst of each width", [](A& a)
             {
                 x87Prologue(a);

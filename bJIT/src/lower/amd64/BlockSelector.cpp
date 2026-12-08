@@ -3834,7 +3834,24 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const bool read = op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt;
-                return (m_Users[value] == 1 || read) && !clobberedBetween(value, m_User[value]);
+                return (m_Users[value] == 1 || read) && !clobberedBetween(value, lastUse(value));
+            }
+
+            // The last op that computes value where it is used. A single or double narrowed
+            // from it is too, wherever that is used: a reload the passes forwarded pushes it
+            // again, as FSTP and FLD would round it.
+            std::uint32_t lastUse(std::uint32_t value) const
+            {
+                std::uint32_t last = m_User[value];
+                for (std::uint32_t i = value + 1; i < m_Ops.size(); i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code == Opcode::FConvert && op.Operands[0] == value && op.DataType != Type::F80 && m_Users[i] != 0)
+                    {
+                        last = std::max(last, lastUse(i));
+                    }
+                }
+                return last;
             }
 
             // The f80 at value, computed now and kept where it is not fusable.
