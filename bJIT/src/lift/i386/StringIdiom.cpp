@@ -297,7 +297,8 @@ namespace bjit::lift
                 const std::uint32_t value = setOf(slot);
                 if (value == Nothing)
                 {
-                    return true;
+                    // Gone where the passes found it dead; as lifted, it is there.
+                    return m_Entry != nullptr;
                 }
                 const Op& sum = m_Block.Ops[value];
                 if (sum.Code != Opcode::Add || !original(sum.Operands[0], slot))
