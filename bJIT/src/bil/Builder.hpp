@@ -1,0 +1,70 @@
+#pragma once
+
+#include "bil/Block.hpp"
+
+#include <bjit/Execution.hpp>
+
+#include <cstdint>
+
+namespace bjit::bil
+{
+    // Appends ops to a block. It checks nothing: Verifier does, once the block is written.
+    class Builder
+    {
+    public:
+        explicit Builder(Block& block) noexcept :
+            m_Block(block)
+        {
+        }
+
+        // The title instruction the ops appended next are lifted from.
+        void setSource(Address source) noexcept
+        {
+            m_Source = source;
+        }
+
+        Value constant(Type type, std::uint64_t value);
+
+        Value getState(std::uint32_t slot);
+        void setState(std::uint32_t slot, Value value);
+        // Of the slot array whose first slot is array.
+        Value getStateAt(std::uint32_t array, Value index);
+        void setStateAt(std::uint32_t array, Value index, Value value);
+
+        Value extract(Type type, Value value, std::uint32_t offset, std::uint32_t width);
+        Value insert(Value value, Value part, std::uint32_t offset, std::uint32_t width);
+
+        // Of the shapes Unary, Binary, Compare and Flag: the result's type follows the
+        // first operand's, or is i1.
+        Value unary(Opcode code, Value value);
+        Value binary(Opcode code, Value left, Value right);
+        Value compare(Opcode code, Value left, Value right);
+        Value flag(Opcode code, Value left, Value right, Value carry);
+        // ZeroExtend, SignExtend or Truncate, to type.
+        Value convert(Opcode code, Type type, Value value);
+        Value select(Value condition, Value whenSet, Value otherwise);
+
+        Value load(Type type, Value address, Ordering ordering);
+        void store(Value address, Value value, Ordering ordering);
+        Value atomic(AtomicOperation operation, Value address, Value value);
+        Value compareExchange(Value address, Value expected, Value desired);
+
+        void barrier();
+        void faultIf(Value condition, FaultKind kind);
+
+        void jump(Address target);
+        void branch(Value condition, Address taken, Address notTaken);
+        void exit(Address target);
+        void indirect(Value target);
+        void call(Address target, Address next);
+        void callIndirect(Value target, Address next);
+        void returnTo(Value target);
+        void stop(StopReason reason);
+
+    private:
+        Value append(Op op);
+
+        Block& m_Block;
+        Address m_Source = 0;
+    };
+}

@@ -1,0 +1,178 @@
+#include "bil/Printer.hpp"
+
+#include <format>
+#include <iterator>
+#include <string_view>
+
+namespace bjit::bil
+{
+    namespace
+    {
+        constexpr std::string_view stopName(std::uint64_t reason) noexcept
+        {
+            constexpr std::string_view Names[] = { "none", "fault", "unsupportedinstruction", "undecodableinstruction", "kernelcall", "invalidtarget", "threadexit", "terminated" };
+            return reason < std::size(Names) ? Names[reason] : "unknown";
+        }
+
+        constexpr std::string_view faultName(std::uint64_t kind) noexcept
+        {
+            constexpr std::string_view Names[] = { "accessviolation", "illegalinstruction", "arithmetic" };
+            return kind < std::size(Names) ? Names[kind] : "unknown";
+        }
+
+        std::string slotName(const Block& block, std::uint64_t slot)
+        {
+            if (block.Layout == nullptr || slot >= block.Layout->size())
+            {
+                return std::format("s{}", slot);
+            }
+            return std::format("s{} ({})", slot, block.Layout->slot(static_cast<std::uint32_t>(slot)).Name);
+        }
+
+        std::string arrayName(const Block& block, std::uint64_t first)
+        {
+            const SlotArray* array = block.Layout != nullptr && first <= UINT32_MAX ? block.Layout->arrayAt(static_cast<std::uint32_t>(first)) : nullptr;
+            if (array == nullptr)
+            {
+                return std::format("s{}", first);
+            }
+            return std::format("s{} ({})", first, array->Name);
+        }
+    }
+
+    std::string printOp(const Block& block, std::uint32_t index)
+    {
+        const Op& op = block.Ops[index];
+        if (op.Code >= Opcode::Count)
+        {
+            return std::format("unknown {}", static_cast<unsigned>(op.Code));
+        }
+        const OpcodeInfo& opcode = info(op.Code);
+        std::string line;
+        auto out = std::back_inserter(line);
+        if (opcode.HasResult)
+        {
+            std::format_to(out, "%{} = ", index);
+        }
+        const auto operand = [&](std::uint32_t i)
+        {
+            return std::format("%{}", op.Operands[i]);
+        };
+        // The type it computes in, where the slot or the operands do not already say it.
+        const auto typed = [&](Type type)
+        {
+            std::format_to(out, "{}.{}", opcode.Name, typeName(type));
+        };
+        switch (opcode.Shape)
+        {
+        case Shape::Constant:
+            typed(op.DataType);
+            std::format_to(out, " 0x{:X}", op.Immediate);
+            break;
+        case Shape::GetState:
+            std::format_to(out, "{} {}", opcode.Name, slotName(block, op.Immediate));
+            break;
+        case Shape::SetState:
+            std::format_to(out, "{} {}, {}", opcode.Name, slotName(block, op.Immediate), operand(0));
+            break;
+        case Shape::GetStateAt:
+            std::format_to(out, "{} {}[{}]", opcode.Name, arrayName(block, op.Immediate), operand(0));
+            break;
+        case Shape::SetStateAt:
+            std::format_to(out, "{} {}[{}], {}", opcode.Name, arrayName(block, op.Immediate), operand(0), operand(1));
+            break;
+        case Shape::Extract:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), op.Immediate, op.Auxiliary);
+            break;
+        case Shape::Insert:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}, {}, {}", operand(0), operand(1), op.Immediate, op.Auxiliary);
+            break;
+        case Shape::Unary:
+        case Shape::Extend:
+        case Shape::Truncate:
+            typed(op.DataType);
+            std::format_to(out, " {}", operand(0));
+            break;
+        case Shape::Binary:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}", operand(0), operand(1));
+            break;
+        case Shape::Compare:
+            typed(block.Ops[op.Operands[0]].DataType);
+            std::format_to(out, " {}, {}", operand(0), operand(1));
+            break;
+        case Shape::Flag:
+            typed(block.Ops[op.Operands[0]].DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
+            break;
+        case Shape::Select:
+        case Shape::CmpXchg:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
+            break;
+        case Shape::Load:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}", operand(0), orderingName(static_cast<Ordering>(op.Auxiliary)));
+            break;
+        case Shape::Store:
+            typed(op.DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), operand(1), orderingName(static_cast<Ordering>(op.Auxiliary)));
+            break;
+        case Shape::AtomicRMW:
+            typed(op.DataType);
+            std::format_to(out, " {} {}, {}", atomicOperationName(static_cast<AtomicOperation>(op.Immediate)), operand(0), operand(1));
+            break;
+        case Shape::Plain:
+        case Shape::Conditional:
+        case Shape::Target:
+            line += opcode.Name;
+            break;
+        }
+        // What the control ops carry besides their shape's operands.
+        switch (op.Code)
+        {
+        case Opcode::FaultIf:
+            std::format_to(out, " {}, {}", operand(0), faultName(op.Immediate));
+            break;
+        case Opcode::Jump:
+        case Opcode::Exit:
+            std::format_to(out, " 0x{:08X}", op.Immediate);
+            break;
+        case Opcode::Branch:
+            std::format_to(out, " {}, 0x{:08X}, 0x{:08X}", operand(0), op.Immediate, op.Auxiliary);
+            break;
+        case Opcode::Indirect:
+        case Opcode::Return:
+            std::format_to(out, " {}", operand(0));
+            break;
+        case Opcode::Call:
+            std::format_to(out, " 0x{:08X}, next 0x{:08X}", op.Immediate, op.Auxiliary);
+            break;
+        case Opcode::CallIndirect:
+            std::format_to(out, " {}, next 0x{:08X}", operand(0), op.Auxiliary);
+            break;
+        case Opcode::Stop:
+            std::format_to(out, " {}", stopName(op.Immediate));
+            break;
+        default:
+            break;
+        }
+        return line;
+    }
+
+    std::string print(const Block& block)
+    {
+        std::string text = std::format("block 0x{:08X}\n", block.Start);
+        for (std::uint32_t index = 0; index < block.Ops.size(); index++)
+        {
+            if (index == 0 || block.Ops[index].Source != block.Ops[index - 1].Source)
+            {
+                std::format_to(std::back_inserter(text), "  ; 0x{:08X}\n", block.Ops[index].Source);
+            }
+            std::format_to(std::back_inserter(text), "  {}\n", printOp(block, index));
+        }
+        return text;
+    }
+}

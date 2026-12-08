@@ -1,6 +1,6 @@
 # Proposal: bIL, an intermediate language for bJIT
 
-Status: proposal, for review. Nothing here is built. Name: **bIL**.
+Status: accepted; step 1 of the migration is built, in `bJIT/src/bil/`. Name: **bIL**.
 
 ## Why
 
@@ -178,17 +178,18 @@ The interpreter is also an **execution mode**, off by default, for fun and as a 
 
 ## Migration
 
-Every step keeps all tests passing on amd64 and aarch64.
+Every step keeps all tests passing on amd64 and aarch64. The title runs interpreted before any lowering exists, so that the lifter is checked against the whole game before code generation can add bugs of its own.
 
-1. **IR core:** types, ops, a builder, a printer for logs and code maps, and the interpreter. No translator uses it yet.
-2. **i386 front end for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64.
-3. **aarch64 back end for that subset**, behind a `BJIT_IR` option. Blocks it can't handle fall back to the direct translator. Measure against the direct translator on the phone.
-4. **x87, SSE and MMX** lifting, with pass 1 (x87 in registers). With everything lifted, the interpreter's execution mode runs BLACK too, to see how slow that is. Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
-5. **Remaining passes**, then capability-based ordering.
-6. **amd64 back end**, with coherent lowering, behind the same option, until it matches the re-encoder (benchmarks and BLACK uncapped). Magnum moves to an IR pass.
-7. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
-8. **Delete both direct translators.**
-9. **i386 and aarch32 back ends**, with address translation for 32-bit hosts.
+1. **IR core:** types, ops, a builder, a verifier, a printer for logs and code maps, and the interpreter. No translator uses it yet. *Done.*
+2. **i386 lifter for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64.
+3. **x87, SSE and MMX** lifting.
+4. **The interpreter's execution mode**: the dispatcher lifts and interprets blocks instead of translating them, through the same host-call, hook and watch paths. BLACK runs interpreted on amd64; translated code on the side stays the reference for differential checks.
+5. **aarch64 lowering**, behind a `BJIT_IR` option, with pass 1 (x87 in registers). Blocks it can't handle fall back to the direct translator. Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
+6. **Remaining passes**, then capability-based ordering.
+7. **amd64 lowering**, with coherent lowering, behind the same option, until it matches the re-encoder (benchmarks and BLACK uncapped). Magnum moves to an IR pass.
+8. **IR rules:** the `TranslationRule` IR form; bFoundry's two rules ported.
+9. **Delete both direct translators.**
+10. **i386 and aarch32 lowerings**, with address translation for 32-bit hosts.
 
 ## Open decisions
 

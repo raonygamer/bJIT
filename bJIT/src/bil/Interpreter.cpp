@@ -1,0 +1,1090 @@
+#include "bil/Interpreter.hpp"
+
+#include "bil/Verifier.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <atomic>
+#include <bit>
+#include <cstring>
+#include <format>
+#include <limits>
+#include <mutex>
+#include <type_traits>
+
+namespace bjit::bil
+{
+    namespace
+    {
+        constexpr std::size_t at(Type type) noexcept
+        {
+            return static_cast<std::size_t>(type);
+        }
+
+        constexpr std::size_t at(Opcode code) noexcept
+        {
+            return static_cast<std::size_t>(code);
+        }
+
+        // The low width bits.
+        constexpr std::uint64_t lowBits(unsigned width) noexcept
+        {
+            return width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
+        }
+
+        template <typename U>
+        U get(const Frame& frame, std::uint32_t value) noexcept
+        {
+            return static_cast<U>(frame.Values[value].Low);
+        }
+
+        template <typename U>
+        void put(Frame& frame, std::uint32_t value, U result) noexcept
+        {
+            frame.Values[value] = { static_cast<std::uint64_t>(result), 0 };
+        }
+
+        template <typename U>
+        constexpr unsigned BitsOf = std::is_same_v<U, bool> ? 1 : sizeof(U) * 8;
+
+        // Arithmetic on types narrower than int is done in unsigned, so that it wraps rather
+        // than overflowing int.
+        template <typename U>
+        using Promoted = std::conditional_t<(sizeof(U) < sizeof(unsigned)), unsigned, U>;
+
+        template <typename U>
+        bool topBit(U value) noexcept
+        {
+            return ((value >> (BitsOf<U> - 1)) & 1) != 0;
+        }
+
+        // Ends the block, stopping at the instruction's source.
+        const Instruction* stopAt(const Instruction* instruction, Frame& frame, StopReason reason, FaultKind fault) noexcept
+        {
+            *frame.Exit = { .Kind = ExitKind::Stop, .Reason = reason, .Fault = fault, .Source = instruction->Source };
+            return nullptr;
+        }
+
+        std::uint64_t multiplyHigh64(std::uint64_t left, std::uint64_t right) noexcept
+        {
+            const std::uint64_t leftLow = left & 0xFFFFFFFF;
+            const std::uint64_t leftHigh = left >> 32;
+            const std::uint64_t rightLow = right & 0xFFFFFFFF;
+            const std::uint64_t rightHigh = right >> 32;
+            const std::uint64_t low = leftLow * rightLow;
+            const std::uint64_t middle1 = leftLow * rightHigh;
+            const std::uint64_t middle2 = leftHigh * rightLow;
+            const std::uint64_t carry = ((low >> 32) + (middle1 & 0xFFFFFFFF) + (middle2 & 0xFFFFFFFF)) >> 32;
+            return leftHigh * rightHigh + (middle1 >> 32) + (middle2 >> 32) + carry;
+        }
+
+        // The operations, each as apply over an unsigned type, or bool for i1.
+
+        struct Add
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(Promoted<U>(left) + Promoted<U>(right));
+            }
+        };
+
+        struct Sub
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(Promoted<U>(left) - Promoted<U>(right));
+            }
+        };
+
+        struct Mul
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(Promoted<U>(left) * Promoted<U>(right));
+            }
+        };
+
+        struct MulHighUnsigned
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                if constexpr (sizeof(U) < 8)
+                {
+                    return static_cast<U>((std::uint64_t{ left } * right) >> BitsOf<U>);
+                }
+                else
+                {
+                    return multiplyHigh64(left, right);
+                }
+            }
+        };
+
+        struct MulHighSigned
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                using S = std::make_signed_t<U>;
+                if constexpr (sizeof(U) < 8)
+                {
+                    const std::int64_t product = std::int64_t{ static_cast<S>(left) } * static_cast<S>(right);
+                    return static_cast<U>(static_cast<std::uint64_t>(product) >> BitsOf<U>);
+                }
+                else
+                {
+                    // The unsigned high half, less what reading a negative operand as
+                    // unsigned added: the other operand, shifted out of the low half.
+                    U high = multiplyHigh64(left, right);
+                    high -= topBit(left) ? right : 0;
+                    high -= topBit(right) ? left : 0;
+                    return high;
+                }
+            }
+        };
+
+        struct And
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(left & right);
+            }
+        };
+
+        struct Or
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(left | right);
+            }
+        };
+
+        struct Xor
+        {
+            template <typename U>
+            static U apply(U left, U right) noexcept
+            {
+                return static_cast<U>(left ^ right);
+            }
+        };
+
+        template <typename U>
+        unsigned countOf(U count) noexcept
+        {
+            return static_cast<unsigned>(count) & (BitsOf<U> - 1);
+        }
+
+        struct ShiftLeft
+        {
+            template <typename U>
+            static U apply(U value, U count) noexcept
+            {
+                return static_cast<U>(Promoted<U>(value) << countOf(count));
+            }
+        };
+
+        struct ShiftRight
+        {
+            template <typename U>
+            static U apply(U value, U count) noexcept
+            {
+                return static_cast<U>(value >> countOf(count));
+            }
+        };
+
+        struct ShiftRightArithmetic
+        {
+            template <typename U>
+            static U apply(U value, U count) noexcept
+            {
+                return static_cast<U>(static_cast<std::make_signed_t<U>>(value) >> countOf(count));
+            }
+        };
+
+        struct RotateLeft
+        {
+            template <typename U>
+            static U apply(U value, U count) noexcept
+            {
+                return std::rotl(value, static_cast<int>(countOf(count)));
+            }
+        };
+
+        struct RotateRight
+        {
+            template <typename U>
+            static U apply(U value, U count) noexcept
+            {
+                return std::rotr(value, static_cast<int>(countOf(count)));
+            }
+        };
+
+        struct Neg
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                return static_cast<U>(Promoted<U>(0) - Promoted<U>(value));
+            }
+        };
+
+        struct Not
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                if constexpr (std::is_same_v<U, bool>)
+                {
+                    return !value;
+                }
+                else
+                {
+                    return static_cast<U>(~Promoted<U>(value));
+                }
+            }
+        };
+
+        struct PopCount
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                return static_cast<U>(std::popcount(value));
+            }
+        };
+
+        struct LeadingZeros
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                return static_cast<U>(std::countl_zero(value));
+            }
+        };
+
+        struct TrailingZeros
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                return static_cast<U>(std::countr_zero(value));
+            }
+        };
+
+        struct ByteSwap
+        {
+            template <typename U>
+            static U apply(U value) noexcept
+            {
+                return std::byteswap(value);
+            }
+        };
+
+        struct Equal
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                return left == right;
+            }
+        };
+
+        struct NotEqual
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                return left != right;
+            }
+        };
+
+        struct LessUnsigned
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                return left < right;
+            }
+        };
+
+        struct LessEqualUnsigned
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                return left <= right;
+            }
+        };
+
+        struct LessSigned
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                using S = std::make_signed_t<U>;
+                return static_cast<S>(left) < static_cast<S>(right);
+            }
+        };
+
+        struct LessEqualSigned
+        {
+            template <typename U>
+            static bool apply(U left, U right) noexcept
+            {
+                using S = std::make_signed_t<U>;
+                return static_cast<S>(left) <= static_cast<S>(right);
+            }
+        };
+
+        struct AddCarry
+        {
+            template <typename U>
+            static bool apply(U left, U right, bool carry) noexcept
+            {
+                const U sum = Add::apply(left, right);
+                const U total = Add::apply<U>(sum, carry);
+                return sum < left || total < sum;
+            }
+        };
+
+        struct AddOverflow
+        {
+            template <typename U>
+            static bool apply(U left, U right, bool carry) noexcept
+            {
+                const U total = Add::apply<U>(Add::apply(left, right), carry);
+                return topBit(static_cast<U>((left ^ total) & (right ^ total)));
+            }
+        };
+
+        struct SubBorrow
+        {
+            template <typename U>
+            static bool apply(U left, U right, bool borrow) noexcept
+            {
+                return left < right || (borrow && left == right);
+            }
+        };
+
+        struct SubOverflow
+        {
+            template <typename U>
+            static bool apply(U left, U right, bool borrow) noexcept
+            {
+                const U total = Sub::apply<U>(Sub::apply(left, right), borrow);
+                return topBit(static_cast<U>((left ^ right) & (left ^ total)));
+            }
+        };
+
+        // The forms the operations run in, each a handler per type.
+
+        template <typename Operation>
+        struct Unary
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                put<U>(frame, instruction->Result, Operation::template apply<U>(get<U>(frame, instruction->Operands[0])));
+                return instruction + 1;
+            }
+        };
+
+        template <typename Operation>
+        struct Binary
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const U left = get<U>(frame, instruction->Operands[0]);
+                const U right = get<U>(frame, instruction->Operands[1]);
+                put<U>(frame, instruction->Result, Operation::template apply<U>(left, right));
+                return instruction + 1;
+            }
+        };
+
+        template <typename Operation>
+        struct Compare
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const U left = get<U>(frame, instruction->Operands[0]);
+                const U right = get<U>(frame, instruction->Operands[1]);
+                put<bool>(frame, instruction->Result, Operation::template apply<U>(left, right));
+                return instruction + 1;
+            }
+        };
+
+        template <typename Operation>
+        struct Flag
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const U left = get<U>(frame, instruction->Operands[0]);
+                const U right = get<U>(frame, instruction->Operands[1]);
+                const bool carry = get<bool>(frame, instruction->Operands[2]);
+                put<bool>(frame, instruction->Result, Operation::template apply<U>(left, right, carry));
+                return instruction + 1;
+            }
+        };
+
+        template <bool Signed, bool Remainder>
+        struct Divide
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const U left = get<U>(frame, instruction->Operands[0]);
+                const U right = get<U>(frame, instruction->Operands[1]);
+                if (right == 0)
+                {
+                    return stopAt(instruction, frame, StopReason::Fault, FaultKind::Arithmetic);
+                }
+                U result;
+                if constexpr (Signed)
+                {
+                    using S = std::make_signed_t<U>;
+                    const S dividend = static_cast<S>(left);
+                    const S divisor = static_cast<S>(right);
+                    if (dividend == std::numeric_limits<S>::min() && divisor == -1)
+                    {
+                        return stopAt(instruction, frame, StopReason::Fault, FaultKind::Arithmetic);
+                    }
+                    result = static_cast<U>(Remainder ? dividend % divisor : dividend / divisor);
+                }
+                else
+                {
+                    result = static_cast<U>(Remainder ? left % right : left / right);
+                }
+                put<U>(frame, instruction->Result, result);
+                return instruction + 1;
+            }
+        };
+
+        // Into the result's type: Auxiliary is 64 less the operand's width.
+        struct SignExtend
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const unsigned shift = instruction->Auxiliary;
+                const std::int64_t value = static_cast<std::int64_t>(frame.Values[instruction->Operands[0]].Low << shift) >> shift;
+                put<U>(frame, instruction->Result, static_cast<U>(value));
+                return instruction + 1;
+            }
+        };
+
+        template <Ordering Order>
+        struct Load
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const U value = bjit::load<U>(get<Address>(frame, instruction->Operands[0]));
+                // Title memory is shared with other threads' translated code, which no C++
+                // atomics describe: the fences give the host's ordering instructions, as
+                // translated code orders its accesses.
+                if constexpr (Order == Ordering::Shared)
+                {
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                }
+                else if constexpr (Order == Ordering::Device)
+                {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                }
+                put<U>(frame, instruction->Result, value);
+                return instruction + 1;
+            }
+        };
+
+        template <Ordering Order>
+        struct Store
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                if constexpr (Order == Ordering::Shared)
+                {
+                    std::atomic_thread_fence(std::memory_order_release);
+                }
+                else if constexpr (Order == Ordering::Device)
+                {
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                }
+                bjit::store<U>(get<Address>(frame, instruction->Operands[0]), get<U>(frame, instruction->Operands[1]));
+                return instruction + 1;
+            }
+        };
+
+        // Serializes the locked accesses that straddle their type's alignment, which host
+        // atomics cannot make. They are indivisible to each other, not to translated code;
+        // titles do not lock unaligned memory.
+        std::mutex s_UnalignedAtomics;
+
+        template <typename U>
+        bool alignedForAtomics(const U* pointer) noexcept
+        {
+            return reinterpret_cast<std::uintptr_t>(pointer) % std::atomic_ref<U>::required_alignment == 0;
+        }
+
+        template <AtomicOperation Operation>
+        struct Atomic
+        {
+            template <typename U>
+            static U combine(U old, U value) noexcept
+            {
+                if constexpr (Operation == AtomicOperation::Add)
+                {
+                    return Add::apply(old, value);
+                }
+                else if constexpr (Operation == AtomicOperation::And)
+                {
+                    return static_cast<U>(old & value);
+                }
+                else if constexpr (Operation == AtomicOperation::Or)
+                {
+                    return static_cast<U>(old | value);
+                }
+                else if constexpr (Operation == AtomicOperation::Xor)
+                {
+                    return static_cast<U>(old ^ value);
+                }
+                else
+                {
+                    return value;
+                }
+            }
+
+            template <typename U>
+            static U apply(std::atomic_ref<U> memory, U value) noexcept
+            {
+                constexpr auto order = std::memory_order_seq_cst;
+                if constexpr (Operation == AtomicOperation::Add)
+                {
+                    return memory.fetch_add(value, order);
+                }
+                else if constexpr (Operation == AtomicOperation::And)
+                {
+                    return memory.fetch_and(value, order);
+                }
+                else if constexpr (Operation == AtomicOperation::Or)
+                {
+                    return memory.fetch_or(value, order);
+                }
+                else if constexpr (Operation == AtomicOperation::Xor)
+                {
+                    return memory.fetch_xor(value, order);
+                }
+                else
+                {
+                    return memory.exchange(value, order);
+                }
+            }
+
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                const U value = get<U>(frame, instruction->Operands[1]);
+                U* pointer = toPointer<U>(address);
+                U old;
+                if (alignedForAtomics(pointer))
+                {
+                    old = apply<U>(std::atomic_ref<U>(*pointer), value);
+                }
+                else
+                {
+                    const std::scoped_lock lock(s_UnalignedAtomics);
+                    old = bjit::load<U>(address);
+                    const U result = combine<U>(old, value);
+                    std::memcpy(pointer, &result, sizeof(U));
+                }
+                TitleWrites::note(address, sizeof(U));
+                put<U>(frame, instruction->Result, old);
+                return instruction + 1;
+            }
+        };
+
+        struct CompareExchange
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                U expected = get<U>(frame, instruction->Operands[1]);
+                const U desired = get<U>(frame, instruction->Operands[2]);
+                U* pointer = toPointer<U>(address);
+                if (alignedForAtomics(pointer))
+                {
+                    std::atomic_ref<U>(*pointer).compare_exchange_strong(expected, desired, std::memory_order_seq_cst);
+                }
+                else
+                {
+                    const std::scoped_lock lock(s_UnalignedAtomics);
+                    const U old = bjit::load<U>(address);
+                    if (old == expected)
+                    {
+                        std::memcpy(pointer, &desired, sizeof(U));
+                    }
+                    expected = old;
+                }
+                // An i386 writes the destination either way.
+                TitleWrites::note(address, sizeof(U));
+                put<U>(frame, instruction->Result, expected);
+                return instruction + 1;
+            }
+        };
+
+        // Title state at its home: Immediate is its offset in the state.
+        template <std::size_t Size>
+        const Instruction* getState(const Instruction* instruction, Frame& frame) noexcept
+        {
+            Cell cell;
+            std::memcpy(static_cast<void*>(&cell), frame.State + instruction->Immediate, Size);
+            frame.Values[instruction->Result] = cell;
+            return instruction + 1;
+        }
+
+        template <std::size_t Size>
+        const Instruction* setState(const Instruction* instruction, Frame& frame) noexcept
+        {
+            std::memcpy(frame.State + instruction->Immediate, &frame.Values[instruction->Operands[0]], Size);
+            return instruction + 1;
+        }
+
+        // An i1 slot: bit Auxiliary of the byte at Immediate.
+        const Instruction* getStateBit(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const auto byte = std::to_integer<unsigned>(frame.State[instruction->Immediate]);
+            put<bool>(frame, instruction->Result, ((byte >> instruction->Auxiliary) & 1) != 0);
+            return instruction + 1;
+        }
+
+        const Instruction* setStateBit(const Instruction* instruction, Frame& frame) noexcept
+        {
+            std::byte& byte = frame.State[instruction->Immediate];
+            const auto bit = std::byte{ 1 } << instruction->Auxiliary;
+            byte = get<bool>(frame, instruction->Operands[0]) ? (byte | bit) : (byte & ~bit);
+            return instruction + 1;
+        }
+
+        // A slot of an array: Immediate holds the first home's offset in its low half and
+        // the stride in its high half, Auxiliary the length.
+        std::size_t elementOffset(const Instruction* instruction, const Frame& frame) noexcept
+        {
+            const std::uint32_t index = get<std::uint32_t>(frame, instruction->Operands[0]) % instruction->Auxiliary;
+            return static_cast<std::uint32_t>(instruction->Immediate) + static_cast<std::size_t>(index) * (instruction->Immediate >> 32);
+        }
+
+        template <std::size_t Size>
+        const Instruction* getStateAt(const Instruction* instruction, Frame& frame) noexcept
+        {
+            Cell cell;
+            std::memcpy(static_cast<void*>(&cell), frame.State + elementOffset(instruction, frame), Size);
+            frame.Values[instruction->Result] = cell;
+            return instruction + 1;
+        }
+
+        template <std::size_t Size>
+        const Instruction* setStateAt(const Instruction* instruction, Frame& frame) noexcept
+        {
+            std::memcpy(frame.State + elementOffset(instruction, frame), &frame.Values[instruction->Operands[1]], Size);
+            return instruction + 1;
+        }
+
+        const Instruction* constant(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { instruction->Immediate, 0 };
+            return instruction + 1;
+        }
+
+        // Zero extension: values are already zero-extended.
+        const Instruction* copy(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = frame.Values[instruction->Operands[0]];
+            return instruction + 1;
+        }
+
+        // Truncation: Immediate is the result's bits.
+        const Instruction* mask(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].Low & instruction->Immediate, 0 };
+            return instruction + 1;
+        }
+
+        // Immediate is the field's bits, at bit 0; Auxiliary its offset.
+        const Instruction* extract(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const std::uint64_t value = frame.Values[instruction->Operands[0]].Low;
+            frame.Values[instruction->Result] = { (value >> instruction->Auxiliary) & instruction->Immediate, 0 };
+            return instruction + 1;
+        }
+
+        const Instruction* insert(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const std::uint64_t value = frame.Values[instruction->Operands[0]].Low;
+            const std::uint64_t part = frame.Values[instruction->Operands[1]].Low;
+            const std::uint64_t field = instruction->Immediate << instruction->Auxiliary;
+            frame.Values[instruction->Result] = { (value & ~field) | ((part << instruction->Auxiliary) & field), 0 };
+            return instruction + 1;
+        }
+
+        const Instruction* select(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const bool set = get<bool>(frame, instruction->Operands[0]);
+            frame.Values[instruction->Result] = frame.Values[instruction->Operands[set ? 1 : 2]];
+            return instruction + 1;
+        }
+
+        const Instruction* barrier(const Instruction* instruction, Frame&) noexcept
+        {
+            return instruction + 1;
+        }
+
+        const Instruction* faultIf(const Instruction* instruction, Frame& frame) noexcept
+        {
+            if (get<bool>(frame, instruction->Operands[0]))
+            {
+                return stopAt(instruction, frame, StopReason::Fault, static_cast<FaultKind>(instruction->Immediate));
+            }
+            return instruction + 1;
+        }
+
+        const Instruction* leave(Frame& frame, ExitKind kind, Address target, Address next = 0) noexcept
+        {
+            *frame.Exit = { .Kind = kind, .Target = target, .Next = next };
+            return nullptr;
+        }
+
+        const Instruction* jump(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Jump, static_cast<Address>(instruction->Immediate));
+        }
+
+        const Instruction* branch(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const bool taken = get<bool>(frame, instruction->Operands[0]);
+            return leave(frame, ExitKind::Jump, taken ? static_cast<Address>(instruction->Immediate) : instruction->Auxiliary);
+        }
+
+        const Instruction* exitTo(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Exit, static_cast<Address>(instruction->Immediate));
+        }
+
+        const Instruction* indirect(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Indirect, get<Address>(frame, instruction->Operands[0]));
+        }
+
+        const Instruction* call(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Call, static_cast<Address>(instruction->Immediate), instruction->Auxiliary);
+        }
+
+        const Instruction* callIndirect(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Call, get<Address>(frame, instruction->Operands[0]), instruction->Auxiliary);
+        }
+
+        const Instruction* returnTo(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return leave(frame, ExitKind::Return, get<Address>(frame, instruction->Operands[0]));
+        }
+
+        const Instruction* stop(const Instruction* instruction, Frame& frame) noexcept
+        {
+            return stopAt(instruction, frame, static_cast<StopReason>(instruction->Immediate), FaultKind::AccessViolation);
+        }
+
+        // The handler tables: one handler per type for each opcode.
+
+        using ByType = std::array<Handler, TypeCount>;
+
+        template <typename Form>
+        constexpr ByType integers() noexcept
+        {
+            ByType table{};
+            table[at(Type::I8)] = &Form::template run<std::uint8_t>;
+            table[at(Type::I16)] = &Form::template run<std::uint16_t>;
+            table[at(Type::I32)] = &Form::template run<std::uint32_t>;
+            table[at(Type::I64)] = &Form::template run<std::uint64_t>;
+            return table;
+        }
+
+        template <typename Form>
+        constexpr ByType bits() noexcept
+        {
+            ByType table = integers<Form>();
+            table[at(Type::I1)] = &Form::template run<bool>;
+            return table;
+        }
+
+        constexpr ByType every(Handler handler) noexcept
+        {
+            ByType table{};
+            table.fill(handler);
+            return table;
+        }
+
+        // Of state, by the size of its home, for every type.
+        template <template <std::size_t> class Access>
+        constexpr ByType bySize() noexcept
+        {
+            ByType table{};
+            table[at(Type::I8)] = Access<1>::run;
+            table[at(Type::I16)] = Access<2>::run;
+            table[at(Type::I32)] = Access<4>::run;
+            table[at(Type::I64)] = Access<8>::run;
+            table[at(Type::F32)] = Access<4>::run;
+            table[at(Type::F64)] = Access<8>::run;
+            table[at(Type::V128)] = Access<16>::run;
+            return table;
+        }
+
+        template <std::size_t Size>
+        struct GetState
+        {
+            static constexpr Handler run = &getState<Size>;
+        };
+
+        template <std::size_t Size>
+        struct SetState
+        {
+            static constexpr Handler run = &setState<Size>;
+        };
+
+        template <std::size_t Size>
+        struct GetStateAt
+        {
+            static constexpr Handler run = &getStateAt<Size>;
+        };
+
+        template <std::size_t Size>
+        struct SetStateAt
+        {
+            static constexpr Handler run = &setStateAt<Size>;
+        };
+
+        using HandlerTable = std::array<ByType, OpcodeCount>;
+
+        constexpr HandlerTable makeHandlers() noexcept
+        {
+            HandlerTable table{};
+            table[at(Opcode::Const)] = every(&constant);
+            table[at(Opcode::GetState)] = bySize<GetState>();
+            table[at(Opcode::GetState)][at(Type::I1)] = &getStateBit;
+            table[at(Opcode::SetState)] = bySize<SetState>();
+            table[at(Opcode::SetState)][at(Type::I1)] = &setStateBit;
+            table[at(Opcode::GetStateAt)] = bySize<GetStateAt>();
+            table[at(Opcode::SetStateAt)] = bySize<SetStateAt>();
+            table[at(Opcode::Extract)] = every(&extract);
+            table[at(Opcode::Insert)] = every(&insert);
+            table[at(Opcode::Add)] = integers<Binary<Add>>();
+            table[at(Opcode::Sub)] = integers<Binary<Sub>>();
+            table[at(Opcode::Mul)] = integers<Binary<Mul>>();
+            table[at(Opcode::MulHighUnsigned)] = integers<Binary<MulHighUnsigned>>();
+            table[at(Opcode::MulHighSigned)] = integers<Binary<MulHighSigned>>();
+            table[at(Opcode::DivUnsigned)] = integers<Divide<false, false>>();
+            table[at(Opcode::DivSigned)] = integers<Divide<true, false>>();
+            table[at(Opcode::RemUnsigned)] = integers<Divide<false, true>>();
+            table[at(Opcode::RemSigned)] = integers<Divide<true, true>>();
+            table[at(Opcode::And)] = bits<Binary<And>>();
+            table[at(Opcode::Or)] = bits<Binary<Or>>();
+            table[at(Opcode::Xor)] = bits<Binary<Xor>>();
+            table[at(Opcode::ShiftLeft)] = integers<Binary<ShiftLeft>>();
+            table[at(Opcode::ShiftRight)] = integers<Binary<ShiftRight>>();
+            table[at(Opcode::ShiftRightArithmetic)] = integers<Binary<ShiftRightArithmetic>>();
+            table[at(Opcode::RotateLeft)] = integers<Binary<RotateLeft>>();
+            table[at(Opcode::RotateRight)] = integers<Binary<RotateRight>>();
+            table[at(Opcode::Neg)] = integers<Unary<Neg>>();
+            table[at(Opcode::Not)] = bits<Unary<Not>>();
+            table[at(Opcode::PopCount)] = integers<Unary<PopCount>>();
+            table[at(Opcode::LeadingZeros)] = integers<Unary<LeadingZeros>>();
+            table[at(Opcode::TrailingZeros)] = integers<Unary<TrailingZeros>>();
+            table[at(Opcode::ByteSwap)] = integers<Unary<ByteSwap>>();
+            table[at(Opcode::ZeroExtend)] = every(&copy);
+            table[at(Opcode::SignExtend)] = integers<SignExtend>();
+            table[at(Opcode::Truncate)] = every(&mask);
+            // Comparisons and flags by their operands' type.
+            table[at(Opcode::Equal)] = bits<Compare<Equal>>();
+            table[at(Opcode::NotEqual)] = bits<Compare<NotEqual>>();
+            table[at(Opcode::LessUnsigned)] = integers<Compare<LessUnsigned>>();
+            table[at(Opcode::LessEqualUnsigned)] = integers<Compare<LessEqualUnsigned>>();
+            table[at(Opcode::LessSigned)] = integers<Compare<LessSigned>>();
+            table[at(Opcode::LessEqualSigned)] = integers<Compare<LessEqualSigned>>();
+            table[at(Opcode::Select)] = every(&select);
+            table[at(Opcode::AddCarry)] = integers<Flag<AddCarry>>();
+            table[at(Opcode::AddOverflow)] = integers<Flag<AddOverflow>>();
+            table[at(Opcode::SubBorrow)] = integers<Flag<SubBorrow>>();
+            table[at(Opcode::SubOverflow)] = integers<Flag<SubOverflow>>();
+            // Loads, stores and atomics are chosen from their own tables, by ordering and
+            // operation too.
+            table[at(Opcode::CmpXchg)] = integers<CompareExchange>();
+            table[at(Opcode::Barrier)] = every(&barrier);
+            table[at(Opcode::FaultIf)] = every(&faultIf);
+            table[at(Opcode::Jump)] = every(&jump);
+            table[at(Opcode::Branch)] = every(&branch);
+            table[at(Opcode::Exit)] = every(&exitTo);
+            table[at(Opcode::Indirect)] = every(&indirect);
+            table[at(Opcode::Call)] = every(&call);
+            table[at(Opcode::CallIndirect)] = every(&callIndirect);
+            table[at(Opcode::Return)] = every(&returnTo);
+            table[at(Opcode::Stop)] = every(&stop);
+            return table;
+        }
+
+        constexpr HandlerTable Handlers = makeHandlers();
+
+        constexpr std::array<ByType, 3> Loads = { integers<Load<Ordering::Local>>(), integers<Load<Ordering::Shared>>(), integers<Load<Ordering::Device>>() };
+        constexpr std::array<ByType, 3> Stores = { integers<Store<Ordering::Local>>(), integers<Store<Ordering::Shared>>(), integers<Store<Ordering::Device>>() };
+        constexpr std::array<ByType, static_cast<std::size_t>(AtomicOperation::Count)> Atomics = {
+            integers<Atomic<AtomicOperation::Add>>(),
+            integers<Atomic<AtomicOperation::And>>(),
+            integers<Atomic<AtomicOperation::Or>>(),
+            integers<Atomic<AtomicOperation::Xor>>(),
+            integers<Atomic<AtomicOperation::Exchange>>()
+        };
+
+        // How each opcode's handler is chosen, and its immediates made ready for it: a
+        // selector per opcode, from a table as the handlers are.
+
+        using Selector = Handler (*)(const Block&, const Op&, Instruction&);
+
+        Handler byResultType(const Block&, const Op& op, Instruction&)
+        {
+            return Handlers[at(op.Code)][at(op.DataType)];
+        }
+
+        Handler byOperandType(const Block& block, const Op& op, Instruction&)
+        {
+            return Handlers[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
+        }
+
+        Handler slotAccess(const Block& block, const Op& op, Instruction& instruction)
+        {
+            const Slot& slot = block.Layout->slot(static_cast<std::uint32_t>(op.Immediate));
+            instruction.Immediate = slot.Home.Offset;
+            instruction.Auxiliary = slot.Home.Bit;
+            return Handlers[at(op.Code)][at(slot.DataType)];
+        }
+
+        Handler slotArrayAccess(const Block& block, const Op& op, Instruction& instruction)
+        {
+            const SlotArray& array = *block.Layout->arrayAt(static_cast<std::uint32_t>(op.Immediate));
+            const Slot& first = block.Layout->slot(array.First);
+            instruction.Immediate = first.Home.Offset | (std::uint64_t{ array.Stride } << 32);
+            instruction.Auxiliary = array.Length;
+            return Handlers[at(op.Code)][at(first.DataType)];
+        }
+
+        Handler bitField(const Block&, const Op& op, Instruction& instruction)
+        {
+            instruction.Immediate = lowBits(op.Auxiliary);
+            instruction.Auxiliary = static_cast<std::uint32_t>(op.Immediate);
+            return Handlers[at(op.Code)][at(op.DataType)];
+        }
+
+        Handler truncation(const Block&, const Op& op, Instruction& instruction)
+        {
+            instruction.Immediate = lowBits(bitWidth(op.DataType));
+            return Handlers[at(op.Code)][at(op.DataType)];
+        }
+
+        Handler signExtension(const Block& block, const Op& op, Instruction& instruction)
+        {
+            instruction.Auxiliary = 64 - bitWidth(block.Ops[op.Operands[0]].DataType);
+            return Handlers[at(op.Code)][at(op.DataType)];
+        }
+
+        Handler load(const Block&, const Op& op, Instruction&)
+        {
+            return Loads[op.Auxiliary][at(op.DataType)];
+        }
+
+        Handler store(const Block&, const Op& op, Instruction&)
+        {
+            return Stores[op.Auxiliary][at(op.DataType)];
+        }
+
+        Handler atomic(const Block&, const Op& op, Instruction&)
+        {
+            return Atomics[op.Immediate][at(op.DataType)];
+        }
+
+        constexpr std::array<Selector, OpcodeCount> makeSelectors() noexcept
+        {
+            std::array<Selector, OpcodeCount> table{};
+            table.fill(&byResultType);
+            table[at(Opcode::GetState)] = &slotAccess;
+            table[at(Opcode::SetState)] = &slotAccess;
+            table[at(Opcode::GetStateAt)] = &slotArrayAccess;
+            table[at(Opcode::SetStateAt)] = &slotArrayAccess;
+            table[at(Opcode::Extract)] = &bitField;
+            table[at(Opcode::Insert)] = &bitField;
+            table[at(Opcode::Truncate)] = &truncation;
+            table[at(Opcode::SignExtend)] = &signExtension;
+            for (const Opcode code : { Opcode::Equal, Opcode::NotEqual, Opcode::LessUnsigned, Opcode::LessEqualUnsigned, Opcode::LessSigned, Opcode::LessEqualSigned, Opcode::AddCarry, Opcode::AddOverflow, Opcode::SubBorrow, Opcode::SubOverflow })
+            {
+                table[at(code)] = &byOperandType;
+            }
+            table[at(Opcode::Load)] = &load;
+            table[at(Opcode::Store)] = &store;
+            table[at(Opcode::AtomicRMW)] = &atomic;
+            return table;
+        }
+
+        constexpr std::array<Selector, OpcodeCount> Selectors = makeSelectors();
+    }
+
+    Result<PreparedBlock> Interpreter::prepare(const Block& block)
+    {
+        if (auto verified = verify(block); !verified)
+        {
+            return std::unexpected(verified.error());
+        }
+        PreparedBlock prepared{ .Start = block.Start, .Instructions = {} };
+        prepared.Instructions.reserve(block.Ops.size());
+        for (std::uint32_t index = 0; index < block.Ops.size(); index++)
+        {
+            const Op& op = block.Ops[index];
+            Instruction instruction{
+                .Run = nullptr,
+                .Result = index,
+                .Operands = op.Operands,
+                .Immediate = op.Immediate,
+                .Auxiliary = op.Auxiliary,
+                .Source = op.Source
+            };
+            instruction.Run = Selectors[at(op.Code)](block, op, instruction);
+            if (instruction.Run == nullptr)
+            {
+                return fail(ErrorCode::Unsupported, std::format("bil: block 0x{:08X}: op %{}: no handler for {}.{}", block.Start, index, info(op.Code).Name, typeName(op.DataType)));
+            }
+            prepared.Instructions.push_back(instruction);
+        }
+        return prepared;
+    }
+
+    BlockExit Interpreter::run(const PreparedBlock& block, void* state)
+    {
+        if (m_Values.size() < block.Instructions.size())
+        {
+            m_Values.resize(block.Instructions.size());
+        }
+        BlockExit exit;
+        Frame frame{ m_Values.data(), static_cast<std::byte*>(state), &exit };
+        const Instruction* next = block.Instructions.data();
+        while (next != nullptr)
+        {
+            next = next->Run(next, frame);
+        }
+        return exit;
+    }
+}

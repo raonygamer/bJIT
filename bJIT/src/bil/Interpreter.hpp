@@ -1,0 +1,104 @@
+#pragma once
+
+#include "bil/Block.hpp"
+
+#include <bjit/Error.hpp>
+#include <bjit/Execution.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace bjit::bil
+{
+    // How a block ended, and where the title goes on.
+    enum class ExitKind : std::uint8_t
+    {
+        // At Target, through a jump that may be linked: jump, and branch either way.
+        Jump,
+        // At Target, through the dispatcher.
+        Exit,
+        // At Target, computed.
+        Indirect,
+        // A call of Target, whose return goes on at Next.
+        Call,
+        // A return to Target.
+        Return,
+        // The thread stops, for Reason, at the instruction Source.
+        Stop
+    };
+
+    struct BlockExit
+    {
+        ExitKind Kind = ExitKind::Stop;
+        Address Target = 0;
+        Address Next = 0;
+        StopReason Reason = StopReason::None;
+        FaultKind Fault = FaultKind::AccessViolation;
+        Address Source = 0;
+    };
+
+    // A value while a block runs. Integers and floats are in Low, zero-extended from their
+    // width; a v128 fills both.
+    struct Cell
+    {
+        std::uint64_t Low = 0;
+        std::uint64_t High = 0;
+    };
+
+    struct Frame;
+    struct Instruction;
+
+    // Runs one op and returns the next, or null where the block ends.
+    using Handler = const Instruction* (*)(const Instruction*, Frame&);
+
+    // An op as the interpreter runs it: its handler, chosen for its opcode and types when
+    // the block is prepared, with its slots resolved to their homes.
+    struct Instruction
+    {
+        Handler Run;
+        std::uint32_t Result;
+        std::array<std::uint32_t, MaxOperands> Operands;
+        std::uint64_t Immediate;
+        std::uint32_t Auxiliary;
+        Address Source;
+    };
+
+    struct Frame
+    {
+        Cell* Values;
+        // The state the layout's homes are offsets into.
+        std::byte* State;
+        BlockExit* Exit;
+    };
+
+    // A block made ready to interpret.
+    struct PreparedBlock
+    {
+        Address Start = 0;
+        std::vector<Instruction> Instructions;
+    };
+
+    // Runs bIL blocks without generating code: each op by a handler from a table, chosen
+    // for it once when its block is prepared, each handler handing on to the next as an
+    // execution unit dispatches, never through one switch over all opcodes.
+    //
+    // Title state lives at its homes throughout: getstate reads it there and setstate
+    // writes it there, so that at every op, and at a barrier, a host function sees it as
+    // the title left it.
+    //
+    // One Interpreter runs blocks on one thread at a time.
+    class Interpreter
+    {
+    public:
+        // Verifies block and resolves its slots to the homes its layout gives them.
+        static Result<PreparedBlock> prepare(const Block& block);
+
+        // Runs block against state, the base of the layout's homes.
+        BlockExit run(const PreparedBlock& block, void* state);
+
+    private:
+        std::vector<Cell> m_Values;
+    };
+}
