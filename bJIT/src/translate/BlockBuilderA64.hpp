@@ -79,6 +79,19 @@ namespace bjit::a64translation
 
     std::uint32_t widthMask(std::uint32_t width);
 
+    // XMM, MMX and x87 registers.
+    bool isVectorRegister(ZydisRegister reg);
+
+    // The host register an XMM or MMX register is in.
+    a64::Vec vectorRegister(ZydisRegister reg);
+
+    // v as a scalar of bytes: B, H, S, D or Q.
+    a64::Vec sized(const a64::Vec& v, std::uint32_t bytes);
+
+    // A host function the x87 translation calls for what it has no instruction for, on the
+    // thread's context and the title memory its operand addresses, if it has one.
+    using X87Helper = void (*)(ThreadContext& context, std::uint8_t* memory);
+
     // The flags an instruction leaves written whatever its operands: a shift or rotate
     // by a count that may be zero leaves them as they were.
     ZydisAccessedFlagsMask writtenFlags(const DecodedInstruction& decoded);
@@ -203,8 +216,12 @@ namespace bjit::a64translation
         Outcome readTimeStampCounter();
 
         // Whether the visible operands are what this translation handles: the title's
-        // general registers, immediates, and memory through them, flat or FS-relative.
+        // general, XMM, MMX and x87 registers, immediates, and memory through general
+        // registers, flat or FS-relative.
         bool operandsSupported() const;
+
+        // Whether a visible operand is an XMM or MMX register.
+        bool usesVectorRegisters() const;
 
         // The flags the code after the instruction may read.
         bool conditionsLive() const;
@@ -340,6 +357,9 @@ namespace bjit::a64translation
         // rotates it in its width. They write CF and OF only.
         Outcome rotate();
 
+        // RCL and RCR: the operand and CF rotated together. They write CF and OF only.
+        Outcome rotateThroughCarry();
+
         // SHLD and SHRD in 32 bits, through the two operands joined in 64.
         Outcome doubleShift();
 
@@ -431,6 +451,64 @@ namespace bjit::a64translation
         // Returns as the host does, to the return check of the call that made the return
         // frame, or to the sentinel, with the return address in W15.
         Outcome ret();
+
+        // SSE and MMX: see BlockBuilderA64Vector.cpp.
+        Outcome vector();
+
+        // Loads bytes at the title address in W17 into out, zeroing the rest of it, ordered
+        // as load orders.
+        void loadVector(const a64::Vec& out, std::uint32_t bytes, bool unordered);
+
+        // Stores value's low bytes at the title address in W17, which operand addresses, as
+        // store orders, and marks the pages written.
+        void storeVector(const a64::Vec& value, std::uint32_t bytes, const ZydisDecodedOperand& operand);
+
+        // A register operand's host register, or a memory operand's bytes loaded into scratch.
+        a64::Vec vectorSource(const ZydisDecodedOperand& operand, const a64::Vec& scratch, std::uint32_t bytes);
+
+        // ZF, PF and CF from comparing two scalars, as COMISS sets them, OF and SF clear, where
+        // the code after reads them. Uses W0 to W2.
+        void compareFlags(const a64::Vec& lhs, const a64::Vec& rhs);
+
+        // result, value converted to a width-bit integer by FCVTZS into 64 bits, becomes the
+        // integer indefinite where value is NaN or the integer does not fit, as the i386
+        // converts. Uses X16 and V7, and leaves NZCV as it is.
+        void integerIndefinite(const Gp& result, const a64::Vec& value, std::uint32_t width);
+
+        // x87: see BlockBuilderA64X87.cpp.
+        Outcome x87();
+
+        // W9 = TOP.
+        void loadTop();
+
+        // ST(index), at TOP in W9, through scratch's 64 bits.
+        a64::Mem stackRegister(std::uint32_t index, const Gp& scratch);
+
+        // TOP += by, in W9 and the context.
+        void moveTop(std::int32_t by);
+
+        // A memory operand's single or double, as a double in out. Uses W16 and W17.
+        void loadReal(const ZydisDecodedOperand& operand, const a64::Vec& out);
+
+        // A memory operand's 16, 32 or 64-bit integer, as a double in out. Uses X0, W16 and
+        // W17.
+        void loadInteger(const ZydisDecodedOperand& operand, const a64::Vec& out);
+
+        // out = in rounded to an integer as the control word's rounding control says, without
+        // touching NZCV. Uses W16.
+        void roundAsControl(const a64::Vec& out, const a64::Vec& in);
+
+        // C0, C2 and C3 from comparing two doubles, as FCOM sets them; C1 clear. Uses W1 to W5
+        // and V2 to V5.
+        void statusCompare(const a64::Vec& lhs, const a64::Vec& rhs);
+
+        // Calls helper, with the title memory at W17 where memory says, keeping the title's
+        // state that a host call does not.
+        void callHelper(X87Helper helper, bool memory);
+
+        // An instruction helper does, on its memory operand if it has one, which marks the
+        // pages of the writes bytes it writes there.
+        Outcome helperOn(X87Helper helper, std::uint32_t writes);
 
         // Records the code emitted while it lives as a span of part.
         class SpanScope

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <string>
 #include <vector>
 
 // The A64 translation of a block: see BlockBuilderA64.hpp.
@@ -26,6 +27,26 @@ namespace bjit
 
         // The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<DecodedInstruction> s_Decoded;
+
+        // The first instruction AsmJit could not encode, and at which title instruction.
+        class EncodingErrors : public ErrorHandler
+        {
+        public:
+            void handle_error(asmjit::Error, const char* message, BaseEmitter*) override
+            {
+                if (!Failed)
+                {
+                    Failed = true;
+                    Message = message;
+                    At = Current;
+                }
+            }
+
+            bool Failed = false;
+            std::string Message;
+            Address Current = 0;
+            Address At = 0;
+        };
     }
 
     Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
@@ -68,6 +89,8 @@ namespace bjit
 
         CodeHolder code;
         code.init(m_Runtime.environment());
+        EncodingErrors errors;
+        code.set_error_handler(&errors);
         a64::Assembler assembler(&code);
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
         BlockBuilder builder(assembler, m_ExitStub, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
@@ -106,6 +129,7 @@ namespace bjit
         {
             const DecodedInstruction& instruction = decoded[index];
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.next()) : std::nullopt;
+            errors.Current = instruction.Address;
             begin(instruction.Address, instruction.Watched, hookedNext);
             ended = builder.translate(instruction, live[index]) == Outcome::EndBlock;
         }
@@ -122,6 +146,10 @@ namespace bjit
             }
         }
         builder.finish();
+        if (errors.Failed)
+        {
+            return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
+        }
 
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)

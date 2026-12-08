@@ -5,7 +5,8 @@
 #include <asmjit/a64.h>
 
 // Between the title's flags as A64 translated code keeps them, NZCV and the parity register
-// (RegistersA64.hpp), and the i386's EFLAGS, as the context and PUSHFD hold them.
+// (RegistersA64.hpp), and the i386's EFLAGS, as the context and PUSHFD hold them; and
+// between MXCSR and FPCR.
 namespace bjit::a64regs
 {
     inline const asmjit::Imm NZCV = asmjit::Imm(asmjit::a64::Predicate::SysReg::kNZCV);
@@ -52,5 +53,25 @@ namespace bjit::a64regs
         // Zero has even parity, one odd.
         a.ubfx(first, eflags, PF, 1);
         a.eor(Parity, first, 1);
+    }
+
+    inline const asmjit::Imm FPCR = asmjit::Imm(asmjit::a64::Predicate::SysReg::kFPCR);
+
+    // FPCR as MXCSR says: its rounding control, whose up and down are A64's the other way
+    // round, and flush to zero where FTZ or DAZ are set, A64's FZ doing both. Uses first and
+    // second; leaves NZCV as it is.
+    inline void loadFPCR(asmjit::a64::Assembler& a, const Gp& mxcsr, const Gp& first, const Gp& second)
+    {
+        using namespace asmjit::a64;
+        // RC is bits 13 and 14; RMode is bits 22 and 23, 1 up and 2 down.
+        a.ubfx(first, mxcsr, 13, 1);
+        a.lsl(first, first, 23);
+        a.ubfx(second, mxcsr, 14, 1);
+        a.orr(first, first, second, lsl(22));
+        a.ubfx(second, mxcsr, 15, 1);
+        a.orr(first, first, second, lsl(24));
+        a.ubfx(second, mxcsr, 6, 1);
+        a.orr(first, first, second, lsl(24));
+        a.msr(FPCR, first.x());
     }
 }

@@ -60,10 +60,22 @@ namespace bjit
         // to the enter stub's sentinel. See ExecutionStubs.
         std::uint64_t StackLimit;
         alignas(16) std::uint8_t XMM[8][16];
+        // A64's only, whose translated code keeps the title's MMX and x87 state apart from
+        // the host's. MM0 to MM7.
+        std::uint64_t MM[8];
+        // The x87 registers, as doubles: ST(i) is FPR[(FPUTop + i) % 8].
+        double FPR[8];
+        std::uint32_t FPUTop;
+        // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
+        std::uint16_t FPUStatus;
+        std::uint16_t Reserved;
+        // The host's FPCR while translated code runs with the title's, which follows MXCSR.
+        std::uint64_t HostFPCR;
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
     static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
+    static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, FPR) % 8 == 0);
 }

@@ -134,6 +134,26 @@ namespace bjit::a64translation
         {
             return unsupported();
         }
+        if (instruction.meta.isa_ext == ZYDIS_ISA_EXT_X87)
+        {
+            return x87();
+        }
+        if (usesVectorRegisters())
+        {
+            return vector();
+        }
+        switch (instruction.mnemonic)
+        {
+        // SSE and MMX without XMM or MMX operands.
+        case ZYDIS_MNEMONIC_CVTSS2SI:
+        case ZYDIS_MNEMONIC_CVTTSS2SI:
+        case ZYDIS_MNEMONIC_LDMXCSR:
+        case ZYDIS_MNEMONIC_STMXCSR:
+        case ZYDIS_MNEMONIC_EMMS:
+            return vector();
+        default:
+            break;
+        }
         switch (instruction.meta.category)
         {
         case ZYDIS_CATEGORY_COND_BR:
@@ -217,6 +237,9 @@ namespace bjit::a64translation
         case ZYDIS_MNEMONIC_ROL:
         case ZYDIS_MNEMONIC_ROR:
             return rotate();
+        case ZYDIS_MNEMONIC_RCL:
+        case ZYDIS_MNEMONIC_RCR:
+            return rotateThroughCarry();
         case ZYDIS_MNEMONIC_SHLD:
         case ZYDIS_MNEMONIC_SHRD:
             return doubleShift();
@@ -450,7 +473,7 @@ namespace bjit::a64translation
             switch (operand.type)
             {
             case ZYDIS_OPERAND_TYPE_REGISTER:
-                if (visible && !titleRegister(operand.reg.value))
+                if (visible && !titleRegister(operand.reg.value) && !isVectorRegister(operand.reg.value))
                 {
                     return false;
                 }
@@ -480,6 +503,18 @@ namespace bjit::a64translation
             }
         }
         return true;
+    }
+
+    bool BlockBuilder::usesVectorRegisters() const
+    {
+        for (std::uint8_t i = 0; i < m_Instruction->operand_count_visible; i++)
+        {
+            if (m_Operands[i].type == ZYDIS_OPERAND_TYPE_REGISTER && isVectorRegister(m_Operands[i].reg.value))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool BlockBuilder::conditionsLive() const
@@ -1447,6 +1482,71 @@ namespace bjit::a64translation
                 m_Assembler.eor(a64::w7, a64::w1, a64::w1, a64::lsl(1));
                 m_Assembler.ubfx(a64::w7, a64::w7, width - 1, 1);
             }
+            setCarryOverflow(a64::w6, a64::w7);
+        }
+        m_Assembler.bind(skip);
+        return Outcome::Continue;
+    }
+
+    Outcome BlockBuilder::rotateThroughCarry()
+    {
+        const ZydisDecodedOperand& target = m_Operands[0];
+        const std::uint32_t width = target.size;
+        const std::uint32_t span = width + 1;
+        const bool left = m_Instruction->mnemonic == ZYDIS_MNEMONIC_RCL;
+        const std::optional<std::uint32_t> masked = shiftCount(m_Operands[1]);
+        if (masked == 0u)
+        {
+            return Outcome::Continue;
+        }
+        // The operand and CF rotate together, width + 1 bits in X2; RCR by n is RCL by
+        // span - n. The count is in X4.
+        canonicalize();
+        Label skip = m_Assembler.new_label();
+        if (masked)
+        {
+            const std::uint32_t count = *masked % span;
+            m_Assembler.mov(a64::w4, left ? count : (span - count) % span);
+        }
+        else
+        {
+            m_Assembler.cbz(a64::w3, skip);
+            if (width != 32)
+            {
+                m_Assembler.mov(a64::w5, span);
+                m_Assembler.udiv(a64::w4, a64::w3, a64::w5);
+                m_Assembler.msub(a64::w4, a64::w4, a64::w5, a64::w3);
+            }
+            else
+            {
+                m_Assembler.mov(a64::w4, a64::w3);
+            }
+            if (!left)
+            {
+                m_Assembler.mov(a64::w5, span);
+                m_Assembler.sub(a64::w4, a64::w5, a64::w4);
+            }
+        }
+        if (target.type == ZYDIS_OPERAND_TYPE_MEMORY)
+        {
+            address(target);
+        }
+        const Gp operand = value(target, a64::w0, width);
+        m_Assembler.cset(a64::w1, condition(CondCode::kCS));
+        m_Assembler.orr(a64::x2, operand.x(), a64::x1, a64::lsl(width));
+        m_Assembler.lsl(a64::x5, a64::x2, a64::x4);
+        m_Assembler.mov(a64::w6, span);
+        m_Assembler.sub(a64::w6, a64::w6, a64::w4);
+        m_Assembler.lsr(a64::x6, a64::x2, a64::x6);
+        m_Assembler.orr(a64::x5, a64::x5, a64::x6);
+        write(target, a64::w5, width);
+        if ((m_Live & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF)) != 0)
+        {
+            // CF is the bit past the operand. OF, defined for a count of one, is for RCL the
+            // operand's top bit XOR CF, and for RCR the XOR of the operand's top two bits.
+            m_Assembler.ubfx(a64::x6, a64::x5, width, 1);
+            m_Assembler.eor(a64::x7, a64::x5, a64::x5, a64::lsr(1));
+            m_Assembler.ubfx(a64::x7, a64::x7, left ? width - 1 : width - 2, 1);
             setCarryOverflow(a64::w6, a64::w7);
         }
         m_Assembler.bind(skip);

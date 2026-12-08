@@ -16,6 +16,10 @@
 // kept. X14 is what stores mark the pages they write in (TitleWrites' map). W15 holds the
 // title address an indirect branch or a return goes to.
 //
+// XMM0 to XMM7 are in V16 to V23, MM0 to MM7 in V24 to V31's low halves; the x87 registers
+// stay in the context (ThreadContext's FPR), as doubles. FPCR follows MXCSR's rounding and
+// flush to zero. V0 to V7 are scratch, and V8 to V15 untouched.
+//
 // SP is the host's, and holds a return frame of 16 bytes for each title call, its LR at the
 // frame's start: see ExecutionStubs. X0 to X11, X13, X16 and X17 are scratch; X18 is the
 // platform's and never touched; X29 and X30 belong to the host's frame and return.
@@ -27,6 +31,17 @@ namespace bjit::a64regs
     inline Gp title(std::uint32_t index) noexcept
     {
         return asmjit::a64::w(19 + index);
+    }
+
+    // XMMindex and MMindex.
+    inline asmjit::a64::Vec xmm(std::uint32_t index) noexcept
+    {
+        return asmjit::a64::v(16 + index);
+    }
+
+    inline asmjit::a64::Vec mm(std::uint32_t index) noexcept
+    {
+        return asmjit::a64::v(24 + index);
     }
 
     inline constexpr std::uint32_t ESP = 4;

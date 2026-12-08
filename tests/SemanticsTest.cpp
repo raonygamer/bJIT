@@ -287,6 +287,26 @@ namespace bjit::tests
             {
                 a.ror(x86::cl, 1);
             }, { { 0, 0, 0x80, 0 }, 0x801, CarryOverflow, 0 });
+            expect("stc; rcl al, 1", { 0x81, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.rcl(x86::al, 1);
+            }, { { 3, 0, 0, 0 }, 0x801, CarryOverflow, 0 });
+            expect("clc; rcr eax, 1", { 3, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.clc();
+                a.rcr(x86::eax, 1);
+            }, { { 1, 0, 0, 0 }, 1, CarryOverflow, 0 });
+            expect("stc; rcl ax, cl by 18", { 0x8001, 0, 18, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.rcl(x86::ax, x86::cl);
+            }, { { 3, 0, 18, 0 }, 1, Carry, 0 });
+            expect("stc; rcr dl, 3", { 0, 0, 0, 0x10 }, 0, [](A& a)
+            {
+                a.stc();
+                a.rcr(x86::dl, 3);
+            }, { { 0, 0, 0, 0x22 }, 0, Carry, 0 });
             expect("shld eax, edx, 4", { 0x12345678, 0, 0, 0x9ABCDEF0 }, 0, [](A& a)
             {
                 a.shld(x86::eax, x86::edx, 4);

@@ -60,8 +60,8 @@ namespace bjit
             a.add(a64::sp, a64::sp, SavedSize);
         }
 
-        // The title's registers and flags from the context, and what translated code keeps
-        // besides: the base and the write marks' map.
+        // The title's registers, flags and FPCR from the context, and what translated code
+        // keeps besides: the base and the write marks' map.
         void loadState(a64::Assembler& a, std::uintptr_t titleBase, std::uintptr_t marks)
         {
             a.mov(Base, titleBase);
@@ -72,9 +72,21 @@ namespace bjit
             }
             a.ldr(a64::w9, field(offsetof(ThreadContext, EFLAGS)));
             decomposeFlags(a, a64::w9, a64::w10, a64::w11);
+            a.add(a64::x16, Context, offsetof(ThreadContext, XMM));
+            for (std::uint32_t i = 0; i < 8; i += 2)
+            {
+                a.ldp(xmm(i).q(), xmm(i + 1).q(), a64::ptr(a64::x16, static_cast<std::int32_t>(i * 16)));
+            }
+            a.add(a64::x16, Context, offsetof(ThreadContext, MM));
+            for (std::uint32_t i = 0; i < 8; i += 2)
+            {
+                a.ldp(mm(i).d(), mm(i + 1).d(), a64::ptr(a64::x16, static_cast<std::int32_t>(i * 8)));
+            }
+            a.ldr(a64::w9, field(offsetof(ThreadContext, MXCSR)));
+            loadFPCR(a, a64::w9, a64::w10, a64::w11);
         }
 
-        // The title's registers and flags into the context.
+        // The title's registers and flags into the context, and the host's FPCR back.
         void storeState(a64::Assembler& a)
         {
             for (std::uint32_t i = 0; i < 8; i++)
@@ -84,6 +96,19 @@ namespace bjit
             a.ldr(a64::w9, field(offsetof(ThreadContext, EFLAGS)));
             composeFlags(a, a64::w9, a64::w9, a64::w10, a64::w11);
             a.str(a64::w9, field(offsetof(ThreadContext, EFLAGS)));
+            a.add(a64::x16, Context, offsetof(ThreadContext, XMM));
+            for (std::uint32_t i = 0; i < 8; i += 2)
+            {
+                a.stp(xmm(i).q(), xmm(i + 1).q(), a64::ptr(a64::x16, static_cast<std::int32_t>(i * 16)));
+            }
+            a.add(a64::x16, Context, offsetof(ThreadContext, MM));
+            for (std::uint32_t i = 0; i < 8; i += 2)
+            {
+                a.stp(mm(i).d(), mm(i + 1).d(), a64::ptr(a64::x16, static_cast<std::int32_t>(i * 8)));
+            }
+            // Host code runs with the host's FPCR.
+            a.ldr(a64::x16, field(offsetof(ThreadContext, HostFPCR)));
+            a.msr(FPCR, a64::x16);
         }
 
         // Goes on at the title address in W15 through the indirect branch table, as
@@ -113,6 +138,8 @@ namespace bjit
         a.mov(Context, a64::x0);
         a.mov(a64::x16, a64::sp);
         a.str(a64::x16, field(offsetof(ThreadContext, HostRSP)));
+        a.mrs(a64::x16, FPCR);
+        a.str(a64::x16, field(offsetof(ThreadContext, HostFPCR)));
         // The sentinel frame, right below, and how far return frames may go.
         a.adr(a64::x16, sentinel);
         a.str(a64::x16, a64::ptr_pre(a64::sp, -FrameSize));
