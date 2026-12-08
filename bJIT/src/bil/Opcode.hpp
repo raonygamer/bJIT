@@ -86,7 +86,7 @@ namespace bjit::bil
         // indivisible access, ordered as an i386's locked instruction. Its value is the one
         // memory held before.
         AtomicRMW,
-        // StoreTable operand 2 at operand 0 if the value there is operand 1, indivisibly; its
+        // Stores operand 2 at operand 0 if the value there is operand 1, indivisibly; its
         // value is the one memory held.
         CmpXchg,
         // Floats, f32 or f64, held as their bits. Results are rounded to nearest, ties to
@@ -181,7 +181,7 @@ namespace bjit::bil
         VCmpGreater,
         // All ones where FloatPredicate Immediate holds of the float lanes.
         VFCmp,
-        // LaneFormat narrowed to half their width, operand 0's then operand 1's, saturated as
+        // Lanes narrowed to half their width, operand 0's then operand 1's, saturated as
         // signed, or from signed to unsigned.
         VPackSigned,
         VPackUnsigned,

@@ -415,7 +415,7 @@ namespace bjit::bil::handlers
             return instruction + 1;
         }
 
-        // LaneFormat of L narrowed to half, operand 0's then operand 1's.
+        // Lanes of L narrowed to half, operand 0's then operand 1's.
         template <typename L, bool Unsigned>
         const Instruction* pack(const Instruction* instruction, Frame& frame) noexcept
         {

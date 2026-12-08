@@ -923,7 +923,7 @@ namespace bjit::bil
             table[at(Opcode::AddOverflow)] = integerRow<Flag<AddOverflow>>();
             table[at(Opcode::SubBorrow)] = integerRow<Flag<SubBorrow>>();
             table[at(Opcode::SubOverflow)] = integerRow<Flag<SubOverflow>>();
-            // LoadTable, stores and atomics are chosen from their own tables, by ordering and
+            // Loads, stores and atomics are chosen from their own tables, by ordering and
             // operation too.
             table[at(Opcode::CmpXchg)] = integerRow<CompareExchange>();
             table[at(Opcode::Barrier)] = every(&barrier);
