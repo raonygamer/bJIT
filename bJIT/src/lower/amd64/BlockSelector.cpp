@@ -372,9 +372,10 @@ namespace bjit::lower::amd64
             Opcode::FConvert,
         };
 
-        // DIV and IDIV of EDX:EAX by a 32-bit operand, as Lifter::divide lifts them: the
-        // quotient and remainder of or(shl(zext(High), 32), zext(Low)) by ext(Divisor), and
-        // the fault where the quotient does not fit, which the host's #DE is too.
+        // DIV and IDIV, as Lifter::divide lifts them: of EDX:EAX or DX:AX by a doubleword or
+        // a word, the quotient and remainder of or(shl(zext(High), width), zext(Low)) by
+        // ext(Divisor), and of AX by a byte, of Low by ext(Divisor); and the fault where the
+        // quotient does not fit, which the host's #DE is too.
         struct Division
         {
             std::uint32_t Quotient = Nothing;
@@ -382,6 +383,8 @@ namespace bjit::lower::amd64
             std::uint32_t High = Nothing;
             std::uint32_t Low = Nothing;
             std::uint32_t Divisor = Nothing;
+            // The divisor's.
+            std::uint32_t Width = 32;
             bool Signed = false;
         };
 
@@ -422,25 +425,36 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
             const Op& quotient = block.Ops[division.Quotient];
+            constexpr std::pair<Type, Type> WidthTable[] = { { Type::I16, Type::I8 }, { Type::I32, Type::I16 }, { Type::I64, Type::I32 } };
+            const auto narrow = std::ranges::find(WidthTable, quotient.DataType, &std::pair<Type, Type>::first);
+            if (narrow == std::end(WidthTable))
+            {
+                return std::nullopt;
+            }
+            const Type part = narrow->second;
+            division.Width = bil::bitWidth(part);
             const auto extendedFrom = [&](std::uint32_t value, Opcode code)
             {
                 const Op& op = block.Ops[value];
-                return op.Code == code && block.Ops[op.Operands[0]].DataType == Type::I32 ? op.Operands[0] : Nothing;
+                return op.Code == code && block.Ops[op.Operands[0]].DataType == part ? op.Operands[0] : Nothing;
             };
-            const Op& dividend = block.Ops[quotient.Operands[0]];
-            if (quotient.DataType != Type::I64 || dividend.Code != Opcode::Or)
-            {
-                return std::nullopt;
-            }
-            const Op& high = block.Ops[dividend.Operands[0]];
-            if (high.Code != Opcode::ShiftLeft || !bil::isConstant(block, high.Operands[1], 32))
-            {
-                return std::nullopt;
-            }
-            division.High = extendedFrom(high.Operands[0], Opcode::ZeroExtend);
-            division.Low = extendedFrom(dividend.Operands[1], Opcode::ZeroExtend);
             division.Divisor = extendedFrom(quotient.Operands[1], division.Signed ? Opcode::SignExtend : Opcode::ZeroExtend);
-            if (division.High == Nothing || division.Low == Nothing || division.Divisor == Nothing)
+            const Op& dividend = block.Ops[quotient.Operands[0]];
+            if (division.Width == 8)
+            {
+                division.Low = quotient.Operands[0];
+            }
+            else if (dividend.Code == Opcode::Or)
+            {
+                const Op& high = block.Ops[dividend.Operands[0]];
+                if (high.Code != Opcode::ShiftLeft || !bil::isConstant(block, high.Operands[1], division.Width))
+                {
+                    return std::nullopt;
+                }
+                division.High = extendedFrom(high.Operands[0], Opcode::ZeroExtend);
+                division.Low = extendedFrom(dividend.Operands[1], Opcode::ZeroExtend);
+            }
+            if ((division.Width != 8 && division.High == Nothing) || division.Low == Nothing || division.Divisor == Nothing)
             {
                 return std::nullopt;
             }
@@ -2381,7 +2395,7 @@ namespace bjit::lower::amd64
                     {
                         return readDirection() || failed(m_Instruction);
                     }
-                    return flagOfSlot(slot).has_value() || isControlSlot(slot) || failed(m_Instruction);
+                    return flagOfSlot(slot).has_value() || isControlSlot(slot) || slot == slots::KPCR || failed(m_Instruction);
                 case Opcode::SetState:
                     if (isContextSlot(slot))
                     {
@@ -2390,6 +2404,16 @@ namespace bjit::lower::amd64
                     if (isControlSlot(slot))
                     {
                         return setControl(op) || failed(m_Instruction);
+                    }
+                    if (slot == slots::Service)
+                    {
+                        const std::optional<Operand> service = operandOf(op.Operands[0], 32, true, false);
+                        if (!service)
+                        {
+                            return failed(m_Instruction);
+                        }
+                        inst(x86::Inst::kIdMov, { slotHome(slot), *service });
+                        return true;
                     }
                     return setState(slot, op.Operands[0]);
                 case Opcode::GetStateAt:
@@ -2459,28 +2483,69 @@ namespace bjit::lower::amd64
                 {
                     return failed(m_Instruction);
                 }
-                const std::optional<std::uint32_t> high = compute(division->High);
-                const std::optional<std::uint32_t> low = compute(division->Low);
-                const std::optional<Operand> divisor = operandOf(division->Divisor, 32, false, true);
-                if (!high || !low || !divisor)
+                const std::uint32_t width = division->Width;
+                const std::optional<std::uint32_t> high = width == 8 ? std::optional<std::uint32_t>(Nothing) : compute(division->High);
+                const std::optional<std::uint32_t> low = high ? compute(division->Low) : std::nullopt;
+                const std::optional<Operand> divisor = low ? operandOf(division->Divisor, width, false, true) : std::nullopt;
+                if (!divisor)
                 {
                     return failed(m_Instruction);
                 }
-                copy(x86::rdx, gpOf(*high, 64));
+                const InstId id = division->Signed ? x86::Inst::kIdIdiv : x86::Inst::kIdDiv;
                 copy(x86::rax, gpOf(*low, 64));
-                inst(division->Signed ? x86::Inst::kIdIdiv : x86::Inst::kIdDiv, { x86::edx, x86::eax, *divisor });
-                // The quotient's and remainder's low halves, as the instruction's ops take them.
+                if (width == 8)
+                {
+                    inst(id, { x86::ax, *divisor });
+                }
+                else
+                {
+                    copy(x86::rdx, gpOf(*high, 64));
+                    inst(id, { width == 16 ? x86::dx : x86::edx, width == 16 ? x86::ax : x86::eax, *divisor });
+                }
+                // The quotient's and remainder's low parts, as the instruction's ops take them:
+                // in AL and AH, AX and DX, or EAX and EDX.
+                const Type part = width == 8 ? Type::I8 : width == 16 ? Type::I16
+                                                                      : Type::I32;
+                const auto isPartOf = [&](std::uint32_t value, std::uint32_t whole)
+                {
+                    const Op& truncated = opOf(value);
+                    return truncated.Code == Opcode::Truncate && truncated.DataType == part && truncated.Operands[0] == whole;
+                };
+                // RAX and RDX taken once, which the parts share.
+                const std::uint32_t quotientReg = newRegister(RegisterClass::General, 0);
+                copy(gpOf(quotientReg, 64), x86::rax);
+                std::uint32_t remainderReg = Nothing;
+                if (width != 8)
+                {
+                    remainderReg = newRegister(RegisterClass::General, 2);
+                    copy(gpOf(remainderReg, 64), x86::rdx);
+                }
                 for (std::uint32_t i = first; i < end; i++)
                 {
                     const Op& op = m_Ops[i];
-                    if (op.Code != Opcode::Truncate || op.DataType != Type::I32 || (op.Operands[0] != division->Quotient && op.Operands[0] != division->Remainder))
+                    // AL the quotient and AH the remainder, as AX.
+                    const bool ax = width == 8 && op.Code == Opcode::Insert && op.Immediate == 8 && op.Auxiliary == 8 && op.DataType == Type::I16 && opOf(op.Operands[0]).Code == Opcode::ZeroExtend && isPartOf(opOf(op.Operands[0]).Operands[0], division->Quotient) && isPartOf(op.Operands[1], division->Remainder);
+                    if (ax)
                     {
+                        m_Value[i] = quotientReg;
                         continue;
                     }
-                    const bool quotient = op.Operands[0] == division->Quotient;
-                    const std::uint32_t reg = newRegister(RegisterClass::General, quotient ? 0 : 2);
-                    copy(gpOf(reg, 64), quotient ? x86::rax : x86::rdx);
-                    m_Value[i] = reg;
+                    if (isPartOf(i, division->Quotient))
+                    {
+                        m_Value[i] = quotientReg;
+                    }
+                    else if (isPartOf(i, division->Remainder))
+                    {
+                        if (remainderReg == Nothing)
+                        {
+                            // AH, brought down; the title's flags are kept where read after.
+                            remainderReg = newRegister(RegisterClass::General);
+                            copy(gpOf(remainderReg, 64), gpOf(quotientReg, 64));
+                            inst(x86::Inst::kIdShr, { gpOf(remainderReg, 32), Imm(8) });
+                            garble(AllFlags);
+                        }
+                        m_Value[i] = remainderReg;
+                    }
                 }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
@@ -3179,6 +3244,13 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdMov, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(static_cast<std::uint32_t>(op.Immediate))) });
                     break;
                 case Opcode::GetState: {
+                    // The title's FS base, the thread's KPCR, from its home in the context.
+                    if (op.Immediate == slots::KPCR)
+                    {
+                        reg = fresh();
+                        inst(x86::Inst::kIdMov, { gpOf(reg, 32), slotHome(slots::KPCR) });
+                        break;
+                    }
                     // The control word or MXCSR, the host's, while it is still what was read.
                     const std::optional<std::uint32_t> cell = newTemporaryCell();
                     if (!cell || !storeControl(value, spillCell(*cell, width / 8)))
@@ -3556,6 +3628,12 @@ namespace bjit::lower::amd64
             x86::Mem contextField(std::size_t offset, std::uint32_t size) const
             {
                 return x86::ptr(x86::r15, static_cast<std::int32_t>(offset), size);
+            }
+
+            // A 32-bit slot's home in the context.
+            static x86::Mem slotHome(std::uint32_t slot)
+            {
+                return x86::dword_ptr(x86::r15, static_cast<std::int32_t>(lift::titleLayout().slot(slot).Home.Offset));
             }
 
             x86::Mem mmxField(std::uint32_t slot) const
@@ -6685,7 +6763,9 @@ namespace bjit::lower::amd64
             const bool direction = slot == slots::DF;
             // MXCSR and the x87's control word are the host's, which its instructions round in.
             const bool rounding = isControlSlot(slot);
-            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding && !isContextSlot(slot))
+            // The FS base, read from the context, and the service a stop requests, written there.
+            const bool thread = (op.Code == Opcode::GetState && slot == slots::KPCR) || (op.Code == Opcode::SetState && slot == slots::Service);
+            if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && !isRegisterSlot(slot) && !isVectorSlot(slot) && !flagOfSlot(slot) && !direction && !rounding && !isContextSlot(slot) && !thread)
             {
                 return false;
             }
