@@ -175,6 +175,8 @@ namespace bjit::lift
         // Each flag slot set to its new value where the count is not zero, and kept where
         // it is.
         void setFlagUnlessZero(std::uint32_t slot, bil::Value count, bil::Value value);
+        // Whether count is a constant zero: the shift or rotate then writes nothing.
+        bool isZeroCount(bil::Value count) const;
         Outcome shift();
         Outcome rotate();
         Outcome rotateThroughCarry();

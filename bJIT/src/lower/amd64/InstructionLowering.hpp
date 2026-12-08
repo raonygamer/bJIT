@@ -45,6 +45,8 @@ namespace bjit::lower::amd64
         virtual asmjit::x86::Assembler& assembler() noexcept = 0;
         // Whether title addresses are based; see ExecutionStubTable.
         virtual bool based() const noexcept = 0;
+        // Whether the title's flags may be read after the instruction.
+        virtual bool flagsLiveAfter() const = 0;
         // Data placed after the block's code.
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
 

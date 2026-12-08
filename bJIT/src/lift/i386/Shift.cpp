@@ -19,6 +19,12 @@ namespace bjit::lift
         return b().binary(Opcode::And, zeroExtend(readPart(slots::ECX, 8), 32), constant(32, 31));
     }
 
+    bool Lifter::isZeroCount(Value count) const
+    {
+        const bil::Op& op = m_Block.Ops[count.Index];
+        return op.Code == Opcode::Const && op.Immediate == 0;
+    }
+
     void Lifter::setFlagUnlessZero(std::uint32_t slot, Value count, Value value)
     {
         const bil::Op& op = m_Block.Ops[count.Index];
@@ -40,6 +46,10 @@ namespace bjit::lift
         const Place destination = place(operand(0));
         const Value value = read(destination);
         const Value count = shiftCount(1);
+        if (isZeroCount(count))
+        {
+            return Outcome::Continue;
+        }
         const Value wideCount = zeroExtend(count, 64);
         Value result;
         Value carry;
@@ -79,6 +89,10 @@ namespace bjit::lift
         const Place destination = place(operand(0));
         const Value value = read(destination);
         const Value count = shiftCount(1);
+        if (isZeroCount(count))
+        {
+            return Outcome::Continue;
+        }
         const bool left = instruction().mnemonic == ZYDIS_MNEMONIC_ROL;
         const Value result = b().binary(left ? Opcode::RotateLeft : Opcode::RotateRight, value, truncate(count, width));
         write(destination, result);

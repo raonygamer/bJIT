@@ -1,6 +1,7 @@
 #include "lower/amd64/Selector.hpp"
 
 #include "bil/FlagIdiom.hpp"
+#include "lift/i386/DivideIdiom.hpp"
 #include "lift/i386/StringIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
 #include "lift/i386/X87Idiom.hpp"
@@ -248,13 +249,15 @@ namespace bjit::lower::amd64
             Multiply,
             ShiftLeft,
             ShiftRight,
-            ShiftRightArithmetic
+            ShiftRightArithmetic,
+            RotateLeft,
+            RotateRight
         };
 
         struct FormInfo
         {
             InstId Id;
-            // Operands: 1 for unary, 2 for binary, 0 for a shift by Count.
+            // Operands: 1 for unary, 2 for binary, 0 for a shift or rotate by Count.
             std::uint8_t Arity;
             bool Commutative;
         };
@@ -275,6 +278,8 @@ namespace bjit::lower::amd64
             { x86::Inst::kIdShl, 0, false },
             { x86::Inst::kIdShr, 0, false },
             { x86::Inst::kIdSar, 0, false },
+            { x86::Inst::kIdRol, 0, false },
+            { x86::Inst::kIdRor, 0, false },
         };
 
         const FormInfo& infoOf(Form form)
@@ -377,11 +382,14 @@ namespace bjit::lower::amd64
                 {
                     return x86::ptr(Base->r64(), displacement);
                 }
+                // Without a base, the displacement sign-extended, so that it encodes as the
+                // 32 bits LEA keeps.
+                const auto absolute = static_cast<std::uint64_t>(static_cast<std::int64_t>(displacement));
                 if (Index)
                 {
-                    return x86::ptr(x86::Gp(), Index->r64(), Shift, displacement);
+                    return x86::ptr_abs(absolute, Index->r64(), Shift);
                 }
-                return x86::ptr_abs(Displacement);
+                return x86::ptr_abs(absolute);
             }
         };
 
@@ -702,8 +710,10 @@ namespace bjit::lower::amd64
                 }
                 else if ((mask & bitOf(slots::CF)) != 0)
                 {
+                    // IMUL's truncated product, or a rotate's bit 0 or top bit.
                     const FlagMatch carry = bil::matchFlag(m_Block, written[slots::CF]);
-                    if (carry.Idiom == FlagIdiom::Truncated)
+                    const bool rotated = carry.Idiom == FlagIdiom::Bit && isRotate(opOf(carry.Root).Code);
+                    if (carry.Idiom == FlagIdiom::Truncated || rotated)
                     {
                         root = carry.Root;
                     }
@@ -896,9 +906,69 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::Truncate:
                     return classifyTruncated(root, written, group, defined, undefined);
+                case Opcode::RotateLeft:
+                case Opcode::RotateRight:
+                    return classifyRotate(root, written, group, defined, undefined);
                 default:
                     return false;
                 }
+            }
+
+            static bool isRotate(Opcode code)
+            {
+                return code == Opcode::RotateLeft || code == Opcode::RotateRight;
+            }
+
+            // ROL and ROR by a constant: CF is bit 0 of the result for ROL, its top bit for
+            // ROR; OF, defined for a count of one, the top bit xor CF for ROL and the top two
+            // bits' difference for ROR. They write no other flag.
+            bool classifyRotate(std::uint32_t root, const std::array<std::uint32_t, slots::OF + 1>& written, Group& group, std::uint32_t& defined, std::uint32_t& undefined) const
+            {
+                const Op& op = opOf(root);
+                const std::uint32_t width = bil::bitWidth(op.DataType);
+                const bool left = op.Code == Opcode::RotateLeft;
+                // The count, truncated to the width when it is narrower than 32 bits.
+                std::uint32_t count = op.Operands[1];
+                if (opOf(count).Code == Opcode::Truncate)
+                {
+                    count = opOf(count).Operands[0];
+                }
+                const Op& countOp = opOf(count);
+                if (countOp.Code != Opcode::Const || countOp.Immediate == 0 || written[slots::CF] == Nothing || written[slots::OF] == Nothing)
+                {
+                    return false;
+                }
+                const std::uint32_t carryBit = left ? 0 : width - 1;
+                const auto isBitOf = [&](std::uint32_t value, std::uint32_t index)
+                {
+                    const FlagMatch match = bil::matchFlag(m_Block, value);
+                    return match.Idiom == FlagIdiom::Bit && match.Root == root && match.Index == index;
+                };
+                if (!isBitOf(written[slots::CF], carryBit))
+                {
+                    return false;
+                }
+                group.Kind = left ? Form::RotateLeft : Form::RotateRight;
+                group.Left = op.Operands[0];
+                group.Count = static_cast<std::uint32_t>(countOp.Immediate);
+                defined = bitOf(slots::CF);
+                if (group.Count != 1)
+                {
+                    undefined = bitOf(slots::OF);
+                    return true;
+                }
+                const FlagMatch overflow = bil::matchFlag(m_Block, written[slots::OF]);
+                if (overflow.Idiom != FlagIdiom::Difference)
+                {
+                    return false;
+                }
+                const bool overflows = left ? isBitOf(overflow.Left, width - 1) && overflow.Right == written[slots::CF] : overflow.Left == written[slots::CF] && isBitOf(overflow.Right, width - 2);
+                if (!overflows)
+                {
+                    return false;
+                }
+                defined |= bitOf(slots::OF);
+                return true;
             }
 
             // IMUL's low half, and shifts by a constant, which the lifter computes wider.
@@ -2643,9 +2713,44 @@ namespace bjit::lower::amd64
         }
     }
 
+    namespace
+    {
+        // DIV and IDIV of EDX:EAX by a register: the host's, where the title's flags, which
+        // it leaves undefined, are not read after it. Its #DE fault, which changes nothing,
+        // is the title's through the fault handler.
+        std::optional<Outcome> selectDivide(Translation& translation, const bil::Block& block, Address next, bool continues)
+        {
+            const std::optional<lift::DivideMatch> match = lift::matchDivide(block, next);
+            if (!match || translation.flagsLiveAfter())
+            {
+                return std::nullopt;
+            }
+            x86::Assembler& a = translation.assembler();
+            const x86::Gp divisor = pinned(match->Divisor).r32();
+            if (match->Signed)
+            {
+                a.idiv(x86::edx, x86::eax, divisor);
+            }
+            else
+            {
+                a.div(x86::edx, x86::eax, divisor);
+            }
+            if (continues)
+            {
+                return Outcome::Continue;
+            }
+            translation.jump(next);
+            return Outcome::EndBlock;
+        }
+    }
+
     std::optional<Outcome> selectInstruction(Translation& translation, const bil::Block& block, Address next, bool continues)
     {
         if (const std::optional<Outcome> outcome = selectString(translation, block, next, continues))
+        {
+            return outcome;
+        }
+        if (const std::optional<Outcome> outcome = selectDivide(translation, block, next, continues))
         {
             return outcome;
         }

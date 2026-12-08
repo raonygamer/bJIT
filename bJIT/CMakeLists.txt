@@ -36,6 +36,7 @@ set(BJIT_SOURCES
     src/lift/i386/Lifter.cpp
     src/lift/i386/Shift.cpp
     src/lift/i386/String.cpp
+    src/lift/i386/DivideIdiom.cpp
     src/lift/i386/StringIdiom.cpp
     src/lift/i386/X87Idiom.cpp
     src/lift/i386/TitleLayout.cpp

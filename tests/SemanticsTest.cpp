@@ -383,6 +383,27 @@ namespace bjit::tests
             {
                 a.idiv(x86::ecx);
             });
+            // With the flags written after them, the host's own division.
+            expect("div ecx, then cmp", { 0x00000005, 0, 7, 0x00000001 }, 0, [](A& a)
+            {
+                a.div(x86::ecx);
+                a.cmp(x86::eax, x86::eax);
+            }, { { 0x24924925, 0, 7, 2 }, 0x44, AllFlags, 0 });
+            expect("idiv ecx, then cmp", { 0xFFFFFFF9, 0, 2, 0xFFFFFFFF }, 0, [](A& a)
+            {
+                a.idiv(x86::ecx);
+                a.cmp(x86::eax, x86::eax);
+            }, { { 0xFFFFFFFD, 0, 2, 0xFFFFFFFF }, 0x44, AllFlags, 0 });
+            expectFault("div ecx by zero, then cmp", { 1, 0, 0, 0 }, [](A& a)
+            {
+                a.div(x86::ecx);
+                a.cmp(x86::eax, x86::eax);
+            });
+            expectFault("idiv ecx overflowing, then cmp", { 0x80000000, 0, 0xFFFFFFFF, 0xFFFFFFFF }, [](A& a)
+            {
+                a.idiv(x86::ecx);
+                a.cmp(x86::eax, x86::eax);
+            });
         });
 
         const TestCase s_Bits("BT, BTS, BTR, BTC, BSF, BSR and BSWAP leave i386 results and flags", []

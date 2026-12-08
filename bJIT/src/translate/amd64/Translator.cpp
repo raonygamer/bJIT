@@ -1804,9 +1804,11 @@ namespace bjit
         class LoweringTranslation final : public lower::amd64::Translation
         {
         public:
-            LoweringTranslation(BlockBuilder& builder, bool flagsLiveAfter) noexcept :
+            // after: the block's instructions after this one.
+            LoweringTranslation(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> after) noexcept :
                 m_Builder(builder),
-                m_FlagsLiveAfter(flagsLiveAfter)
+                m_Translator(translator),
+                m_After(after)
             {
             }
 
@@ -1818,6 +1820,11 @@ namespace bjit
             bool based() const noexcept override
             {
                 return m_Builder.based();
+            }
+
+            bool flagsLiveAfter() const override
+            {
+                return m_Translator.flagsLiveAtEntry(m_After);
             }
 
             x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
@@ -1867,7 +1874,7 @@ namespace bjit
 
             void call(std::optional<Address> target, Address next) override
             {
-                m_Builder.callPushed(target, next, m_FlagsLiveAfter);
+                m_Builder.callPushed(target, next, flagsLiveAfter());
             }
 
             void returnTo() override
@@ -1882,13 +1889,16 @@ namespace bjit
 
         private:
             BlockBuilder& m_Builder;
-            bool m_FlagsLiveAfter;
+            const Translator& m_Translator;
+            std::span<const DecodedInstruction> m_After;
         };
 
-        // The instruction lifted to bIL and lowered by patterns, or else op by op, where the lowering takes it;
-        // nothing where it does not, for the instruction to be translated as it is.
-        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const DecodedInstruction& instruction, bool flagsLiveAfter, std::uint32_t& selected)
+        // The block's instruction at index lifted to bIL and lowered by patterns, or else op by
+        // op, where the lowering takes it; nothing where it does not, for the instruction to be
+        // translated as it is.
+        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t& selected)
         {
+            const DecodedInstruction& instruction = block[index];
             thread_local bil::Block s_Lifted;
             s_Lifted.Layout = &lift::titleLayout();
             s_Lifted.Start = instruction.Address;
@@ -1899,7 +1909,7 @@ namespace bjit
             {
                 return std::nullopt;
             }
-            LoweringTranslation translation(builder, flagsLiveAfter);
+            LoweringTranslation translation(builder, translator, block.subspan(index + 1));
             const bool continues = !endsBlock(instruction.Instruction);
             if (const std::optional<lower::amd64::Outcome> outcome = lower::amd64::selectInstruction(translation, s_Lifted, instruction.next(), continues))
             {
@@ -2176,7 +2186,7 @@ namespace bjit
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             if (lowering)
             {
-                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, instruction, flagsLiveAfter, selectedCount))
+                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount))
                 {
                     ended = *outcome == lower::amd64::Outcome::EndBlock;
                     loweredCount++;
