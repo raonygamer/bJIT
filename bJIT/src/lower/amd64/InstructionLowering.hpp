@@ -50,6 +50,18 @@ namespace bjit::lower::amd64
 
         // Goes on at target, through a jump that may be linked.
         virtual void jump(Address target) = 0;
+        // Goes on at taken where condition holds of the title's flags, at notTaken
+        // otherwise, both through jumps that may be linked.
+        virtual void branch(asmjit::x86::CondCode condition, Address taken, Address notTaken) = 0;
+        // Before a store of size bytes at the title address that LEA computes from address:
+        // the pages it writes; after it, their marks. See amd64/WriteMarks.hpp.
+        virtual void preparePages(const asmjit::x86::Mem& address, std::int32_t size) = 0;
+        virtual void markPages(std::int32_t size) = 0;
+        // Before a repeated string instruction storing elements of size bytes from the title
+        // address in start: where it starts; after it, the marks of the pages from there to
+        // end, where it stopped.
+        virtual void prepareRange(const asmjit::x86::Gp& start) = 0;
+        virtual void markRange(const asmjit::x86::Gp& end, std::int32_t size) = 0;
         // Goes on at target through the dispatcher.
         virtual void exit(Address target) = 0;
         // Goes on at the title address in R14D.

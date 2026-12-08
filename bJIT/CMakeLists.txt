@@ -16,6 +16,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 set(BJIT_SOURCES
     src/Recompiler.cpp
     src/bil/Builder.cpp
+    src/bil/FlagIdiom.cpp
     src/bil/FloatUnit.cpp
     src/bil/Interpreter.cpp
     src/bil/Printer.cpp
@@ -35,6 +36,7 @@ set(BJIT_SOURCES
     src/lift/i386/Lifter.cpp
     src/lift/i386/Shift.cpp
     src/lift/i386/String.cpp
+    src/lift/i386/StringIdiom.cpp
     src/lift/i386/TitleLayout.cpp
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
@@ -73,7 +75,7 @@ else()
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/InstructionLowering.cpp)
+    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/InstructionLowering.cpp src/lower/amd64/Selector.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.

@@ -6,6 +6,7 @@
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/TitleLayout.hpp"
 #include "lower/amd64/InstructionLowering.hpp"
+#include "lower/amd64/Selector.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
@@ -973,6 +974,40 @@ namespace bjit
                 m_Assembler.ret();
             }
 
+            // Goes on at taken where condition holds, at notTaken otherwise, as a Jcc does.
+            void branchOn(x86::CondCode condition, Address taken, Address notTaken)
+            {
+                Label holds = m_Assembler.new_label();
+                m_Assembler.j(condition, holds);
+                linkableExit(notTaken);
+                m_Assembler.bind(holds);
+                linkableExit(taken);
+            }
+
+            // Write marks for a store of size bytes at the title address LEA computes from
+            // address: its pages before it, and their marks after it.
+            void preparePagesOf(x86::Mem address, std::int32_t size)
+            {
+                address.set_size(4);
+                m_Assembler.lea(marks::Page, address);
+                toPages(size);
+            }
+
+            void markPagesOf(std::int32_t size)
+            {
+                markPages(size);
+            }
+
+            void prepareRangeOf(const x86::Gp& start)
+            {
+                m_Assembler.mov(marks::Page, start.r32());
+            }
+
+            void markRangeOf(const x86::Gp& end, std::int32_t size)
+            {
+                markRange(end.r32(), size);
+            }
+
         private:
             // Where a call returns, with the title address the return came back to in R14D:
             // on in the block where it is the one after the call, else to what the table has
@@ -1800,6 +1835,31 @@ namespace bjit
                 m_Builder.exitTo(target);
             }
 
+            void branch(x86::CondCode condition, Address taken, Address notTaken) override
+            {
+                m_Builder.branchOn(condition, taken, notTaken);
+            }
+
+            void preparePages(const x86::Mem& address, std::int32_t size) override
+            {
+                m_Builder.preparePagesOf(address, size);
+            }
+
+            void markPages(std::int32_t size) override
+            {
+                m_Builder.markPagesOf(size);
+            }
+
+            void prepareRange(const x86::Gp& start) override
+            {
+                m_Builder.prepareRangeOf(start);
+            }
+
+            void markRange(const x86::Gp& end, std::int32_t size) override
+            {
+                m_Builder.markRangeOf(end, size);
+            }
+
             void indirect() override
             {
                 m_Builder.indirectExit();
@@ -1825,9 +1885,9 @@ namespace bjit
             bool m_FlagsLiveAfter;
         };
 
-        // The instruction lifted to bIL and lowered op by op, where the lowering takes it;
+        // The instruction lifted to bIL and lowered by patterns, or else op by op, where the lowering takes it;
         // nothing where it does not, for the instruction to be translated as it is.
-        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const DecodedInstruction& instruction, bool flagsLiveAfter)
+        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const DecodedInstruction& instruction, bool flagsLiveAfter, std::uint32_t& selected)
         {
             thread_local bil::Block s_Lifted;
             s_Lifted.Layout = &lift::titleLayout();
@@ -1839,13 +1899,19 @@ namespace bjit
             {
                 return std::nullopt;
             }
+            LoweringTranslation translation(builder, flagsLiveAfter);
+            const bool continues = !endsBlock(instruction.Instruction);
+            if (const std::optional<lower::amd64::Outcome> outcome = lower::amd64::selectInstruction(translation, s_Lifted, instruction.next(), continues))
+            {
+                selected++;
+                return outcome;
+            }
             const Result<bil::PreparedBlock> prepared = bil::Interpreter::prepare(s_Lifted);
             if (!prepared)
             {
                 return std::nullopt;
             }
-            LoweringTranslation translation(builder, flagsLiveAfter);
-            return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), !endsBlock(instruction.Instruction));
+            return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
         }
 
         Outcome BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
@@ -2091,6 +2157,7 @@ namespace bjit
         };
         bool ended = false;
         std::uint32_t loweredCount = 0;
+        std::uint32_t selectedCount = 0;
         auto ruling = rulings.begin();
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
@@ -2109,7 +2176,7 @@ namespace bjit
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             if (lowering)
             {
-                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, instruction, flagsLiveAfter))
+                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, instruction, flagsLiveAfter, selectedCount))
                 {
                     ended = *outcome == lower::amd64::Outcome::EndBlock;
                     loweredCount++;
@@ -2151,7 +2218,7 @@ namespace bjit
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (lowering)
             {
-                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions", entry, loweredCount, block.Instructions.size());
+                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} by patterns", entry, loweredCount, block.Instructions.size(), selectedCount);
             }
             if (stashed != 0 || rebuilt != 0)
             {
