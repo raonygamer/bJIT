@@ -32,6 +32,20 @@ namespace bjit::lift
         constexpr std::uint32_t KPCR = 15;
         // A ServiceRequest for the dispatcher, as a block leaves.
         constexpr std::uint32_t Service = 16;
+        // x87: the stack's top, which ST(i) is FPR (FPUTop + i) modulo 8 from; the status
+        // word's condition bits, as i1s at their bits of it; and the control word.
+        constexpr std::uint32_t FPUTop = 17;
+        constexpr std::uint32_t C0 = 18;
+        constexpr std::uint32_t C1 = 19;
+        constexpr std::uint32_t C2 = 20;
+        constexpr std::uint32_t C3 = 21;
+        constexpr std::uint32_t FPUControl = 22;
+        constexpr std::uint32_t MXCSR = 23;
+        // Arrays of eight: the x87 registers as f64s, XMM0 to XMM7, and MM0 to MM7, which
+        // are kept apart from the x87 registers.
+        constexpr std::uint32_t FPR = 24;
+        constexpr std::uint32_t XMM = 32;
+        constexpr std::uint32_t MM = 40;
     }
 
     // The layout, built once.

@@ -701,6 +701,294 @@ namespace bjit::tests
             });
         });
 
+        // x87 cases leave their results in Out, from the registers stored at In and the
+        // control word at Control, set before each to round to 53 bits, as an f64 does.
+        constexpr Address Out = Buffer;
+        constexpr Address In = Buffer + 0x40;
+        constexpr Address Control = Buffer + 0x7C;
+        // Outside the compared region: what FNSAVE writes holds the host's own pointers.
+        constexpr Address SaveArea = SyntheticXBE::DataAddress + 0x800;
+
+        void x87Prologue(A& a, std::uint16_t control = 0x027F)
+        {
+            const x86::Gp registers[] = { x86::eax, x86::ecx, x86::edx, x86::ebx, x86::esp, x86::ebp, x86::esi, x86::edi };
+            for (std::uint32_t i = 0; i < 8; i++)
+            {
+                if (i != 4)
+                {
+                    a.mov(dword(In + i * 4), registers[i]);
+                }
+            }
+            a.mov(x86::word_ptr(Control), control);
+            a.fninit();
+            a.fldcw(x86::word_ptr(Control));
+        }
+
+        // The status word's C0, C2, C3 and TOP, into AX; the exception bits, which are not
+        // kept, cleared, and C1, which loads, stores and arithmetic set where they rounded
+        // up, which is not kept either.
+        void storeStatus(A& a)
+        {
+            a.fnstsw(x86::ax);
+            a.and_(x86::eax, 0x7D00);
+        }
+
+        const auto input = [](std::uint32_t reg)
+        {
+            return dword(In + reg * 4);
+        };
+
+        const TestCase s_X87("Lifted x87 instructions match the host's", []
+        {
+            expectSame("fild, arithmetic, fstp", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fild(input(3));
+                a.fadd(x86::st0, x86::st1);
+                a.fmul(x86::st1, x86::st0);
+                a.fsubrp(x86::st1);
+                a.fild(input(1));
+                a.fdivr(x86::st0, x86::st1);
+                a.fstp(x86::qword_ptr(Out));
+                a.fidiv(input(1));
+                a.fisub(input(5));
+                a.fimul(input(6));
+                a.fst(x86::qword_ptr(Out + 8));
+                a.fdiv(x86::qword_ptr(Out));
+                a.fsubr(x86::dword_ptr(In + 7 * 4));
+                a.fstp(x86::qword_ptr(Out + 16));
+                storeStatus(a);
+            });
+            expectSame("fld and fst of each width", [](A& a)
+            {
+                x87Prologue(a);
+                a.mov(dword(Out), 0x3FC00000);
+                a.mov(dword(Out + 4), 0x9999999A);
+                a.mov(dword(Out + 8), 0xBFB99999);
+                // 1.25 as an 80-bit float.
+                a.mov(dword(Out + 16), 0);
+                a.mov(dword(Out + 20), 0xA0000000);
+                a.mov(x86::word_ptr(Out + 24), 0x3FFF);
+                a.fld(x86::dword_ptr(Out));
+                a.fld(x86::qword_ptr(Out + 4));
+                a.fld(x86::tword_ptr(Out + 16));
+                a.fild(input(2));
+                a.fmul(x86::st0, x86::st3);
+                a.fstp(x86::tword_ptr(Out + 32));
+                a.fadd(x86::st0, x86::st1);
+                a.fst(x86::dword_ptr(Out + 44));
+                a.fld(x86::st2);
+                a.fstp(x86::st3);
+                a.fxch(x86::st2);
+                a.fstp(x86::qword_ptr(Out + 48));
+                a.fstp(x86::qword_ptr(Out + 56));
+                storeStatus(a);
+            });
+            expectSame("constants, popping arithmetic", [](A& a)
+            {
+                x87Prologue(a);
+                a.fld1();
+                a.fldpi();
+                a.fldl2e();
+                a.fldlg2();
+                a.fldln2();
+                a.fldl2t();
+                a.fldz();
+                a.faddp(x86::st1);
+                a.faddp(x86::st1);
+                a.faddp(x86::st1);
+                a.fmulp(x86::st1);
+                a.fdivp(x86::st1);
+                a.fsubp(x86::st1);
+                a.fstp(x86::qword_ptr(Out + 8));
+                storeStatus(a);
+            });
+            for (std::uint32_t mode = 0; mode < 4; mode++)
+            {
+                expectSame(std::format("fist, fistp, frndint, rounding {}", mode), [mode](A& a)
+                {
+                    x87Prologue(a, static_cast<std::uint16_t>(0x027F | (mode << 10)));
+                    a.fild(input(0));
+                    a.fidiv(input(7));
+                    a.fist(dword(Out));
+                    a.fild(input(3));
+                    a.fidiv(input(1));
+                    a.fist(x86::word_ptr(Out + 4));
+                    a.fld(x86::st0);
+                    a.frndint();
+                    a.fistp(x86::qword_ptr(Out + 8));
+                    a.fisttp(dword(Out + 16));
+                    a.fistp(x86::word_ptr(Out + 20));
+                    storeStatus(a);
+                });
+            }
+            expectSame("fcom, fucomp, ftst, fxam into the status word", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fild(input(3));
+                a.fcom(x86::st1);
+                a.fnstsw(x86::ax);
+                a.mov(x86::ebx, x86::eax);
+                a.fcom(dword(In + 5 * 4));
+                a.fnstsw(x86::ax);
+                a.mov(x86::ecx, x86::eax);
+                a.ficom(input(3));
+                a.fnstsw(x86::ax);
+                a.mov(x86::edx, x86::eax);
+                a.ftst();
+                a.fnstsw(x86::ax);
+                a.mov(x86::esi, x86::eax);
+                a.fxam();
+                a.fnstsw(x86::ax);
+                a.mov(x86::edi, x86::eax);
+                a.fucomp(x86::st1);
+                a.fldz();
+                a.fxam();
+                a.fnstsw(x86::ax);
+                a.mov(x86::ebp, x86::eax);
+                a.fcompp();
+                storeStatus(a);
+                for (const x86::Gp& reg : { x86::ebx, x86::ecx, x86::edx, x86::esi, x86::edi, x86::ebp })
+                {
+                    a.and_(reg, 0x7F00);
+                }
+            });
+            expectSame("fcomi, fucomip, fcmov", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fild(input(3));
+                a.fild(input(1));
+                a.fcomi(x86::st1);
+                a.setc(x86::bl);
+                a.setz(x86::bh);
+                a.fcmovb(x86::st2);
+                a.fcmovnbe(x86::st1);
+                a.fucomi(x86::st2);
+                a.fcmove(x86::st2);
+                a.fcmovu(x86::st1);
+                a.fstp(x86::qword_ptr(Out));
+                a.fucomip(x86::st1);
+                a.fcmovnb(x86::st0);
+                a.fstp(x86::qword_ptr(Out + 8));
+                storeStatus(a);
+            });
+            // The host's transcendentals and the x87's may differ in their last bits of an
+            // f64; as floats they agree.
+            expectSame("fabs, fchs, fsqrt, fsin, fcos, fsincos", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fabs();
+                a.fsqrt();
+                a.fst(x86::qword_ptr(Out));
+                a.fchs();
+                a.fstp(x86::qword_ptr(Out + 8));
+                a.mov(dword(Out + 16), 0x3F000000);
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fsin();
+                a.fstp(x86::dword_ptr(Out + 20));
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fcos();
+                a.fstp(x86::dword_ptr(Out + 24));
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fsincos();
+                a.fstp(x86::dword_ptr(Out + 28));
+                a.fstp(x86::dword_ptr(Out + 32));
+                storeStatus(a);
+            });
+            expectSame("fptan, fpatan, fyl2x, f2xm1, fscale", [](A& a)
+            {
+                x87Prologue(a);
+                a.mov(dword(Out + 16), 0x3F000000);
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fptan();
+                a.fstp(x86::dword_ptr(Out + 36));
+                a.fstp(x86::dword_ptr(Out + 40));
+                a.fld1();
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fpatan();
+                a.fstp(x86::dword_ptr(Out + 44));
+                a.fld1();
+                a.fild(input(7));
+                a.fabs();
+                a.fyl2x();
+                a.fstp(x86::dword_ptr(Out + 48));
+                a.fld(x86::dword_ptr(Out + 16));
+                a.f2xm1();
+                a.fstp(x86::dword_ptr(Out + 52));
+                a.fild(input(1));
+                a.fld(x86::dword_ptr(Out + 16));
+                a.fscale();
+                a.fstp(x86::dword_ptr(Out + 56));
+                a.fstp(x86::st0);
+                storeStatus(a);
+            });
+            expectSame("fprem, fprem1", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(1));
+                a.fild(input(0));
+                a.fprem();
+                a.fnstsw(x86::ax);
+                a.mov(x86::ebx, x86::eax);
+                a.and_(x86::ebx, 0x4700);
+                a.fstp(x86::qword_ptr(Out));
+                a.fild(input(5));
+                a.fprem1();
+                a.fnstsw(x86::ax);
+                a.mov(x86::ecx, x86::eax);
+                a.and_(x86::ecx, 0x4700);
+                a.fstp(x86::qword_ptr(Out + 8));
+                storeStatus(a);
+            });
+            expectSame("fbstp, fbld", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fbstp(x86::tword_ptr(Out));
+                a.fild(input(3));
+                a.fchs();
+                a.fbstp(x86::tword_ptr(Out + 16));
+                a.fbld(x86::tword_ptr(Out));
+                a.fbld(x86::tword_ptr(Out + 16));
+                a.fsubp(x86::st1);
+                a.fstp(x86::qword_ptr(Out + 32));
+                storeStatus(a);
+            });
+            expectSame("fnsave, frstor, fnstcw, fincstp, fdecstp", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fild(input(3));
+                a.fnsave(x86::ptr(SaveArea));
+                a.fld1();
+                a.fnstcw(x86::word_ptr(Out));
+                a.frstor(x86::ptr(SaveArea));
+                a.fnstcw(x86::word_ptr(Out + 2));
+                a.fincstp();
+                a.fdecstp();
+                a.fsubp(x86::st1);
+                a.fstp(x86::qword_ptr(Out + 8));
+                storeStatus(a);
+            });
+            expectSame("precision control at 24 bits", [](A& a)
+            {
+                x87Prologue(a, 0x007F);
+                a.fild(input(0));
+                a.fidiv(input(7));
+                a.fild(input(3));
+                a.fabs();
+                a.fsqrt();
+                a.fmul(x86::st0, x86::st1);
+                a.fstp(x86::qword_ptr(Out));
+                a.fstp(x86::qword_ptr(Out + 8));
+                storeStatus(a);
+            });
+        });
+
         const TestCase s_Control("Lifted branches, calls and returns match the host's", []
         {
             expectSame("jcc, loop, jecxz", [](A& a)

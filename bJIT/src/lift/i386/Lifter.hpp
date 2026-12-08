@@ -194,6 +194,38 @@ namespace bjit::lift
         Outcome leave();
         Outcome readTimeStampCounter();
 
+        // X87.cpp
+        bil::Value floatConstant(double value);
+        bil::Value stackTop();
+        // ST(index) of the stack whose top is top.
+        bil::Value readStack(bil::Value top, std::uint32_t index);
+        void writeStack(bil::Value top, std::uint32_t index, bil::Value value);
+        // Moves the top by, modulo 8, and returns the new one.
+        bil::Value moveTop(bil::Value top, std::int32_t by);
+        void pushStack(bil::Value value);
+        // A float in memory, of 32, 64 or 80 bits, as an f64; and an f64 stored as one.
+        bil::Value loadReal(const ZydisDecodedOperand& operand);
+        void storeReal(bil::Value at, bil::Value value, std::uint32_t width, bil::Ordering order);
+        bil::Value loadInteger(const ZydisDecodedOperand& operand);
+        // An arithmetic result rounded as the control word's precision control says.
+        bil::Value roundAsPrecision(bil::Value value);
+        // The control word's rounding control, as FRound takes it.
+        bil::Value roundingMode();
+        void setConditions(bool c0, bool c1, bool c2, bool c3);
+        // A comparison into C0 to C3, as FCOM does, and into EFLAGS, as FCOMI does.
+        void compareStatus(bil::Value left, bil::Value right);
+        void compareFlags(bil::Value left, bil::Value right);
+        bil::Value statusWord();
+        void setStatusWord(bil::Value status);
+        void storeEnvironment(bil::Value at, bil::Ordering order);
+        void loadEnvironment(bil::Value at, bil::Ordering order);
+        void initializeFPU();
+        void loadDecimal(const ZydisDecodedOperand& operand);
+        void storeDecimal(const ZydisDecodedOperand& operand);
+        void partialRemainder(bool nearest);
+        void examine();
+        Outcome x87();
+
         bil::Block& m_Block;
         bil::Builder m_Builder;
         const DecodedInstruction* m_Decoded = nullptr;

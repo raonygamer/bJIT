@@ -15,6 +15,12 @@ namespace bjit::lift
             return { static_cast<std::uint32_t>(offsetof(ThreadContext, EFLAGS) + bit / 8), static_cast<std::uint8_t>(bit % 8) };
         }
 
+        // A condition bit's home: bit in the x87 status word.
+        bil::SlotHome statusHome(std::uint32_t bit)
+        {
+            return { static_cast<std::uint32_t>(offsetof(ThreadContext, FPUStatus) + bit / 8), static_cast<std::uint8_t>(bit % 8) };
+        }
+
         bil::StateLayout build()
         {
             using bil::Type;
@@ -32,9 +38,19 @@ namespace bjit::lift
             layout.add("DF", Type::I1, flagHome(10));
             layout.add("OF", Type::I1, flagHome(11));
             layout.add("KPCR", Type::I32, { offsetof(ThreadContext, KPCR), 0 });
-            const std::uint32_t last = layout.add("Service", Type::I32, { offsetof(ThreadContext, Service), 0 });
+            layout.add("Service", Type::I32, { offsetof(ThreadContext, Service), 0 });
+            layout.add("FPUTop", Type::I32, { offsetof(ThreadContext, FPUTop), 0 });
+            layout.add("C0", Type::I1, statusHome(8));
+            layout.add("C1", Type::I1, statusHome(9));
+            layout.add("C2", Type::I1, statusHome(10));
+            layout.add("C3", Type::I1, statusHome(14));
+            layout.add("FPUControl", Type::I16, { offsetof(ThreadContext, FPUControl), 0 });
+            layout.add("MXCSR", Type::I32, { offsetof(ThreadContext, MXCSR), 0 });
+            layout.addArray("FPR", Type::F64, 8, offsetof(ThreadContext, FPR), 8);
+            layout.addArray("XMM", Type::V128, 8, offsetof(ThreadContext, XMM), 16);
+            const std::uint32_t last = layout.addArray("MM", Type::I64, 8, offsetof(ThreadContext, MM), 8);
             // The numbers in slots are the order they are added in.
-            if (last != slots::Service)
+            if (last != slots::MM)
             {
                 std::abort();
             }

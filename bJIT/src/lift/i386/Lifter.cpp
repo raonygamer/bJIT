@@ -38,6 +38,13 @@ namespace bjit::lift
             }
         }
 
+        // The x87, XMM and MMX registers, which their own instructions name.
+        bool isStateRegister(ZydisRegister reg)
+        {
+            const ZydisRegisterClass kind = ZydisRegisterGetClass(reg);
+            return kind == ZYDIS_REGCLASS_X87 || kind == ZYDIS_REGCLASS_XMM || kind == ZYDIS_REGCLASS_MMX;
+        }
+
         bool isGPR32(ZydisRegister reg)
         {
             return ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR32;
@@ -103,7 +110,7 @@ namespace bjit::lift
             switch (operand.type)
             {
             case ZYDIS_OPERAND_TYPE_REGISTER:
-                if (visible && !registerPart(operand.reg.value))
+                if (visible && !registerPart(operand.reg.value) && !isStateRegister(operand.reg.value))
                 {
                     return false;
                 }
@@ -146,10 +153,14 @@ namespace bjit::lift
         {
             return readTimeStampCounter();
         }
-        // x87, SSE and MMX are lifted from the next step on.
-        if ((instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR || instruction.meta.isa_ext == ZYDIS_ISA_EXT_X87 || !operandsSupported())
+        if ((instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR || !operandsSupported())
         {
             return unsupported();
+        }
+        // By category: FISTTP's extension is SSE3.
+        if (instruction.meta.category == ZYDIS_CATEGORY_X87_ALU || instruction.meta.isa_ext == ZYDIS_ISA_EXT_X87)
+        {
+            return x87();
         }
         switch (instruction.meta.category)
         {

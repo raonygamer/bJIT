@@ -590,7 +590,7 @@ namespace bjit::bil::handlers
             }
         };
 
-        // A handler for each of the integer lanes, and for f32 where withFloat.
+        // A handler for each of the integer lanes.
         template <typename Form>
         LaneRow integerRow() noexcept
         {
@@ -599,6 +599,16 @@ namespace bjit::bil::handlers
             table[at(LaneFormat::I16x8)] = &Form::template run<std::uint16_t>;
             table[at(LaneFormat::I32x4)] = &Form::template run<std::uint32_t>;
             table[at(LaneFormat::I64x2)] = &Form::template run<std::uint64_t>;
+            return table;
+        }
+
+        // A handler for the i8 and i16 lanes only, which alone saturate on the i386.
+        template <typename Form>
+        LaneRow narrowRow() noexcept
+        {
+            LaneRow table{};
+            table[at(LaneFormat::I8x16)] = &Form::template run<std::uint8_t>;
+            table[at(LaneFormat::I16x8)] = &Form::template run<std::uint16_t>;
             return table;
         }
 
@@ -636,14 +646,13 @@ namespace bjit::bil::handlers
             table[at(Opcode::VMax)] = fullRow<Lanewise<VMax>>();
             table[at(Opcode::VMinUnsigned)] = integerRow<Lanewise<VMinUnsigned>>();
             table[at(Opcode::VMaxUnsigned)] = integerRow<Lanewise<VMaxUnsigned>>();
-            table[at(Opcode::VAddSaturate)] = integerRow<Lanewise<VAddSaturate>>();
-            table[at(Opcode::VAddSaturateUnsigned)] = integerRow<Lanewise<VAddSaturateUnsigned>>();
-            table[at(Opcode::VSubSaturate)] = integerRow<Lanewise<VSubSaturate>>();
-            table[at(Opcode::VSubSaturateUnsigned)] = integerRow<Lanewise<VSubSaturateUnsigned>>();
+            table[at(Opcode::VAddSaturate)] = narrowRow<Lanewise<VAddSaturate>>();
+            table[at(Opcode::VAddSaturateUnsigned)] = narrowRow<Lanewise<VAddSaturateUnsigned>>();
+            table[at(Opcode::VSubSaturate)] = narrowRow<Lanewise<VSubSaturate>>();
+            table[at(Opcode::VSubSaturateUnsigned)] = narrowRow<Lanewise<VSubSaturateUnsigned>>();
             table[at(Opcode::VMulHigh)][at(LaneFormat::I16x8)] = &Lanewise<VMulHigh>::run<std::uint16_t>;
             table[at(Opcode::VMulHighUnsigned)][at(LaneFormat::I16x8)] = &Lanewise<VMulHighUnsigned>::run<std::uint16_t>;
-            table[at(Opcode::VAverageUnsigned)][at(LaneFormat::I8x16)] = &Lanewise<VAverageUnsigned>::run<std::uint8_t>;
-            table[at(Opcode::VAverageUnsigned)][at(LaneFormat::I16x8)] = &Lanewise<VAverageUnsigned>::run<std::uint16_t>;
+            table[at(Opcode::VAverageUnsigned)] = narrowRow<Lanewise<VAverageUnsigned>>();
             table[at(Opcode::VMulAddPairs)][at(LaneFormat::I16x8)] = &mulAddPairs;
             table[at(Opcode::VSumAbsoluteDifferences)][at(LaneFormat::I8x16)] = &sumAbsoluteDifferences;
             table[at(Opcode::VAnd)] = every(&bitwise<BitAnd>);

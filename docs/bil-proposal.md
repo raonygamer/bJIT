@@ -87,7 +87,7 @@ A store's write mark is an attribute, not separate code, so a pass can merge mar
 
 ## Front end
 
-There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `SSE.cpp`, `MMX.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR ops. The behaviours found along the way carry over as IR rules:
+There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `Vector.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR ops. The behaviours found along the way carry over as IR rules:
 
 - x87 precision control: rounding to 24 or 53 bits is `roundfloat`, which lowerings implement as the integer-bits rounding that `BlockBuilderX87.cpp` does now.
 - Parity across blocks, CF inverted after subtraction (an A64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
@@ -182,7 +182,7 @@ Every step keeps all tests passing on amd64 and aarch64. The title runs interpre
 
 1. **IR core:** types, ops, a builder, a verifier, a printer for logs and code maps, and the interpreter. No translator uses it yet. *Done.*
 2. **i386 lifter for integer code** (the old Milestone 1 set), checked through the interpreter against native amd64. *Done:* `LiftTest` runs each case natively and lifted, from four sets of registers and flags, and compares registers, defined flags and memory.
-3. **x87, SSE and MMX** lifting.
+3. **x87, SSE and MMX** lifting. *x87 done:* `X87.cpp` lifts every x87 instruction the aarch64 translator takes, its semantics included (f64 registers, precision control at 24 bits, rounding control for FRNDINT and FIST), checked against the host's x87 at 53-bit precision. SSE and MMX next.
 4. **The interpreter's execution mode**: the dispatcher lifts and interprets blocks instead of translating them, through the same host-call, hook and watch paths. A title access that faults must stop the thread as translated code's does, at the access's source instruction, rather than crash the host: the fault handler has to know interpreted accesses too. BLACK runs interpreted on amd64; translated code on the side stays the reference for differential checks.
 5. **aarch64 lowering**, behind a `BJIT_IR` option, with pass 1 (x87 in registers). Blocks it can't handle fall back to the direct translator. Then BLACK on the phone through the IR, compared against today's baseline (~120 fps at 720p, translated title code 0.61 cores).
 6. **Remaining passes**, then capability-based ordering.
