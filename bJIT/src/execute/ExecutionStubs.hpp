@@ -12,23 +12,25 @@ namespace bjit
 {
     struct ThreadContext;
 
-    // The host code that switches between bJIT and translated code.
+    // The host code that switches between bJIT and translated code, for the host's processor:
+    // ExecutionStubsX64.cpp or ExecutionStubsA64.cpp, which say which registers hold what.
     //
-    // enter saves the host's callee-saved state, loads the title's registers from the
-    // context and jumps to its Target, with R15 holding the context, R9 the title's ESP and
-    // R10 what translated code marks its writes with, see WriteMarks.hpp. With based
-    // addressing, R12 holds the title's base and R9 the title's ESP plus that base.
-    // Translated code leaves through exit, which stores the title's registers back,
-    // restores the host state and returns from enter. Neither touches the title's stack.
+    // enter saves the host's callee-saved state, loads the title's registers and flags from
+    // the context into the registers translated code keeps them in, with the context, the
+    // title's base and what translated code marks its writes with, and jumps to its Target.
+    // Translated code leaves through exit, which stores the title's registers and flags
+    // back, restores the host state and returns from enter. Neither touches the title's
+    // stack.
     //
-    // RSP stays the host's: translated code runs below enter's frame, and a title call is
-    // a host call, so that its return is a host return, which the processor predicts. Each
-    // return frame holds the host code that goes on after a call; a return lands there,
-    // with the title address it returned to in R14D, which that code checks. Below enter's
-    // frame lies the sentinel, a frame for returns with no host call to return to, which
-    // looks R14D up in the indirect branch table and stays in place. Frames left by title
-    // code that does not return, such as a longjmp, are dropped whenever a stub finds them
-    // past StackLimit, and whenever the title leaves for the dispatcher.
+    // The host's stack pointer stays the host's: translated code runs below enter's frame,
+    // and a title call is a host call, so that its return is a host return, which the
+    // processor predicts. Each return frame holds the host code that goes on after a call; a
+    // return lands there, with the title address it returned to in a register, which that
+    // code checks. Below enter's frame lies the sentinel, a frame for returns with no host
+    // call to return to, which looks that address up in the indirect branch table and stays
+    // in place. Frames left by title code that does not return, such as a longjmp, are
+    // dropped whenever a stub finds them past StackLimit, and whenever the title leaves for
+    // the dispatcher.
     class ExecutionStubs
     {
     public:
@@ -46,7 +48,7 @@ namespace bjit
             m_Enter(&context);
         }
 
-        // Translated code jumps here with R15 holding the context and EIP already stored.
+        // Translated code jumps here with the title's state live and EIP already stored.
         void* exitAddress() const noexcept
         {
             return m_Exit;
@@ -58,8 +60,7 @@ namespace bjit
             return m_Miss;
         }
 
-        // Where a hooked instruction's translation goes first, with R15 holding the context,
-        // the title's registers live and EIP, HookNext and HookResume stored. It stores the
+        // Where a hooked instruction's translation goes first, with the title's registers live and EIP, HookNext and HookResume stored. It stores the
         // title's state in the context, runs the hooks below the return frames, loads the
         // state back and goes on at HookResume, or leaves as exit does.
         void* hookAddress() const noexcept
@@ -67,8 +68,7 @@ namespace bjit
             return m_Hook;
         }
 
-        // Where a bound address's translation goes, with R15 holding the context, the title's
-        // registers live and EIP stored: as the hook stub, but it then returns to the EIP the
+        // Where a bound address's translation goes, with the title's registers live and EIP stored: as the hook stub, but it then returns to the EIP the
         // host functions left, as the title's return does.
         void* callAddress() const noexcept
         {

@@ -8,6 +8,10 @@
 
 namespace bjit
 {
+    // The flags the title's code passes from one instruction to the next: the direction
+    // flag and the system ones are kept by every translation.
+    inline constexpr ZydisAccessedFlagsMask ArithmeticFlags = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
+
     // DecodedInstruction is public, for translation rules: see TranslationRule.hpp.
 
     // Whether BlockBuilder::translate always ends the block at the instruction.

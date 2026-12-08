@@ -157,7 +157,7 @@ namespace bjit
         {
             describeCode();
         }
-        if (magnum::mode() == magnum::Mode::InBackground)
+        if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }

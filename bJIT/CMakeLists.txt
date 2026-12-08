@@ -10,7 +10,7 @@ else()
 endif()
 option(BJIT_LOGGING "Build Recompiler::setLog's lines in" ${BJIT_LOGGING_DEFAULT})
 
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/RequireX64.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/HostArchitecture.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
@@ -18,7 +18,6 @@ set(BJIT_SOURCES
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
-    src/execute/ExecutionStubs.cpp
     src/execute/FaultHandler.cpp
     src/execute/InstructionContext.cpp
     src/execute/StandaloneThread.cpp
@@ -38,12 +37,16 @@ set(BJIT_SOURCES
     src/translate/CodeCache.cpp
     src/translate/InstructionHookTable.cpp
     src/translate/MarkPlan.cpp
+    src/translate/HostFeatures.cpp
     src/translate/RuleTable.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )
+# What translated code is: x86-64 or A64, as the host's processor runs it.
+list(APPEND BJIT_SOURCES src/execute/ExecutionStubs${BJIT_HOST_ARCHITECTURE}.cpp src/translate/Translator${BJIT_HOST_ARCHITECTURE}.cpp)
+
 if(WIN32)
     list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp src/support/ProcessBarrierWindows.cpp src/support/ThreadNameWindows.cpp)
 else()

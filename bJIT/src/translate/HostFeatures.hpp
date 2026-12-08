@@ -1,0 +1,25 @@
+#pragma once
+
+namespace bjit
+{
+    // What the host's processor has that translated code may use, where it has a fallback
+    // without: the processor bJIT runs on, detected once, and the same on every core.
+    struct HostFeatures
+    {
+        // Whether Magnum's rewrites apply to this host's translations: x86-64's only.
+#if defined(__aarch64__) || defined(_M_ARM64)
+        static constexpr bool Optimizes = false;
+#else
+        static constexpr bool Optimizes = true;
+#endif
+
+        // x86-64: BMI2's SHRX, which marks writes without changing the flags.
+        bool Shrx = false;
+        // A64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
+        bool FlagM = false;
+        // A64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.
+        bool LSE = false;
+
+        static HostFeatures detect() noexcept;
+    };
+}

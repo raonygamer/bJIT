@@ -2,13 +2,18 @@
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
-#include "translate/WriteMarks.hpp"
+#include "translate/WriteMarksX64.hpp"
 
 #include <asmjit/x86.h>
 
 #include <cstddef>
 #include <format>
 
+// The x86-64 stubs. enter jumps to Target with R15 holding the context, R9 the title's ESP
+// and R10 what translated code marks its writes with, see WriteMarksX64.hpp. With based
+// addressing, R12 holds the title's base and R9 the title's ESP plus that base. A return
+// lands in its frame's host code with the title address it returned to in R14D. EFLAGS
+// is RFLAGS.
 namespace bjit
 {
     namespace

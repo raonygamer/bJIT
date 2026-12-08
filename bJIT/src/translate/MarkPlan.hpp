@@ -8,7 +8,8 @@
 
 namespace bjit
 {
-    // Which of a block's stores mark the pages they write, and how: see WriteMarks.hpp.
+    // Which of a block's stores mark the pages they write, and how: see WriteMarksX64.hpp and
+    // TranslatorA64.cpp.
     //
     // Stores through the same base and index, which the block does not change between them,
     // are marked once, after the last of them, as long as they all lie within a page's

@@ -16,7 +16,9 @@ namespace bjit
     };
 
     // The state of one title thread while it is not running translated code. Translated code
-    // and the execution stubs address it through R15, so its layout is part of their ABI.
+    // and the execution stubs address it through a register of their own, R15 on x86-64
+    // and X27 on A64, so its layout is part of their ABI. EFLAGS is in the i386's form also
+    // on A64, whose stubs convert it from and to their own.
     struct ThreadContext
     {
         // In i386 register encoding order: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.

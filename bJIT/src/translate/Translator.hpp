@@ -3,6 +3,7 @@
 #include "magnum/EntryCounts.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
+#include "translate/HostFeatures.hpp"
 #include "translate/RuleTable.hpp"
 
 #include <bjit/Error.hpp>
@@ -38,27 +39,20 @@ namespace bjit
         bool Bypass = false;
     };
 
-    // Translates blocks of the title's i386 code into x86-64 code with i386 semantics.
-    //
-    // Translated code keeps the title's registers in the host's 32-bit registers, but for
-    // ESP, which is in R9. 32-bit operations zero-extend, and stack operations move 4
-    // bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark the pages they
-    // write with, see WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are scratch, and
-    // XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a title
-    // call is a host call too, and a return a host return, see ExecutionStubs.
-    //
-    // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
-    // too. With based addressing, R12 holds the title's base, R9 is the title's ESP plus the
-    // base, and memory operands add the base to the title's 32-bit address: see rebase.
+    // Translates blocks of the title's i386 code into the host's code with i386 semantics:
+    // x86-64 code (TranslatorX64.cpp) or A64 code (TranslatorA64.cpp), whose comments say
+    // where translated code keeps the title's state. Either way, the host's stack holds a
+    // return frame for each title call, so that a title return is a host return; see
+    // ExecutionStubs.
     //
     // A block ends at a control transfer: a direct one
     // leaves through a jump that BlockLinker links to the next block, an indirect one looks
     // its target up in BlockLinker's table. A block also ends before a bound address, so
     // that reaching it goes through the dispatcher. A block that counts its entries starts
-    // by adding one to its counter, through R13, before its first instruction. A watched instruction's translation starts
-    // with a patch point; see Recompiler::watchInstruction. A hooked instruction's starts by
-    // storing its address in EIP, the next one's in HookNext and where it goes on in
-    // HookResume, through R14, and jumping to the hook stub; see HookManager.
+    // by adding one to its counter, before its first instruction. A watched instruction's
+    // translation starts with a patch point; see Recompiler::watchInstruction. A hooked
+    // instruction's starts by storing its address in EIP, the next one's in HookNext and
+    // where it goes on in HookResume, and jumping to the hook stub; see HookManager.
     //
     // Thread-safe: each translation assembles independently, and the runtime's allocator
     // serializes placement.
@@ -88,6 +82,12 @@ namespace bjit
         // where a hook may see them first, and where the code cannot be seen: past an
         // indirect call, calls too deep, or a block that leaves other than by returning.
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
+
+        // Whether Magnum's rewrites apply to this host's translations: x86-64's only.
+        static constexpr bool optimizes() noexcept
+        {
+            return HostFeatures::Optimizes;
+        }
 
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept
@@ -139,8 +139,7 @@ namespace bjit
         void* m_HookStub;
         void* m_CallStub;
         bool m_Based;
-        // Whether the host has BMI2's SHRX, which marks writes without touching the flags.
-        bool m_Shrx;
+        HostFeatures m_Features;
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;
     };
