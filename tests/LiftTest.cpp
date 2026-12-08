@@ -974,6 +974,32 @@ namespace bjit::tests
                 a.fstp(x86::qword_ptr(Out + 8));
                 storeStatus(a);
             });
+            expectSame("tags: ffree, ffreep, fincstp, fxam of an empty register, the tag word", [](A& a)
+            {
+                x87Prologue(a);
+                a.fild(input(0));
+                a.fldz();
+                a.fld1();
+                a.ffree(x86::st1);
+                a.fincstp();
+                a.fxam();
+                a.fnstsw(x86::ax);
+                a.and_(x86::eax, 0x7D00);
+                a.mov(x86::word_ptr(Out), x86::ax);
+                a.fdecstp();
+                a.fnstenv(x86::ptr(SaveArea));
+                a.mov(x86::ecx, x86::dword_ptr(SaveArea + 8));
+                a.mov(x86::word_ptr(Out + 2), x86::cx);
+                a.fldcw(x86::word_ptr(Control));
+                // FFREEP ST(0), which AsmJit does not name.
+                a.db(0xDF);
+                a.db(0xC0);
+                a.fnstenv(x86::ptr(SaveArea));
+                a.mov(x86::ecx, x86::dword_ptr(SaveArea + 8));
+                a.mov(x86::word_ptr(Out + 4), x86::cx);
+                a.fldcw(x86::word_ptr(Control));
+                storeStatus(a);
+            });
             expectSame("precision control at 24 bits", [](A& a)
             {
                 x87Prologue(a, 0x007F);

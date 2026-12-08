@@ -46,6 +46,8 @@ namespace bjit::lift
         constexpr std::uint32_t FPR = 24;
         constexpr std::uint32_t XMM = 32;
         constexpr std::uint32_t MM = 40;
+        // Which x87 registers hold a value: bit i, physical register i, FPR + i.
+        constexpr std::uint32_t FPUTags = 48;
     }
 
     // The layout, built once.

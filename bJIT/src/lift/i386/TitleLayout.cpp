@@ -48,9 +48,10 @@ namespace bjit::lift
             layout.add("MXCSR", Type::I32, { offsetof(ThreadContext, MXCSR), 0 });
             layout.addArray("FPR", Type::F64, 8, offsetof(ThreadContext, FPR), 8);
             layout.addArray("XMM", Type::V128, 8, offsetof(ThreadContext, XMM), 16);
-            const std::uint32_t last = layout.addArray("MM", Type::I64, 8, offsetof(ThreadContext, MM), 8);
+            const std::uint32_t mm = layout.addArray("MM", Type::I64, 8, offsetof(ThreadContext, MM), 8);
+            const std::uint32_t last = layout.add("FPUTags", Type::I8, { offsetof(ThreadContext, FPUTags), 0 });
             // The numbers in slots are the order they are added in.
-            if (last != slots::MM)
+            if (mm != slots::MM || last != slots::FPUTags)
             {
                 std::abort();
             }

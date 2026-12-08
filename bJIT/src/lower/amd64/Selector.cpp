@@ -150,6 +150,8 @@ namespace bjit::lower::amd64
             { lift::X87Operation::StoreControl, false, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdFnstcw, x86::Inst::kIdNone },
             { lift::X87Operation::IncrementTop, false, x86::Inst::kIdFincstp, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
             { lift::X87Operation::DecrementTop, false, x86::Inst::kIdFdecstp, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::Free, false, x86::Inst::kIdFfree, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
+            { lift::X87Operation::FreeAll, false, x86::Inst::kIdEmms, x86::Inst::kIdNone, x86::Inst::kIdNone, x86::Inst::kIdNone },
         };
 
         bool isArithmetic(lift::X87Operation operation)
@@ -506,7 +508,7 @@ namespace bjit::lower::amd64
                 {
                     step = instruction(x86::Inst::kIdFcompp, {});
                 }
-                else if (match.Operation == lift::X87Operation::Load || match.Operation == lift::X87Operation::Store || match.Operation == lift::X87Operation::Exchange || match.Operation == lift::X87Operation::Compare)
+                else if (match.Operation == lift::X87Operation::Load || match.Operation == lift::X87Operation::Store || match.Operation == lift::X87Operation::Exchange || match.Operation == lift::X87Operation::Compare || match.Operation == lift::X87Operation::Free)
                 {
                     step = instruction(id, { x86::st(match.Index) });
                 }
@@ -533,13 +535,6 @@ namespace bjit::lower::amd64
                 if (step.Id == x86::Inst::kIdNone)
                 {
                     return false;
-                }
-                // bIL keeps no tags, and its push overwrites ST(7) whatever it held: EMMS,
-                // FFREE and the like lift to nothing, and leave the host's tags full where the
-                // title's are empty. The register the push takes is freed for it.
-                if (match.Operation == lift::X87Operation::Load)
-                {
-                    m_Steps.push_back(instruction(x86::Inst::kIdFfree, { x86::st7 }));
                 }
                 if (!finish(std::move(selected)))
                 {

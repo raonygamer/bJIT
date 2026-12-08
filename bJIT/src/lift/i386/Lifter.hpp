@@ -201,11 +201,19 @@ namespace bjit::lift
         // X87.cpp
         bil::Value floatConstant(double value);
         bil::Value stackTop();
-        // ST(index) of the stack whose top is top.
+        // ST(index) of the stack whose top is top: the register's number, modulo 8 where it
+        // is used, its value, and its value written, which tags it valid; storeStack leaves
+        // the tags.
+        bil::Value stackPosition(bil::Value top, std::uint32_t index);
         bil::Value readStack(bil::Value top, std::uint32_t index);
         void writeStack(bil::Value top, std::uint32_t index, bil::Value value);
-        // Moves the top by, modulo 8, and returns the new one.
+        void storeStack(bil::Value top, std::uint32_t index, bil::Value value);
+        // Physical register position's tag set valid, or cleared empty.
+        void setTag(bil::Value position, bool valid);
+        // Moves the top by, modulo 8, and returns the new one; popStack empties the
+        // registers it pops first.
         bil::Value moveTop(bil::Value top, std::int32_t by);
+        void popStack(bil::Value top, std::uint32_t count);
         void pushStack(bil::Value value);
         // A float in memory, of 32, 64 or 80 bits, as an f64; and an f64 stored as one.
         bil::Value loadReal(const ZydisDecodedOperand& operand);
@@ -224,6 +232,8 @@ namespace bjit::lift
         void storeEnvironment(bil::Value at, bil::Ordering order);
         void loadEnvironment(bil::Value at, bil::Ordering order);
         void initializeFPU();
+        // The tag word's two bits for an x87 register holding value: valid, zero or special.
+        bil::Value classTag(bil::Value value);
         void loadDecimal(const ZydisDecodedOperand& operand);
         void storeDecimal(const ZydisDecodedOperand& operand);
         void partialRemainder(bool nearest);
@@ -235,6 +245,8 @@ namespace bjit::lift
         void writeXMM(ZydisRegister reg, bil::Value value);
         bil::Value readMM(ZydisRegister reg);
         void writeMM(ZydisRegister reg, bil::Value value);
+        // What every MMX instruction does to the x87: TOP 0, and every register valid.
+        void enterMMX();
         // An i64 as the low half of a v128 whose high half is zero, and a v128's low half.
         bil::Value toVector(bil::Value quadword);
         bil::Value lowHalf(bil::Value vector);

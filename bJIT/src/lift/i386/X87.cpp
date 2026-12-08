@@ -6,11 +6,13 @@
 #include <limits>
 #include <numbers>
 
-// x87, as the slots FPR, FPUTop, C0 to C3 and FPUControl hold it: its registers are f64s,
-// ST(i) being FPR (FPUTop + i) modulo 8. The control word's precision control is followed
-// where it narrows results to 24 bits, as Direct3D sets it, and its rounding control where
-// results become integers, by FRNDINT and FIST. Exceptions are masked, and tags are not
-// kept: no register is ever empty.
+// x87, as the slots FPR, FPUTop, FPUTags, C0 to C3 and FPUControl hold it: its registers
+// are f64s, ST(i) being FPR (FPUTop + i) modulo 8. The control word's precision control is
+// followed where it narrows results to 24 bits, as Direct3D sets it, and its rounding
+// control where results become integers, by FRNDINT and FIST. Tags are kept as the i386
+// keeps them: a register written is valid, one popped or freed empty. Exceptions are
+// masked, and the stack faults their masks leave are not: a push overwrites ST(7) whatever
+// its tag, and an empty register reads as whatever it last held.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -67,14 +69,33 @@ namespace bjit::lift
         return b().getState(slots::FPUTop);
     }
 
+    Value Lifter::stackPosition(Value top, std::uint32_t index)
+    {
+        return index == 0 ? top : b().binary(Opcode::Add, top, constant(32, index));
+    }
+
     Value Lifter::readStack(Value top, std::uint32_t index)
     {
-        return b().getStateAt(slots::FPR, index == 0 ? top : b().binary(Opcode::Add, top, constant(32, index)));
+        return b().getStateAt(slots::FPR, stackPosition(top, index));
     }
 
     void Lifter::writeStack(Value top, std::uint32_t index, Value value)
     {
-        b().setStateAt(slots::FPR, index == 0 ? top : b().binary(Opcode::Add, top, constant(32, index)), value);
+        const Value position = stackPosition(top, index);
+        b().setStateAt(slots::FPR, position, value);
+        setTag(position, true);
+    }
+
+    void Lifter::storeStack(Value top, std::uint32_t index, Value value)
+    {
+        b().setStateAt(slots::FPR, stackPosition(top, index), value);
+    }
+
+    void Lifter::setTag(Value position, bool valid)
+    {
+        const Value tags = b().getState(slots::FPUTags);
+        const Value bit = b().binary(Opcode::ShiftLeft, constant(8, 1), truncate(b().binary(Opcode::And, position, constant(32, 7)), 8));
+        b().setState(slots::FPUTags, valid ? b().binary(Opcode::Or, tags, bit) : b().binary(Opcode::And, tags, b().unary(Opcode::Not, bit)));
     }
 
     Value Lifter::moveTop(Value top, std::int32_t by)
@@ -82,6 +103,15 @@ namespace bjit::lift
         const Value moved = b().binary(Opcode::And, b().binary(Opcode::Add, top, constant(32, static_cast<std::uint32_t>(by))), constant(32, 7));
         b().setState(slots::FPUTop, moved);
         return moved;
+    }
+
+    void Lifter::popStack(Value top, std::uint32_t count)
+    {
+        for (std::uint32_t i = 0; i < count; i++)
+        {
+            setTag(stackPosition(top, i), false);
+        }
+        moveTop(top, static_cast<std::int32_t>(count));
     }
 
     void Lifter::pushStack(Value value)
@@ -199,24 +229,62 @@ namespace bjit::lift
     void Lifter::storeEnvironment(Value at, bil::Ordering order)
     {
         const Value zero = constant(32, 0);
-        b().store(at, zeroExtend(b().getState(slots::FPUControl), 32), order);
-        b().store(b().binary(Opcode::Add, at, constant(32, 4)), zeroExtend(statusWord(), 32), order);
-        for (std::uint32_t offset = 8; offset < EnvironmentSize; offset += 4)
+        // The control, status and tag words in doublewords whose upper halves, reserved,
+        // the i386 writes all ones.
+        const auto word = [&](Value value)
+        {
+            return b().binary(Opcode::Or, zeroExtend(value, 32), constant(32, 0xFFFF0000));
+        };
+        b().store(at, word(b().getState(slots::FPUControl)), order);
+        b().store(b().binary(Opcode::Add, at, constant(32, 4)), word(statusWord()), order);
+        // The tag word: two bits a physical register, 11 where it is empty.
+        const Value tags = b().getState(slots::FPUTags);
+        Value tagWord = constant(16, 0);
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            const Value tag = b().select(bit(tags, i), classTag(b().getStateAt(slots::FPR, constant(32, i))), constant(16, 3));
+            tagWord = b().binary(Opcode::Or, tagWord, b().binary(Opcode::ShiftLeft, tag, constant(16, i * 2)));
+        }
+        b().store(b().binary(Opcode::Add, at, constant(32, 8)), word(tagWord), order);
+        for (std::uint32_t offset = 12; offset < EnvironmentSize; offset += 4)
         {
             b().store(b().binary(Opcode::Add, at, constant(32, offset)), zero, order);
         }
+    }
+
+    Value Lifter::classTag(Value value)
+    {
+        // 01 zero; 10 NaN, infinity or denormal; 00 the rest.
+        const Value magnitude = b().unary(Opcode::FAbs, value);
+        const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(0.0));
+        const Value nan = b().compare(Opcode::FCmpUnordered, value, value);
+        const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(std::numeric_limits<double>::infinity()));
+        const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(std::numeric_limits<double>::min()));
+        const Value special = b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), b().binary(Opcode::And, tiny, b().unary(Opcode::Not, zero)));
+        return b().select(zero, constant(16, 1), b().select(special, constant(16, 2), constant(16, 0)));
     }
 
     void Lifter::loadEnvironment(Value at, bil::Ordering order)
     {
         b().setState(slots::FPUControl, b().load(Type::I16, at, order));
         setStatusWord(b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 4)), order));
+        // A register is valid where its two bits are not 11.
+        const Value word = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), order);
+        Value tags = constant(8, 0);
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            const Value pair = b().extract(Type::I16, word, i * 2, 2);
+            const Value valid = fromBit(b().compare(Opcode::NotEqual, pair, constant(16, 3)), 8);
+            tags = b().binary(Opcode::Or, tags, b().binary(Opcode::ShiftLeft, valid, constant(8, i)));
+        }
+        b().setState(slots::FPUTags, tags);
     }
 
     void Lifter::initializeFPU()
     {
         b().setState(slots::FPUControl, constant(16, InitialControl));
         b().setState(slots::FPUTop, constant(32, 0));
+        b().setState(slots::FPUTags, constant(8, 0));
         setConditions(false, false, false, false);
     }
 
@@ -257,7 +325,7 @@ namespace bjit::lift
         }
         const Value sign = bit(b().emit(Opcode::Bitcast, Type::I64, { rounded }), 63);
         b().store(b().binary(Opcode::Add, at, constant(32, 9)), b().select(sign, constant(8, 0x80), constant(8, 0)), ordering(operand));
-        moveTop(top, 1);
+        popStack(top, 1);
     }
 
     void Lifter::partialRemainder(bool nearest)
@@ -279,19 +347,22 @@ namespace bjit::lift
 
     void Lifter::examine()
     {
-        const Value value = readStack(stackTop(), 0);
+        const Value top = stackTop();
+        const Value value = readStack(top, 0);
         const Value magnitude = b().unary(Opcode::FAbs, value);
         const Value nan = b().compare(Opcode::FCmpUnordered, value, value);
         const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(std::numeric_limits<double>::infinity()));
         const Value zero = b().compare(Opcode::FCmpEqual, value, floatConstant(0.0));
         const Value tiny = b().compare(Opcode::FCmpLess, magnitude, floatConstant(std::numeric_limits<double>::min()));
         const Value subnormal = b().binary(Opcode::And, tiny, b().unary(Opcode::Not, zero));
-        // C3, C2 and C0: 001 NaN, 010 normal, 011 infinity, 100 zero, 110 denormal; C1 the
-        // sign.
-        setFlag(slots::C0, b().binary(Opcode::Or, nan, infinite));
+        const Value tagBit = b().binary(Opcode::ShiftLeft, constant(8, 1), truncate(top, 8));
+        const Value empty = b().compare(Opcode::Equal, b().binary(Opcode::And, b().getState(slots::FPUTags), tagBit), constant(8, 0));
+        // C3, C2 and C0: 001 NaN, 010 normal, 011 infinity, 100 zero, 110 denormal, 101
+        // empty; C1 the sign.
+        setFlag(slots::C0, b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), empty));
         setFlag(slots::C1, bit(b().emit(Opcode::Bitcast, Type::I64, { value }), 63));
-        setFlag(slots::C2, b().unary(Opcode::Not, b().binary(Opcode::Or, nan, zero)));
-        setFlag(slots::C3, b().binary(Opcode::Or, zero, subnormal));
+        setFlag(slots::C2, b().binary(Opcode::And, b().unary(Opcode::Not, b().binary(Opcode::Or, nan, zero)), b().unary(Opcode::Not, empty)));
+        setFlag(slots::C3, b().binary(Opcode::Or, b().binary(Opcode::Or, zero, subnormal), empty));
     }
 
     Outcome Lifter::x87()
@@ -326,7 +397,7 @@ namespace bjit::lift
             writeStack(top, target, roundAsPrecision(reversed ? b().binary(code, right, left) : b().binary(code, left, right)));
             if (popAfter)
             {
-                moveTop(top, 1);
+                popStack(top, 1);
             }
         };
         // FCOM and the others: ST(0) against memory, a register, ST(1) or zero.
@@ -349,7 +420,7 @@ namespace bjit::lift
             compareStatus(readStack(top, 0), right);
             if (pops != 0)
             {
-                moveTop(top, pops);
+                popStack(top, static_cast<std::uint32_t>(pops));
             }
         };
         // ST(0) = op(ST(0)), and C0 to C3 cleared, as the transcendentals leave them.
@@ -364,7 +435,7 @@ namespace bjit::lift
         {
             const Value top = stackTop();
             writeStack(top, 1, operation(readStack(top, 1), readStack(top, 0)));
-            moveTop(top, 1);
+            popStack(top, 1);
         };
         const auto storeInteger = [&](bool popAfter, bool truncate)
         {
@@ -377,7 +448,7 @@ namespace bjit::lift
             b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first));
             if (popAfter)
             {
-                moveTop(top, 1);
+                popStack(top, 1);
             }
         };
 
@@ -386,7 +457,9 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FWAIT:
         case ZYDIS_MNEMONIC_FNOP:
         case ZYDIS_MNEMONIC_FNCLEX:
+            return Outcome::Continue;
         case ZYDIS_MNEMONIC_FFREE:
+            setTag(stackPosition(stackTop(), stackIndex(first.reg.value)), false);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNINIT:
             initializeFPU();
@@ -444,7 +517,7 @@ namespace bjit::lift
             }
             if (mnemonic == ZYDIS_MNEMONIC_FSTP)
             {
-                moveTop(top, 1);
+                popStack(top, 1);
             }
             return Outcome::Continue;
         }
@@ -517,7 +590,7 @@ namespace bjit::lift
             compareFlags(readStack(top, 0), readStack(top, stackIndex(second.reg.value)));
             if (mnemonic == ZYDIS_MNEMONIC_FCOMIP || mnemonic == ZYDIS_MNEMONIC_FUCOMIP)
             {
-                moveTop(top, 1);
+                popStack(top, 1);
             }
             return Outcome::Continue;
         }
@@ -559,7 +632,7 @@ namespace bjit::lift
                 const Value element = b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize));
                 const Value significand = b().load(Type::I64, element, ordering(first));
                 const Value exponent = b().load(Type::I16, b().binary(Opcode::Add, element, constant(32, 8)), ordering(first));
-                writeStack(top, i, b().emit(Opcode::UnpackF80, Type::F64, { significand, exponent }));
+                storeStack(top, i, b().emit(Opcode::UnpackF80, Type::F64, { significand, exponent }));
             }
             return Outcome::Continue;
         }
@@ -649,8 +722,10 @@ namespace bjit::lift
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FINCSTP:
-        case ZYDIS_MNEMONIC_FFREEP:
             moveTop(stackTop(), 1);
+            return Outcome::Continue;
+        case ZYDIS_MNEMONIC_FFREEP:
+            popStack(stackTop(), 1);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FDECSTP:
             moveTop(stackTop(), -1);

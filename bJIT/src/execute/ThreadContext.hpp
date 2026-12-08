@@ -77,7 +77,10 @@ namespace bjit
         std::uint32_t FPUTop;
         // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
         std::uint16_t FPUStatus;
-        std::uint16_t Reserved;
+        // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
+        // abridged tag byte has them.
+        std::uint8_t FPUTags;
+        std::uint8_t Reserved;
         // The host's FPCR while translated code runs with the title's, which follows MXCSR.
         std::uint64_t HostFPCR;
         // amd64's lowered code: see lower/amd64/InstructionLowering.hpp. The helper stub it

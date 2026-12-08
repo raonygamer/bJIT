@@ -124,7 +124,8 @@ namespace bjit::lower::amd64
                     const bool state = op.Code == Opcode::GetState || op.Code == Opcode::SetState || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt;
                     const auto slot = static_cast<std::uint32_t>(op.Immediate);
                     m_Floating = m_Floating || (state && isFloating(slot));
-                    const bool registers = state && slot != slots::XMM && arrayOf(slot) != slots::XMM && (slot >= slots::FPR || (slot == slots::FPUTop && op.Code == Opcode::SetState));
+                    const bool array = slot >= slots::FPR && slot < slots::FPUTags;
+                    const bool registers = state && slot != slots::XMM && (array ? arrayOf(slot) != slots::XMM : slot == slots::FPUTop && op.Code == Opcode::SetState);
                     m_Registers = m_Registers || registers;
                 }
             }
@@ -843,17 +844,13 @@ namespace bjit::lower::amd64
                 {
                     a.fld(cell(value, 8));
                     a.fstp(physicalRegister(0, 10));
-                    a.movzx(s_B.r32(), image(ImageTags, 1));
-                    a.bts(s_B.r32(), s_C.r32());
-                    a.mov(image(ImageTags, 1), s_B.r8());
                     return;
                 }
-                // An MMX write leaves TOP 0 and every register valid, its exponent all ones.
+                // An MMX register, its exponent all ones; what it does to TOP and the tags
+                // the lifter writes.
                 a.mov(s_B, cell(value));
                 a.mov(physicalRegister(0, 8), s_B);
                 a.mov(physicalRegister(8, 2), 0xFFFF);
-                a.and_(image(ImageStatus, 2), static_cast<std::int32_t>(~TopMask & 0xFFFF));
-                a.mov(image(ImageTags, 1), 0xFF);
             }
 
             // The floating slot's value from the image into the result.
@@ -878,6 +875,9 @@ namespace bjit::lower::amd64
                     break;
                 case slots::MXCSR:
                     a.mov(s_A.r32(), image(ImageMXCSR, 4));
+                    break;
+                case slots::FPUTags:
+                    a.movzx(s_A.r32(), image(ImageTags, 1));
                     break;
                 default: {
                     const std::uint32_t first = arrayOf(slot);
@@ -921,6 +921,10 @@ namespace bjit::lower::amd64
                     a.and_(s_A.r32(), 0xFFFF);
                     a.mov(image(ImageMXCSR, 4), s_A.r32());
                     return;
+                case slots::FPUTags:
+                    a.mov(s_A.r32(), cell(value, 4));
+                    a.mov(image(ImageTags, 1), s_A.r8());
+                    return;
                 default: {
                     const std::uint32_t first = arrayOf(slot);
                     a.mov(s_C.r32(), slot - first);
@@ -930,32 +934,12 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // A new TOP: one or two above the old, the stack popped those, which are tagged
-            // empty.
+            // A new TOP; what popping does to the tags the lifter writes.
             void writeTop(std::uint32_t value)
             {
                 x86::Assembler& a = m_Assembler;
-                Label tagged = a.new_label();
-                Label one = a.new_label();
-                top(s_B);
                 a.mov(s_A.r32(), cell(value, 4));
                 a.and_(s_A.r32(), 7);
-                a.mov(s_C.r32(), s_A.r32());
-                a.sub(s_C.r32(), s_B.r32());
-                a.and_(s_C.r32(), 7);
-                a.jz(tagged);
-                a.cmp(s_C.r32(), 2);
-                a.ja(tagged);
-                a.movzx(s_Saved.r32(), image(ImageTags, 1));
-                a.btr(s_Saved.r32(), s_B.r32());
-                a.cmp(s_C.r32(), 1);
-                a.je(one);
-                a.inc(s_B.r32());
-                a.and_(s_B.r32(), 7);
-                a.btr(s_Saved.r32(), s_B.r32());
-                a.bind(one);
-                a.mov(image(ImageTags, 1), s_Saved.r8());
-                a.bind(tagged);
                 a.movzx(s_B.r32(), image(ImageStatus, 2));
                 a.and_(s_B.r32(), ~TopMask);
                 a.shl(s_A.r32(), TopShift);

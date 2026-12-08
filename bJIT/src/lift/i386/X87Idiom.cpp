@@ -97,6 +97,10 @@ namespace bjit::lift
                 {
                     matched = storesStatus(found);
                 }
+                else if (m_Written.empty() && m_Top == Nothing && noConditions() && m_Tagged.size() == 1)
+                {
+                    matched = frees(found);
+                }
                 else if (m_Written.empty() && noConditions())
                 {
                     found.Operation = delta < 0 ? X87Operation::DecrementTop : X87Operation::IncrementTop;
@@ -115,7 +119,7 @@ namespace bjit::lift
                 {
                     matched = writes(found);
                 }
-                if (!matched || !allowed(found, delta))
+                if (!matched || !allowed(found, delta) || !tagsAsNative(found))
                 {
                     return std::nullopt;
                 }
@@ -184,6 +188,11 @@ namespace bjit::lift
                 {
                     into = &m_Accumulator;
                 }
+                else if (slot == slots::FPUTags)
+                {
+                    m_Tagged.push_back(value);
+                    return true;
+                }
                 if (into == nullptr || *into != Nothing)
                 {
                     return false;
@@ -213,11 +222,11 @@ namespace bjit::lift
                     return 0;
                 }
                 const Op* op = &opOf(value);
-                if (op->Code == Opcode::And)
+                while (op->Code == Opcode::And && isConstant(op->Operands[1], 7))
                 {
-                    if (!isConstant(op->Operands[1], 7))
+                    if (isTop(op->Operands[0]))
                     {
-                        return std::nullopt;
+                        return 0;
                     }
                     op = &opOf(op->Operands[0]);
                 }
@@ -376,6 +385,147 @@ namespace bjit::lift
                         return false;
                     }
                 }
+                return true;
+            }
+
+            // A tag bit: ShiftLeft(1, Truncate(position)), its position relative to TOP as the
+            // instruction found it, modulo 8.
+            std::optional<std::uint32_t> tagPosition(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                const Op& truncated = opOf(op.Operands[1]);
+                if (op.Code != Opcode::ShiftLeft || !isConstant(op.Operands[0], 1) || truncated.Code != Opcode::Truncate)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::int32_t> at = position(truncated.Operands[0]);
+                if (!at)
+                {
+                    return std::nullopt;
+                }
+                return static_cast<std::uint32_t>(*at) & 7;
+            }
+
+            enum class Tag : std::uint8_t
+            {
+                Kept,
+                Valid,
+                Empty
+            };
+
+            using TagEffect = std::array<Tag, 8>;
+
+            // What a tag write does, after what the writes before it did: bits set and
+            // cleared on the tags it reads, or all of them.
+            bool applyTags(std::uint32_t value, TagEffect& effect) const
+            {
+                const Op& op = opOf(value);
+                if (op.Code == Opcode::GetState && op.Immediate == slots::FPUTags)
+                {
+                    return true;
+                }
+                if (op.Code == Opcode::Const && (op.Immediate == 0 || op.Immediate == 0xFF))
+                {
+                    effect.fill(op.Immediate == 0 ? Tag::Empty : Tag::Valid);
+                    return true;
+                }
+                std::uint32_t bit = op.Operands[1];
+                Tag tag = Tag::Valid;
+                if (op.Code == Opcode::And && opOf(bit).Code == Opcode::Not)
+                {
+                    bit = opOf(bit).Operands[0];
+                    tag = Tag::Empty;
+                }
+                else if (op.Code != Opcode::Or)
+                {
+                    return false;
+                }
+                const std::optional<std::uint32_t> at = tagPosition(bit);
+                if (!at || !applyTags(op.Operands[0], effect))
+                {
+                    return false;
+                }
+                effect[*at] = tag;
+                return true;
+            }
+
+            // Whether the tag writes do what the host's instruction does to the tags: what it
+            // writes valid, then what it pops empty.
+            bool tagsAsNative(const X87Match& found) const
+            {
+                TagEffect lifted{};
+                for (const std::uint32_t value : m_Tagged)
+                {
+                    if (!applyTags(value, lifted))
+                    {
+                        return false;
+                    }
+                }
+                TagEffect native{};
+                switch (found.Operation)
+                {
+                case X87Operation::Load:
+                    native[7] = Tag::Valid;
+                    break;
+                case X87Operation::Store:
+                    if (found.Place == X87Place::Stack)
+                    {
+                        native[found.Index] = Tag::Valid;
+                    }
+                    break;
+                case X87Operation::Add:
+                case X87Operation::Subtract:
+                case X87Operation::Multiply:
+                case X87Operation::Divide:
+                    native[found.Target] = Tag::Valid;
+                    break;
+                case X87Operation::Negate:
+                case X87Operation::Absolute:
+                case X87Operation::SquareRoot:
+                case X87Operation::Round:
+                case X87Operation::Sine:
+                case X87Operation::Cosine:
+                    native[0] = Tag::Valid;
+                    break;
+                case X87Operation::Exchange:
+                    native[0] = Tag::Valid;
+                    native[found.Index] = Tag::Valid;
+                    break;
+                case X87Operation::Free:
+                    native[found.Index] = Tag::Empty;
+                    break;
+                case X87Operation::FreeAll:
+                    native.fill(Tag::Empty);
+                    break;
+                default:
+                    break;
+                }
+                for (std::uint32_t i = 0; i < found.Pops; i++)
+                {
+                    native[i] = Tag::Empty;
+                }
+                return lifted == native;
+            }
+
+            // FFREE and EMMS: a tag, or all of them, emptied, and nothing else.
+            bool frees(X87Match& found) const
+            {
+                const Op& op = opOf(m_Tagged.front());
+                if (op.Code == Opcode::Const)
+                {
+                    found = { .Operation = X87Operation::FreeAll };
+                    return op.Immediate == 0;
+                }
+                if (op.Code != Opcode::And || opOf(op.Operands[1]).Code != Opcode::Not)
+                {
+                    return false;
+                }
+                const std::optional<std::uint32_t> at = tagPosition(opOf(op.Operands[1]).Operands[0]);
+                if (!at)
+                {
+                    return false;
+                }
+                found = { .Operation = X87Operation::Free, .Index = *at };
                 return true;
             }
 
@@ -736,6 +886,7 @@ namespace bjit::lift
             Address m_Next;
             std::vector<std::pair<std::uint32_t, std::uint32_t>> m_Written;
             std::vector<std::uint32_t> m_Stored;
+            std::vector<std::uint32_t> m_Tagged;
             std::array<std::uint32_t, 4> m_Condition = { Nothing, Nothing, Nothing, Nothing };
             std::uint32_t m_Top = Nothing;
             std::uint32_t m_TopAt = Nothing;

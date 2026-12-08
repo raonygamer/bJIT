@@ -74,6 +74,12 @@ namespace bjit::lift
         b().setState(slots::MM + static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_MM0), value);
     }
 
+    void Lifter::enterMMX()
+    {
+        b().setState(slots::FPUTop, constant(32, 0));
+        b().setState(slots::FPUTags, constant(8, 0xFF));
+    }
+
     Value Lifter::toVector(Value quadword)
     {
         return b().vector(Opcode::InsertLane, LaneFormat::I64x2, { b().constant(Type::V128, 0), quadword }, 0);
@@ -131,6 +137,14 @@ namespace bjit::lift
         const ZydisMnemonic mnemonic = instruction().mnemonic;
         const ZydisDecodedOperand& first = operand(0);
         const ZydisDecodedOperand& second = operand(1);
+        for (std::uint8_t i = 0; i < instruction().operand_count_visible; i++)
+        {
+            if (isRegister(operand(i)) && isMM(operand(i).reg.value))
+            {
+                enterMMX();
+                break;
+            }
+        }
         const auto order = [&]
         {
             return static_cast<std::uint32_t>(operand(2).imm.value.u);
@@ -242,6 +256,7 @@ namespace bjit::lift
         switch (mnemonic)
         {
         case ZYDIS_MNEMONIC_EMMS:
+            b().setState(slots::FPUTags, constant(8, 0));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_LDMXCSR:
             b().setState(slots::MXCSR, b().load(Type::I32, address(first), ordering(first)));

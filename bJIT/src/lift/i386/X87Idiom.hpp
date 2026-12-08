@@ -8,7 +8,8 @@
 #include <optional>
 
 // The shapes Lifter::x87 writes, recognized whole: a lowering that has the host's own x87
-// runs the instruction on it in place of the lifted ops, its stack where the title's is.
+// runs the instruction on it in place of the lifted ops, its stack and tags where the
+// title's are. What it does to the tags must be what the instruction does.
 namespace bjit::lift
 {
     enum class X87Operation : std::uint8_t
@@ -42,7 +43,10 @@ namespace bjit::lift
         // TOP moves, and nothing else: FINCSTP and FDECSTP, and FFREEP, which bIL, keeping
         // no tags, does not tell from FINCSTP.
         IncrementTop,
-        DecrementTop
+        DecrementTop,
+        // ST(Index) tagged empty; every register tagged empty, as EMMS does.
+        Free,
+        FreeAll
     };
 
     enum class X87Place : std::uint8_t
