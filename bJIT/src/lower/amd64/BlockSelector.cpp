@@ -1837,6 +1837,7 @@ namespace bjit::lower::amd64
             // RFLAGS held it where that was its slot's value, and may not be read where not.
             void restart(Seen seen = {})
             {
+                m_Direction = AtEntry;
                 // With based addresses, R9 is ESP plus the base, which is 4 GB aligned: ESP is
                 // its low half, read once the other registers are out of their homes.
                 constexpr std::uint32_t OrderTable[RegisterCount] = { slots::EAX, slots::ECX, slots::EDX, slots::EBX, slots::EBP, slots::ESI, slots::EDI, slots::ESP };
@@ -2611,7 +2612,7 @@ namespace bjit::lower::amd64
                 {
                     return m_Slot[slot] == value || (m_Slot[slot] == AtEntry && read);
                 }
-                return slot == slots::DF && read;
+                return slot == slots::DF && (m_Direction == value || (m_Direction == AtEntry && read));
             }
 
             // The string instruction at m_At, from what its ops do, as lift::matchString
@@ -2866,6 +2867,7 @@ namespace bjit::lower::amd64
                 // POPFD's bit merged in.
                 if (slot == slots::DF)
                 {
+                    m_Direction = value;
                     if (opOf(value).Code == Opcode::Const)
                     {
                         inst(opOf(value).Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld, {});
@@ -6296,6 +6298,10 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
+                if (lockedBit(value))
+                {
+                    return true;
+                }
                 // AND, OR and XOR whose old value only the instruction's flags read: the locked
                 // form is their group's host instruction, which sets them from the result.
                 Group* flagged = nullptr;
@@ -6361,6 +6367,69 @@ namespace bjit::lower::amd64
                     lockedInst(form->second, { *memory, *argument });
                     garble(AllFlags);
                 }
+                if (!address.Stack)
+                {
+                    pendMarks(address, width / 8);
+                }
+                return true;
+            }
+
+            // A bit of memory set, cleared or complemented, its old bit read: the lifter's
+            // BTS, BTR and BTC with LOCK, as or, and(not) or xor of shl(1, k), and
+            // extract(shr(old, k), 0). The host's, by an index known below the width, and
+            // SETC.
+            bool lockedBit(std::uint32_t value)
+            {
+                using bil::AtomicOperation;
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                constexpr std::pair<AtomicOperation, InstId> BitTable[] = {
+                    { AtomicOperation::Or, x86::Inst::kIdBts },
+                    { AtomicOperation::And, x86::Inst::kIdBtr },
+                    { AtomicOperation::Xor, x86::Inst::kIdBtc },
+                };
+                const auto operation = static_cast<AtomicOperation>(op.Immediate);
+                const auto form = std::ranges::find(BitTable, operation, &std::pair<AtomicOperation, InstId>::first);
+                if (form == std::end(BitTable) || width < 16 || width > 32 || m_Users[value] != 1)
+                {
+                    return false;
+                }
+                const Op& mask = opOf(op.Operands[1]);
+                const std::optional<std::uint32_t> count = operation == AtomicOperation::And ? (mask.Code == Opcode::Not ? singleBitOf(mask.Operands[0]) : std::nullopt) : singleBitOf(op.Operands[1]);
+                const std::uint32_t shifted = m_User[value];
+                const Op& shift = opOf(shifted);
+                if (!count || !below(*count, width) || shift.Code != Opcode::ShiftRight || shift.Operands[0] != value || shift.Operands[1] != *count || m_Users[shifted] != 1)
+                {
+                    return false;
+                }
+                const std::uint32_t old = m_User[shifted];
+                const Op& extract = opOf(old);
+                if (extract.Code != Opcode::Extract || extract.DataType != Type::I1 || extract.Immediate != 0)
+                {
+                    return false;
+                }
+                const Op& index = opOf(*count);
+                std::optional<Operand> bit;
+                if (index.Code == Opcode::Const)
+                {
+                    bit = Imm(static_cast<std::int64_t>(index.Immediate));
+                }
+                else if (const std::optional<std::uint32_t> reg = bitIndexOf(*count))
+                {
+                    bit = gpOf(*reg, width);
+                }
+                AddressForm address;
+                const std::optional<x86::Mem> memory = bit ? memoryOf(op.Operands[0], width / 8, address) : std::nullopt;
+                if (!memory)
+                {
+                    return false;
+                }
+                lockedInst(form->second, { *memory, *bit });
+                garble(AllFlags);
+                const std::uint32_t reg = hinted(old);
+                inst(x86::Inst::kIdSetc, { gpOf(reg, 8) });
+                inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, 8) });
+                m_Value[old] = reg;
                 if (!address.Stack)
                 {
                     pendMarks(address, width / 8);
@@ -6916,6 +6985,8 @@ namespace bjit::lower::amd64
             std::array<std::uint32_t, VectorCount> m_VectorSlot{};
             std::array<Held, FlagCount> m_Held{};
             std::array<std::uint32_t, FlagCount> m_FlagSlot{};
+            // DF's value, which RFLAGS holds once it is set, or AtEntry.
+            std::uint32_t m_Direction = AtEntry;
         };
     }
 

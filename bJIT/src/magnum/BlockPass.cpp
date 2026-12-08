@@ -10,6 +10,7 @@ namespace bjit::magnum
         // Without the flags' computations nothing reads, which simplify keeps from folding.
         eliminateDeadOps(block);
         simplify(block);
+        numberValues(block);
         eliminateDeadOps(block);
     }
 }

@@ -34,6 +34,11 @@ namespace bjit::magnum
     // computation reads, whose idioms name them.
     void simplify(bil::Block& block);
 
+    // An op that computes what an op before it computes from the same operands, a pure
+    // one, is that op: its uses become the first's, up to a barrier. Leaves the second for
+    // eliminateDeadOps.
+    void numberValues(bil::Block& block);
+
     // Removes setstates whose value nothing reads: those of a slot written again before any
     // read, barrier, side exit or fault raised.
     void eliminateDeadState(bil::Block& block);

@@ -54,6 +54,7 @@ set(BJIT_SOURCES
     src/magnum/MemoryForwarding.cpp
     src/magnum/Optimizer.cpp
     src/magnum/Simplification.cpp
+    src/magnum/ValueNumbering.cpp
     src/magnum/StackForwarding.cpp
     src/magnum/StateForwarding.cpp
     src/memory/AddressReservation.cpp

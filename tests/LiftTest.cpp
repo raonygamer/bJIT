@@ -505,6 +505,14 @@ namespace bjit::tests
                 a.lock().dec(dword(Buffer + 16));
                 a.lock().and_(dword(Buffer + 20), x86::esi);
             });
+            expectSame("lock bts, btr, btc", [](A& a)
+            {
+                a.lock().bts(dword(Buffer), 5);
+                a.lock().btr(dword(Buffer + 4), 17);
+                a.and_(x86::ecx, 31);
+                a.lock().btc(dword(Buffer + 8), x86::ecx);
+                a.lock().bts(x86::word_ptr(Buffer + 12), 3);
+            });
             expectSame("cmpxchg matching", [](A& a)
             {
                 a.mov(x86::eax, dword(Buffer));
