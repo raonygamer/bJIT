@@ -237,22 +237,28 @@ namespace bjit::bil
                     return problem;
                 }
                 return expectType(operand(1), op.DataType, "operand 1");
+            case Shape::RoundedUnary:
+                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), environmentType(op.DataType, op.DataType), "the environment");
+            case Shape::RoundedBinary:
+                if (auto problem = expectType(operand(0), op.DataType, "operand 0"))
+                {
+                    return problem;
+                }
+                if (auto problem = expectType(operand(1), op.DataType, "operand 1"))
+                {
+                    return problem;
+                }
+                return expectType(operand(2), environmentType(op.DataType, op.DataType), "the environment");
             case Shape::FloatRound:
                 if (auto problem = expectType(operand(0), op.DataType, "the operand"))
                 {
                     return problem;
                 }
                 return expectType(operand(1), Type::I32, "the rounding mode");
-            case Shape::FloatPrecision:
-                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
-                {
-                    return problem;
-                }
-                if (op.Immediate == 0 || op.Immediate > significandWidth(op.DataType))
-                {
-                    return std::format("{} bits do not fit {}", op.Immediate, typeName(op.DataType));
-                }
-                return std::nullopt;
             case Shape::FloatCompare:
                 if (!isIn(operand(0), FloatTypeMask))
                 {
@@ -264,6 +270,10 @@ namespace bjit::bil
                 if (!isIn(operand(0), FloatTypeMask) || operand(0) == op.DataType)
                 {
                     return std::format("{} does not convert to {}", typeName(operand(0)), typeName(op.DataType));
+                }
+                if (op.Code == Opcode::FConvert)
+                {
+                    return expectType(operand(1), environmentType(operand(0), op.DataType), "the environment");
                 }
                 return std::nullopt;
             case Shape::IntToFloat:

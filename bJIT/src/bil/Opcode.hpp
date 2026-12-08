@@ -89,8 +89,13 @@ namespace bjit::bil
         // Stores operand 2 at operand 0 if the value there is operand 1, indivisibly; its
         // value is the one memory held.
         CmpXchg,
-        // Floats, f32 or f64, held as their bits. Results are rounded to nearest, ties to
-        // even.
+        // Floats held as their bits: f32 and f64 as IEEE's binary32 and binary64, f80 as the
+        // x87's extended format. Where a result is rounded, an operand after the floats is
+        // the environment it rounds in: for an f80, as operand or result, the x87's control
+        // word, an i16, whose PC sets the significand's width, its exponent's range kept,
+        // and whose RC the rounding; otherwise MXCSR, an i32, whose RC sets the rounding,
+        // DAZ reads denormal operands as zero and FTZ gives zero for a result that
+        // underflows. Results are rounded once.
         FAdd,
         FSub,
         FMul,
@@ -122,9 +127,6 @@ namespace bjit::bil
         // Operand 0 rounded to an integer, by the i32 operand 1: 0 to nearest, ties to even,
         // 1 down, 2 up, 3 toward zero.
         FRound,
-        // Operand 0 rounded to Immediate significant bits, to nearest, ties to even, its
-        // exponent's range kept.
-        RoundFloat,
         // i1 comparisons of two floats of one type; any comparison with NaN is unordered.
         FCmpEqual,
         FCmpLess,
@@ -135,7 +137,7 @@ namespace bjit::bil
         FloatToInt,
         // The signed integer operand as the float type of the result, rounded to nearest.
         IntToFloat,
-        // Between two float types, rounded to nearest.
+        // Between two float types, rounded in operand 1's environment.
         FConvert,
         // The operand's bits as the result's type, of the same width.
         Bitcast,
@@ -343,10 +345,11 @@ namespace bjit::bil
         // Floats of one type.
         FloatUnary,
         FloatBinary,
+        // Floats of one type and their rounding environment.
+        RoundedUnary,
+        RoundedBinary,
         // A float and an i32 rounding mode.
         FloatRound,
-        // A float, rounded to Immediate bits.
-        FloatPrecision,
         // Two floats of one type, an i1 result.
         FloatCompare,
         FloatToInt,
@@ -366,6 +369,13 @@ namespace bjit::bil
         InsertLane,
         SignMask
     };
+
+    // The type of the environment a float op rounds in, of the operand and result types:
+    // the x87's control word where either is f80, MXCSR otherwise.
+    constexpr Type environmentType(Type operand, Type result) noexcept
+    {
+        return operand == Type::F80 || result == Type::F80 ? Type::I16 : Type::I32;
+    }
 
     struct OpcodeInfo
     {
@@ -431,17 +441,17 @@ namespace bjit::bil
         { Opcode::Store, "store", Shape::Store, 2, false, false, MemoryTypeMask },
         { Opcode::AtomicRMW, "atomicrmw", Shape::AtomicRMW, 2, true, false, IntegerTypeMask },
         { Opcode::CmpXchg, "cmpxchg", Shape::CmpXchg, 3, true, false, IntegerTypeMask },
-        { Opcode::FAdd, "fadd", Shape::FloatBinary, 2, true, false, FloatTypeMask },
-        { Opcode::FSub, "fsub", Shape::FloatBinary, 2, true, false, FloatTypeMask },
-        { Opcode::FMul, "fmul", Shape::FloatBinary, 2, true, false, FloatTypeMask },
-        { Opcode::FDiv, "fdiv", Shape::FloatBinary, 2, true, false, FloatTypeMask },
+        { Opcode::FAdd, "fadd", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
+        { Opcode::FSub, "fsub", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
+        { Opcode::FMul, "fmul", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
+        { Opcode::FDiv, "fdiv", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
         { Opcode::FMin, "fmin", Shape::FloatBinary, 2, true, false, FloatTypeMask },
         { Opcode::FMax, "fmax", Shape::FloatBinary, 2, true, false, FloatTypeMask },
         { Opcode::FScale, "fscale", Shape::FloatBinary, 2, true, false, FloatTypeMask },
         { Opcode::FRem, "frem", Shape::FloatBinary, 2, true, false, FloatTypeMask },
         { Opcode::FRemNearest, "fremnearest", Shape::FloatBinary, 2, true, false, FloatTypeMask },
         { Opcode::FAtan2, "fatan2", Shape::FloatBinary, 2, true, false, FloatTypeMask },
-        { Opcode::FSqrt, "fsqrt", Shape::FloatUnary, 1, true, false, FloatTypeMask },
+        { Opcode::FSqrt, "fsqrt", Shape::RoundedUnary, 2, true, false, FloatTypeMask },
         { Opcode::FNeg, "fneg", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FAbs, "fabs", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FRecip, "frecip", Shape::FloatUnary, 1, true, false, FloatTypeMask },
@@ -452,14 +462,13 @@ namespace bjit::bil
         { Opcode::FLog2, "flog2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FExp2, "fexp2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FRound, "fround", Shape::FloatRound, 2, true, false, FloatTypeMask },
-        { Opcode::RoundFloat, "roundfloat", Shape::FloatPrecision, 1, true, false, FloatTypeMask },
         { Opcode::FCmpEqual, "fcmpeq", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpLess, "fcmplt", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpLessEqual, "fcmple", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpUnordered, "fcmpuno", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FloatToInt, "ftoi", Shape::FloatToInt, 1, true, false, IntegerTypeMask & ~maskOf(Type::I8) },
         { Opcode::IntToFloat, "itof", Shape::IntToFloat, 1, true, false, FloatTypeMask },
-        { Opcode::FConvert, "fconvert", Shape::FloatConvert, 1, true, false, FloatTypeMask },
+        { Opcode::FConvert, "fconvert", Shape::FloatConvert, 2, true, false, FloatTypeMask },
         { Opcode::Bitcast, "bitcast", Shape::Bitcast, 1, true, false, maskOf(Type::I32) | maskOf(Type::I64) | FloatTypeMask },
         { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F80) },
         { Opcode::PackF80Low, "packf80lo", Shape::PackF80, 1, true, false, maskOf(Type::I64) },

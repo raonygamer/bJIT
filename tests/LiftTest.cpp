@@ -1141,6 +1141,32 @@ namespace bjit::tests
                 a.fldcw(x86::word_ptr(Control));
                 storeStatus(a);
             });
+            // PC 00, 10 and 11 by RC: arithmetic rounds once, to the precision and as RC says,
+            // and stores as RC says.
+            for (const std::uint32_t precision : { 0u, 2u, 3u })
+            {
+                for (std::uint32_t mode = 0; mode < 4; mode++)
+                {
+                    expectSame(std::format("arithmetic, precision {}, rounding {}", precision, mode), [precision, mode](A& a)
+                    {
+                        x87Prologue(a, static_cast<std::uint16_t>(0x007F | (precision << 8) | (mode << 10)));
+                        a.fild(input(0));
+                        a.fidiv(input(7));
+                        a.fild(input(3));
+                        a.fsqrt();
+                        a.fmul(x86::st0, x86::st1);
+                        a.fild(input(5));
+                        a.fsubr(x86::st0, x86::st1);
+                        a.fadd(x86::st0, x86::st2);
+                        a.fst(x86::dword_ptr(Out));
+                        a.fst(x86::qword_ptr(Out + 4));
+                        a.fstp(x86::tword_ptr(Out + 16));
+                        a.fdivp(x86::st1);
+                        a.fstp(x86::tword_ptr(Out + 32));
+                        storeStatus(a);
+                    });
+                }
+            }
             expectSame("precision control at 24 bits", [](A& a)
             {
                 x87Prologue(a, 0x007F);
@@ -1292,6 +1318,48 @@ namespace bjit::tests
                     a.mov(dword(Out + 60), 0x1F80);
                     a.ldmxcsr(dword(Out + 60));
                     a.emms();
+                });
+            }
+            // Scalar arithmetic in each MXCSR rounding, and under DAZ and FTZ, near the least
+            // normal single.
+            for (const std::uint32_t mxcsr : { 0x1F80u, 0x3F80u, 0x5F80u, 0x7F80u, 0x9F80u, 0x1FC0u, 0xFFC0u })
+            {
+                expectSame(std::format("scalar arithmetic, MXCSR {:04X}", mxcsr), [mxcsr](A& a)
+                {
+                    ssePrologue(a);
+                    a.mov(dword(Out + 60), mxcsr);
+                    a.ldmxcsr(dword(Out + 60));
+                    a.cvtsi2ss(x86::xmm2, x86::ecx);
+                    a.movss(x86::xmm3, x86::xmm0);
+                    a.divss(x86::xmm3, x86::xmm2);
+                    a.addss(x86::xmm3, x86::xmm1);
+                    a.sqrtss(x86::xmm4, x86::xmm3);
+                    a.mulss(x86::xmm4, x86::xmm0);
+                    a.subss(x86::xmm4, x86::xmm3);
+                    a.movss(x86::dword_ptr(Out), x86::xmm3);
+                    a.movss(x86::dword_ptr(Out + 4), x86::xmm4);
+                    a.mov(dword(Out + 60), 0x1F80);
+                    a.ldmxcsr(dword(Out + 60));
+                });
+                expectSame(std::format("denormals, MXCSR {:04X}", mxcsr), [mxcsr](A& a)
+                {
+                    a.mov(dword(Out + 60), mxcsr);
+                    a.ldmxcsr(dword(Out + 60));
+                    // The least normal and a denormal, halved and doubled.
+                    a.mov(dword(Out + 8), 0x00800001);
+                    a.mov(dword(Out + 12), 0x3F000000);
+                    a.mov(dword(Out + 16), 0x00000003);
+                    a.movss(x86::xmm5, x86::dword_ptr(Out + 8));
+                    a.mulss(x86::xmm5, x86::dword_ptr(Out + 12));
+                    a.movss(x86::xmm6, x86::dword_ptr(Out + 16));
+                    a.addss(x86::xmm6, x86::xmm6);
+                    a.movss(x86::xmm7, x86::dword_ptr(Out + 8));
+                    a.subss(x86::xmm7, x86::dword_ptr(Out + 16));
+                    a.movss(x86::dword_ptr(Out + 20), x86::xmm5);
+                    a.movss(x86::dword_ptr(Out + 24), x86::xmm6);
+                    a.movss(x86::dword_ptr(Out + 28), x86::xmm7);
+                    a.mov(dword(Out + 60), 0x1F80);
+                    a.ldmxcsr(dword(Out + 60));
                 });
             }
             expectSame("moves, logic, unpacks and shuffles", [](A& a)

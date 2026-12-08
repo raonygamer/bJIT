@@ -7,9 +7,12 @@
 #include <limits>
 #include <type_traits>
 
-// The interpreter's float handlers: f32 and f64 as the host's float and double, which round
-// to nearest, ties to even, as the host runs them by default, and f80 as Float80 computes
-// it, the same on every host. f80's transcendentals are computed as f64s'.
+// The interpreter's float handlers. f32 and f64 arithmetic runs on the host's float and
+// double where MXCSR asks for what the host does by default, rounding to nearest without
+// DAZ or FTZ, and its result is no NaN; otherwise Float80 computes it, rounded once to the
+// format, with SSE's NaNs: the first operand's where it is one, quieted, and for an invalid
+// operation the negative quiet NaN. f80 is Float80's, the same on every host, and its
+// transcendentals are computed as f64s'.
 namespace bjit::bil::handlers
 {
     namespace
@@ -107,15 +110,6 @@ namespace bjit::bil::handlers
             static F apply(F y, F x) noexcept
             {
                 return std::atan2(y, x);
-            }
-        };
-
-        struct FSqrt
-        {
-            template <typename F>
-            static F apply(F value) noexcept
-            {
-                return std::sqrt(value);
             }
         };
 
@@ -223,6 +217,175 @@ namespace bjit::bil::handlers
             }
         };
 
+        // MXCSR's fields.
+        constexpr std::uint32_t DenormalsAreZero = 1u << 6;
+        constexpr std::uint32_t FlushToZero = 1u << 15;
+        constexpr std::uint32_t RoundingShift = 13;
+        constexpr std::uint32_t HostDefault = DenormalsAreZero | FlushToZero | (3u << RoundingShift);
+
+        // IEEE's binary32 and binary64, as Float80 computes in them.
+        template <typename F>
+        struct Format;
+
+        template <>
+        struct Format<float>
+        {
+            static constexpr std::uint32_t Quiet = 1u << 22;
+
+            static Control control(Rounding mode) noexcept
+            {
+                return Control::binary32(mode);
+            }
+
+            static Float80 widen(std::uint64_t bits) noexcept
+            {
+                return Float80::fromFloat32(static_cast<std::uint32_t>(bits));
+            }
+
+            static std::uint64_t narrow(Float80 value, Rounding mode) noexcept
+            {
+                return Float80::toFloat32(value, mode);
+            }
+        };
+
+        template <>
+        struct Format<double>
+        {
+            static constexpr std::uint64_t Quiet = std::uint64_t{ 1 } << 51;
+
+            static Control control(Rounding mode) noexcept
+            {
+                return Control::binary64(mode);
+            }
+
+            static Float80 widen(std::uint64_t bits) noexcept
+            {
+                return Float80::fromFloat64(bits);
+            }
+
+            static std::uint64_t narrow(Float80 value, Rounding mode) noexcept
+            {
+                return Float80::toFloat64(value, mode);
+            }
+        };
+
+        template <typename F>
+        bool isNaNBits(std::uint64_t bits) noexcept
+        {
+            return std::isnan(std::bit_cast<F>(static_cast<FloatBitType<F>>(bits)));
+        }
+
+        // An operand as MXCSR has it read: a denormal as zero under DAZ.
+        template <typename F>
+        Float80 operandIn(std::uint64_t bits, std::uint32_t mxcsr) noexcept
+        {
+            const F value = std::bit_cast<F>(static_cast<FloatBitType<F>>(bits));
+            if ((mxcsr & DenormalsAreZero) != 0 && std::fpclassify(value) == FP_SUBNORMAL)
+            {
+                return Format<F>::widen(std::bit_cast<FloatBitType<F>>(std::copysign(F(0), value)));
+            }
+            return Format<F>::widen(bits);
+        }
+
+        // result rounded once into F's format as MXCSR says: under FTZ, in f80's exponent
+        // range first, and zero where it is below F's least normal, so that an underflow is
+        // found after rounding, as SSE finds it.
+        template <typename F, typename Compute>
+        std::uint64_t inMXCSR(std::uint32_t mxcsr, Compute compute) noexcept
+        {
+            const auto mode = static_cast<Rounding>((mxcsr >> RoundingShift) & 3);
+            if ((mxcsr & FlushToZero) == 0)
+            {
+                return Format<F>::narrow(compute(Format<F>::control(mode)), mode);
+            }
+            Control control = Format<F>::control(mode);
+            control.LeastExponent = Control{}.LeastExponent;
+            control.GreatestExponent = Control{}.GreatestExponent;
+            Float80 result = compute(control);
+            const Float80 magnitude{ result.Significand, static_cast<std::uint16_t>(result.Top & 0x7FFF) };
+            const Float80 least = Format<F>::widen(std::bit_cast<FloatBitType<F>>(std::numeric_limits<F>::min()));
+            if (!result.isUnordered() && Float80::less(magnitude, least) && magnitude.Significand != 0)
+            {
+                result = { 0, static_cast<std::uint16_t>(result.Top & 0x8000) };
+            }
+            return Format<F>::narrow(result, mode);
+        }
+
+        // An SSE operation's NaN: the first operand's where it is one, else the second's,
+        // quieted.
+        template <typename F>
+        std::uint64_t propagatedNaN(std::uint64_t first, std::uint64_t second) noexcept
+        {
+            return (isNaNBits<F>(first) ? first : second) | Format<F>::Quiet;
+        }
+
+        template <Float80 (*Operation)(Float80, Float80, Control), typename Host>
+        struct RoundedBinary
+        {
+            template <typename F>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const std::uint64_t left = frame.Values[instruction->Operands[0]].Low;
+                const std::uint64_t right = frame.Values[instruction->Operands[1]].Low;
+                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[2]);
+                if ((mxcsr & HostDefault) == 0)
+                {
+                    const F result = Host::template apply<F>(getFloat<F>(frame, instruction->Operands[0]), getFloat<F>(frame, instruction->Operands[1]));
+                    if (!std::isnan(result))
+                    {
+                        putFloat<F>(frame, instruction->Result, result);
+                        return instruction + 1;
+                    }
+                }
+                std::uint64_t bits = 0;
+                if (isNaNBits<F>(left) || isNaNBits<F>(right))
+                {
+                    bits = propagatedNaN<F>(left, right);
+                }
+                else
+                {
+                    const Float80 x = operandIn<F>(left, mxcsr);
+                    const Float80 y = operandIn<F>(right, mxcsr);
+                    bits = inMXCSR<F>(mxcsr, [&](Control control)
+                    {
+                        return Operation(x, y, control);
+                    });
+                }
+                frame.Values[instruction->Result] = { bits, 0 };
+                return instruction + 1;
+            }
+        };
+
+        struct RoundedSquareRoot
+        {
+            template <typename F>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const std::uint64_t operand = frame.Values[instruction->Operands[0]].Low;
+                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[1]);
+                if ((mxcsr & HostDefault) == 0)
+                {
+                    const F result = std::sqrt(getFloat<F>(frame, instruction->Operands[0]));
+                    if (!std::isnan(result))
+                    {
+                        putFloat<F>(frame, instruction->Result, result);
+                        return instruction + 1;
+                    }
+                }
+                std::uint64_t bits = operand | Format<F>::Quiet;
+                if (!isNaNBits<F>(operand))
+                {
+                    const Float80 x = operandIn<F>(operand, mxcsr);
+                    bits = inMXCSR<F>(mxcsr, [&](Control control)
+                    {
+                        return Float80::squareRoot(x, control);
+                    });
+                }
+                frame.Values[instruction->Result] = { bits, 0 };
+                return instruction + 1;
+            }
+        };
+
         template <typename F>
         F roundBy(F value, std::uint32_t mode) noexcept
         {
@@ -247,33 +410,6 @@ namespace bjit::bil::handlers
                 const F value = getFloat<F>(frame, instruction->Operands[0]);
                 putFloat<F>(frame, instruction->Result, roundBy(value, get<std::uint32_t>(frame, instruction->Operands[1])));
                 return instruction + 1;
-            }
-        };
-
-        // Rounds the significand to Immediate bits on the float's bits: adding half of what
-        // is dropped, less one unless the bit kept last is set, rounds to nearest with ties
-        // to even, and a carry out of the significand goes on into the exponent, as it should.
-        struct Precision
-        {
-            template <typename F>
-            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
-            {
-                {
-                    using U = FloatBitType<F>;
-                    constexpr unsigned Significand = std::numeric_limits<F>::digits;
-                    constexpr unsigned ExponentShift = Significand - 1;
-                    constexpr U ExponentMask = static_cast<U>((U{ 1 } << (sizeof(F) * 8 - 1)) - 1) >> ExponentShift;
-                    U bits = static_cast<U>(frame.Values[instruction->Operands[0]].Low);
-                    const unsigned dropped = Significand - static_cast<unsigned>(instruction->Immediate);
-                    if (dropped != 0 && ((bits >> ExponentShift) & ExponentMask) != ExponentMask)
-                    {
-                        const U half = U{ 1 } << (dropped - 1);
-                        const U kept = (bits >> dropped) & 1;
-                        bits = static_cast<U>((bits + half - 1 + kept) & ~((U{ 1 } << dropped) - 1));
-                    }
-                    frame.Values[instruction->Result] = { bits, 0 };
-                    return instruction + 1;
-                }
             }
         };
 
@@ -359,28 +495,40 @@ namespace bjit::bil::handlers
             }
         };
 
-        // To the result's type from the operand's, which Auxiliary is, rounded once: f32 and
-        // f64 by the host's, f80 by Float80's.
+        // To the result's type from the operand's, which Auxiliary is, rounded once in the
+        // environment: from f80, as the control word's RC says; between f32 and f64, as
+        // MXCSR says, a widening exact but for DAZ.
         struct Convert
         {
             template <typename F>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                if (static_cast<Type>(instruction->Auxiliary) != Type::F80)
+                const auto environment = get<std::uint32_t>(frame, instruction->Operands[1]);
+                if (static_cast<Type>(instruction->Auxiliary) == Type::F80)
                 {
-                    using From = std::conditional_t<std::is_same_v<F, float>, double, float>;
+                    const auto mode = static_cast<Rounding>((environment >> 10) & 3);
+                    frame.Values[instruction->Result] = { Format<F>::narrow(getFloat80(frame, instruction->Operands[0]), mode), 0 };
+                    return instruction + 1;
+                }
+                using From = std::conditional_t<std::is_same_v<F, float>, double, float>;
+                const std::uint64_t operand = frame.Values[instruction->Operands[0]].Low;
+                if ((environment & HostDefault) == 0 && !isNaNBits<From>(operand))
+                {
                     putFloat<F>(frame, instruction->Result, static_cast<F>(getFloat<From>(frame, instruction->Operands[0])));
                     return instruction + 1;
                 }
-                const Float80 value = getFloat80(frame, instruction->Operands[0]);
-                if constexpr (std::is_same_v<F, float>)
+                if (isNaNBits<From>(operand))
                 {
-                    put<std::uint32_t>(frame, instruction->Result, Float80::toFloat32(value));
+                    // Quiet, its payload's top bits kept, as Float80 converts it.
+                    frame.Values[instruction->Result] = { Format<F>::narrow(Format<From>::widen(operand), Rounding::Nearest), 0 };
+                    return instruction + 1;
                 }
-                else
+                const Float80 value = operandIn<From>(operand, environment);
+                frame.Values[instruction->Result] = { inMXCSR<F>(environment, [&](Control control)
                 {
-                    put<std::uint64_t>(frame, instruction->Result, Float80::toFloat64(value));
-                }
+                    return Float80::round(value, control);
+                }),
+                                                      0 };
                 return instruction + 1;
             }
         };
@@ -401,16 +549,19 @@ namespace bjit::bil::handlers
             return instruction + 1;
         }
 
-        template <Float80 (*Operation)(Float80, Float80, Rounding)>
+        // In the control word's PC and RC.
+        template <Float80 (*Operation)(Float80, Float80, Control)>
         const Instruction* binary80(const Instruction* instruction, Frame& frame) noexcept
         {
-            putFloat80(frame, instruction->Result, Operation(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1]), Rounding::Nearest));
+            const Control control = Control::fromWord(get<std::uint16_t>(frame, instruction->Operands[2]));
+            putFloat80(frame, instruction->Result, Operation(getFloat80(frame, instruction->Operands[0]), getFloat80(frame, instruction->Operands[1]), control));
             return instruction + 1;
         }
 
         const Instruction* squareRoot80(const Instruction* instruction, Frame& frame) noexcept
         {
-            putFloat80(frame, instruction->Result, Float80::squareRoot(getFloat80(frame, instruction->Operands[0])));
+            const Control control = Control::fromWord(get<std::uint16_t>(frame, instruction->Operands[1]));
+            putFloat80(frame, instruction->Result, Float80::squareRoot(getFloat80(frame, instruction->Operands[0]), control));
             return instruction + 1;
         }
 
@@ -431,12 +582,6 @@ namespace bjit::bil::handlers
         {
             const auto rounding = static_cast<Rounding>(get<std::uint32_t>(frame, instruction->Operands[1]) & 3);
             putFloat80(frame, instruction->Result, Float80::roundToIntegral(getFloat80(frame, instruction->Operands[0]), rounding));
-            return instruction + 1;
-        }
-
-        const Instruction* precision80(const Instruction* instruction, Frame& frame) noexcept
-        {
-            putFloat80(frame, instruction->Result, Float80::roundSignificand(getFloat80(frame, instruction->Operands[0]), static_cast<unsigned>(instruction->Immediate)));
             return instruction + 1;
         }
 
@@ -515,17 +660,17 @@ namespace bjit::bil::handlers
 
     void addFloatUnit(HandlerTable& table)
     {
-        table[at(Opcode::FAdd)] = floatRow<Binary<FAdd>>();
-        table[at(Opcode::FSub)] = floatRow<Binary<FSub>>();
-        table[at(Opcode::FMul)] = floatRow<Binary<FMul>>();
-        table[at(Opcode::FDiv)] = floatRow<Binary<FDiv>>();
+        table[at(Opcode::FAdd)] = floatRow<RoundedBinary<&Float80::add, FAdd>>();
+        table[at(Opcode::FSub)] = floatRow<RoundedBinary<&Float80::subtract, FSub>>();
+        table[at(Opcode::FMul)] = floatRow<RoundedBinary<&Float80::multiply, FMul>>();
+        table[at(Opcode::FDiv)] = floatRow<RoundedBinary<&Float80::divide, FDiv>>();
         table[at(Opcode::FMin)] = floatRow<Binary<FMin>>();
         table[at(Opcode::FMax)] = floatRow<Binary<FMax>>();
         table[at(Opcode::FScale)] = floatRow<Binary<FScale>>();
         table[at(Opcode::FRem)] = floatRow<Binary<FRem>>();
         table[at(Opcode::FRemNearest)] = floatRow<Binary<FRemNearest>>();
         table[at(Opcode::FAtan2)] = floatRow<Binary<FAtan2>>();
-        table[at(Opcode::FSqrt)] = floatRow<Unary<FSqrt>>();
+        table[at(Opcode::FSqrt)] = floatRow<RoundedSquareRoot>();
         table[at(Opcode::FNeg)] = floatRow<Sign<false>>();
         table[at(Opcode::FAbs)] = floatRow<Sign<true>>();
         table[at(Opcode::FRecip)] = floatRow<Unary<FRecip>>();
@@ -536,7 +681,6 @@ namespace bjit::bil::handlers
         table[at(Opcode::FLog2)] = floatRow<Unary<FLog2>>();
         table[at(Opcode::FExp2)] = floatRow<Unary<FExp2>>();
         table[at(Opcode::FRound)] = floatRow<Round>();
-        table[at(Opcode::RoundFloat)] = floatRow<Precision>();
         table[at(Opcode::FCmpEqual)] = floatRow<Compare<Equal>>();
         table[at(Opcode::FCmpLess)] = floatRow<Compare<Less>>();
         table[at(Opcode::FCmpLessEqual)] = floatRow<Compare<LessEqual>>();
@@ -559,7 +703,6 @@ namespace bjit::bil::handlers
         table[at(Opcode::FNeg)][at(Type::F80)] = &Sign<false>::run<Float80>;
         table[at(Opcode::FAbs)][at(Type::F80)] = &Sign<true>::run<Float80>;
         table[at(Opcode::FRound)][at(Type::F80)] = &round80;
-        table[at(Opcode::RoundFloat)][at(Type::F80)] = &precision80;
         table[at(Opcode::FCmpEqual)][at(Type::F80)] = &compare80<&Float80::equal>;
         table[at(Opcode::FCmpLess)][at(Type::F80)] = &compare80<&Float80::less>;
         table[at(Opcode::FCmpLessEqual)][at(Type::F80)] = &compare80<&Float80::lessEqual>;

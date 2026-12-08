@@ -26,16 +26,22 @@ namespace bjit::tests
         long double toHost(Float80 value)
         {
             long double host = 0;
-            std::memcpy(&host, &value.Significand, 8);
-            std::memcpy(reinterpret_cast<std::byte*>(&host) + 8, &value.Top, 2);
+            if constexpr (HostX87)
+            {
+                std::memcpy(&host, &value.Significand, 8);
+                std::memcpy(reinterpret_cast<std::byte*>(&host) + 8, &value.Top, 2);
+            }
             return host;
         }
 
         Float80 fromHost(long double host)
         {
             Float80 value;
-            std::memcpy(&value.Significand, &host, 8);
-            std::memcpy(&value.Top, reinterpret_cast<const std::byte*>(&host) + 8, 2);
+            if constexpr (HostX87)
+            {
+                std::memcpy(&value.Significand, &host, 8);
+                std::memcpy(&value.Top, reinterpret_cast<const std::byte*>(&host) + 8, 2);
+            }
             return value;
         }
 
@@ -108,14 +114,33 @@ namespace bjit::tests
 
         constexpr int HostRoundingTable[] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
 
-        // The host's x87 under rounding, its result as an f80.
+        // The control word with exceptions masked, PC and RC as given.
+        constexpr std::uint16_t controlWord(std::uint32_t precision, Rounding rounding)
+        {
+            return static_cast<std::uint16_t>(0x7F | (precision << 8) | (static_cast<std::uint32_t>(rounding) << 10));
+        }
+
+        void loadControl([[maybe_unused]] std::uint16_t word)
+        {
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+            asm volatile("fldcw %0" : : "m"(word));
+#endif
+        }
+
+        // The host's x87 under the control word, its result as an f80.
+        template <typename Operation>
+        Float80 onHost(std::uint16_t word, Operation operation)
+        {
+            loadControl(word);
+            const long double result = operation();
+            loadControl(controlWord(3, Rounding::Nearest));
+            return fromHost(result);
+        }
+
         template <typename Operation>
         Float80 onHost(Rounding rounding, Operation operation)
         {
-            std::fesetround(HostRoundingTable[static_cast<std::size_t>(rounding)]);
-            const long double result = operation();
-            std::fesetround(FE_TONEAREST);
-            return fromHost(result);
+            return onHost(controlWord(3, rounding), operation);
         }
 
         std::uint32_t s_Failures = 0;
@@ -129,7 +154,7 @@ namespace bjit::tests
             std::println(stderr, "{} {:04X}:{:016X} {:04X}:{:016X}: {:04X}:{:016X}, the x87 {:04X}:{:016X}", name, left.Top, left.Significand, right.Top, right.Significand, got.Top, got.Significand, wanted.Top, wanted.Significand);
         }
 
-        const TestCase s_Arithmetic("f80 arithmetic is the x87's, bit for bit, in every rounding mode", []
+        const TestCase s_Arithmetic("f80 arithmetic is the x87's, bit for bit, at every precision and rounding", []
         {
             if constexpr (!HostX87)
             {
@@ -143,50 +168,54 @@ namespace bjit::tests
                 const Float80 left = draw.operand();
                 const Float80 right = draw.operand();
                 const auto rounding = static_cast<Rounding>(i % 4);
+                // PC 00, 10 and 11 in turn: 24, 53 and 64 bits.
+                constexpr std::uint32_t PrecisionTable[] = { 0, 2, 3 };
+                const std::uint16_t word = controlWord(PrecisionTable[(i / 4) % 3], rounding);
+                const bil::Control control = bil::Control::fromWord(word);
                 volatile long double a = toHost(left);
                 volatile long double b = toHost(right);
-                const Float80 sum = Float80::add(left, right, rounding);
-                expect(sum == onHost(rounding, [&]
+                const Float80 sum = Float80::add(left, right, control);
+                expect(sum == onHost(word, [&]
                 {
                     return a + b;
                 }),
-                       "add", left, right, sum, onHost(rounding, [&]
+                       "add", left, right, sum, onHost(word, [&]
                 {
                     return a + b;
                 }));
-                const Float80 difference = Float80::subtract(left, right, rounding);
-                expect(difference == onHost(rounding, [&]
+                const Float80 difference = Float80::subtract(left, right, control);
+                expect(difference == onHost(word, [&]
                 {
                     return a - b;
                 }),
-                       "subtract", left, right, difference, onHost(rounding, [&]
+                       "subtract", left, right, difference, onHost(word, [&]
                 {
                     return a - b;
                 }));
-                const Float80 product = Float80::multiply(left, right, rounding);
-                expect(product == onHost(rounding, [&]
+                const Float80 product = Float80::multiply(left, right, control);
+                expect(product == onHost(word, [&]
                 {
                     return a * b;
                 }),
-                       "multiply", left, right, product, onHost(rounding, [&]
+                       "multiply", left, right, product, onHost(word, [&]
                 {
                     return a * b;
                 }));
-                const Float80 quotient = Float80::divide(left, right, rounding);
-                expect(quotient == onHost(rounding, [&]
+                const Float80 quotient = Float80::divide(left, right, control);
+                expect(quotient == onHost(word, [&]
                 {
                     return a / b;
                 }),
-                       "divide", left, right, quotient, onHost(rounding, [&]
+                       "divide", left, right, quotient, onHost(word, [&]
                 {
                     return a / b;
                 }));
-                const Float80 root = Float80::squareRoot(left, rounding);
-                expect(root == onHost(rounding, [&]
+                const Float80 root = Float80::squareRoot(left, control);
+                expect(root == onHost(word, [&]
                 {
                     return std::sqrt(a);
                 }),
-                       "squareRoot", left, left, root, onHost(rounding, [&]
+                       "squareRoot", left, left, root, onHost(word, [&]
                 {
                     return std::sqrt(a);
                 }));
@@ -302,17 +331,50 @@ namespace bjit::tests
             check(s_Failures == 0, "every result is the x87's");
         });
 
-        const TestCase s_Precision("f80 precision control rounds the significand alone", []
+        // An IEEE single's or double's bits rounded from an f80 as the host's float or
+        // double gives them under rounding.
+        template <typename F>
+        F hostNarrow(long double value, Rounding rounding)
         {
-            // 1 + 2^-30 to 24 bits is 1, and 1 + 2^-23 + 2^-24 rounds up to 1 + 2^-22, both
-            // with f80's exponent.
-            const Float80 nearOne{ (std::uint64_t{ 1 } << 63) | (std::uint64_t{ 1 } << 33), 0x3FFF };
-            check(Float80::roundSignificand(nearOne, 24) == Float80{ std::uint64_t{ 1 } << 63, 0x3FFF }, "1 + 2^-30 rounds to 1");
-            const Float80 halfway{ (std::uint64_t{ 1 } << 63) | (std::uint64_t{ 3 } << 39), 0x3FFF };
-            check(Float80::roundSignificand(halfway, 24) == Float80{ (std::uint64_t{ 1 } << 63) | (std::uint64_t{ 1 } << 41), 0x3FFF }, "a tie rounds to even");
-            // Past f32's exponent, and of all ones, which carries into the exponent.
-            const Float80 large{ ~std::uint64_t{ 0 }, 0x4100 };
-            check(Float80::roundSignificand(large, 24) == Float80{ std::uint64_t{ 1 } << 63, 0x4101 }, "a carry goes into the exponent");
+            std::fesetround(HostRoundingTable[static_cast<std::size_t>(rounding)]);
+            volatile F narrowed = static_cast<F>(value);
+            std::fesetround(FE_TONEAREST);
+            return narrowed;
+        }
+
+        const TestCase s_Binary("f32 and f64 arithmetic in Float80 rounds once to their formats", []
+        {
+            // Products of singles are exact as f80s: rounding them once to a single, as the
+            // host converts, is the single's own product, denormals and overflow included.
+            Draw draw;
+            std::uint32_t failures = 0;
+            for (std::uint32_t i = 0; i < 100'000; i++)
+            {
+                const auto rounding = static_cast<Rounding>(i % 4);
+                const auto left = static_cast<std::uint32_t>(draw.next());
+                const auto right = static_cast<std::uint32_t>(draw.next());
+                const Float80 product = Float80::multiply(Float80::fromFloat32(left), Float80::fromFloat32(right), bil::Control::binary32(rounding));
+                volatile float a = std::bit_cast<float>(left);
+                volatile float b = std::bit_cast<float>(right);
+                const auto exact = static_cast<long double>(a) * static_cast<long double>(b);
+                const float wanted = hostNarrow<float>(exact, rounding);
+                const std::uint32_t got = Float80::toFloat32(product, rounding);
+                if (!std::isnan(wanted) && got != std::bit_cast<std::uint32_t>(wanted) && failures++ < 8)
+                {
+                    std::println(stderr, "binary32 multiply {:08X} {:08X}: {:08X}, the host {:08X}", left, right, got, std::bit_cast<std::uint32_t>(wanted));
+                }
+            }
+            check(failures == 0, "every single's product is the host's");
+            // 1 + 2^-60 is 1 as a double, and 2^-1074 the least denormal: half of it rounds
+            // to even, zero, and up, to it.
+            const Float80 one = Float80::fromFloat64(0x3FF0000000000000);
+            const Float80 tiny = Float80::fromFloat64(0x3C30000000000000);
+            check(Float80::toFloat64(Float80::add(one, tiny, bil::Control::binary64(Rounding::Nearest))) == 0x3FF0000000000000, "1 + 2^-60 is 1");
+            check(Float80::toFloat64(Float80::add(one, tiny, bil::Control::binary64(Rounding::Up))) == 0x3FF0000000000001, "rounded up, 1 + 2^-52");
+            const Float80 least = Float80::fromFloat64(1);
+            const Float80 half = Float80::fromFloat64(0x3FE0000000000000);
+            check(Float80::toFloat64(Float80::multiply(least, half, bil::Control::binary64(Rounding::Nearest))) == 0, "half the least denormal is zero");
+            check(Float80::toFloat64(Float80::multiply(least, half, bil::Control::binary64(Rounding::Up))) == 1, "and rounded up, the least denormal");
         });
     }
 }

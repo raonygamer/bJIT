@@ -28,6 +28,9 @@ namespace bjit::lift
             IntegerComparison,
             FloatUnary,
             FloatBinary,
+            // Rounding in the title's environment.
+            RoundedUnary,
+            RoundedBinary,
             FloatComparison
         };
 
@@ -56,13 +59,13 @@ namespace bjit::lift
             { Opcode::LessEqualUnsigned, Shape::IntegerComparison },
             { Opcode::LessSigned, Shape::IntegerComparison },
             { Opcode::LessEqualSigned, Shape::IntegerComparison },
-            { Opcode::FAdd, Shape::FloatBinary },
-            { Opcode::FSub, Shape::FloatBinary },
-            { Opcode::FMul, Shape::FloatBinary },
-            { Opcode::FDiv, Shape::FloatBinary },
+            { Opcode::FAdd, Shape::RoundedBinary },
+            { Opcode::FSub, Shape::RoundedBinary },
+            { Opcode::FMul, Shape::RoundedBinary },
+            { Opcode::FDiv, Shape::RoundedBinary },
             { Opcode::FNeg, Shape::FloatUnary },
             { Opcode::FAbs, Shape::FloatUnary },
-            { Opcode::FSqrt, Shape::FloatUnary },
+            { Opcode::FSqrt, Shape::RoundedUnary },
             { Opcode::FSin, Shape::FloatUnary },
             { Opcode::FCos, Shape::FloatUnary },
             { Opcode::FCmpEqual, Shape::FloatComparison },
@@ -168,6 +171,13 @@ namespace bjit::lift
             return m_Context.flagsLiveAfter(count);
         }
 
+        // The title's environment a float op of these types rounds in: the x87's control
+        // word or MXCSR.
+        Value environment(Type operand, Type result)
+        {
+            return b().getState(bil::environmentType(operand, result) == Type::I16 ? slots::FPUControl : slots::MXCSR);
+        }
+
         IRValue constant(IRType type, std::uint64_t bits) override
         {
             if (!usable())
@@ -181,9 +191,13 @@ namespace bjit::lift
         {
             const OperationForm& form = OperationTable[static_cast<std::size_t>(operation)];
             const bool integer = form.Kind == Shape::IntegerUnary;
-            if (!usable() || (!integer && form.Kind != Shape::FloatUnary) || !owns(value) || !(integer ? isInteger(typeOf(value)) : isFloat(typeOf(value))))
+            if (!usable() || (!integer && form.Kind != Shape::FloatUnary && form.Kind != Shape::RoundedUnary) || !owns(value) || !(integer ? isInteger(typeOf(value)) : isFloat(typeOf(value))))
             {
                 return invalid();
+            }
+            if (form.Kind == Shape::RoundedUnary)
+            {
+                return wrap(b().emit(form.Code, typeOf(value), { unwrap(value), environment(typeOf(value), typeOf(value)) }));
             }
             return wrap(b().unary(form.Code, unwrap(value)));
         }
@@ -191,7 +205,7 @@ namespace bjit::lift
         IRValue binary(IROperation operation, IRValue left, IRValue right) override
         {
             const OperationForm& form = OperationTable[static_cast<std::size_t>(operation)];
-            if (!usable() || !owns(left) || !owns(right) || typeOf(left) != typeOf(right) || form.Kind == Shape::IntegerUnary || form.Kind == Shape::FloatUnary)
+            if (!usable() || !owns(left) || !owns(right) || typeOf(left) != typeOf(right) || form.Kind == Shape::IntegerUnary || form.Kind == Shape::FloatUnary || form.Kind == Shape::RoundedUnary)
             {
                 return invalid();
             }
@@ -203,6 +217,10 @@ namespace bjit::lift
             if (form.Kind == Shape::IntegerComparison || form.Kind == Shape::FloatComparison)
             {
                 return wrap(b().compare(form.Code, unwrap(left), unwrap(right)));
+            }
+            if (form.Kind == Shape::RoundedBinary)
+            {
+                return wrap(b().emit(form.Code, typeOf(left), { unwrap(left), unwrap(right), environment(typeOf(left), typeOf(left)) }));
             }
             return wrap(b().binary(form.Code, unwrap(left), unwrap(right)));
         }
@@ -222,7 +240,12 @@ namespace bjit::lift
             {
                 return invalid();
             }
-            return wrap(b().convert(ConversionTable[static_cast<std::size_t>(conversion)], typeOf(type), unwrap(value)));
+            const Opcode code = ConversionTable[static_cast<std::size_t>(conversion)];
+            if (code == Opcode::FConvert)
+            {
+                return wrap(b().emit(code, typeOf(type), { unwrap(value), environment(typeOf(value), typeOf(type)) }));
+            }
+            return wrap(b().convert(code, typeOf(type), unwrap(value)));
         }
 
         IRValue round(IRValue value, IRRounding rounding) override

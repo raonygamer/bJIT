@@ -139,7 +139,6 @@ namespace bjit::bil
         case Shape::FloatUnary:
         case Shape::FloatToInt:
         case Shape::IntToFloat:
-        case Shape::FloatConvert:
         case Shape::Bitcast:
         case Shape::PackF80:
             typed(op.DataType);
@@ -148,12 +147,14 @@ namespace bjit::bil
         case Shape::FloatBinary:
         case Shape::FloatRound:
         case Shape::UnpackF80:
+        case Shape::RoundedUnary:
+        case Shape::FloatConvert:
             typed(op.DataType);
             std::format_to(out, " {}, {}", operand(0), operand(1));
             break;
-        case Shape::FloatPrecision:
+        case Shape::RoundedBinary:
             typed(op.DataType);
-            std::format_to(out, " {}, {}", operand(0), op.Immediate);
+            std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
             break;
         case Shape::FloatCompare:
             typed(block.Ops[op.Operands[0]].DataType);

@@ -3,8 +3,7 @@
 #include <cstdint>
 
 // bIL's f80, the x87's 80-bit extended float, computed in software on 64-bit integers, so
-// that every host gives the same bits: those an x87 gives with its precision control at 64
-// bits. Results round as Rounding says. NaNs are the x87's: an operation on NaNs gives the
+// that every host gives the same bits an x87 gives. Results round once, as Control says. NaNs are the x87's: an operation on NaNs gives the
 // quiet form of the one whose significand is larger, and an invalid operation the
 // negative quiet NaN whose significand is only its integer and quiet bits, the indefinite.
 // Unnormals, pseudo-NaNs and pseudo-infinities, which the i387 and later refuse, are
@@ -20,6 +19,32 @@ namespace bjit::bil
         TowardZero
     };
 
+    // How an arithmetic result rounds: to Precision significant bits, as Mode says, in the
+    // exponents' range from LeastExponent, the least normal one's, to GreatestExponent;
+    // f80's by default. The x87's control word keeps f80's range at any precision; an IEEE
+    // single's or double's is narrower.
+    struct Control
+    {
+        Rounding Mode = Rounding::Nearest;
+        // 24, 53 or 64.
+        std::uint8_t Precision = 64;
+        std::int32_t LeastExponent = -16382;
+        std::int32_t GreatestExponent = 16383;
+
+        // From a control word's PC and RC; PC's reserved 01 as 00.
+        static Control fromWord(std::uint16_t word) noexcept;
+
+        static constexpr Control binary32(Rounding mode) noexcept
+        {
+            return { .Mode = mode, .Precision = 24, .LeastExponent = -126, .GreatestExponent = 127 };
+        }
+
+        static constexpr Control binary64(Rounding mode) noexcept
+        {
+            return { .Mode = mode, .Precision = 53, .LeastExponent = -1022, .GreatestExponent = 1023 };
+        }
+    };
+
     struct Float80
     {
         // The significand, its integer bit explicit at bit 63.
@@ -32,11 +57,13 @@ namespace bjit::bil
         // NaN, or an operand the x87 refuses.
         bool isUnordered() const noexcept;
 
-        static Float80 add(Float80 left, Float80 right, Rounding rounding = Rounding::Nearest) noexcept;
-        static Float80 subtract(Float80 left, Float80 right, Rounding rounding = Rounding::Nearest) noexcept;
-        static Float80 multiply(Float80 left, Float80 right, Rounding rounding = Rounding::Nearest) noexcept;
-        static Float80 divide(Float80 left, Float80 right, Rounding rounding = Rounding::Nearest) noexcept;
-        static Float80 squareRoot(Float80 value, Rounding rounding = Rounding::Nearest) noexcept;
+        static Float80 add(Float80 left, Float80 right, Control control = {}) noexcept;
+        static Float80 subtract(Float80 left, Float80 right, Control control = {}) noexcept;
+        static Float80 multiply(Float80 left, Float80 right, Control control = {}) noexcept;
+        static Float80 divide(Float80 left, Float80 right, Control control = {}) noexcept;
+        static Float80 squareRoot(Float80 value, Control control = {}) noexcept;
+        // value rounded as control says.
+        static Float80 round(Float80 value, Control control) noexcept;
         // value times 2 to the power of scale truncated toward zero.
         static Float80 scale(Float80 value, Float80 scale) noexcept;
         // The remainder of left by right, exact: its quotient truncated toward zero, or
@@ -44,9 +71,6 @@ namespace bjit::bil
         static Float80 remainder(Float80 left, Float80 right, bool nearest) noexcept;
         // value rounded to an integer.
         static Float80 roundToIntegral(Float80 value, Rounding rounding) noexcept;
-        // value's significand rounded to bits, to nearest with ties to even, its exponent's
-        // range kept: the x87's precision control.
-        static Float80 roundSignificand(Float80 value, unsigned bits) noexcept;
 
         static bool equal(Float80 left, Float80 right) noexcept;
         static bool less(Float80 left, Float80 right) noexcept;

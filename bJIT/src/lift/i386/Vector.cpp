@@ -3,7 +3,8 @@
 
 // SSE and MMX, the Pentium III's: XMM registers are v128 slots, f32 lanes, and MMX ones i64
 // slots, kept apart from the x87 registers, worked on as the low half of a v128 whose high
-// half is zero. Arithmetic rounds to nearest; MXCSR's rounding control is followed where
+// half is zero. Scalar arithmetic rounds in MXCSR, as its rounding control, DAZ and FTZ
+// say; packed arithmetic rounds to nearest. MXCSR's rounding control is followed where
 // results become integers, by CVTSS2SI and CVTPS2PI.
 namespace bjit::lift
 {
@@ -166,10 +167,14 @@ namespace bjit::lift
         {
             writeXMM(first.reg.value, b().vector(code, lanes, { readXMM(first.reg.value), vectorOperand(second, 16) }));
         };
-        // The low lane of dest op= source.
+        // The low lane of dest op= source; arithmetic that rounds, in MXCSR.
         const auto scalar = [&](Opcode code)
         {
             setLane0(b().binary(code, lane0(readXMM(first.reg.value)), floatOperand(second)));
+        };
+        const auto scalarRounded = [&](Opcode code)
+        {
+            setLane0(b().emit(code, Type::F32, { lane0(readXMM(first.reg.value)), floatOperand(second), b().getState(slots::MXCSR) }));
         };
         const auto scalarUnary = [&](Opcode code)
         {
@@ -321,16 +326,16 @@ namespace bjit::lift
             writeRegister(first.reg.value, b().vector(Opcode::SignMask, LaneFormat::F32x4, { readXMM(second.reg.value) }));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_ADDSS:
-            scalar(Opcode::FAdd);
+            scalarRounded(Opcode::FAdd);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_SUBSS:
-            scalar(Opcode::FSub);
+            scalarRounded(Opcode::FSub);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MULSS:
-            scalar(Opcode::FMul);
+            scalarRounded(Opcode::FMul);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_DIVSS:
-            scalar(Opcode::FDiv);
+            scalarRounded(Opcode::FDiv);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MINSS:
             scalar(Opcode::FMin);
@@ -339,7 +344,7 @@ namespace bjit::lift
             scalar(Opcode::FMax);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_SQRTSS:
-            scalarUnary(Opcode::FSqrt);
+            setLane0(b().emit(Opcode::FSqrt, Type::F32, { floatOperand(second), b().getState(slots::MXCSR) }));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_RCPSS:
             scalarUnary(Opcode::FRecip);

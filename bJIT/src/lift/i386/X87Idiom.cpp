@@ -327,45 +327,25 @@ namespace bjit::lift
                 return op.Code == Opcode::Add && op.Operands[0] == base && opOf(op.Operands[1]).Code == Opcode::Const && opOf(op.Operands[1]).Immediate == offset;
             }
 
-            // Whether value is bit of the control word.
-            bool isControlBit(std::uint32_t value, std::uint32_t bit) const
+            // Whether value is the control word.
+            bool isControl(std::uint32_t value) const
             {
                 const Op& op = opOf(value);
-                return op.Code == Opcode::Extract && op.Immediate == bit && op.Auxiliary == 1 && opOf(op.Operands[0]).Code == Opcode::GetState && opOf(op.Operands[0]).Immediate == slots::FPUControl;
+                return op.Code == Opcode::GetState && op.Immediate == slots::FPUControl;
             }
 
-            // Whether value is select(control bit, kept, roundfloat(kept's operand, bits)), and
-            // what it keeps.
-            std::optional<std::uint32_t> narrowed(std::uint32_t value, std::uint32_t bit, std::uint32_t bits) const
-            {
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::Select || !isControlBit(op.Operands[0], bit))
-                {
-                    return std::nullopt;
-                }
-                const Op& round = opOf(op.Operands[2]);
-                if (round.Code != Opcode::RoundFloat || round.Immediate != bits)
-                {
-                    return std::nullopt;
-                }
-                return op.Operands[1];
-            }
-
-            // The value inside roundAsPrecision: rounded to 24 bits unless PC's bit 9 is set,
-            // then to 53 unless bit 8 is too.
+            // value, where it is an f80 op that rounds in the control word, as the host's
+            // x87 rounds in the title's.
             std::optional<std::uint32_t> rounded(std::uint32_t value) const
             {
-                const std::optional<std::uint32_t> doubled = narrowed(value, 9, 24);
-                const std::optional<std::uint32_t> kept = doubled ? narrowed(*doubled, 8, 53) : std::nullopt;
-                const auto roundsKept = [&](std::uint32_t select)
-                {
-                    return opOf(opOf(select).Operands[2]).Operands[0] == *kept;
-                };
-                if (!kept || !roundsKept(value) || !roundsKept(*doubled))
+                const Op& op = opOf(value);
+                const std::uint32_t environment = bil::info(op.Code).OperandCount - 1;
+                const bool rounds = bil::info(op.Code).Shape == bil::Shape::RoundedBinary || bil::info(op.Code).Shape == bil::Shape::RoundedUnary;
+                if (!rounds || op.DataType != Type::F80 || !isControl(op.Operands[environment]))
                 {
                     return std::nullopt;
                 }
-                return kept;
+                return value;
             }
 
             // FRound by the control word's rounding control.
@@ -597,12 +577,12 @@ namespace bjit::lift
                     return true;
                 }
                 found.Operation = X87Operation::Store;
-                if (stored.Code == Opcode::FConvert && store.DataType == Type::F64 && isRead(stored.Operands[0], 0))
+                if (stored.Code == Opcode::FConvert && store.DataType == Type::F64 && isRead(stored.Operands[0], 0) && isControl(stored.Operands[1]))
                 {
                     found.Place = X87Place::Real64;
                     return true;
                 }
-                if (stored.Code == Opcode::FConvert && store.DataType == Type::F32 && isRead(stored.Operands[0], 0))
+                if (stored.Code == Opcode::FConvert && store.DataType == Type::F32 && isRead(stored.Operands[0], 0) && isControl(stored.Operands[1]))
                 {
                     found.Place = X87Place::Real32;
                     return true;

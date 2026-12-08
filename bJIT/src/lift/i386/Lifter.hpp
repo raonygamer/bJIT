@@ -242,12 +242,14 @@ namespace bjit::lift
         bil::Value moveTop(bil::Value top, std::int32_t by);
         void popStack(bil::Value top, std::uint32_t count);
         void pushStack(bil::Value value);
-        // A float in memory, of 32, 64 or 80 bits, as an f64; and an f64 stored as one.
+        // A float in memory, of 32, 64 or 80 bits, as an f80; and an f80 stored as one, rounded
+        // as the control word's RC says.
         bil::Value loadReal(const ZydisDecodedOperand& operand);
         void storeReal(bil::Value at, bil::Value value, std::uint32_t width, bil::Ordering order);
         bil::Value loadInteger(const ZydisDecodedOperand& operand);
-        // An arithmetic result rounded as the control word's precision control says.
-        bil::Value roundAsPrecision(bil::Value value);
+        // An f80 operation that rounds, in the control word: its PC and RC.
+        bil::Value rounded(bil::Opcode code, bil::Value left, bil::Value right);
+        bil::Value squareRoot(bil::Value value);
         // An f80's sign bit.
         bil::Value signOf(bil::Value value);
         // The control word's rounding control, as FRound takes it.

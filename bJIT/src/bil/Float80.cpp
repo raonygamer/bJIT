@@ -203,43 +203,71 @@ namespace bjit::bil
             return rounding == Rounding::Nearest || (rounding == Rounding::Up && !negative) || (rounding == Rounding::Down && negative);
         }
 
-        // The f80 nearest value as rounding says, value being significand × 2^(exponent −
-        // 127), significand's top bit set.
-        Float80 roundPack(bool negative, std::int32_t exponent, Wide significand, Rounding rounding) noexcept
+        // The value nearest significand × 2^(exponent − 127), significand's top bit set, as
+        // control says: its significand field's low bits dropped where the precision is
+        // reduced, a denormal's as a normal's, and below the least exponent denormal. A
+        // value of a narrower format's range, denormal there, is normal as an f80.
+        Float80 roundPack(bool negative, std::int32_t exponent, Wide significand, Control control) noexcept
         {
-            // The bit at 127 is the integer bit, of exponent − 63 + 63 + Bias.
-            std::int32_t biased = exponent + Bias;
-            if (biased < 1)
+            // exponent is the integer bit's, at bit 127 of significand.
+            if (exponent < control.LeastExponent)
             {
-                significand = shiftRightJamming(significand, static_cast<std::uint32_t>(std::min<std::int64_t>(1 - static_cast<std::int64_t>(biased), 128)));
-                biased = 0;
+                significand = shiftRightJamming(significand, static_cast<std::uint32_t>(std::min<std::int64_t>(static_cast<std::int64_t>(control.LeastExponent) - exponent, 128)));
+                exponent = control.LeastExponent;
             }
+            const std::uint32_t dropped = 64u - control.Precision;
+            // The kept bits at the bottom, and the rest from bit 63 down.
             std::uint64_t kept = significand.High;
-            if (roundsUp(rounding, negative, kept, significand.Low))
+            std::uint64_t rest = significand.Low;
+            if (dropped != 0)
             {
-                kept++;
-                if (kept == 0)
+                rest = (kept << control.Precision) | (significand.Low != 0 ? 1 : 0);
+                kept >>= dropped;
+            }
+            const bool up = roundsUp(control.Mode, negative, kept, rest);
+            std::uint64_t field = 0;
+            if (dropped == 0)
+            {
+                field = kept + (up ? 1 : 0);
+                if (up && field == 0)
                 {
-                    kept = IntegerBit;
-                    biased++;
-                }
-                else if (biased == 0 && (kept & IntegerBit) != 0)
-                {
-                    biased = 1;
+                    field = IntegerBit;
+                    exponent++;
                 }
             }
-            if (biased >= static_cast<std::int32_t>(MaxExponent))
+            else
             {
-                return overflowsToInfinity(rounding, negative) ? infinity(negative) : make(negative, MaxExponent - 1, ~std::uint64_t{ 0 });
+                kept += up ? 1 : 0;
+                if ((kept >> control.Precision) != 0)
+                {
+                    kept >>= 1;
+                    exponent++;
+                }
+                field = kept << dropped;
             }
-            return make(negative, static_cast<std::uint32_t>(biased), kept);
+            if (exponent > control.GreatestExponent)
+            {
+                return overflowsToInfinity(control.Mode, negative) ? infinity(negative) : make(negative, static_cast<std::uint32_t>(control.GreatestExponent + Bias), ~std::uint64_t{ 0 } << dropped);
+            }
+            if (field == 0)
+            {
+                return zero(negative);
+            }
+            if ((field & IntegerBit) == 0 && exponent + Bias > 1)
+            {
+                const auto zeros = static_cast<std::int32_t>(std::countl_zero(field));
+                field <<= zeros;
+                exponent -= zeros;
+            }
+            const std::int32_t biased = (field & IntegerBit) != 0 ? exponent + Bias : 0;
+            return make(negative, static_cast<std::uint32_t>(biased), field);
         }
 
         // value × 2^(exponent − 127), any bits set, normalized and rounded.
-        Float80 normalizeRound(bool negative, std::int32_t exponent, Wide value, Rounding rounding) noexcept
+        Float80 normalizeRound(bool negative, std::int32_t exponent, Wide value, Control control) noexcept
         {
             const std::uint32_t zeros = leadingZeros(value);
-            return roundPack(negative, exponent - static_cast<std::int32_t>(zeros), shiftLeft(value, zeros), rounding);
+            return roundPack(negative, exponent - static_cast<std::int32_t>(zeros), shiftLeft(value, zeros), control);
         }
 
         Float80 quiet(Float80 value) noexcept
@@ -291,7 +319,7 @@ namespace bjit::bil
             return false;
         }
 
-        Float80 sum(Float80 left, Float80 right, bool negateRight, Rounding rounding) noexcept
+        Float80 sum(Float80 left, Float80 right, bool negateRight, Control control) noexcept
         {
             Float80 result;
             if (special(left, right, result))
@@ -310,17 +338,17 @@ namespace bjit::bil
             }
             if (isZero(left) && isZero(right))
             {
-                return zero(leftNegative == rightNegative ? leftNegative : rounding == Rounding::Down);
+                return zero(leftNegative == rightNegative ? leftNegative : control.Mode == Rounding::Down);
             }
             if (isZero(right))
             {
                 const Unpacked kept = unpack(left);
-                return roundPack(leftNegative, kept.Exponent, { kept.Significand, 0 }, rounding);
+                return roundPack(leftNegative, kept.Exponent, { kept.Significand, 0 }, control);
             }
             if (isZero(left))
             {
                 const Unpacked kept = unpack(right);
-                return roundPack(rightNegative, kept.Exponent, { kept.Significand, 0 }, rounding);
+                return roundPack(rightNegative, kept.Exponent, { kept.Significand, 0 }, control);
             }
             Unpacked big = unpack(left);
             Unpacked small = unpack(right);
@@ -341,16 +369,16 @@ namespace bjit::bil
                 {
                     total = shiftRightJamming(total, 1);
                     total.High |= IntegerBit;
-                    return roundPack(big.Negative, big.Exponent + 1, total, rounding);
+                    return roundPack(big.Negative, big.Exponent + 1, total, control);
                 }
-                return roundPack(big.Negative, big.Exponent, total, rounding);
+                return roundPack(big.Negative, big.Exponent, total, control);
             }
             const Wide difference = subtractWide(larger, smaller);
             if (isZero(difference))
             {
-                return zero(rounding == Rounding::Down);
+                return zero(control.Mode == Rounding::Down);
             }
-            return normalizeRound(big.Negative, big.Exponent, difference, rounding);
+            return normalizeRound(big.Negative, big.Exponent, difference, control);
         }
 
         // value's magnitude truncated to an integer, saturated at limit.
@@ -453,22 +481,29 @@ namespace bjit::bil
         }
     }
 
+    Control Control::fromWord(std::uint16_t word) noexcept
+    {
+        // By PC: 00 24 bits, 01 reserved, 10 53, 11 64.
+        constexpr std::uint8_t PrecisionTable[] = { 24, 24, 53, 64 };
+        return { .Mode = static_cast<Rounding>((word >> 10) & 3), .Precision = PrecisionTable[(word >> 8) & 3] };
+    }
+
     bool Float80::isUnordered() const noexcept
     {
         return isNaN(*this) || isRefused(*this);
     }
 
-    Float80 Float80::add(Float80 left, Float80 right, Rounding rounding) noexcept
+    Float80 Float80::add(Float80 left, Float80 right, Control control) noexcept
     {
-        return sum(left, right, false, rounding);
+        return sum(left, right, false, control);
     }
 
-    Float80 Float80::subtract(Float80 left, Float80 right, Rounding rounding) noexcept
+    Float80 Float80::subtract(Float80 left, Float80 right, Control control) noexcept
     {
-        return sum(left, right, true, rounding);
+        return sum(left, right, true, control);
     }
 
-    Float80 Float80::multiply(Float80 left, Float80 right, Rounding rounding) noexcept
+    Float80 Float80::multiply(Float80 left, Float80 right, Control control) noexcept
     {
         Float80 result;
         if (special(left, right, result))
@@ -487,10 +522,10 @@ namespace bjit::bil
         const Unpacked x = unpack(left);
         const Unpacked y = unpack(right);
         // x × y is their product × 2^(x's + y's exponents − 126).
-        return normalizeRound(negative, x.Exponent + y.Exponent + 1, multiplyWide(x.Significand, y.Significand), rounding);
+        return normalizeRound(negative, x.Exponent + y.Exponent + 1, multiplyWide(x.Significand, y.Significand), control);
     }
 
-    Float80 Float80::divide(Float80 left, Float80 right, Rounding rounding) noexcept
+    Float80 Float80::divide(Float80 left, Float80 right, Control control) noexcept
     {
         Float80 result;
         if (special(left, right, result))
@@ -540,10 +575,10 @@ namespace bjit::bil
         Wide significand = shiftLeft(quotient, zeros);
         significand.Low |= remainder != 0 ? 1 : 0;
         // x / y is the quotient × 2^(x's − y's exponents − 65).
-        return roundPack(negative, x.Exponent - y.Exponent + 62 - static_cast<std::int32_t>(zeros), significand, rounding);
+        return roundPack(negative, x.Exponent - y.Exponent + 62 - static_cast<std::int32_t>(zeros), significand, control);
     }
 
-    Float80 Float80::squareRoot(Float80 value, Rounding rounding) noexcept
+    Float80 Float80::squareRoot(Float80 value, Control control) noexcept
     {
         if (isRefused(value))
         {
@@ -596,7 +631,25 @@ namespace bjit::bil
         {
             rest = isBelow({ 0, root }, remainder) ? Half | 1 : 1;
         }
-        return roundPack(false, power / 2 + 63, { root, rest }, rounding);
+        return roundPack(false, power / 2 + 63, { root, rest }, control);
+    }
+
+    Float80 Float80::round(Float80 value, Control control) noexcept
+    {
+        if (isRefused(value))
+        {
+            return Indefinite;
+        }
+        if (isNaN(value))
+        {
+            return quiet(value);
+        }
+        if (isZero(value) || isInfinity(value))
+        {
+            return value;
+        }
+        const Unpacked x = unpack(value);
+        return roundPack(x.Negative, x.Exponent, { x.Significand, 0 }, control);
     }
 
     Float80 Float80::scale(Float80 value, Float80 scale) noexcept
@@ -628,7 +681,7 @@ namespace bjit::bil
             power = by.Negative ? -magnitude : magnitude;
         }
         const Unpacked x = unpack(value);
-        return roundPack(x.Negative, static_cast<std::int32_t>(x.Exponent + power), { x.Significand, 0 }, Rounding::Nearest);
+        return roundPack(x.Negative, static_cast<std::int32_t>(x.Exponent + power), { x.Significand, 0 }, Control{});
     }
 
     Float80 Float80::remainder(Float80 left, Float80 right, bool nearest) noexcept
@@ -649,7 +702,7 @@ namespace bjit::bil
         const Unpacked x = unpack(left);
         if (isInfinity(right))
         {
-            return roundPack(x.Negative, x.Exponent, { x.Significand, 0 }, Rounding::Nearest);
+            return roundPack(x.Negative, x.Exponent, { x.Significand, 0 }, Control{});
         }
         const Unpacked y = unpack(right);
         bool negative = x.Negative;
@@ -691,14 +744,14 @@ namespace bjit::bil
                 const Wide scaledDivisor = distance == -1 ? shiftLeft(divisor, 1) : divisor;
                 const Wide difference = subtractWide(scaledDivisor, { 0, remainder });
                 negative = !negative;
-                return normalizeRound(negative, exponent + 64, difference, Rounding::Nearest);
+                return normalizeRound(negative, exponent + 64, difference, Control{});
             }
         }
         if (remainder == 0)
         {
             return zero(x.Negative);
         }
-        return normalizeRound(negative, exponent + 64, { 0, remainder }, Rounding::Nearest);
+        return normalizeRound(negative, exponent + 64, { 0, remainder }, Control{});
     }
 
     Float80 Float80::roundToIntegral(Float80 value, Rounding rounding) noexcept
@@ -718,7 +771,7 @@ namespace bjit::bil
         const Unpacked x = unpack(value);
         if (x.Exponent >= 63)
         {
-            return roundPack(x.Negative, x.Exponent, { x.Significand, 0 }, Rounding::Nearest);
+            return roundPack(x.Negative, x.Exponent, { x.Significand, 0 }, Control{});
         }
         // The integer part, and the fraction aligned at bit 63.
         std::uint64_t whole = 0;
@@ -741,25 +794,7 @@ namespace bjit::bil
         {
             return zero(x.Negative);
         }
-        return normalizeRound(x.Negative, 127, { 0, whole }, Rounding::Nearest);
-    }
-
-    Float80 Float80::roundSignificand(Float80 value, unsigned bits) noexcept
-    {
-        const unsigned dropped = 64 - bits;
-        if (dropped == 0 || exponentOf(value) == MaxExponent)
-        {
-            return value;
-        }
-        const std::uint64_t half = std::uint64_t{ 1 } << (dropped - 1);
-        const std::uint64_t kept = (value.Significand >> dropped) & 1;
-        const std::uint64_t sum = value.Significand + (half - 1 + kept);
-        if (sum < value.Significand)
-        {
-            // A carry out of the integer bit sets it again, an exponent up.
-            return { IntegerBit, static_cast<std::uint16_t>(value.Top + 1) };
-        }
-        return { sum & ~((std::uint64_t{ 1 } << dropped) - 1), value.Top };
+        return normalizeRound(x.Negative, 127, { 0, whole }, Control{});
     }
 
     namespace
