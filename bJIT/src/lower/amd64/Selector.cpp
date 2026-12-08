@@ -1,9 +1,9 @@
 #include "lower/amd64/Selector.hpp"
 
 #include "bil/FlagIdiom.hpp"
-#include "lift/i386/DivideIdiom.hpp"
 #include "lift/i386/StringIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/WideIdiom.hpp"
 #include "lift/i386/X87Idiom.hpp"
 
 #include <array>
@@ -287,6 +287,12 @@ namespace bjit::lower::amd64
             return FormTable[static_cast<std::size_t>(form)];
         }
 
+        // The host instruction of each WideOperation, unsigned and signed.
+        constexpr InstId WideFormTable[][2] = {
+            { x86::Inst::kIdMul, x86::Inst::kIdImul },
+            { x86::Inst::kIdDiv, x86::Inst::kIdIdiv },
+        };
+
         // The status flags' group: the op whose result they describe, the form of host
         // instruction that computes it and sets them, and what it computes from.
         struct Group
@@ -296,6 +302,9 @@ namespace bjit::lower::amd64
             std::uint32_t Left = 0;
             std::uint32_t Right = 0;
             std::uint32_t Count = 0;
+            // A shift or rotate by CL: the count, which leaves the flags as they were where
+            // it is zero. Nothing for one by Count.
+            std::uint32_t Counted = Nothing;
         };
 
         // Where a value already is: a temporary, or a title register it was written to,
@@ -699,6 +708,7 @@ namespace bjit::lower::amd64
                 {
                     return true;
                 }
+                const std::uint32_t counted = unwrapCounted(written);
                 std::uint32_t root = Nothing;
                 if ((mask & bitOf(slots::ZF)) != 0)
                 {
@@ -723,6 +733,7 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 Group candidate;
+                candidate.Counted = counted;
                 std::uint32_t defined = 0;
                 std::uint32_t undefined = 0;
                 if (!classify(root, written, mask, candidate, defined, undefined))
@@ -752,6 +763,67 @@ namespace bjit::lower::amd64
                     }
                 }
                 return true;
+            }
+
+            // A shift or rotate by CL writes each flag as select(count == 0, the flag, what it
+            // computes): where every flag written is, the count, and the flags what they
+            // compute; Nothing, with the flags as they are, where they are not.
+            std::uint32_t unwrapCounted(std::array<std::uint32_t, slots::OF + 1>& written) const
+            {
+                std::uint32_t count = Nothing;
+                std::array<std::uint32_t, slots::OF + 1> computed = written;
+                for (const std::uint32_t slot : StatusFlag)
+                {
+                    if (written[slot] == Nothing)
+                    {
+                        continue;
+                    }
+                    const Op& select = opOf(written[slot]);
+                    if (select.Code != Opcode::Select)
+                    {
+                        return Nothing;
+                    }
+                    const Op& zero = opOf(select.Operands[0]);
+                    const Op& kept = opOf(select.Operands[1]);
+                    if (zero.Code != Opcode::Equal || !isConstant(zero.Operands[1], 0) || kept.Code != Opcode::GetState || kept.Immediate != slot || m_ReadVersion[select.Operands[1]] != 0)
+                    {
+                        return Nothing;
+                    }
+                    if (count != Nothing && zero.Operands[0] != count)
+                    {
+                        return Nothing;
+                    }
+                    count = zero.Operands[0];
+                    computed[slot] = select.Operands[2];
+                }
+                if (count == Nothing || !isCountInCL(count))
+                {
+                    return Nothing;
+                }
+                written = computed;
+                return count;
+            }
+
+            // CL masked to five bits, as the instruction found it.
+            bool isCountInCL(std::uint32_t count) const
+            {
+                const Op& masked = opOf(count);
+                if (masked.Code != Opcode::And || masked.DataType != Type::I32 || !isConstant(masked.Operands[1], 31))
+                {
+                    return false;
+                }
+                const Op& extended = opOf(masked.Operands[0]);
+                if (extended.Code != Opcode::ZeroExtend)
+                {
+                    return false;
+                }
+                const Op& low = opOf(extended.Operands[0]);
+                if (low.Code != Opcode::Extract || low.Immediate != 0 || low.Auxiliary != 8)
+                {
+                    return false;
+                }
+                const std::uint32_t read = low.Operands[0];
+                return opOf(read).Code == Opcode::GetState && opOf(read).Immediate == slots::ECX && m_ReadVersion[read] == 0;
             }
 
             const Op& opOf(std::uint32_t value) const
@@ -934,7 +1006,12 @@ namespace bjit::lower::amd64
                     count = opOf(count).Operands[0];
                 }
                 const Op& countOp = opOf(count);
-                if (countOp.Code != Opcode::Const || countOp.Immediate == 0 || written[slots::CF] == Nothing || written[slots::OF] == Nothing)
+                const bool byCL = group.Counted != Nothing;
+                if (written[slots::CF] == Nothing || written[slots::OF] == Nothing)
+                {
+                    return false;
+                }
+                if ((byCL && count != group.Counted) || (!byCL && (countOp.Code != Opcode::Const || countOp.Immediate == 0)))
                 {
                     return false;
                 }
@@ -950,9 +1027,9 @@ namespace bjit::lower::amd64
                 }
                 group.Kind = left ? Form::RotateLeft : Form::RotateRight;
                 group.Left = op.Operands[0];
-                group.Count = static_cast<std::uint32_t>(countOp.Immediate);
+                group.Count = byCL ? 0 : static_cast<std::uint32_t>(countOp.Immediate);
                 defined = bitOf(slots::CF);
-                if (group.Count != 1)
+                if (byCL || group.Count != 1)
                 {
                     undefined = bitOf(slots::OF);
                     return true;
@@ -1056,12 +1133,19 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
+                group.Left = value;
+                if (group.Counted != Nothing)
+                {
+                    // By CL: OF is defined for a count of one only, which CL may not be.
+                    defined = bitOf(slots::CF) | bitOf(slots::PF) | bitOf(slots::ZF) | bitOf(slots::SF);
+                    undefined = bitOf(slots::AF) | bitOf(slots::OF);
+                    return count == group.Counted;
+                }
                 const Op& countOp = opOf(count);
                 if (countOp.Code != Opcode::Const || countOp.Immediate == 0)
                 {
                     return false;
                 }
-                group.Left = value;
                 group.Count = static_cast<std::uint32_t>(countOp.Immediate);
                 // OF is defined for a count of one only, AF never.
                 defined = bitOf(slots::CF) | bitOf(slots::PF) | bitOf(slots::ZF) | bitOf(slots::SF);
@@ -1614,6 +1698,24 @@ namespace bjit::lower::amd64
                 {
                 case Opcode::Const:
                     return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, Imm(static_cast<std::int32_t>(op.Immediate)) }));
+                case Opcode::GetState: {
+                    // The title's FS base, the thread's KPCR, from its home in the context.
+                    if (op.Immediate != slots::KPCR)
+                    {
+                        return false;
+                    }
+                    const std::uint32_t offset = lift::titleLayout().slot(slots::KPCR).Home.Offset;
+                    return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, x86::dword_ptr(x86::r15, static_cast<std::int32_t>(offset)) }));
+                }
+                case Opcode::ShiftRightArithmetic: {
+                    // EAX's sign into EDX: CDQ, which keeps the flags.
+                    const std::optional<x86::Gp> source = registerOf(op.Operands[0], 32);
+                    if (width != 32 || !isConstant(op.Operands[1], 31) || target.Register.id() != x86::edx.id() || !source || source->id() != x86::eax.id())
+                    {
+                        return false;
+                    }
+                    return last(target, value, kept, instruction(x86::Inst::kIdCdq, { x86::edx, x86::eax }));
+                }
                 case Opcode::Load: {
                     const std::optional<Memory> place = memoryOf(op.Operands[0], width / 8);
                     if (!place)
@@ -1716,7 +1818,9 @@ namespace bjit::lower::amd64
                     const std::optional<x86::CondCode> condition = conditionOf(op.Operands[0]);
                     const std::optional<x86::Gp> chosen = registerOf(op.Operands[1], 32);
                     const std::optional<x86::Gp> otherwise = registerOf(op.Operands[2], 32);
-                    if (!condition || !chosen || !otherwise || chosen->id() == target.Register.id())
+                    const Op& loaded = opOf(op.Operands[1]);
+                    const bool fromMemory = !chosen && loaded.Code == Opcode::Load && loaded.DataType == Type::I32;
+                    if (!condition || !otherwise || (!chosen && !fromMemory) || (chosen && chosen->id() == target.Register.id()))
                     {
                         return false;
                     }
@@ -1724,7 +1828,18 @@ namespace bjit::lower::amd64
                     {
                         return false;
                     }
-                    return last(target, value, kept, instruction(x86::Inst::cmovcc_from_cond(*condition), { wide, *chosen }), FlagEffect::Reads);
+                    // From memory, which CMOV reads whatever the condition, as the lifter
+                    // does: its address formed after the move, from what is current then.
+                    std::optional<Operand> source = chosen;
+                    if (fromMemory)
+                    {
+                        source = operandOf(op.Operands[1], 32, false, true);
+                        if (!source || !source->is_mem())
+                        {
+                            return false;
+                        }
+                    }
+                    return last(target, value, kept, instruction(x86::Inst::cmovcc_from_cond(*condition), { wide, *source }), FlagEffect::Reads);
                 }
                 default:
                     return false;
@@ -1795,10 +1910,20 @@ namespace bjit::lower::amd64
                     break;
                 }
                 default:
-                    step = instruction(info.Id, { reg, Imm(group.Count) });
+                    step = instruction(info.Id, { reg, countOperand(group) });
                     break;
                 }
                 return last(target, root, kept, step, FlagEffect::Writes);
+            }
+
+            // A shift's or rotate's count: CL, or the constant.
+            static Operand countOperand(const Group& group)
+            {
+                if (group.Counted != Nothing)
+                {
+                    return x86::cl;
+                }
+                return Imm(group.Count);
             }
 
             // The group's root computed into memory, where the store whose value it is
@@ -1828,7 +1953,7 @@ namespace bjit::lower::amd64
                     break;
                 }
                 default:
-                    step = instruction(info.Id, { place.Access, Imm(group.Count) });
+                    step = instruction(info.Id, { place.Access, countOperand(group) });
                     break;
                 }
                 m_Produced = true;
@@ -1933,10 +2058,6 @@ namespace bjit::lower::amd64
                 switch (op.Code)
                 {
                 case Opcode::Add:
-                    if (opOf(op.Operands[1]).Code == Opcode::GetState && opOf(op.Operands[1]).Immediate == slots::KPCR)
-                    {
-                        return false;
-                    }
                     return address(op.Operands[0], form) && address(op.Operands[1], form);
                 case Opcode::Sub:
                     if (opOf(op.Operands[1]).Code != Opcode::Const)
@@ -2375,6 +2496,36 @@ namespace bjit::lower::amd64
                 return finish({ .Selected = instruction(x86::Inst::kIdLea, { x86::r9, x86::ptr(x86::r12, temporary->r64()) }), .Writes = slots::ESP, .Version = m_WriteVersion[m_At], .Released = { *temporary } });
             }
 
+            // The flags as LAHF loads them: SF, ZF, AF, PF and CF in EFLAGS' places, bit 1 set,
+            // as Lifter::loadFlags ors them together.
+            bool isFlagByte(std::uint32_t value) const
+            {
+                constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 5> Place = { { { slots::CF, 0 }, { slots::PF, 2 }, { slots::AF, 4 }, { slots::ZF, 6 }, { slots::SF, 7 } } };
+                std::uint32_t found = 0;
+                std::uint32_t at = value;
+                for (std::size_t i = Place.size(); i-- > 0;)
+                {
+                    const Op& both = opOf(at);
+                    if (both.Code != Opcode::Or || both.DataType != Type::I8)
+                    {
+                        return false;
+                    }
+                    const Op& shifted = opOf(both.Operands[1]);
+                    if (shifted.Code != Opcode::ShiftLeft || !isConstant(shifted.Operands[1], Place[i].second))
+                    {
+                        return false;
+                    }
+                    const Op& extended = opOf(shifted.Operands[0]);
+                    if (extended.Code != Opcode::ZeroExtend || opOf(extended.Operands[0]).Code != Opcode::GetState || opOf(extended.Operands[0]).Immediate != Place[i].first)
+                    {
+                        return false;
+                    }
+                    found++;
+                    at = both.Operands[0];
+                }
+                return found == Place.size() && isConstant(at, 2);
+            }
+
             // A write of part of a title register: an insert into what the register held.
             bool setPart(std::uint32_t slot, std::uint32_t value)
             {
@@ -2417,6 +2568,10 @@ namespace bjit::lower::amd64
                         return false;
                     }
                     return finish({ .Selected = instruction(x86::Inst::setcc_from_cond(*condition), { view }), .Writes = slot, .Version = m_WriteVersion[m_At], .Flags = FlagEffect::Reads, .Uses = { value } });
+                }
+                if (view.id() == x86::ah.id() && view.is_gp8_hi() && isFlagByte(part))
+                {
+                    return finish({ .Selected = instruction(x86::Inst::kIdLahf, { x86::ah }), .Writes = slot, .Version = m_WriteVersion[m_At], .Flags = FlagEffect::Reads, .Uses = { value } });
                 }
                 if (isIn(part, view, width))
                 {
@@ -2715,26 +2870,20 @@ namespace bjit::lower::amd64
 
     namespace
     {
-        // DIV and IDIV of EDX:EAX by a register: the host's, where the title's flags, which
-        // it leaves undefined, are not read after it. Its #DE fault, which changes nothing,
-        // is the title's through the fault handler.
-        std::optional<Outcome> selectDivide(Translation& translation, const bil::Block& block, Address next, bool continues)
+        // MUL and IMUL into EDX:EAX, and DIV and IDIV of it, by a register: the host's, which
+        // leaves the flags x86 leaves undefined as it does. A division's #DE fault, which
+        // changes nothing, is the title's through the fault handler.
+        std::optional<Outcome> selectWide(Translation& translation, const bil::Block& block, Address next, bool continues)
         {
-            const std::optional<lift::DivideMatch> match = lift::matchDivide(block, next);
-            if (!match || translation.flagsLiveAfter())
+            const std::optional<lift::WideMatch> match = lift::matchWide(block, next);
+            if (!match)
             {
                 return std::nullopt;
             }
             x86::Assembler& a = translation.assembler();
-            const x86::Gp divisor = pinned(match->Divisor).r32();
-            if (match->Signed)
-            {
-                a.idiv(x86::edx, x86::eax, divisor);
-            }
-            else
-            {
-                a.div(x86::edx, x86::eax, divisor);
-            }
+            const x86::Gp source = pinned(match->Source).r32();
+            const InstId id = WideFormTable[static_cast<std::size_t>(match->Operation)][match->Signed];
+            a.emit(id, x86::edx, x86::eax, source);
             if (continues)
             {
                 return Outcome::Continue;
@@ -2750,7 +2899,7 @@ namespace bjit::lower::amd64
         {
             return outcome;
         }
-        if (const std::optional<Outcome> outcome = selectDivide(translation, block, next, continues))
+        if (const std::optional<Outcome> outcome = selectWide(translation, block, next, continues))
         {
             return outcome;
         }

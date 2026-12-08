@@ -1,0 +1,33 @@
+#pragma once
+
+#include "bil/Block.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <cstdint>
+#include <optional>
+
+// The shapes Lifter::widen and Lifter::divide write at 32 bits, by a register, recognized
+// whole: MUL and IMUL of EAX into EDX:EAX, and DIV and IDIV of EDX:EAX. A lowering that has
+// the host's own runs it in place of the lifted ops; a division's #DE fault is the host's.
+namespace bjit::lift
+{
+    enum class WideOperation : std::uint8_t
+    {
+        Multiply,
+        Divide
+    };
+
+    struct WideMatch
+    {
+        WideOperation Operation = WideOperation::Multiply;
+        bool Signed = false;
+        // The title register slot of the multiplier or divisor.
+        std::uint32_t Source = 0;
+    };
+
+    // Whether block, lifted from one title instruction that goes on at next, is MUL, IMUL,
+    // DIV or IDIV with a 32-bit register operand, as Lifter::widen and Lifter::divide lift
+    // them.
+    std::optional<WideMatch> matchWide(const bil::Block& block, Address next);
+}

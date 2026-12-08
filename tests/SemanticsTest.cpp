@@ -267,6 +267,15 @@ namespace bjit::tests
                 a.stc();
                 a.shl(x86::edx, x86::cl);
             }, { { 0, 0, 0x20, 0x1234 }, 1, AllFlags, 0 });
+            expect("shl ecx, cl", { 0, 0, 3, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::ecx, x86::cl);
+            }, { { 0, 0, 0x18, 0 }, 0x04, ShiftFlags, 0 });
+            expect("stc; ror eax, cl by 0", { 0x12345678, 0, 0x20, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.ror(x86::eax, x86::cl);
+            }, { { 0x12345678, 0, 0x20, 0 }, 1, Carry, 0 });
             expect("shr dh, 1", { 0, 0, 0, 0x8100 }, 0, [](A& a)
             {
                 a.shr(x86::dh, 1);

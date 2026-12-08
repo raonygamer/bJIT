@@ -173,6 +173,8 @@ namespace bjit::tests
                 0x64, 0xA1, 0x1C, 0x00, 0x00, 0x00,       // mov eax, fs:[0x1C] (SelfPcr)
                 0x64, 0x8B, 0x0D, 0x28, 0x00, 0x00, 0x00, // mov ecx, fs:[0x28] (CurrentThread)
                 0x64, 0x8B, 0x15, 0x04, 0x00, 0x00, 0x00, // mov edx, fs:[0x04] (StackBase)
+                0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00, // mov fs:[0], ecx (ExceptionList)
+                0x64, 0x8B, 0x35, 0x00, 0x00, 0x00, 0x00, // mov esi, fs:[0]
                 0xC3,                                     // ret
             };
             const auto stop = run(code);
@@ -184,6 +186,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX != 0 && stop->Registers.EAX < 0x80000000);
             BJIT_CHECK(stop->Registers.ECX == stop->Registers.EAX + 0x1000);
             BJIT_CHECK(stop->Registers.EDX == stop->Registers.ESP);
+            BJIT_CHECK(stop->Registers.ESI == stop->Registers.ECX);
         });
 
         const TestCase s_KernelCall("Calls through the kernel thunk table stop with the ordinal", []
