@@ -36,6 +36,7 @@ set(BJIT_SOURCES
     src/lift/i386/Shift.cpp
     src/lift/i386/String.cpp
     src/lift/i386/TitleLayout.cpp
+    src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
     src/magnum/EntryCounterTable.cpp

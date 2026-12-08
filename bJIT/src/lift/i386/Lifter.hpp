@@ -226,6 +226,26 @@ namespace bjit::lift
         void examine();
         Outcome x87();
 
+        // Vector.cpp
+        bil::Value readXMM(ZydisRegister reg);
+        void writeXMM(ZydisRegister reg, bil::Value value);
+        bil::Value readMM(ZydisRegister reg);
+        void writeMM(ZydisRegister reg, bil::Value value);
+        // An i64 as the low half of a v128 whose high half is zero, and a v128's low half.
+        bil::Value toVector(bil::Value quadword);
+        bil::Value lowHalf(bil::Value vector);
+        // An MMX register, an XMM register's low half, or 64 bits of memory, as an i64.
+        bil::Value quadwordOperand(const ZydisDecodedOperand& operand);
+        // An XMM register, an MMX register in the low half, or bytes of memory from the
+        // low lane up, the rest zero, as a v128.
+        bil::Value vectorOperand(const ZydisDecodedOperand& operand, std::uint32_t bytes);
+        // An XMM register's low lane, or a float in memory, as an f32.
+        bil::Value floatOperand(const ZydisDecodedOperand& operand);
+        // MXCSR's rounding control, as FRound takes it.
+        bil::Value vectorRoundingMode();
+        // SSE and MMX, and the instructions no other group lifts, which stop the thread.
+        Outcome vector();
+
         bil::Block& m_Block;
         bil::Builder m_Builder;
         const DecodedInstruction* m_Decoded = nullptr;

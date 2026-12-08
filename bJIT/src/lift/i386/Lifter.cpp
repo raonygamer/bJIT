@@ -295,7 +295,7 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_LEAVE:
             return leave();
         default:
-            return unsupported();
+            return vector();
         }
     }
 

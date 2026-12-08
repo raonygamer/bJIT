@@ -989,6 +989,246 @@ namespace bjit::tests
             });
         });
 
+        // SSE cases start from xmm0 holding EAX, ECX, EDX and EBX as floats, and xmm1 the
+        // same in reverse order.
+        void ssePrologue(A& a)
+        {
+            a.mov(dword(In), x86::eax);
+            a.mov(dword(In + 4), x86::ecx);
+            a.mov(dword(In + 8), x86::edx);
+            a.mov(dword(In + 12), x86::ebx);
+            a.xorps(x86::xmm0, x86::xmm0);
+            a.xorps(x86::xmm1, x86::xmm1);
+            a.cvtpi2ps(x86::xmm0, x86::qword_ptr(In));
+            a.cvtpi2ps(x86::xmm1, x86::qword_ptr(In + 8));
+            a.movlhps(x86::xmm0, x86::xmm1);
+            a.movaps(x86::xmm1, x86::xmm0);
+            a.shufps(x86::xmm1, x86::xmm0, 0x1B);
+        }
+
+        const TestCase s_SSE("Lifted SSE instructions match the host's", []
+        {
+            expectSame("packed arithmetic", [](A& a)
+            {
+                ssePrologue(a);
+                a.movaps(x86::xmm2, x86::xmm1);
+                a.addps(x86::xmm2, x86::xmm0);
+                a.mulps(x86::xmm2, x86::xmm0);
+                a.subps(x86::xmm2, x86::xmmword_ptr(Buffer));
+                a.movups(x86::xmmword_ptr(Out), x86::xmm2);
+                a.divps(x86::xmm2, x86::xmm1);
+                a.movaps(x86::xmm3, x86::xmm0);
+                a.minps(x86::xmm3, x86::xmm2);
+                a.maxps(x86::xmm2, x86::xmm1);
+                a.sqrtps(x86::xmm4, x86::xmm0);
+                a.movups(x86::xmmword_ptr(Out + 16), x86::xmm2);
+                a.movaps(x86::xmmword_ptr(Out + 32), x86::xmm3);
+                a.movups(x86::xmmword_ptr(Out + 48), x86::xmm4);
+            });
+            expectSame("scalar arithmetic", [](A& a)
+            {
+                ssePrologue(a);
+                a.movaps(x86::xmm2, x86::xmm1);
+                a.addss(x86::xmm2, x86::xmm0);
+                a.mulss(x86::xmm2, x86::xmm0);
+                a.subss(x86::xmm2, x86::dword_ptr(Buffer + 4));
+                a.divss(x86::xmm2, x86::xmm1);
+                a.movaps(x86::xmm3, x86::xmm1);
+                a.minss(x86::xmm3, x86::xmm2);
+                a.maxss(x86::xmm2, x86::xmm0);
+                a.sqrtss(x86::xmm0, x86::xmm1);
+                a.movups(x86::xmmword_ptr(Out), x86::xmm2);
+                a.movups(x86::xmmword_ptr(Out + 16), x86::xmm3);
+                a.movups(x86::xmmword_ptr(Out + 32), x86::xmm0);
+            });
+            for (std::uint32_t half = 0; half < 2; half++)
+            {
+                expectSame(std::format("cmpps, cmpss, predicates {} to {}", half * 4, half * 4 + 3), [half](A& a)
+                {
+                    ssePrologue(a);
+                    a.movaps(x86::xmm3, x86::xmmword_ptr(Buffer));
+                    for (std::uint32_t predicate = half * 4; predicate < half * 4 + 4; predicate++)
+                    {
+                        a.movaps(x86::xmm2, x86::xmm0);
+                        a.cmpps(x86::xmm2, x86::xmm1, predicate);
+                        a.cmpss(x86::xmm3, x86::xmm0, predicate);
+                        a.movmskps(x86::esi, x86::xmm2);
+                        a.mov(x86::byte_ptr(Out + predicate), x86::si);
+                    }
+                    a.movups(x86::xmmword_ptr(Out + 16), x86::xmm3);
+                });
+            }
+            expectSame("comiss, ucomiss", [](A& a)
+            {
+                ssePrologue(a);
+                a.comiss(x86::xmm0, x86::xmm1);
+                a.setc(x86::bl);
+                a.setz(x86::bh);
+                a.setp(x86::cl);
+                a.ucomiss(x86::xmm1, x86::dword_ptr(In + 8));
+            });
+            for (std::uint32_t mode = 0; mode < 4; mode++)
+            {
+                expectSame(std::format("conversions, rounding {}", mode), [mode](A& a)
+                {
+                    ssePrologue(a);
+                    a.cvtsi2ss(x86::xmm2, x86::ecx);
+                    a.divps(x86::xmm0, x86::xmm2);
+                    a.mov(dword(Out + 60), 0x1F80 | (mode << 13));
+                    a.ldmxcsr(dword(Out + 60));
+                    a.cvtps2pi(x86::mm0, x86::xmm0);
+                    a.movq(x86::qword_ptr(Out), x86::mm0);
+                    a.cvtss2si(x86::esi, x86::xmm0);
+                    a.cvttss2si(x86::edi, x86::xmm0);
+                    a.cvttps2pi(x86::mm1, x86::xmm0);
+                    a.movq(x86::qword_ptr(Out + 8), x86::mm1);
+                    a.stmxcsr(dword(Out + 16));
+                    // Its exception flags, which are not kept.
+                    a.and_(dword(Out + 16), ~0x3F);
+                    a.mov(dword(Out + 60), 0x1F80);
+                    a.ldmxcsr(dword(Out + 60));
+                    a.emms();
+                });
+            }
+            expectSame("moves, logic, unpacks and shuffles", [](A& a)
+            {
+                a.movaps(x86::xmm0, x86::xmmword_ptr(Buffer));
+                a.movups(x86::xmm1, x86::xmmword_ptr(Buffer + 20));
+                a.movss(x86::xmm2, x86::dword_ptr(Buffer + 36));
+                a.movss(x86::xmm2, x86::xmm1);
+                a.movlps(x86::xmm2, x86::qword_ptr(Buffer + 40));
+                a.movhps(x86::xmm0, x86::qword_ptr(Buffer + 48));
+                a.movaps(x86::xmm3, x86::xmm1);
+                a.unpcklps(x86::xmm3, x86::xmm0);
+                a.unpckhps(x86::xmm1, x86::xmm2);
+                a.shufps(x86::xmm2, x86::xmm0, 0x9C);
+                a.movhlps(x86::xmm0, x86::xmm3);
+                a.andps(x86::xmm3, x86::xmm2);
+                a.andnps(x86::xmm2, x86::xmm1);
+                a.orps(x86::xmm1, x86::xmm0);
+                a.xorps(x86::xmm0, x86::xmm3);
+                a.movaps(x86::xmmword_ptr(Out), x86::xmm0);
+                a.movups(x86::xmmword_ptr(Out + 16), x86::xmm1);
+                a.movups(x86::xmmword_ptr(Out + 32), x86::xmm2);
+                a.movhps(x86::qword_ptr(Out + 48), x86::xmm3);
+                a.movlps(x86::qword_ptr(Out + 56), x86::xmm3);
+                a.movss(x86::dword_ptr(Out + 60), x86::xmm2);
+                a.movmskps(x86::eax, x86::xmm3);
+            });
+        });
+
+        // MMX cases start from mm0 holding memory and mm1 EAX and EBX, and leave mm0 and
+        // mm1 in Out.
+        void mmxCase(std::string_view name, const std::function<void(A&)>& body)
+        {
+            expectSame(name, [&](A& a)
+            {
+                a.mov(dword(In), x86::eax);
+                a.mov(dword(In + 4), x86::ebx);
+                a.movq(x86::mm0, x86::qword_ptr(Buffer));
+                a.movq(x86::mm1, x86::qword_ptr(In));
+                body(a);
+                a.movq(x86::qword_ptr(Out), x86::mm0);
+                a.movq(x86::qword_ptr(Out + 8), x86::mm1);
+                a.emms();
+            });
+        }
+
+        const TestCase s_MMX("Lifted MMX instructions match the host's", []
+        {
+            using Emit = asmjit::Error (A::*)(const x86::Mm&, const x86::Mm&);
+            const std::pair<const char*, Emit> OperationTable[] = {
+                { "paddb", &A::paddb },
+                { "paddw", &A::paddw },
+                { "paddd", &A::paddd },
+                { "paddq", &A::paddq },
+                { "paddsb", &A::paddsb },
+                { "paddsw", &A::paddsw },
+                { "paddusb", &A::paddusb },
+                { "paddusw", &A::paddusw },
+                { "psubb", &A::psubb },
+                { "psubw", &A::psubw },
+                { "psubd", &A::psubd },
+                { "psubq", &A::psubq },
+                { "psubsb", &A::psubsb },
+                { "psubsw", &A::psubsw },
+                { "psubusb", &A::psubusb },
+                { "psubusw", &A::psubusw },
+                { "pmullw", &A::pmullw },
+                { "pmulhw", &A::pmulhw },
+                { "pmulhuw", &A::pmulhuw },
+                { "pmaddwd", &A::pmaddwd },
+                { "psadbw", &A::psadbw },
+                { "pavgb", &A::pavgb },
+                { "pavgw", &A::pavgw },
+                { "pmaxub", &A::pmaxub },
+                { "pminub", &A::pminub },
+                { "pmaxsw", &A::pmaxsw },
+                { "pminsw", &A::pminsw },
+                { "pcmpeqb", &A::pcmpeqb },
+                { "pcmpeqw", &A::pcmpeqw },
+                { "pcmpeqd", &A::pcmpeqd },
+                { "pcmpgtb", &A::pcmpgtb },
+                { "pcmpgtw", &A::pcmpgtw },
+                { "pcmpgtd", &A::pcmpgtd },
+                { "pand", &A::pand },
+                { "por", &A::por },
+                { "pxor", &A::pxor },
+                { "pandn", &A::pandn },
+                { "punpcklbw", &A::punpcklbw },
+                { "punpcklwd", &A::punpcklwd },
+                { "punpckldq", &A::punpckldq },
+                { "punpckhbw", &A::punpckhbw },
+                { "punpckhwd", &A::punpckhwd },
+                { "punpckhdq", &A::punpckhdq },
+                { "packsswb", &A::packsswb },
+                { "packuswb", &A::packuswb },
+                { "packssdw", &A::packssdw },
+                { "psllw", &A::psllw },
+                { "pslld", &A::pslld },
+                { "psllq", &A::psllq },
+                { "psrlw", &A::psrlw },
+                { "psrld", &A::psrld },
+                { "psrlq", &A::psrlq },
+                { "psraw", &A::psraw },
+                { "psrad", &A::psrad },
+            };
+            for (const auto& [name, emit] : OperationTable)
+            {
+                mmxCase(name, [emit](A& a)
+                {
+                    // The shifts' counts: ECX, and some past every width.
+                    a.movd(x86::mm2, x86::ecx);
+                    a.movq(x86::mm3, x86::qword_ptr(Buffer + 8));
+                    (a.*emit)(x86::mm0, x86::mm1);
+                    (a.*emit)(x86::mm1, x86::mm2);
+                    (a.*emit)(x86::mm3, x86::mm0);
+                    a.movq(x86::qword_ptr(Out + 16), x86::mm3);
+                });
+            }
+            mmxCase("shifts by immediates and memory", [](A& a)
+            {
+                a.psllw(x86::mm0, 3);
+                a.psrad(x86::mm1, 40);
+                a.psrlq(x86::mm0, 64);
+                a.psraw(x86::mm1, x86::qword_ptr(In));
+                a.pslld(x86::mm0, x86::qword_ptr(In + 4));
+            });
+            mmxCase("pshufw, pextrw, pinsrw, movd, movq", [](A& a)
+            {
+                a.pshufw(x86::mm0, x86::mm1, 0x8D);
+                a.pshufw(x86::mm1, x86::qword_ptr(Buffer + 8), 0x1B);
+                a.pextrw(x86::esi, x86::mm0, 2);
+                a.pinsrw(x86::mm1, x86::edx, 3);
+                a.pinsrw(x86::mm0, x86::word_ptr(Buffer + 2), 0);
+                a.movd(x86::edi, x86::mm1);
+                a.movd(dword(Out + 20), x86::mm0);
+                a.movd(x86::mm2, dword(Buffer + 4));
+                a.movq(x86::mm3, x86::mm2);
+                a.movq(x86::qword_ptr(Out + 24), x86::mm3);
+            });
+        });
+
         const TestCase s_Control("Lifted branches, calls and returns match the host's", []
         {
             expectSame("jcc, loop, jecxz", [](A& a)
