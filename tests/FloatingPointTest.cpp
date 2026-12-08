@@ -171,6 +171,25 @@ namespace bjit::tests
             }, { 0xbf400000, 0xbfc00000, 0xbe666667, 0x41700000, 0x3fddb3d7, 0xc0100000, 0xc0100000, 0x40400000, 0x3dcccccd, 0x40400000, 0x00000000, 0x00000000, 0x00000000 });
         });
 
+        // An x87 result stored as a single and read back by SSE arithmetic in one block: the
+        // lowering keeps the read memory where its x87 conversion keeps the op off the vector
+        // path.
+        const TestCase s_ScalarAfterX87("SSE scalar arithmetic reads memory an x87 store just wrote", []
+        {
+            expect("scalar after x87", { bits(0.5f), bits(0.866f), bits(1.5707964f) }, [](A& a)
+            {
+                a.fld(in(0));
+                a.fld(in(1));
+                a.fpatan();
+                a.fstp(x86::dword_ptr(x86::ebx));
+                a.movss(x86::xmm0, in(2));
+                a.subss(x86::xmm0, x86::dword_ptr(x86::ebx));
+                a.movss(out(1), x86::xmm0);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.mov(out(0), x86::eax);
+            }, { 0x3f060b67, 0x3f860a28 });
+        });
+
         const TestCase s_PackedSingle("SSE packed arithmetic and shuffles leave i386 results", []
         {
             expect("packed", { bits(1.0f), bits(2.0f), bits(3.0f), bits(4.0f), bits(10.0f), bits(20.0f), bits(30.0f), bits(40.0f) }, [](A& a)

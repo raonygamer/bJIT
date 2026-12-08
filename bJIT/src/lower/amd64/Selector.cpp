@@ -2881,7 +2881,9 @@ namespace bjit::lower::amd64
                     }
                     else if (const InstId scalar = formOf(ScalarFormTable, partOp.Code); scalar != x86::Inst::kIdNone && partOp.DataType == Type::F32)
                     {
-                        const bool binary = bil::info(partOp.Code).OperandCount == 2;
+                        // By shape: a rounded op's last operand is its environment.
+                        const bil::Shape shape = bil::info(partOp.Code).Shape;
+                        const bool binary = shape == bil::Shape::FloatBinary || shape == bil::Shape::RoundedBinary;
                         if (binary && !(isLowLane(partOp.Operands[0]) && isVectorIn(opOf(partOp.Operands[0]).Operands[0], slot)))
                         {
                             return false;
