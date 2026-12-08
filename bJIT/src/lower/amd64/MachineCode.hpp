@@ -46,9 +46,9 @@ namespace bjit::lower::amd64
             // and patch point where it has them. Title state is at its homes where it has
             // either, and the code after it may change all of it.
             Begin,
-            // Title instruction Instruction, run as the per-instruction lowering runs it,
+            // Title instruction Instruction, given the generic lowering (the per-instruction one),
             // title state at its homes before and after.
-            Native,
+            GenericLowering,
             // Before a store of Immediate bytes at the title address in Operands[0]: the
             // pages it writes, in R11 and R8; after it, their marks.
             PreparePages,
@@ -57,6 +57,9 @@ namespace bjit::lower::amd64
             // from the title address R11D held before it: the marks of the pages from there
             // to the one in Operands[0], where it stopped.
             MarkRange,
+            // Id, FPREM or FPREM1, repeated until its remainder is complete: until C2 of the
+            // status word, which it stores at Operands[0], is clear. The host's x87 only.
+            Remainder,
             // Ways out, title state at its homes: as Translation's, to Target, and for
             // Branch to Other where Condition does not hold. Indirect and Return go to the
             // title address in R14D; Call to it where it has no Target, its return to

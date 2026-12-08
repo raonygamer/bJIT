@@ -1815,18 +1815,18 @@ namespace bjit
             virtual ~Segment() = default;
 
             virtual void begin(std::uint32_t index) = 0;
-            virtual lower::amd64::Outcome native(std::uint32_t index) = 0;
+            virtual lower::amd64::Outcome genericLowering(std::uint32_t index) = 0;
         };
 
-        // A segment's instructions, from the block's index First on, begun and run natively
-        // by the translation's own.
-        template <typename Begin, typename Native>
+        // A segment's instructions, from the block's index First on, begun and given the
+        // generic lowering by the translation's own.
+        template <typename Begin, typename GenericLowering>
         class InstructionSegment final : public Segment
         {
         public:
-            InstructionSegment(Begin& begin, Native& native, std::uint32_t first) noexcept :
+            InstructionSegment(Begin& begin, GenericLowering& genericLowering, std::uint32_t first) noexcept :
                 m_Begin(begin),
-                m_Native(native),
+                m_GenericLowering(genericLowering),
                 m_First(first)
             {
             }
@@ -1836,14 +1836,14 @@ namespace bjit
                 m_Begin(m_First + index);
             }
 
-            lower::amd64::Outcome native(std::uint32_t index) override
+            lower::amd64::Outcome genericLowering(std::uint32_t index) override
             {
-                return m_Native(m_First + index);
+                return m_GenericLowering(m_First + index);
             }
 
         private:
             Begin& m_Begin;
-            Native& m_Native;
+            GenericLowering& m_GenericLowering;
             std::uint32_t m_First;
         };
 
@@ -1893,9 +1893,9 @@ namespace bjit
                 m_Segment->begin(index);
             }
 
-            lower::amd64::Outcome native(std::uint32_t index) override
+            lower::amd64::Outcome genericLowering(std::uint32_t index) override
             {
-                return m_Segment->native(index);
+                return m_Segment->genericLowering(index);
             }
 
             x86::Assembler& assembler() noexcept override
@@ -2038,15 +2038,15 @@ namespace bjit
         // end, lifted, optimized by Magnum and lowered whole, with those the block selector
         // does not take run by segment as the per-instruction lowering runs them. count is
         // how many it took.
-        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, std::uint32_t& nativeCount)
+        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, std::uint32_t& genericCount)
         {
             const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
             thread_local bil::Block s_Lifted;
-            thread_local std::vector<Address> s_Natives;
+            thread_local std::vector<Address> s_GenericLowering;
             thread_local std::vector<lower::amd64::BlockInstruction> s_Instructions;
             thread_local lower::amd64::MachineBlock s_Code;
-            std::vector<Address>& natives = s_Natives;
-            natives.clear();
+            std::vector<Address>& genericLowering = s_GenericLowering;
+            genericLowering.clear();
             const auto lift = [&]
             {
                 s_Lifted.Layout = &lift::titleLayout();
@@ -2060,7 +2060,7 @@ namespace bjit
             for (std::uint32_t i = 0; i < count; i++)
             {
                 const DecodedInstruction& instruction = instructions[i];
-                s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .Native = false, .String = false, .Next = instruction.next() });
+                s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .GenericLowering = false, .String = false, .Next = instruction.next() });
             }
             // The instructions the block selector has no patterns for: string instructions,
             // which it selects as a whole from their ops, and the rest run as the
@@ -2089,7 +2089,7 @@ namespace bjit
                     }
                     else
                     {
-                        natives.push_back(source);
+                        genericLowering.push_back(source);
                     }
                 }
                 first = last;
@@ -2098,10 +2098,10 @@ namespace bjit
             {
                 for (lower::amd64::BlockInstruction& instruction : s_Instructions)
                 {
-                    instruction.Native = std::ranges::find(natives, instruction.Source) != natives.end();
-                    instruction.String = instruction.String && !instruction.Native;
+                    instruction.GenericLowering = std::ranges::find(genericLowering, instruction.Source) != genericLowering.end();
+                    instruction.String = instruction.String && !instruction.GenericLowering;
                 }
-                magnum::isolateInstructions(s_Lifted, natives);
+                magnum::isolateInstructions(s_Lifted, genericLowering);
                 magnum::optimize(s_Lifted);
                 std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.features(), s_Code);
                 if (!failed)
@@ -2111,26 +2111,26 @@ namespace bjit
                     const std::expected<lower::amd64::Outcome, std::uint32_t> emitted = lower::amd64::emitBlock(translation, s_Code, builder.based(), last.next(), !endsBlock(last.Instruction) || last.Instruction.meta.category == ZYDIS_CATEGORY_CALL);
                     if (emitted)
                     {
-                        nativeCount += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
+                        genericCount += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
                         {
-                            return instruction.Native;
+                            return instruction.GenericLowering;
                         }));
                         return *emitted;
                     }
                     failed = emitted.error();
                 }
-                // Run natively, the instruction whose code the selection could not have.
+                // The generic lowering for the instruction whose code the selection could not have.
                 const Address address = instructions[*failed].Address;
-                if (std::ranges::find(natives, address) != natives.end())
+                if (std::ranges::find(genericLowering, address) != genericLowering.end())
                 {
                     for (std::uint32_t i = 0; i < count; i++)
                     {
-                        natives.push_back(instructions[i].Address);
+                        genericLowering.push_back(instructions[i].Address);
                     }
                 }
                 else
                 {
-                    natives.push_back(address);
+                    genericLowering.push_back(address);
                 }
                 lift();
             }
@@ -2355,7 +2355,7 @@ namespace bjit
         bool ended = false;
         std::uint32_t loweredCount = 0;
         std::uint32_t selectedCount = 0;
-        std::uint32_t nativeCount = 0;
+        std::uint32_t genericCount = 0;
         auto ruling = rulings.begin();
         // Instruction index begun, and run as the per-instruction lowering runs it.
         auto beginAt = [&](std::uint32_t index)
@@ -2366,7 +2366,7 @@ namespace bjit
         };
         // Runs an instruction of a lowered segment as the per-instruction lowering runs it, or
         // as it is, the title's floating state it uses in the host's meanwhile.
-        auto nativeAt = [&](std::uint32_t index)
+        auto genericLoweringAt = [&](std::uint32_t index)
         {
             const DecodedInstruction& instruction = decoded[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
@@ -2385,9 +2385,9 @@ namespace bjit
             if (lowering && (ruling == rulings.end() || ruling->Index != index))
             {
                 const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
-                InstructionSegment segment(beginAt, nativeAt, index);
+                InstructionSegment segment(beginAt, genericLoweringAt, index);
                 std::uint32_t count = 0;
-                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, nativeCount) == lower::amd64::Outcome::EndBlock;
+                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, genericCount) == lower::amd64::Outcome::EndBlock;
                 index += count - 1;
                 loweredCount += count;
                 continue;
@@ -2461,7 +2461,7 @@ namespace bjit
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (lowering)
             {
-                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} natively, {} of those by patterns", entry, loweredCount, block.Instructions.size(), nativeCount, selectedCount);
+                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} generic, {} of those by patterns", entry, loweredCount, block.Instructions.size(), genericCount, selectedCount);
             }
             if (stashed != 0 || rebuilt != 0)
             {

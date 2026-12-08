@@ -13,7 +13,8 @@
 #include <optional>
 #include <span>
 
-// bIL into amd64 code, op by op, one title instruction at a time. Before and after the
+// The generic lowering: bIL into amd64 code, op by op, one title instruction at a time,
+// for whatever the block selector does not select. Before and after the
 // instruction, the title's state is where translated code keeps it (see
 // translate/amd64/Translator.cpp): the general registers in the host's, ESP in R9, the
 // flags in RFLAGS, the x87, MMX and SSE state in the host's. Within it:

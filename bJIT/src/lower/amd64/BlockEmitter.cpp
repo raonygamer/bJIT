@@ -241,7 +241,7 @@ namespace bjit::lower::amd64
                 for (std::uint32_t i = 0; i < count; i++)
                 {
                     const MachineInstruction& machine = m_Code.Code[i];
-                    if (machine.What == Kind::Begin || machine.What == Kind::Native)
+                    if (machine.What == Kind::Begin || machine.What == Kind::GenericLowering)
                     {
                         instruction = machine.Instruction;
                     }
@@ -801,8 +801,8 @@ namespace bjit::lower::amd64
                 case Kind::Begin:
                     m_Translation.begin(instruction.Instruction);
                     return Outcome::Continue;
-                case Kind::Native:
-                    return m_Translation.native(instruction.Instruction);
+                case Kind::GenericLowering:
+                    return m_Translation.genericLowering(instruction.Instruction);
                 case Kind::PreparePages:
                     m_Translation.preparePages(substitute(instruction.Operands[0]).as<x86::Mem>(), static_cast<std::int32_t>(instruction.Immediate));
                     return Outcome::Continue;
@@ -812,6 +812,19 @@ namespace bjit::lower::amd64
                 case Kind::MarkRange:
                     m_Translation.markRange(instruction.Operands[0].as<x86::Gp>(), static_cast<std::int32_t>(instruction.Immediate));
                     return Outcome::Continue;
+                case Kind::Remainder: {
+                    const x86::Mem status = instruction.Operands[0].as<x86::Mem>();
+                    const Label again = m_Assembler.new_label();
+                    m_Assembler.bind(again);
+                    m_Assembler.emit(instruction.Id);
+                    m_Assembler.fnstsw(status);
+                    x86::Mem high = status;
+                    high.add_offset(1);
+                    high.set_size(1);
+                    m_Assembler.test(high, Imm(4));
+                    m_Assembler.jnz(again);
+                    return Outcome::Continue;
+                }
                 case Kind::Jump:
                     if (m_Continues && instruction.Target == m_Next)
                     {

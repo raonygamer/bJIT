@@ -27,12 +27,12 @@ namespace bjit::lower::amd64
         // patch point where it has them.
         virtual void begin(std::uint32_t index) = 0;
         // Runs title instruction index as the per-instruction lowering runs it.
-        virtual Outcome native(std::uint32_t index) = 0;
+        virtual Outcome genericLowering(std::uint32_t index) = 0;
     };
 
     // Emits code into translation. next is the address after the block's last instruction;
     // continues, whether the translation's code may go on there. Where code holds more
     // values at once than the context has cells for, emits nothing and returns the index of
-    // the title instruction to run natively instead.
+    // the title instruction to give the generic lowering instead.
     std::expected<Outcome, std::uint32_t> emitBlock(BlockTranslation& translation, const MachineBlock& code, bool based, Address next, bool continues);
 }

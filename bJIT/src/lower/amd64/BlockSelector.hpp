@@ -19,7 +19,7 @@
 // Title registers are values like any other within the block: a getstate the passes left
 // is the value at the block's start, or after a barrier, which a copy takes from its home,
 // and a setstate makes a value the slot's current one, which a copy puts home where the
-// block leaves, at a barrier and before an instruction run natively. Patterns take trees
+// block leaves, at a barrier and before an instruction the generic lowering runs. Patterns take trees
 // of ops into host instructions as the per-instruction selector's do.
 //
 // RFLAGS holds the title's flags: each title instruction's host code leaves the flags it
@@ -36,7 +36,7 @@ namespace bjit::lower::amd64
         // A hook or watch runs before it, with title state at its homes.
         bool Barrier = false;
         // It is run as the per-instruction lowering runs it; its ops are between barriers.
-        bool Native = false;
+        bool GenericLowering = false;
         // A string instruction as Lifter::string lifts it, which the selector takes whole
         // from its ops, as lift::matchString finds them after the passes, or fails.
         bool String = false;
@@ -49,6 +49,7 @@ namespace bjit::lower::amd64
     bool selectable(const bil::Block& block, std::uint32_t first, std::uint32_t end) noexcept;
 
     // Selects block, whose ops come from instructions, into code, with what features the
-    // host has. Where it cannot, returns the index of the instruction to run natively instead.
+    // host has. Where it cannot, returns the index of the
+    // instruction to give the generic lowering instead.
     std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, const HostFeatures& features, MachineBlock& code);
 }

@@ -45,7 +45,7 @@ namespace bjit::lower::amd64
 
         // What an instruction run as it is may write besides the homes of the title
         // registers it writes: R8, R11 to R14, and XMM8 to XMM15.
-        constexpr RegisterMask NativeScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFF00'0000u;
+        constexpr RegisterMask GenericLoweringScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFF00'0000u;
 
         // The status flags, as selection tracks them, and their slots.
         constexpr std::uint32_t FlagCount = 6;
@@ -195,6 +195,8 @@ namespace bjit::lower::amd64
             Opcode::FAtan2,
             Opcode::FLog2,
             Opcode::FExp2,
+            Opcode::FRem,
+            Opcode::FRemNearest,
             Opcode::UnpackF80,
             Opcode::PackF80Low,
             Opcode::PackF80High,
@@ -238,6 +240,8 @@ namespace bjit::lower::amd64
 
         // The ops that may compute f80s, on the host's x87.
         constexpr Opcode X87TypeTable[] = {
+            Opcode::FRem,
+            Opcode::FRemNearest,
             Opcode::FSin,
             Opcode::FCos,
             Opcode::FTan,
@@ -574,7 +578,7 @@ namespace bjit::lower::amd64
                             return m_Failed;
                         }
                     }
-                    if (m_Instructions[m_Instruction].Native || m_Instructions[m_Instruction].String)
+                    if (m_Instructions[m_Instruction].GenericLowering || m_Instructions[m_Instruction].String)
                     {
                         if (bil::info(op.Code).Terminator)
                         {
@@ -1833,7 +1837,7 @@ namespace bjit::lower::amd64
                 // name, the one before its ops and the one after.
                 std::uint64_t read = bil::AllSlots;
                 std::uint64_t written = bil::AllSlots;
-                // Whether its ops end the block: where it runs natively, its own code does.
+                // Whether its ops end the block: where the generic lowering runs it, its own code does.
                 bool ends = false;
                 {
                     std::uint32_t last = m_At;
@@ -1867,7 +1871,7 @@ namespace bjit::lower::amd64
                     }
                     return string();
                 }
-                if (instruction.Barrier || instruction.Native)
+                if (instruction.Barrier || instruction.GenericLowering)
                 {
                     if (!home(seenOf(read)))
                     {
@@ -1879,18 +1883,18 @@ namespace bjit::lower::amd64
                         begin.Reads = AllHomes;
                         begin.Writes = ~RegisterMask{ 0 };
                     }
-                    if (instruction.Native)
+                    if (instruction.GenericLowering)
                     {
-                        MachineInstruction& native = add(Kind::Native);
-                        native.Reads = homesOf(seenOf(read).Registers) | vectorHomesOf(seenOf(read).Vectors);
-                        native.Writes = written == bil::AllSlots ? ~RegisterMask{ 0 } : homesOf(seenOf(written).Registers) | vectorHomesOf(seenOf(written).Vectors) | NativeScratch;
+                        MachineInstruction& generic = add(Kind::GenericLowering);
+                        generic.Reads = homesOf(seenOf(read).Registers) | vectorHomesOf(seenOf(read).Vectors);
+                        generic.Writes = written == bil::AllSlots ? ~RegisterMask{ 0 } : homesOf(seenOf(written).Registers) | vectorHomesOf(seenOf(written).Vectors) | GenericLoweringScratch;
                         if (ends)
                         {
                             return true;
                         }
                     }
                     restart(seenOf(written));
-                    return instruction.Native || saveFlags();
+                    return instruction.GenericLowering || saveFlags();
                 }
                 add(Kind::Begin);
                 return saveFlags();
@@ -2927,7 +2931,11 @@ namespace bjit::lower::amd64
                 case Opcode::Extract: {
                     if (op.Code == Opcode::Extract && op.Immediate != 0)
                     {
-                        return extractHigh(value);
+                        if (const std::optional<std::uint32_t> high = extractHigh(value))
+                        {
+                            return high;
+                        }
+                        return extractField(value);
                     }
                     if (opOf(op.Operands[0]).DataType == Type::I64)
                     {
@@ -2935,7 +2943,7 @@ namespace bjit::lower::amd64
                     }
                     if (op.Code == Opcode::Extract && op.Auxiliary != width && op.Auxiliary != 8 && op.Auxiliary != 16)
                     {
-                        return std::nullopt;
+                        return extractField(value);
                     }
                     const std::optional<std::uint32_t> source = compute(op.Operands[0]);
                     if (!source)
@@ -3091,17 +3099,43 @@ namespace bjit::lower::amd64
                     break;
                 }
                 case Opcode::Select: {
-                    // The values first, whose code may write RFLAGS.
-                    const std::optional<std::uint32_t> otherwise = width < 16 ? std::nullopt : compute(op.Operands[2]);
-                    const std::optional<Operand> chosen = otherwise ? operandOf(op.Operands[1], width, false, true) : std::nullopt;
-                    const std::optional<x86::CondCode> condition = chosen ? flagCondition(op.Operands[0]) : std::nullopt;
+                    // The values first, whose code may write RFLAGS; a byte's by a whole
+                    // register's CMOV, which has no 8-bit form.
+                    const bool narrow = width < 16;
+                    const std::uint32_t size = narrow ? 32 : width;
+                    const std::optional<std::uint32_t> otherwise = width > 32 ? std::nullopt : compute(op.Operands[2]);
+                    std::optional<Operand> chosen;
+                    if (otherwise && narrow)
+                    {
+                        if (const std::optional<std::uint32_t> chosenReg = compute(op.Operands[1]))
+                        {
+                            chosen = gpOf(*chosenReg, size);
+                        }
+                    }
+                    else if (otherwise)
+                    {
+                        chosen = operandOf(op.Operands[1], width, false, true);
+                    }
+                    std::optional<x86::CondCode> condition = chosen ? flagCondition(op.Operands[0]) : std::nullopt;
+                    if (chosen && !condition)
+                    {
+                        // Any other condition as a bit, tested.
+                        const std::optional<std::uint32_t> bit = computeBit(op.Operands[0]);
+                        if (!bit)
+                        {
+                            return std::nullopt;
+                        }
+                        inst(x86::Inst::kIdTest, { gpOf(*bit, 32), gpOf(*bit, 32) });
+                        garble(AllFlags);
+                        condition = x86::CondCode::kNE;
+                    }
                     if (!condition)
                     {
                         return std::nullopt;
                     }
                     reg = fresh();
                     copy(gpOf(reg, 64), gpOf(*otherwise, 64));
-                    inst(cmovOf(*condition), { gpOf(reg, width), *chosen });
+                    inst(cmovOf(*condition), { gpOf(reg, size), *chosen });
                     break;
                 }
                 default:
@@ -3620,7 +3654,19 @@ namespace bjit::lower::amd64
                 case Opcode::FDiv: {
                     if (!isCurrent(op.Operands[2], slots::FPUControl))
                     {
-                        return false;
+                        // In a constant control word of its own, both operands pushed first.
+                        if (!pushX87(op.Operands[0], depth) || !pushX87(op.Operands[1], depth + 1))
+                        {
+                            return false;
+                        }
+                        const std::optional<x86::Mem> saved = switchControl(op.Operands[2], false);
+                        if (!saved)
+                        {
+                            return false;
+                        }
+                        inst(std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code)->Popping, { x86::st1 });
+                        inst(x86::Inst::kIdFldcw, { *saved });
+                        return true;
                     }
                     if (const std::optional<bool> pushed = pushLogarithmic(op, depth))
                     {
@@ -3658,8 +3704,25 @@ namespace bjit::lower::amd64
                     return unary(x86::Inst::kIdFchs);
                 case Opcode::FAbs:
                     return unary(x86::Inst::kIdFabs);
-                case Opcode::FRound:
-                    return isX87Rounding(op.Operands[1]) && unary(x86::Inst::kIdFrndint);
+                case Opcode::FRound: {
+                    if (isX87Rounding(op.Operands[1]))
+                    {
+                        return unary(x86::Inst::kIdFrndint);
+                    }
+                    // In a constant rounding of its own.
+                    if (!pushX87(op.Operands[0], depth))
+                    {
+                        return false;
+                    }
+                    const std::optional<x86::Mem> saved = switchControl(op.Operands[1], true);
+                    if (!saved)
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFrndint, {});
+                    inst(x86::Inst::kIdFldcw, { *saved });
+                    return true;
+                }
                 case Opcode::FScale:
                     // ST(0) scaled by ST(1), which is popped after.
                     if (!pushX87(op.Operands[1], depth) || !pushX87(op.Operands[0], depth + 1))
@@ -3691,6 +3754,28 @@ namespace bjit::lower::amd64
                     }
                     inst(x86::Inst::kIdFpatan, {});
                     return true;
+                case Opcode::FRem:
+                case Opcode::FRemNearest: {
+                    // ST(0) = the remainder of ST(0) by ST(1), as many FPREMs or FPREM1s as
+                    // it takes, the divisor popped.
+                    const std::optional<std::uint32_t> cell = newTemporaryCell();
+                    if (!cell || !pushX87(op.Operands[1], depth) || !pushX87(op.Operands[0], depth + 1))
+                    {
+                        return false;
+                    }
+                    // Its loop tests the status word it stores.
+                    if (m_GuardFlags && !m_FlagsSaved)
+                    {
+                        keepFlags(m_InstructionStart);
+                    }
+                    MachineInstruction& remainder = add(Kind::Remainder);
+                    remainder.Id = op.Code == Opcode::FRem ? x86::Inst::kIdFprem : x86::Inst::kIdFprem1;
+                    remainder.Operands[0] = spillCell(*cell, 2);
+                    remainder.Count = 1;
+                    garble(AllFlags);
+                    inst(x86::Inst::kIdFstp, { x86::st1 });
+                    return true;
+                }
                 case Opcode::FLog2:
                     // 1 · log2(x), by FYL2X.
                     if (depth + 1 >= RegisterCount)
@@ -3729,6 +3814,38 @@ namespace bjit::lower::amd64
                 default:
                     return false;
                 }
+            }
+
+            // The host's control word set to the constant environment mode names, a whole
+            // control word or, where rounding is, a rounding control in the title's: the
+            // title's kept in a cell, which FLDCW restores from after.
+            std::optional<x86::Mem> switchControl(std::uint32_t mode, bool rounding)
+            {
+                const Op& op = opOf(mode);
+                const std::optional<std::uint32_t> cell = op.Code == Opcode::Const ? newTemporaryCell() : std::nullopt;
+                if (!cell)
+                {
+                    return std::nullopt;
+                }
+                const x86::Mem saved = spillCell(*cell, 2);
+                const x86::Mem changed = contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ *cell } * 16 + 2, 2);
+                inst(x86::Inst::kIdFnstcw, { saved });
+                if (rounding)
+                {
+                    constexpr std::uint32_t RoundingShift = 10;
+                    const std::uint32_t reg = newRegister(RegisterClass::General);
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), saved });
+                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(~(3 << RoundingShift)) });
+                    inst(x86::Inst::kIdOr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>((op.Immediate & 3) << RoundingShift)) });
+                    garble(AllFlags);
+                    inst(x86::Inst::kIdMov, { changed, gpOf(reg, 16) });
+                }
+                else
+                {
+                    inst(x86::Inst::kIdMov, { changed, Imm(static_cast<std::int64_t>(op.Immediate & 0xFFFF)) });
+                }
+                inst(x86::Inst::kIdFldcw, { changed });
+                return saved;
             }
 
             // FYL2X, FYL2XP1 and F2XM1, which round in the control word: y · log2(x),
@@ -5045,6 +5162,33 @@ namespace bjit::lower::amd64
                 {
                     inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, field) });
                 }
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            // A field of a register's bits, by SHR and AND: the x87 status word's TOP.
+            std::optional<std::uint32_t> extractField(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t field = op.Auxiliary;
+                const std::uint32_t from = widthOf(opOf(op.Operands[0]).DataType);
+                if (from > 32 || field >= 32 || op.Immediate + field > from)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> source = compute(op.Operands[0]);
+                if (!source)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t reg = hinted(value);
+                copy(gpOf(reg, 64), gpOf(*source, 64));
+                if (op.Immediate != 0)
+                {
+                    inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(op.Immediate)) });
+                }
+                inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(static_cast<std::int64_t>((1u << field) - 1)) });
+                garble(AllFlags);
                 m_Value[value] = reg;
                 return reg;
             }

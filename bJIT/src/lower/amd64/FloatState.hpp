@@ -10,8 +10,8 @@
 // control word stays the host's, as MXCSR does. The host's x87 holds nothing of the
 // title's in between, and is the lowering's own to compute with.
 //
-// Code that runs the title's x87 or MMX instructions as the host's own (an instruction run
-// natively, a translation rule's x86 code, a patch point's hook) finds that state in the
+// Code that works on the x87 or MMX state in the host's (an instruction's generic
+// lowering, a translation rule's x86 code, a patch point's hook) finds that state in the
 // host's, put there before it and taken back after.
 namespace bjit::lower::amd64
 {
