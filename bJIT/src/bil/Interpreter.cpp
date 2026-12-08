@@ -471,7 +471,12 @@ namespace bjit::bil
                 {
                     std::atomic_thread_fence(std::memory_order_seq_cst);
                 }
-                bjit::store<U>(get<Address>(frame, instruction->Operands[0]), get<U>(frame, instruction->Operands[1]));
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                if (frame.Journal)
+                {
+                    frame.Journal->note(address, sizeof(U));
+                }
+                bjit::store<U>(address, get<U>(frame, instruction->Operands[1]));
                 return instruction + 1;
             }
         };
@@ -511,6 +516,10 @@ namespace bjit::bil
                     std::atomic_thread_fence(std::memory_order_seq_cst);
                 }
                 const Address address = get<Address>(frame, instruction->Operands[0]);
+                if (frame.Journal)
+                {
+                    frame.Journal->note(address, sizeof(Cell));
+                }
                 std::memcpy(toPointer<void>(address), &frame.Values[instruction->Operands[1]], sizeof(Cell));
                 TitleWrites::note(address, sizeof(Cell));
                 return instruction + 1;
@@ -587,6 +596,10 @@ namespace bjit::bil
             {
                 const Address address = get<Address>(frame, instruction->Operands[0]);
                 const U value = get<U>(frame, instruction->Operands[1]);
+                if (frame.Journal)
+                {
+                    frame.Journal->note(address, sizeof(U));
+                }
                 U* pointer = toPointer<U>(address);
                 U old;
                 if (alignedForAtomics(pointer))
@@ -614,6 +627,10 @@ namespace bjit::bil
                 const Address address = get<Address>(frame, instruction->Operands[0]);
                 U expected = get<U>(frame, instruction->Operands[1]);
                 const U desired = get<U>(frame, instruction->Operands[2]);
+                if (frame.Journal)
+                {
+                    frame.Journal->note(address, sizeof(U));
+                }
                 U* pointer = toPointer<U>(address);
                 if (alignedForAtomics(pointer))
                 {
@@ -1154,14 +1171,29 @@ namespace bjit::bil
         return prepared;
     }
 
-    BlockExit Interpreter::run(const PreparedBlock& block, void* state)
+    void StoreJournal::note(Address at, std::uint32_t size) noexcept
+    {
+        Entry& entry = Entries.emplace_back(Entry{ .At = at, .Size = size, .Before = {} });
+        std::memcpy(entry.Before.data(), toPointer<const void>(at), size);
+    }
+
+    void StoreJournal::undo() noexcept
+    {
+        for (auto entry = Entries.rbegin(); entry != Entries.rend(); ++entry)
+        {
+            std::memcpy(toPointer<void>(entry->At), entry->Before.data(), entry->Size);
+        }
+        Entries.clear();
+    }
+
+    BlockExit Interpreter::run(const PreparedBlock& block, void* state, StoreJournal* journal)
     {
         if (m_Values.size() < block.Instructions.size())
         {
             m_Values.resize(block.Instructions.size());
         }
         m_Exit = {};
-        m_Frame = { .Values = m_Values.data(), .State = static_cast<std::byte*>(state), .Exit = &m_Exit, .Current = nullptr };
+        m_Frame = { .Values = m_Values.data(), .State = static_cast<std::byte*>(state), .Exit = &m_Exit, .Current = nullptr, .Journal = journal };
         const Instruction* next = block.Instructions.data();
         while (next != nullptr)
         {

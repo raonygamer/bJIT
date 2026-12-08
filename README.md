@@ -114,6 +114,8 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 
 `setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift title code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole titles before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a title access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and only translation rules' bIL applies to them.
 
+`setCoherenceReference(CoherenceReference::Interpreted)` checks lowered blocks against the interpreter as the title runs. Before a block's first runs, the interpreter runs it on a copy of the thread's state, its stores journaled and undone; after it, each slot of title state and each byte stored that differs is logged (`LogCategory::Coherence`) and made the interpreter's, so the title runs on as the interpreter would have it. A block is linked once it has been checked, and runs on unchecked. It finds where the lowering differs from the lifter's meaning on whole titles.
+
 ### Magnum
 
 Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that it runs faster on the host while keeping the title's semantics.
@@ -188,7 +190,7 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted` and `--lowered` rerun them with based addressing, with Magnum, interpreted, and with every instruction lowered from bIL, skipping those that check what that mode does not emit |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted`, `--lowered` and `--coherence` rerun them with based addressing, with Magnum, interpreted, with every instruction lowered from bIL, and with lowered blocks checked against the interpreter, skipping those that check what that mode does not emit |
 | [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--functions`, `--seed`, `--scale`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |

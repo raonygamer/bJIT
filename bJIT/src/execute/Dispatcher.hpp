@@ -2,6 +2,7 @@
 
 #include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
+#include "execute/CoherenceCheck.hpp"
 #include "execute/ExecutionStubTable.hpp"
 #include "execute/FaultHandler.hpp"
 #include "execute/ThreadContext.hpp"
@@ -46,6 +47,8 @@ namespace bjit
         std::chrono::steady_clock::time_point TimeStampEpoch;
         // Whether blocks are translated or interpreted.
         ExecutionMode Mode;
+        // What blocks are checked against, if anything.
+        CoherenceReference Coherence;
     };
 
     // Runs one title thread: finds or translates the block at its EIP and enters it, and
@@ -71,6 +74,10 @@ namespace bjit
             m_Thread(thread),
             m_Hooks(environment.Hooks)
         {
+            if (environment.Coherence == CoherenceReference::Interpreted)
+            {
+                m_Coherence.emplace(environment);
+            }
         }
 
         Result<StopInfo> run(ThreadContext& context);
@@ -157,5 +164,7 @@ namespace bjit
         // The innermost nested loop's escapeESP.
         std::optional<Address> m_EscapeESP;
         bil::Interpreter m_Interpreter;
+        // Where blocks are checked against a reference.
+        std::optional<CoherenceCheck> m_Coherence;
     };
 }

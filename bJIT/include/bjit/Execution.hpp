@@ -63,6 +63,26 @@ namespace bjit
     BJIT_API void setExecutionMode(ExecutionMode mode) noexcept;
     BJIT_API ExecutionMode executionMode() noexcept;
 
+    // What the blocks the execution mode runs are checked against as the title runs them.
+    // Interpreted, for Lowered only: before a block that the dispatcher enters, the
+    // interpreter runs it on a copy of the thread's state, and its stores to title memory
+    // are undone; after the block, where the thread goes on where the interpreter's would,
+    // each slot of title state and each byte the interpreter stored that differs is logged
+    // (LogCategory::Coherence) and made the interpreter's, so that the title runs on as the
+    // interpreter would have it. A block is checked its first runs, unlinked, and then
+    // linked and run on unchecked. Slow, and other threads may see the interpreter's stores
+    // before they are undone: for finding where the lowering differs.
+    enum class CoherenceReference
+    {
+        None,
+        Interpreted
+    };
+
+    // Chooses the reference, for the whole process: a Recompiler takes it when its title
+    // first runs.
+    BJIT_API void setCoherenceReference(CoherenceReference reference) noexcept;
+    BJIT_API CoherenceReference coherenceReference() noexcept;
+
     // The title's registers at the point execution stopped.
     struct RegisterState
     {

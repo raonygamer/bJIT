@@ -248,6 +248,10 @@ namespace bjit
             }
             const Address address = context.EIP;
             const std::uintptr_t exitLink = std::exchange(context.ExitLink, 0);
+            if (m_Coherence)
+            {
+                m_Coherence->verify(context, address);
+            }
             if (escapeESP)
             {
                 if (address == NestedReturnAddress)
@@ -297,7 +301,8 @@ namespace bjit
             if (bypass)
             {
             }
-            else if (exitLink != 0)
+            // Checked, each block comes back here until it has been checked enough.
+            else if (exitLink != 0 && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
                 if (m_Environment.Links.link(exitLink, next))
                 {
@@ -308,9 +313,14 @@ namespace bjit
                     m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
             }
-            if (!bypass)
+            if (!bypass && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
                 m_Environment.Links.remember(next);
+            }
+            // Host code runs first where something is bound or hooked at the block.
+            if (m_Coherence)
+            {
+                m_Coherence->prepare(context, address, next, !bypass && !m_Environment.Bindings.contains(address) && !m_Environment.InstructionHooks.contains(address));
             }
             context.Target = next.HostStart;
             context.IndirectTable = m_Environment.Links.table();

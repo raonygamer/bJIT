@@ -61,8 +61,9 @@ namespace bjit::tests
 
 // --based runs every test with based title addressing, --magnum with blocks optimized as
 // they are translated, --interpreted with title code interpreted, --lowered with every
-// instruction lowered from bIL where the host's translator can. --only=<text> runs only the
-// tests whose names contain text.
+// instruction lowered from bIL where the host's translator can, and --coherence with lowered
+// blocks checked against the interpreter. --only=<text> runs only the tests whose names
+// contain text.
 int main(int argc, char** argv)
 {
     std::string_view only;
@@ -92,6 +93,10 @@ int main(int argc, char** argv)
         else if (argument == "--lowered")
         {
             bjit::setExecutionMode(bjit::ExecutionMode::Lowered);
+        }
+        else if (argument == "--coherence")
+        {
+            bjit::setCoherenceReference(bjit::CoherenceReference::Interpreted);
         }
         else
         {

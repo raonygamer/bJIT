@@ -1,0 +1,80 @@
+#pragma once
+
+#include "bil/Interpreter.hpp"
+#include "execute/ThreadContext.hpp"
+#include "translate/CodeCache.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace bjit
+{
+    struct ExecutionEnvironment;
+
+    // Checks a thread's lowered blocks against the interpreter, for
+    // CoherenceReference::Interpreted: see there. One per dispatcher, on its thread.
+    class CoherenceCheck
+    {
+    public:
+        explicit CoherenceCheck(const ExecutionEnvironment& environment);
+
+        // Before checked, the block at address, is entered with context: interprets the
+        // block on a copy of context, and undoes its stores, for verify. Not every run of a
+        // block is checked, nor any where checkable is false, as where host code runs first.
+        void prepare(const ThreadContext& context, Address address, const TranslatedBlock& checked, bool checkable);
+
+        // Where the thread goes on at address after the block prepare saw: where the
+        // interpreter's went on there too, logs what differs and makes it the
+        // interpreter's.
+        void verify(ThreadContext& context, Address address);
+
+        // Whether the thread may go from the block it ran last to next, the block at address,
+        // without coming back to the dispatcher: where both have been checked as often as
+        // they are, and run on unchecked.
+        bool linkable(Address address, const TranslatedBlock& next) const;
+
+    private:
+        // The interpreter's form of a block, lifted for the translation it checks.
+        struct Reference
+        {
+            std::uintptr_t Checked = 0;
+            std::optional<TranslatedBlock> Block;
+            std::uint32_t Runs = 0;
+            std::uint32_t Reports = 0;
+        };
+
+        // A store of the interpreter's: where, and what it left there.
+        struct Stored
+        {
+            Address At;
+            std::uint32_t Size;
+            std::array<std::byte, 16> After;
+        };
+
+        // Runs the reference block on m_Expected's state, its faults recovered; whether it
+        // left the block.
+        bool settled(Address address, std::uintptr_t checked) const;
+        bool interpret(const bil::PreparedBlock& code, bil::BlockExit& exit);
+        bool slotsDiffer(ThreadContext& context, Reference& reference, Address address);
+        bool memoryDiffers(Reference& reference, Address address);
+
+        const ExecutionEnvironment& m_Environment;
+        bil::Interpreter m_Interpreter;
+        bil::StoreJournal m_Journal;
+        std::unordered_map<Address, Reference> m_References;
+        // The block the thread entered last, and its translation.
+        Address m_Last = 0;
+        std::uintptr_t m_LastChecked = 0;
+        // The block prepared, where it goes on, and the state and stores it leaves there.
+        Reference* m_Pending = nullptr;
+        Address m_Block = 0;
+        Address m_Next = 0;
+        std::unique_ptr<ThreadContext> m_Expected;
+        std::vector<Stored> m_Stored;
+    };
+}

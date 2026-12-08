@@ -47,6 +47,25 @@ namespace bjit::bil
         std::uint64_t High = 0;
     };
 
+    // The title memory a run of blocks stored to, each store's bytes as they were before
+    // it, so that the stores can be undone, latest first.
+    struct StoreJournal
+    {
+        struct Entry
+        {
+            Address At;
+            std::uint32_t Size;
+            std::array<std::byte, 16> Before;
+        };
+
+        std::vector<Entry> Entries;
+
+        // Notes the size bytes at at, before a store to them.
+        void note(Address at, std::uint32_t size) noexcept;
+        // Puts the memory back as it was before the stores noted, and forgets them.
+        void undo() noexcept;
+    };
+
     struct Frame;
     struct Instruction;
 
@@ -73,6 +92,8 @@ namespace bjit::bil
         BlockExit* Exit;
         // The instruction running.
         const Instruction* Current;
+        // Where stores are noted, if anywhere.
+        StoreJournal* Journal;
     };
 
     // A block made ready to interpret.
@@ -101,7 +122,8 @@ namespace bjit::bil
         //
         // An access to title memory that faults does not return here: the host's fault
         // handling takes the thread elsewhere, with title state as the ops before it left it.
-        BlockExit run(const PreparedBlock& block, void* state);
+        // With a journal, each store to title memory is noted there first.
+        BlockExit run(const PreparedBlock& block, void* state, StoreJournal* journal = nullptr);
 
         // The title instruction of the op that ran last: after a fault, the faulting one's.
         Address source() const noexcept

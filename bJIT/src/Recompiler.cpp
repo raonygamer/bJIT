@@ -87,6 +87,7 @@ namespace bjit
         }
 
         std::atomic<ExecutionMode> s_ExecutionMode = ExecutionMode::Translated;
+        std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
     }
 
     void setExecutionMode(ExecutionMode mode) noexcept
@@ -97,6 +98,16 @@ namespace bjit
     ExecutionMode executionMode() noexcept
     {
         return s_ExecutionMode.load(std::memory_order_relaxed);
+    }
+
+    void setCoherenceReference(CoherenceReference reference) noexcept
+    {
+        s_CoherenceReference.store(reference, std::memory_order_relaxed);
+    }
+
+    CoherenceReference coherenceReference() noexcept
+    {
+        return s_CoherenceReference.load(std::memory_order_relaxed);
     }
 
     // Members are destroyed in reverse order: the threads first, then what they run with.
@@ -200,6 +211,7 @@ namespace bjit
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
             .Mode = mode,
+            .Coherence = mode == ExecutionMode::Lowered ? coherenceReference() : CoherenceReference::None,
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
