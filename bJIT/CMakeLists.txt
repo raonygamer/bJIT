@@ -43,10 +43,14 @@ set(BJIT_SOURCES
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
+    src/magnum/BlockPass.cpp
+    src/magnum/DeadOpElimination.cpp
+    src/magnum/DeadStateElimination.cpp
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp
+    src/magnum/StateForwarding.cpp
     src/memory/AddressReservation.cpp
     src/memory/CommitMap.cpp
     src/memory/TitleArena.cpp

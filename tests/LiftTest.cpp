@@ -6,6 +6,7 @@
 #include "execute/ThreadContext.hpp"
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "magnum/BlockPass.hpp"
 #include "translate/DecodedInstruction.hpp"
 
 #include <bjit/Execution.hpp>
@@ -107,9 +108,9 @@ namespace bjit::tests
             return block;
         }
 
-        // Runs the title code at entry lifted and interpreted, block after block, until it
-        // returns to ThreadExitAddress.
-        Outcome interpret(const InputSet& inputs)
+        // Runs the title code at entry lifted, with Magnum's passes where optimized, and
+        // interpreted, block after block, until it returns to ThreadExitAddress.
+        Outcome interpret(const InputSet& inputs, bool optimized)
         {
             ZydisDecoder decoder;
             ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
@@ -131,6 +132,10 @@ namespace bjit::tests
                 bil::Block block{ .Layout = &lift::titleLayout() };
                 lift::Lifter lifter(block);
                 lifter.lift(decoded);
+                if (optimized)
+                {
+                    magnum::optimize(block);
+                }
                 auto prepared = bil::Interpreter::prepare(block);
                 if (!prepared)
                 {
@@ -231,48 +236,51 @@ namespace bjit::tests
                 native.Registers = { out.EAX, out.ECX, out.EDX, out.EBX, out.ESP, out.EBP, out.ESI, out.EDI };
                 native.Memory = regionBytes();
 
-                resetMemory();
-                const Outcome lifted = interpret(inputs);
-                if (!lifted.Finished)
+                for (const bool optimized : { false, true })
                 {
-                    BJIT_CHECK(lifted.Finished);
-                    std::println(stderr, "{} [{}]: {}", name, set, lifted.Problem);
-                    continue;
-                }
-                bool same = true;
-                for (std::uint32_t i = 0; i < 8; i++)
-                {
-                    if (i != 4 && native.Registers[i] != lifted.Registers[i])
+                    resetMemory();
+                    const Outcome lifted = interpret(inputs, optimized);
+                    if (!lifted.Finished)
                     {
-                        std::println(stderr, "{} [{}]: {} native {:#010x} lifted {:#010x}", name, set, RegisterNameTable[i], native.Registers[i], lifted.Registers[i]);
+                        BJIT_CHECK(lifted.Finished);
+                        std::println(stderr, "{} [{}{}]: {}", name, set, optimized ? ", optimized" : "", lifted.Problem);
+                        continue;
+                    }
+                    bool same = true;
+                    for (std::uint32_t i = 0; i < 8; i++)
+                    {
+                        if (i != 4 && native.Registers[i] != lifted.Registers[i])
+                        {
+                            std::println(stderr, "{} [{}{}]: {} native {:#010x} lifted {:#010x}", name, set, optimized ? ", optimized" : "", RegisterNameTable[i], native.Registers[i], lifted.Registers[i]);
+                            same = false;
+                        }
+                    }
+                    const std::uint32_t flagsOffset = FlagsAt - Region;
+                    for (std::uint32_t i = 0; i < RegionSize; i++)
+                    {
+                        const bool flags = i >= flagsOffset && i < flagsOffset + 4;
+                        if (!flags && native.Memory[i] != lifted.Memory[i])
+                        {
+                            std::println(stderr, "{} [{}{}]: memory {:#x} native {:#04x} lifted {:#04x}", name, set, optimized ? ", optimized" : "", Region + i, native.Memory[i], lifted.Memory[i]);
+                            same = false;
+                        }
+                    }
+                    const auto flagsOf = [&](const Outcome& outcome)
+                    {
+                        std::uint32_t value = 0;
+                        for (std::uint32_t i = 0; i < 4; i++)
+                        {
+                            value |= std::uint32_t{ outcome.Memory[flagsOffset + i] } << (i * 8);
+                        }
+                        return value;
+                    };
+                    if ((flagsOf(native) & compared) != (flagsOf(lifted) & compared))
+                    {
+                        std::println(stderr, "{} [{}{}]: flags native {:#05x} lifted {:#05x}, compared {:#05x}", name, set, optimized ? ", optimized" : "", flagsOf(native) & compared, flagsOf(lifted) & compared, compared);
                         same = false;
                     }
+                    BJIT_CHECK(same);
                 }
-                const std::uint32_t flagsOffset = FlagsAt - Region;
-                for (std::uint32_t i = 0; i < RegionSize; i++)
-                {
-                    const bool flags = i >= flagsOffset && i < flagsOffset + 4;
-                    if (!flags && native.Memory[i] != lifted.Memory[i])
-                    {
-                        std::println(stderr, "{} [{}]: memory {:#x} native {:#04x} lifted {:#04x}", name, set, Region + i, native.Memory[i], lifted.Memory[i]);
-                        same = false;
-                    }
-                }
-                const auto flagsOf = [&](const Outcome& outcome)
-                {
-                    std::uint32_t value = 0;
-                    for (std::uint32_t i = 0; i < 4; i++)
-                    {
-                        value |= std::uint32_t{ outcome.Memory[flagsOffset + i] } << (i * 8);
-                    }
-                    return value;
-                };
-                if ((flagsOf(native) & compared) != (flagsOf(lifted) & compared))
-                {
-                    std::println(stderr, "{} [{}]: flags native {:#05x} lifted {:#05x}, compared {:#05x}", name, set, flagsOf(native) & compared, flagsOf(lifted) & compared, compared);
-                    same = false;
-                }
-                BJIT_CHECK(same);
             }
         }
 

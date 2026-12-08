@@ -119,6 +119,8 @@ Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that
 
 Its first rewrite repairs store forwarding on the title's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the title does not have, and builds the load from them.
 
+Magnum also optimizes bIL, the intermediate language blocks are lifted to (see [docs/bil-proposal.md](docs/bil-proposal.md)). Its passes forward title state from where a block writes it to where it reads it, and remove state nobody reads before it is written again and ops whose values are unused. Interpreted blocks run them, and on BLACK they remove 31% of the lifted ops. The lowerings will use them next.
+
 | Mode | Behaviour |
 | --- | --- |
 | `Mode::AtTranslation` | The default: optimizes blocks as they are first translated |

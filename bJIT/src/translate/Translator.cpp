@@ -5,6 +5,7 @@
 #include "execute/BindingTable.hpp"
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "magnum/BlockPass.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
@@ -167,6 +168,8 @@ namespace bjit
         {
             count = lifter.lift(decoded);
         }
+        const std::size_t liftedOps = block.Ops.size();
+        magnum::optimize(block);
         auto prepared = bil::Interpreter::prepare(block);
         if (!prepared)
         {
@@ -183,7 +186,7 @@ namespace bjit
             lifted.Instructions.emplace_back(0, entry);
         }
         lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
-        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, count, block.Ops.size());
+        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops, {} after Magnum", entry, count, liftedOps, block.Ops.size());
         return lifted;
     }
 
