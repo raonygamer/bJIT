@@ -2,6 +2,10 @@
 
 #include "bil/Block.hpp"
 
+#include <bjit/Memory.hpp>
+
+#include <span>
+
 // Magnum's passes on bIL: each takes a lifted block and leaves an equivalent one, for every
 // host's lowering and the interpreter alike.
 //
@@ -23,6 +27,11 @@ namespace bjit::magnum
     // Removes ops whose value is unused and that do nothing else, and numbers the rest
     // again in order.
     void eliminateDeadOps(bil::Block& block);
+
+    // Puts a barrier before and after the ops of each title instruction at the addresses in
+    // isolated, so that no pass forwards anything into them or out of them: those a
+    // lowering runs as they are, rather than from their ops.
+    void isolateInstructions(bil::Block& block, std::span<const Address> isolated);
 
     // The passes every lifted block runs, in order.
     void optimize(bil::Block& block);

@@ -5,8 +5,11 @@
 #include "execute/ThreadContext.hpp"
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/TitleLayout.hpp"
+#include "lower/amd64/BlockEmitter.hpp"
+#include "lower/amd64/BlockSelector.hpp"
 #include "lower/amd64/InstructionLowering.hpp"
 #include "lower/amd64/Selector.hpp"
+#include "magnum/BlockPass.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
@@ -27,7 +30,9 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -1801,15 +1806,66 @@ namespace bjit
         };
 
         // What an instruction is lowered into: the block's builder.
-        class LoweringTranslation final : public lower::amd64::Translation
+        // A run of the block's instructions lowered whole: where each starts, and those it
+        // runs as the per-instruction lowering runs them.
+        class Segment
         {
         public:
-            // after: the block's instructions after this one.
-            LoweringTranslation(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> after) noexcept :
+            virtual ~Segment() = default;
+
+            virtual void begin(std::uint32_t index) = 0;
+            virtual lower::amd64::Outcome native(std::uint32_t index) = 0;
+        };
+
+        // A segment's instructions, from the block's index First on, begun and run natively
+        // by the translation's own.
+        template <typename Begin, typename Native>
+        class InstructionSegment final : public Segment
+        {
+        public:
+            InstructionSegment(Begin& begin, Native& native, std::uint32_t first) noexcept :
+                m_Begin(begin),
+                m_Native(native),
+                m_First(first)
+            {
+            }
+
+            void begin(std::uint32_t index) override
+            {
+                m_Begin(m_First + index);
+            }
+
+            lower::amd64::Outcome native(std::uint32_t index) override
+            {
+                return m_Native(m_First + index);
+            }
+
+        private:
+            Begin& m_Begin;
+            Native& m_Native;
+            std::uint32_t m_First;
+        };
+
+        class LoweringTranslation final : public lower::amd64::BlockTranslation
+        {
+        public:
+            // after: the block's instructions after this one, or after the segment's.
+            LoweringTranslation(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> after, Segment* segment = nullptr) noexcept :
                 m_Builder(builder),
                 m_Translator(translator),
-                m_After(after)
+                m_After(after),
+                m_Segment(segment)
             {
+            }
+
+            void begin(std::uint32_t index) override
+            {
+                m_Segment->begin(index);
+            }
+
+            lower::amd64::Outcome native(std::uint32_t index) override
+            {
+                return m_Segment->native(index);
             }
 
             x86::Assembler& assembler() noexcept override
@@ -1891,6 +1947,7 @@ namespace bjit
             BlockBuilder& m_Builder;
             const Translator& m_Translator;
             std::span<const DecodedInstruction> m_After;
+            Segment* m_Segment;
         };
 
         // The block's instruction at index lifted to bIL and lowered by patterns, or else op by
@@ -1922,6 +1979,86 @@ namespace bjit
                 return std::nullopt;
             }
             return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
+        }
+
+        // The block's instructions from index up to the first that ends a bIL block, or up to
+        // end, lifted, optimized by Magnum and lowered whole, with those the block selector
+        // does not take run by segment as the per-instruction lowering runs them. count is
+        // how many it took.
+        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, std::uint32_t& nativeCount)
+        {
+            const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
+            thread_local bil::Block s_Lifted;
+            thread_local std::vector<Address> s_Natives;
+            thread_local std::vector<lower::amd64::BlockInstruction> s_Instructions;
+            thread_local lower::amd64::MachineBlock s_Code;
+            std::vector<Address>& natives = s_Natives;
+            natives.clear();
+            const auto lift = [&]
+            {
+                s_Lifted.Layout = &lift::titleLayout();
+                s_Lifted.Start = instructions.front().Address;
+                s_Lifted.Ops.clear();
+                lift::Lifter lifter(s_Lifted);
+                return lifter.lift(instructions);
+            };
+            count = lift();
+            // The instructions the block selector has no patterns for.
+            for (std::uint32_t first = 0; first < s_Lifted.Ops.size();)
+            {
+                std::uint32_t last = first;
+                while (last < s_Lifted.Ops.size() && s_Lifted.Ops[last].Source == s_Lifted.Ops[first].Source)
+                {
+                    last++;
+                }
+                if (!lower::amd64::selectable(s_Lifted, first, last))
+                {
+                    natives.push_back(s_Lifted.Ops[first].Source);
+                }
+                first = last;
+            }
+            for (;;)
+            {
+                s_Instructions.clear();
+                for (std::uint32_t i = 0; i < count; i++)
+                {
+                    const DecodedInstruction& instruction = instructions[i];
+                    const bool native = std::ranges::find(natives, instruction.Address) != natives.end();
+                    s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .Native = native });
+                }
+                magnum::isolateInstructions(s_Lifted, natives);
+                magnum::optimize(s_Lifted);
+                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), s_Code);
+                if (!failed)
+                {
+                    LoweringTranslation translation(builder, translator, block.subspan(index + count), &segment);
+                    const DecodedInstruction& last = instructions[count - 1];
+                    const std::expected<lower::amd64::Outcome, std::uint32_t> emitted = lower::amd64::emitBlock(translation, s_Code, builder.based(), last.next(), !endsBlock(last.Instruction) || last.Instruction.meta.category == ZYDIS_CATEGORY_CALL);
+                    if (emitted)
+                    {
+                        nativeCount += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
+                        {
+                            return instruction.Native;
+                        }));
+                        return *emitted;
+                    }
+                    failed = emitted.error();
+                }
+                // Run natively, the instruction whose code the selection could not have.
+                const Address address = instructions[*failed].Address;
+                if (std::ranges::find(natives, address) != natives.end())
+                {
+                    for (std::uint32_t i = 0; i < count; i++)
+                    {
+                        natives.push_back(instructions[i].Address);
+                    }
+                }
+                else
+                {
+                    natives.push_back(address);
+                }
+                lift();
+            }
         }
 
         Outcome BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
@@ -2168,12 +2305,39 @@ namespace bjit
         bool ended = false;
         std::uint32_t loweredCount = 0;
         std::uint32_t selectedCount = 0;
+        std::uint32_t nativeCount = 0;
         auto ruling = rulings.begin();
-        for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
+        // Instruction index begun, and run as the per-instruction lowering runs it.
+        auto beginAt = [&](std::uint32_t index)
         {
             const DecodedInstruction& instruction = decoded[index];
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
+        };
+        auto nativeAt = [&](std::uint32_t index)
+        {
+            const DecodedInstruction& instruction = decoded[index];
+            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount))
+            {
+                return *outcome;
+            }
+            return builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, nullptr, marks[index], flagsLiveAfter) == Outcome::EndBlock ? lower::amd64::Outcome::EndBlock : lower::amd64::Outcome::Continue;
+        };
+        for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
+        {
+            const DecodedInstruction& instruction = decoded[index];
+            if (lowering && (ruling == rulings.end() || ruling->Index != index))
+            {
+                const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
+                InstructionSegment segment(beginAt, nativeAt, index);
+                std::uint32_t count = 0;
+                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, nativeCount) == lower::amd64::Outcome::EndBlock;
+                index += count - 1;
+                loweredCount += count;
+                continue;
+            }
+            beginAt(index);
             if (ruling != rulings.end() && ruling->Index == index)
             {
                 const RuleContext context(decoded, index, m_Based, *this);
@@ -2184,15 +2348,6 @@ namespace bjit
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
-            if (lowering)
-            {
-                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount))
-                {
-                    ended = *outcome == lower::amd64::Outcome::EndBlock;
-                    loweredCount++;
-                    continue;
-                }
-            }
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)
@@ -2228,7 +2383,7 @@ namespace bjit
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (lowering)
             {
-                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} by patterns", entry, loweredCount, block.Instructions.size(), selectedCount);
+                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} natively, {} of those by patterns", entry, loweredCount, block.Instructions.size(), nativeCount, selectedCount);
             }
             if (stashed != 0 || rebuilt != 0)
             {

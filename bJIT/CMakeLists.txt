@@ -47,6 +47,7 @@ set(BJIT_SOURCES
     src/magnum/DeadOpElimination.cpp
     src/magnum/DeadStateElimination.cpp
     src/magnum/EntryCounterTable.cpp
+    src/magnum/InstructionIsolation.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp
@@ -81,7 +82,7 @@ else()
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/InstructionLowering.cpp src/lower/amd64/Selector.cpp)
+    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/BlockEmitter.cpp src/lower/amd64/BlockSelector.cpp src/lower/amd64/InstructionLowering.cpp src/lower/amd64/Selector.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.

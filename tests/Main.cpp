@@ -61,13 +61,19 @@ namespace bjit::tests
 
 // --based runs every test with based title addressing, --magnum with blocks optimized as
 // they are translated, --interpreted with title code interpreted, --lowered with every
-// instruction lowered from bIL where the host's translator can.
+// instruction lowered from bIL where the host's translator can. --only=<text> runs only the
+// tests whose names contain text.
 int main(int argc, char** argv)
 {
+    std::string_view only;
     for (int i = 1; i < argc; i++)
     {
         const std::string_view argument = argv[i];
-        if (argument == "--based")
+        if (argument.starts_with("--only="))
+        {
+            only = argument.substr(7);
+        }
+        else if (argument == "--based")
         {
             if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
             {
@@ -95,6 +101,10 @@ int main(int argc, char** argv)
     }
     for (const auto& test : bjit::tests::registry())
     {
+        if (!only.empty() && std::string_view(test.Name).find(only) == std::string_view::npos)
+        {
+            continue;
+        }
         const bool interpreted = bjit::executionMode() == bjit::ExecutionMode::Interpreted;
         if ((test.TranslationOnly && interpreted) || (test.ReencodingOnly && bjit::Translator::loweringForced()))
         {
