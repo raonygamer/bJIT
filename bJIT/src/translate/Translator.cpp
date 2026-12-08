@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -32,6 +33,18 @@ namespace bjit
         // The first blocks of the functions the flags are followed into, one for each call
         // deep.
         thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
+
+        std::atomic<bool> s_LoweringForced = false;
+    }
+
+    void Translator::forceLowering(bool forced) noexcept
+    {
+        s_LoweringForced.store(forced, std::memory_order_relaxed);
+    }
+
+    bool Translator::loweringForced() noexcept
+    {
+        return s_LoweringForced.load(std::memory_order_relaxed);
     }
 
     Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :

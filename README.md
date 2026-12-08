@@ -185,7 +185,7 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum` and `--interpreted` rerun them with based addressing, with Magnum and interpreted, skipping those that check translated code |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted` and `--lowered` rerun them with based addressing, with Magnum, interpreted, and with every instruction lowered from bIL, skipping those that check what that mode does not emit |
 | [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--functions`, `--seed`, `--scale`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |

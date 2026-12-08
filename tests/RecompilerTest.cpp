@@ -74,7 +74,7 @@ namespace bjit::tests
         });
         // Machine code is laid out one instruction per line, which the formatter would reflow.
         // clang-format off
-        const TranslationTestCase s_CodeMap("A Code map names instructions apart from their marks and lookups, and the stubs", []
+        const ReencodingTestCase s_CodeMap("A Code map names instructions apart from their marks and lookups, and the stubs", []
         {
             constexpr Address Stored = SyntheticXBE::DataAddress + 0x80;
             constexpr Address Function = SyntheticXBE::TextAddress + 18;

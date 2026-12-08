@@ -21,6 +21,14 @@ namespace bjit::tests
     {
         TranslationTestCase(std::string_view name, std::function<void()> body);
     };
+
+    // Registers a test case of what the translator emits where it re-encodes the title's
+    // instructions: Magnum's rewrites, and the parts of that code. main skips it where
+    // title code is interpreted, or lowered from bIL.
+    struct ReencodingTestCase
+    {
+        ReencodingTestCase(std::string_view name, std::function<void()> body);
+    };
 }
 
 #define BJIT_CHECK(condition) ::bjit::tests::check(static_cast<bool>(condition), #condition)

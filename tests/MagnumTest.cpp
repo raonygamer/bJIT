@@ -156,7 +156,7 @@ namespace bjit::tests
             return Lanes{ stop->Registers.EAX, stop->Registers.EBX, stop->Registers.ECX, stop->Registers.EDX };
         }
 
-        const TranslationTestCase s_RebuildsLanes("Magnum builds a stack load from stashed stores and memory", []
+        const ReencodingTestCase s_RebuildsLanes("Magnum builds a stack load from stashed stores and memory", []
         {
             const std::optional<Lanes> lanes = run(s_Lanes, 1);
             if (!lanes)
@@ -169,7 +169,7 @@ namespace bjit::tests
             BJIT_CHECK(lanes->EDX == 0x44444444);
         });
 
-        const TranslationTestCase s_ReusesStashes("Magnum reuses stash registers as slots are evicted and written again", []
+        const ReencodingTestCase s_ReusesStashes("Magnum reuses stash registers as slots are evicted and written again", []
         {
             const std::optional<Lanes> lanes = run(s_Evicted, 1);
             if (!lanes)
@@ -182,19 +182,19 @@ namespace bjit::tests
             BJIT_CHECK(lanes->EDX == 0x44444444);
         });
 
-        const TranslationTestCase s_ForgetsAliasedWrites("Magnum forgets its stashes when memory is written through another register", []
+        const ReencodingTestCase s_ForgetsAliasedWrites("Magnum forgets its stashes when memory is written through another register", []
         {
             const std::optional<Lanes> lanes = run(s_Aliased, 0);
             BJIT_CHECK(lanes && lanes->EAX == 0x99999999);
         });
 
-        const TranslationTestCase s_ForgetsPartialWrites("Magnum loads a slot written in part from memory", []
+        const ReencodingTestCase s_ForgetsPartialWrites("Magnum loads a slot written in part from memory", []
         {
             const std::optional<Lanes> lanes = run(s_Partial, 1);
             BJIT_CHECK(lanes && lanes->EAX == 0x11117711 && lanes->EBX == 0x22222222);
         });
 
-        const TranslationTestCase s_KeepsStraddlingLoads("Magnum keeps a load that a stashed slot straddles", []
+        const ReencodingTestCase s_KeepsStraddlingLoads("Magnum keeps a load that a stashed slot straddles", []
         {
             const std::optional<Lanes> lanes = run(s_Straddling, 0);
             if (!lanes)
@@ -207,18 +207,18 @@ namespace bjit::tests
             BJIT_CHECK(lanes->EDX == 0x44444444);
         });
 
-        const TranslationTestCase s_ForgetsMovedStack("Magnum forgets its stashes when ESP moves", []
+        const ReencodingTestCase s_ForgetsMovedStack("Magnum forgets its stashes when ESP moves", []
         {
             const std::optional<Lanes> lanes = run(s_Moved, 0);
             BJIT_CHECK(lanes && lanes->EAX == 0x11111111 && lanes->EBX == 0x22222222);
         });
 
-        const TranslationTestCase s_KeepsWatchedLoads("Magnum leaves a watched load as it is", []
+        const ReencodingTestCase s_KeepsWatchedLoads("Magnum leaves a watched load as it is", []
         {
             const std::optional<Lanes> lanes = run(s_Lanes, 0, s_LanesLoad);
             BJIT_CHECK(lanes && lanes->EAX == 0x11111111 && lanes->EDX == 0x44444444);
         });
-        const TranslationTestCase s_OptimizesInBackground("Magnum optimizes a hot block in the background, in place of the one running", []
+        const ReencodingTestCase s_OptimizesInBackground("Magnum optimizes a hot block in the background, in place of the one running", []
         {
             // Stores four lanes to the stack and loads them back as one, many times over,
             // which stays one block long enough for the optimizer to find it hot.

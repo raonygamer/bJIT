@@ -1,5 +1,7 @@
 #include "Check.hpp"
 
+#include "translate/Translator.hpp"
+
 #include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/Memory.hpp>
@@ -17,7 +19,10 @@ namespace bjit::tests
         {
             std::string Name;
             std::function<void()> Body;
+            // Whether it runs only where title code is translated, and only where its
+            // instructions are re-encoded.
             bool TranslationOnly;
+            bool ReencodingOnly;
         };
 
         std::vector<Registered>& registry()
@@ -40,17 +45,23 @@ namespace bjit::tests
 
     TestCase::TestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body), false });
+        registry().push_back({ std::string(name), std::move(body), false, false });
     }
 
     TranslationTestCase::TranslationTestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body), true });
+        registry().push_back({ std::string(name), std::move(body), true, false });
+    }
+
+    ReencodingTestCase::ReencodingTestCase(std::string_view name, std::function<void()> body)
+    {
+        registry().push_back({ std::string(name), std::move(body), true, true });
     }
 }
 
 // --based runs every test with based title addressing, --magnum with blocks optimized as
-// they are translated, --interpreted with title code interpreted.
+// they are translated, --interpreted with title code interpreted, --lowered with every
+// instruction lowered from bIL where the host's translator can.
 int main(int argc, char** argv)
 {
     for (int i = 1; i < argc; i++)
@@ -72,6 +83,10 @@ int main(int argc, char** argv)
         {
             bjit::setExecutionMode(bjit::ExecutionMode::Interpreted);
         }
+        else if (argument == "--lowered")
+        {
+            bjit::Translator::forceLowering(true);
+        }
         else
         {
             std::println(stderr, "unknown option {}", argument);
@@ -80,7 +95,8 @@ int main(int argc, char** argv)
     }
     for (const auto& test : bjit::tests::registry())
     {
-        if (test.TranslationOnly && bjit::executionMode() == bjit::ExecutionMode::Interpreted)
+        const bool interpreted = bjit::executionMode() == bjit::ExecutionMode::Interpreted;
+        if ((test.TranslationOnly && interpreted) || (test.ReencodingOnly && bjit::Translator::loweringForced()))
         {
             std::println("skip {}", test.Name);
             continue;

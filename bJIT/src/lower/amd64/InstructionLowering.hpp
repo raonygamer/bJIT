@@ -1,0 +1,81 @@
+#pragma once
+
+#include "bil/Block.hpp"
+#include "bil/Interpreter.hpp"
+
+#include <bjit/Execution.hpp>
+#include <bjit/Memory.hpp>
+
+#include <asmjit/x86.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+// bIL into amd64 code, op by op, one title instruction at a time. Before and after the
+// instruction, the title's state is where translated code keeps it (see
+// translate/amd64/Translator.cpp): the general registers in the host's, ESP in R9, the
+// flags in RFLAGS, the x87, MMX and SSE state in the host's. Within it:
+//
+// - every op's value is a bil::Cell in the context's Values, at the op's index, as the
+//   interpreter keeps them, so that ops without code of their own run their interpreter
+//   handler through the helper stub;
+// - the flags are in the context's FlagsImage, while the instruction's own code computes
+//   with the host's;
+// - where the instruction reads or writes the x87, MMX, SSE or MXCSR state, all of it is
+//   in the context's FloatImage, as FXSAVE writes it, and the x87 is the code's to convert
+//   with. Where it reads or writes the x87 or MMX registers or TOP, they are in the
+//   context's FloatRegisters by their physical numbers, as bIL numbers them, while TOP
+//   moves; an x87 register is converted to and from its f64 as it is read and written,
+//   registers the stack pops are tagged empty, and those written valid.
+//
+// Both images go back into the host's state where the instruction ends and wherever it
+// leaves. An access to title memory that faults midway leaves the title's flags and
+// floating state in the images rather than in the host's.
+namespace bjit::lower::amd64
+{
+    // What an instruction is lowered into: the translation of its block, which emits the
+    // ways out of it, with the title's state at its homes.
+    class Translation
+    {
+    public:
+        virtual ~Translation() = default;
+
+        virtual asmjit::x86::Assembler& assembler() noexcept = 0;
+        // Whether title addresses are based; see ExecutionStubs.
+        virtual bool based() const noexcept = 0;
+        // Data placed after the block's code.
+        virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
+
+        // Goes on at target, through a jump that may be linked.
+        virtual void jump(Address target) = 0;
+        // Goes on at target through the dispatcher.
+        virtual void exit(Address target) = 0;
+        // Goes on at the title address in R14D.
+        virtual void indirect() = 0;
+        // Calls target, or the title address in R14D where there is none, its return
+        // address already pushed, and goes on where it returns to next.
+        virtual void call(std::optional<Address> target, Address next) = 0;
+        // Returns to the title address in R14D.
+        virtual void returnTo() = 0;
+        virtual void stop(StopReason reason, Address address) = 0;
+    };
+
+    enum class Outcome
+    {
+        // The block's code goes on with the next instruction.
+        Continue,
+        EndBlock
+    };
+
+    // Whether block, the ops lifted from one title instruction, can be lowered: it has no
+    // more values than the context holds, and the lifter took the instruction.
+    bool lowerable(const bil::Block& block) noexcept;
+
+    // Lowers block, the ops lifted from the title instruction at block.Start, which
+    // prepared holds ready to interpret, into translation. next is the address after the
+    // instruction; continues, whether the block's code may go on there, where the ops jump.
+    // Calls go on after their return.
+    Outcome lowerInstruction(Translation& translation, const bil::Block& block, const bil::PreparedBlock& prepared, Address next, bool continues);
+}

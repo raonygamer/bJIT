@@ -1,7 +1,11 @@
 #include "translate/Translator.hpp"
 
+#include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
+#include "lift/i386/Lifter.hpp"
+#include "lift/i386/TitleLayout.hpp"
+#include "lower/amd64/InstructionLowering.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
@@ -486,6 +490,7 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
+        public:
             // Goes on to the title address in R14D: to the indirect entry the table has for it,
             // which checks that it is the target's, or to the table's miss code, which leaves
             // for the dispatcher. See BlockLinker.
@@ -498,6 +503,7 @@ namespace bjit
                 m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
             }
 
+        private:
             bool emit(ZydisEncoderRequest& encoderRequest)
             {
                 std::array<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes;
@@ -924,11 +930,23 @@ namespace bjit
                 }
                 moveStack(-4);
                 m_Assembler.mov(stackSlot(0), m_Next);
+                callPushed(target, m_Next, m_FlagsLiveAfter);
+                return Outcome::Continue;
+            }
+
+        public:
+            // The rest of a call, once its return address is pushed: to target, or to the
+            // title address in R14D where there is none. Its return goes on at next, where
+            // flagsLiveAfter says whether the flags may be read.
+            void callPushed(std::optional<Address> target, Address next, bool flagsLiveAfter)
+            {
+                m_Next = next;
+                m_FlagsLiveAfter = flagsLiveAfter;
                 // A call to the next instruction, which pops its own address rather than
                 // returning, only pushes it.
                 if (target == m_Next)
                 {
-                    return Outcome::Continue;
+                    return;
                 }
                 if (target)
                 {
@@ -947,9 +965,15 @@ namespace bjit
                     m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
                 returnCheck();
-                return Outcome::Continue;
             }
 
+            // Returns to the title address in R14D, as the host returns.
+            void hostReturn()
+            {
+                m_Assembler.ret();
+            }
+
+        private:
             // Where a call returns, with the title address the return came back to in R14D:
             // on in the block where it is the one after the call, else to what the table has
             // for it. Where the flags may be read after the call, the check leaves them as
@@ -1741,6 +1765,89 @@ namespace bjit
             bool m_Ended = false;
         };
 
+        // What an instruction is lowered into: the block's builder.
+        class LoweringTranslation final : public lower::amd64::Translation
+        {
+        public:
+            LoweringTranslation(BlockBuilder& builder, bool flagsLiveAfter) noexcept :
+                m_Builder(builder),
+                m_FlagsLiveAfter(flagsLiveAfter)
+            {
+            }
+
+            x86::Assembler& assembler() noexcept override
+            {
+                return m_Builder.assembler();
+            }
+
+            bool based() const noexcept override
+            {
+                return m_Builder.based();
+            }
+
+            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
+            {
+                return m_Builder.constant(bytes, alignment);
+            }
+
+            void jump(Address target) override
+            {
+                m_Builder.linkableExit(target);
+            }
+
+            void exit(Address target) override
+            {
+                m_Builder.exitTo(target);
+            }
+
+            void indirect() override
+            {
+                m_Builder.indirectExit();
+            }
+
+            void call(std::optional<Address> target, Address next) override
+            {
+                m_Builder.callPushed(target, next, m_FlagsLiveAfter);
+            }
+
+            void returnTo() override
+            {
+                m_Builder.hostReturn();
+            }
+
+            void stop(StopReason reason, Address address) override
+            {
+                m_Builder.stop(reason, address);
+            }
+
+        private:
+            BlockBuilder& m_Builder;
+            bool m_FlagsLiveAfter;
+        };
+
+        // The instruction lifted to bIL and lowered op by op, where the lowering takes it;
+        // nothing where it does not, for the instruction to be translated as it is.
+        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const DecodedInstruction& instruction, bool flagsLiveAfter)
+        {
+            thread_local bil::Block s_Lifted;
+            s_Lifted.Layout = &lift::titleLayout();
+            s_Lifted.Start = instruction.Address;
+            s_Lifted.Ops.clear();
+            lift::Lifter lifter(s_Lifted);
+            lifter.lift(std::span(&instruction, 1));
+            if (!lower::amd64::lowerable(s_Lifted))
+            {
+                return std::nullopt;
+            }
+            const Result<bil::PreparedBlock> prepared = bil::Interpreter::prepare(s_Lifted);
+            if (!prepared)
+            {
+                return std::nullopt;
+            }
+            LoweringTranslation translation(builder, flagsLiveAfter);
+            return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), !endsBlock(instruction.Instruction));
+        }
+
         Outcome BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
             const DecodedInstruction& last = block[index + count - 1];
@@ -1930,8 +2037,9 @@ namespace bjit
         {
             rulings = rule(decoded, reading.rules());
         }
+        const bool lowering = loweringForced();
         std::vector<StackForwarding::Action> plan;
-        if (options.Optimize)
+        if (options.Optimize && !lowering)
         {
             plan = StackForwarding::plan(decoded);
         }
@@ -1982,6 +2090,7 @@ namespace bjit
             }
         };
         bool ended = false;
+        std::uint32_t loweredCount = 0;
         auto ruling = rulings.begin();
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
@@ -1998,6 +2107,15 @@ namespace bjit
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            if (lowering)
+            {
+                if (const std::optional<lower::amd64::Outcome> outcome = lowered(builder, instruction, flagsLiveAfter))
+                {
+                    ended = *outcome == lower::amd64::Outcome::EndBlock;
+                    loweredCount++;
+                    continue;
+                }
+            }
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)
@@ -2031,6 +2149,10 @@ namespace bjit
         else
         {
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+            if (lowering)
+            {
+                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions", entry, loweredCount, block.Instructions.size());
+            }
             if (stashed != 0 || rebuilt != 0)
             {
                 m_Log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);

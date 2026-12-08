@@ -210,7 +210,10 @@ namespace bjit
         BlockTranslator->recordSpans();
         for (const ExecutionStubs::Part& part : Stubs->parts())
         {
-            Cache.describe(part.Name, part.Start, part.Size);
+            if (part.Size != 0)
+            {
+                Cache.describe(part.Name, part.Start, part.Size);
+            }
         }
     }
 

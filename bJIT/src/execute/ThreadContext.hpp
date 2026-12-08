@@ -15,6 +15,9 @@ namespace bjit
         ReadTimeStampCounter
     };
 
+    // How many values one lowered instruction's ops may have.
+    inline constexpr std::size_t LoweredValueCount = 256;
+
     // The state of one title thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on x86-64
     // and X27 on A64, so its layout is part of their ABI. EFLAGS is in the i386's form also
@@ -77,6 +80,16 @@ namespace bjit
         std::uint16_t Reserved;
         // The host's FPCR while translated code runs with the title's, which follows MXCSR.
         std::uint64_t HostFPCR;
+        // amd64's lowered code: see lower/amd64/InstructionLowering.hpp. The helper stub it
+        // runs host functions through; the title's flags while the instruction being run
+        // computes with the host's; its floating state as FXSAVE writes it, where it reads or
+        // writes any, and the x87 registers by their physical numbers, where it reads or
+        // writes those or TOP; and its ops' values, as bil::Cell.
+        std::uint64_t HelperStub;
+        std::uint64_t FlagsImage;
+        alignas(16) std::uint8_t FloatImage[512];
+        alignas(16) std::uint8_t FloatRegisters[8][16];
+        alignas(16) std::uint8_t Values[LoweredValueCount][16];
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
@@ -84,4 +97,5 @@ namespace bjit
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
     static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, FPR) % 8 == 0);
+    static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, Values) % 16 == 0);
 }

@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <format>
+#include <iterator>
 
 // The x86-64 stubs. enter jumps to Target with R15 holding the context, R9 the title's ESP
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
@@ -259,6 +260,53 @@ namespace bjit
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 
+        // helper: calls the function in R11 with the context and R14, below the caller's
+        // frames, 16-byte aligned, after dropping return frames past StackLimit as the hook
+        // stub does, keeping the return address. The host ABIs' caller-saved registers and
+        // the floating state, which FXSAVE keeps, are the title's and come back as they
+        // were; the flags and R13 are the caller's to keep, as lowered code keeps them.
+        Label helper = a.new_label();
+        a.bind(helper);
+        a.pop(x86::r13);
+        Label helperWithin = a.new_label();
+        a.cmp(x86::rsp, field(offsetof(ThreadContext, StackLimit), 8));
+        a.jae(helperWithin);
+        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
+        a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
+        a.bind(helperWithin);
+        a.push(x86::r13);
+        const x86::Gp helperSaved[] = { x86::rax, x86::rcx, x86::rdx, x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
+        for (const x86::Gp& reg : helperSaved)
+        {
+            a.push(reg);
+        }
+        a.mov(x86::r13, x86::rsp);
+        a.and_(x86::rsp, -16);
+        a.sub(x86::rsp, s_FloatingStateSize);
+        a.fxsave64(x86::ptr(x86::rsp));
+        a.fninit();
+        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
+        a.cld();
+#ifdef _WIN32
+        a.mov(x86::rcx, s_Context);
+        a.mov(x86::rdx, x86::r14);
+        a.sub(x86::rsp, 32);
+        a.call(x86::r11);
+        a.add(x86::rsp, 32);
+#else
+        a.mov(x86::rdi, s_Context);
+        a.mov(x86::rsi, x86::r14);
+        a.call(x86::r11);
+#endif
+        a.fxrstor64(x86::ptr(x86::rsp));
+        a.mov(x86::rsp, x86::r13);
+        for (auto reg = std::rbegin(helperSaved); reg != std::rend(helperSaved); ++reg)
+        {
+            a.pop(*reg);
+        }
+        a.ret();
+
         void* base = nullptr;
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
@@ -271,11 +319,12 @@ namespace bjit
         stubs.m_Sentinel = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(sentinel);
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
+        stubs.m_Helper = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(helper);
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
 
-    std::array<ExecutionStubs::Part, 6> ExecutionStubs::parts() const noexcept
+    std::array<ExecutionStubs::Part, 7> ExecutionStubs::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -289,7 +338,8 @@ namespace bjit
             part("bjit_indirect_miss", m_Miss, m_Sentinel),
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
-            part("bjit_call_stub", m_Call, m_End),
+            part("bjit_call_stub", m_Call, m_Helper),
+            part("bjit_helper_stub", m_Helper, m_End),
         };
     }
 }
