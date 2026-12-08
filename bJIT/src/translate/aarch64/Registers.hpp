@@ -5,7 +5,7 @@
 #include <cstdint>
 
 // Where A64 translated code keeps the title's state, which aarch64/Translator.cpp and
-// aarch64/ExecutionStubs.cpp share.
+// aarch64/ExecutionStubTable.cpp share.
 //
 // The title's EAX to EDI, ESP among them, are in W19 to W26, in i386 encoding order, the
 // host registers' upper halves zero. X27 holds the thread's ThreadContext and X28 the
@@ -21,7 +21,7 @@
 // flush to zero. V0 to V7 are scratch, and V8 to V15 untouched.
 //
 // SP is the host's, and holds a return frame of 16 bytes for each title call, its LR at the
-// frame's start: see ExecutionStubs. X0 to X11, X13, X16 and X17 are scratch; X18 is the
+// frame's start: see ExecutionStubTable. X0 to X11, X13, X16 and X17 are scratch; X18 is the
 // platform's and never touched; X29 and X30 belong to the host's frame and return.
 namespace bjit::a64regs
 {

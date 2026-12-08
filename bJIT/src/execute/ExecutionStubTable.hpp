@@ -13,7 +13,7 @@ namespace bjit
     struct ThreadContext;
 
     // The host code that switches between bJIT and translated code, for the host's processor:
-    // amd64/ExecutionStubs.cpp or aarch64/ExecutionStubs.cpp, which say which registers hold what.
+    // amd64/ExecutionStubTable.cpp or aarch64/ExecutionStubTable.cpp, which say which registers hold what.
     //
     // enter saves the host's callee-saved state, loads the title's registers and flags from
     // the context into the registers translated code keeps them in, with the context, the
@@ -31,7 +31,7 @@ namespace bjit
     // in place. Frames left by title code that does not return, such as a longjmp, are
     // dropped whenever a stub finds them past StackLimit, and whenever the title leaves for
     // the dispatcher.
-    class ExecutionStubs
+    class ExecutionStubTable
     {
     public:
         using EnterFunction = void (*)(ThreadContext*);
@@ -41,7 +41,7 @@ namespace bjit
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
         // titleBase is TitleSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubs> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost);
+        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost);
 
         void enter(ThreadContext& context) const
         {

@@ -1,4 +1,4 @@
-#include "execute/ExecutionStubs.hpp"
+#include "execute/ExecutionStubTable.hpp"
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
@@ -123,7 +123,7 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
     {
         CodeHolder code;
         code.init(runtime.environment());
@@ -229,7 +229,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));
         }
-        ExecutionStubs stubs;
+        ExecutionStubTable stubs;
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
@@ -240,7 +240,7 @@ namespace bjit
         return stubs;
     }
 
-    std::array<ExecutionStubs::Part, 7> ExecutionStubs::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 7> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)

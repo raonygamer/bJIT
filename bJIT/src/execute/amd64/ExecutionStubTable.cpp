@@ -1,4 +1,6 @@
-#include "execute/ExecutionStubs.hpp"
+#include "execute/ExecutionStubTable.hpp"
+
+#include "execute/amd64/HostCall.hpp"
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
@@ -28,8 +30,10 @@ namespace bjit
             return x86::ptr(s_Context, static_cast<std::int32_t>(offset), size);
         }
 
-        // Both host ABIs' callee-saved general purpose registers.
-        const x86::Gp s_SavedRegisters[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
+        // Both host ABIs' callee-saved general purpose registers, and the caller-saved
+        // ones of either.
+        const x86::Gp s_CalleeSaved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
+        const x86::Gp s_CallerSaved[] = { x86::rax, x86::rcx, x86::rdx, x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
         // Windows also preserves XMM6-15; the title can only touch XMM0-7.
         constexpr std::uint32_t s_SavedXMMCount = 10;
         // After 8 pushes the stack is 8 bytes off alignment.
@@ -78,7 +82,7 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubs> ExecutionStubs::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
     {
         CodeHolder code;
         code.init(runtime.environment());
@@ -88,7 +92,7 @@ namespace bjit
         Label sentinel = a.new_label();
 
         // enter(ThreadContext*)
-        for (const x86::Gp& reg : s_SavedRegisters)
+        for (const x86::Gp& reg : s_CalleeSaved)
         {
             a.push(reg);
         }
@@ -97,11 +101,7 @@ namespace bjit
         {
             a.movups(x86::ptr(x86::rsp, std::int32_t(i * 16)), x86::xmm(6 + i));
         }
-#ifdef _WIN32
-        a.mov(s_Context, x86::rcx);
-#else
-        a.mov(s_Context, x86::rdi);
-#endif
+        a.mov(s_Context, amd64::hostArgument(0));
         a.mov(field(offsetof(ThreadContext, HostRSP), 8), x86::rsp);
         // The sentinel frame, right below, and how far return frames may go.
         a.lea(x86::rax, x86::ptr(sentinel));
@@ -151,7 +151,7 @@ namespace bjit
             a.movups(x86::xmm(6 + i), x86::ptr(x86::rsp, std::int32_t(i * 16)));
         }
         a.add(x86::rsp, s_XMMSaveSize);
-        for (auto it = std::rbegin(s_SavedRegisters); it != std::rend(s_SavedRegisters); ++it)
+        for (auto it = std::rbegin(s_CalleeSaved); it != std::rend(s_CalleeSaved); ++it)
         {
             a.pop(*it);
         }
@@ -205,17 +205,9 @@ namespace bjit
             }
             a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
-#ifdef _WIN32
-            a.mov(x86::rcx, s_Context);
-            a.sub(x86::rsp, 32);
+            a.mov(amd64::hostArgument(0), s_Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
-            a.call(x86::rax);
-            a.add(x86::rsp, 32);
-#else
-            a.mov(x86::rdi, s_Context);
-            a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
-            a.call(x86::rax);
-#endif
+            amd64::callHost(a, x86::rax);
             if (anywhere)
             {
                 a.fxrstor64(x86::ptr(x86::rsp));
@@ -275,8 +267,7 @@ namespace bjit
         a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
         a.bind(helperWithin);
         a.push(x86::r13);
-        const x86::Gp helperSaved[] = { x86::rax, x86::rcx, x86::rdx, x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
-        for (const x86::Gp& reg : helperSaved)
+        for (const x86::Gp& reg : s_CallerSaved)
         {
             a.push(reg);
         }
@@ -288,20 +279,12 @@ namespace bjit
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.cld();
-#ifdef _WIN32
-        a.mov(x86::rcx, s_Context);
-        a.mov(x86::rdx, x86::r14);
-        a.sub(x86::rsp, 32);
-        a.call(x86::r11);
-        a.add(x86::rsp, 32);
-#else
-        a.mov(x86::rdi, s_Context);
-        a.mov(x86::rsi, x86::r14);
-        a.call(x86::r11);
-#endif
+        a.mov(amd64::hostArgument(1), x86::r14);
+        a.mov(amd64::hostArgument(0), s_Context);
+        amd64::callHost(a, x86::r11);
         a.fxrstor64(x86::ptr(x86::rsp));
         a.mov(x86::rsp, x86::r13);
-        for (auto reg = std::rbegin(helperSaved); reg != std::rend(helperSaved); ++reg)
+        for (auto reg = std::rbegin(s_CallerSaved); reg != std::rend(s_CallerSaved); ++reg)
         {
             a.pop(*reg);
         }
@@ -312,7 +295,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));
         }
-        ExecutionStubs stubs;
+        ExecutionStubTable stubs;
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
@@ -324,7 +307,7 @@ namespace bjit
         return stubs;
     }
 
-    std::array<ExecutionStubs::Part, 7> ExecutionStubs::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 7> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)

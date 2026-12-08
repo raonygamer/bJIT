@@ -20,7 +20,7 @@ namespace bjit
     // 32, the bits SHRX takes its count from, so that one register serves both. Hosts
     // without SHRX shift by the immediate.
     //
-    // ExecutionStubs set Map where translated code is entered, and nothing else changes
+    // ExecutionStubTable set Map where translated code is entered, and nothing else changes
     // it. Magnum's entry counters are reached from Map too, at the displacement EntryCounterTable
     // gives. Stores through ESP are not marked: the stack is not tracked.
     namespace marks

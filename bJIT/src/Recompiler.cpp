@@ -2,7 +2,7 @@
 
 #include "execute/BindingTable.hpp"
 #include "execute/Dispatcher.hpp"
-#include "execute/ExecutionStubs.hpp"
+#include "execute/ExecutionStubTable.hpp"
 #include "execute/FaultHandler.hpp"
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
@@ -116,7 +116,7 @@ namespace bjit
         InstructionHookTable InstructionHooks;
         RuleTable Rules;
         Log Diagnostics;
-        std::optional<ExecutionStubs> Stubs;
+        std::optional<ExecutionStubTable> Stubs;
         CodeCache Cache;
         std::atomic<bool> StopRequested = false;
         BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
@@ -163,7 +163,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubs::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        auto stubs = ExecutionStubTable::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -208,7 +208,7 @@ namespace bjit
     void Recompiler::State::describeCode()
     {
         BlockTranslator->recordSpans();
-        for (const ExecutionStubs::Part& part : Stubs->parts())
+        for (const ExecutionStubTable::Part& part : Stubs->parts())
         {
             if (part.Size != 0)
             {

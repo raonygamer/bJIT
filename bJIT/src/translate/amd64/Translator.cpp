@@ -35,7 +35,7 @@
 // operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
 // the pages they write with, see amd64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
 // scratch, and XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a
-// title call is a host call too, and a return a host return, see ExecutionStubs.
+// title call is a host call too, and a return a host return, see ExecutionStubTable.
 //
 // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
 // too. With based addressing, R12 holds the title's base, R9 is the title's ESP plus the

@@ -46,7 +46,7 @@ namespace bjit::lower::amd64
 
         x86::Mem cell(std::uint32_t value, std::uint32_t size = 8)
         {
-            return field(offsetof(ThreadContext, Values) + std::size_t{ value } * 16, size);
+            return field(offsetof(ThreadContext, LoweredValue) + std::size_t{ value } * 16, size);
         }
 
         x86::Mem image(std::uint32_t offset, std::uint32_t size)
@@ -66,7 +66,7 @@ namespace bjit::lower::amd64
         void runOperation(ThreadContext* context, const bil::Instruction* instruction)
         {
             bil::BlockExit exit;
-            bil::Frame frame{ .Values = reinterpret_cast<bil::Cell*>(context->Values), .State = reinterpret_cast<std::byte*>(context), .Exit = &exit, .Current = instruction };
+            bil::Frame frame{ .Values = reinterpret_cast<bil::Cell*>(context->LoweredValue), .State = reinterpret_cast<std::byte*>(context), .Exit = &exit, .Current = instruction };
             if (instruction->Run(instruction, frame) == nullptr)
             {
                 context->Stop = exit.Reason;
@@ -228,7 +228,7 @@ namespace bjit::lower::amd64
                 return m_Block.Ops[value].DataType;
             }
 
-            // Copies the x87 registers from the image's ST order into FloatRegisters'
+            // Copies the x87 registers from the image's ST order into PhysicalFPR's
             // physical order, or back, by the image's TOP.
             void moveRegisters(bool toPhysical)
             {
@@ -241,7 +241,7 @@ namespace bjit::lower::amd64
                     a.and_(s_A.r32(), 7);
                     a.shl(s_A.r32(), 4);
                     const x86::Mem entry = imageEntry(s_A, ImageRegisters, 16);
-                    const x86::Mem home = field(offsetof(ThreadContext, FloatRegisters) + physical * 16, 16);
+                    const x86::Mem home = field(offsetof(ThreadContext, PhysicalFPR) + physical * 16, 16);
                     a.movdqu(s_Vector, toPhysical ? entry : home);
                     a.movdqu(toPhysical ? home : entry, s_Vector);
                 }
@@ -353,7 +353,7 @@ namespace bjit::lower::amd64
             {
                 m_Assembler.mov(s_A, op.Immediate);
                 m_Assembler.mov(cell(index), s_A);
-                m_Assembler.mov(field(offsetof(ThreadContext, Values) + std::size_t{ index } * 16 + 8, 8), 0);
+                m_Assembler.mov(field(offsetof(ThreadContext, LoweredValue) + std::size_t{ index } * 16 + 8, 8), 0);
             }
 
             void copy(std::uint32_t index, const Op& op)
@@ -795,12 +795,12 @@ namespace bjit::lower::amd64
             }
 
             // The x87 register whose physical number is in C, of size bytes, in
-            // FloatRegisters; A holds its offset there.
+            // PhysicalFPR; A holds its offset there.
             x86::Mem physicalRegister(std::uint32_t at, std::uint32_t size)
             {
                 m_Assembler.mov(s_A.r32(), s_C.r32());
                 m_Assembler.shl(s_A.r32(), 4);
-                return x86::ptr(s_Context, s_A.r64(), 0, static_cast<std::int32_t>(offsetof(ThreadContext, FloatRegisters) + at), size);
+                return x86::ptr(s_Context, s_A.r64(), 0, static_cast<std::int32_t>(offsetof(ThreadContext, PhysicalFPR) + at), size);
             }
 
             // Element C of the array that starts at slot first, read into the result.

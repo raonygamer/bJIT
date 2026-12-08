@@ -43,7 +43,7 @@ namespace bjit
     // x86-64 code (amd64/Translator.cpp) or A64 code (aarch64/Translator.cpp), whose comments say
     // where translated code keeps the title's state. Either way, the host's stack holds a
     // return frame for each title call, so that a title return is a host return; see
-    // ExecutionStubs.
+    // ExecutionStubTable.
     //
     // A block ends at a control transfer: a direct one
     // leaves through a jump that BlockLinker links to the next block, an indirect one looks
@@ -59,8 +59,8 @@ namespace bjit
     class Translator
     {
     public:
-        // based translates for based title addressing; see ExecutionStubs.
-        // Hooked instructions' translations go to hookStub first; see ExecutionStubs.
+        // based translates for based title addressing; see ExecutionStubTable.
+        // Hooked instructions' translations go to hookStub first; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
         Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
@@ -127,7 +127,7 @@ namespace bjit
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 
         // The translation of a bound address: on to the call stub, which runs what is bound
-        // there and returns as the title function would; see ExecutionStubs.
+        // there and returns as the title function would; see ExecutionStubTable.
         Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
 
         // Decodes the block at entry, up to the first instruction that always ends it, and

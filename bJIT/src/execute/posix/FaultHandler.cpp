@@ -24,7 +24,7 @@ namespace bjit
 
         // The registers of the interrupted code that the handler reads and changes, and
         // where the stack pointer goes to drop the return frames: right above the
-        // sentinel's, which is 8 bytes on x86-64 and 16 on A64. See ExecutionStubs.
+        // sentinel's, which is 8 bytes on x86-64 and 16 on A64. See ExecutionStubTable.
 #if defined(__aarch64__)
         constexpr std::uintptr_t SentinelFrame = 16;
 
@@ -90,7 +90,7 @@ namespace bjit
                     auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
                     // Return frames left by title code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
-                    // again. See ExecutionStubs.
+                    // again. See ExecutionStubTable.
                     const std::uintptr_t stack = stackPointer(machine);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)

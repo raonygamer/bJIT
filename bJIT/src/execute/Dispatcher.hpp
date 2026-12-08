@@ -2,7 +2,7 @@
 
 #include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
-#include "execute/ExecutionStubs.hpp"
+#include "execute/ExecutionStubTable.hpp"
 #include "execute/FaultHandler.hpp"
 #include "execute/ThreadContext.hpp"
 #include "hook/HookActivity.hpp"
@@ -32,7 +32,7 @@ namespace bjit
         const Translator& BlockTranslator;
         CodeCache& Cache;
         BlockLinker& Links;
-        const ExecutionStubs& Stubs;
+        const ExecutionStubTable& Stubs;
         const BindingTable& Bindings;
         const WatchTable& Watches;
         const InstructionHookTable& InstructionHooks;
@@ -51,7 +51,7 @@ namespace bjit
     // Runs one title thread: finds or translates the block at its EIP and enters it, and
     // repeats until the thread stops. Interpreted, it finds or lifts the block and
     // interprets it, and calls what is bound and runs hooks itself, before the block. Host functions bound to title addresses and hooks on
-    // instructions run from translated code, through ExecutionStubs' call and hook stubs,
+    // instructions run from translated code, through ExecutionStubTable's call and hook stubs,
     // and may call title code in turn, which runs a nested loop on the same thread.
     //
     // Translated code comes back only when it reaches something not linked yet: each time
@@ -104,10 +104,10 @@ namespace bjit
         TitleCallResult call(Address function, std::span<const std::uint32_t> arguments) override;
         TitleCallResult callOriginal(CallFrame& frame) override;
 
-        // ExecutionStubs' hook runner: runs the hooks of the instruction at the context's EIP
+        // ExecutionStubTable's hook runner: runs the hooks of the instruction at the context's EIP
         // on the dispatcher that owns the context.
         static std::uint32_t runHooks(ThreadContext* context);
-        // ExecutionStubs' call runner: calls what is bound at the context's EIP and returns
+        // ExecutionStubTable's call runner: calls what is bound at the context's EIP and returns
         // as the title function would.
         static std::uint32_t callHost(ThreadContext* context);
 

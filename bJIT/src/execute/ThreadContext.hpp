@@ -44,7 +44,7 @@ namespace bjit
         // a target not in it goes to; see BlockLinker.
         std::uint64_t IndirectTable;
         std::uint64_t IndirectMiss;
-        // The execution stubs translated code leaves through, as ExecutionStubs places them:
+        // The execution stubs translated code leaves through, as ExecutionStubTable places them:
         // A64's translated code branches to them through these, since its direct branches
         // reach only 128 MB, and its code may be placed farther away.
         std::uint64_t ExitStub;
@@ -66,7 +66,7 @@ namespace bjit
         // return frames there.
         std::uint64_t ReturnStack;
         // How far the return frames may grow: a stub that finds RSP below drops them, down
-        // to the enter stub's sentinel. See ExecutionStubs.
+        // to the enter stub's sentinel. See ExecutionStubTable.
         std::uint64_t StackLimit;
         alignas(16) std::uint8_t XMM[8][16];
         // A64's only, whose translated code keeps the title's MMX and x87 state apart from
@@ -88,8 +88,8 @@ namespace bjit
         std::uint64_t HelperStub;
         std::uint64_t FlagsImage;
         alignas(16) std::uint8_t FloatImage[512];
-        alignas(16) std::uint8_t FloatRegisters[8][16];
-        alignas(16) std::uint8_t Values[LoweredValueCount][16];
+        alignas(16) std::uint8_t PhysicalFPR[8][16];
+        alignas(16) std::uint8_t LoweredValue[LoweredValueCount][16];
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
@@ -97,5 +97,5 @@ namespace bjit
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
     static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, FPR) % 8 == 0);
-    static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, Values) % 16 == 0);
+    static_assert(offsetof(ThreadContext, FloatImage) % 16 == 0 && offsetof(ThreadContext, LoweredValue) % 16 == 0);
 }

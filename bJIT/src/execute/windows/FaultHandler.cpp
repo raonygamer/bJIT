@@ -44,7 +44,7 @@ namespace bjit
         {
             // Return frames left by title code that did not return ran out of host stack:
             // they are dropped, down to the sentinel, and the write is made again. See
-            // ExecutionStubs. The stack's guard page is not set again, so a thread recovers
+            // ExecutionStubTable. The stack's guard page is not set again, so a thread recovers
             // from this once.
             if (s_Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && s_Cache->titleAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
             {

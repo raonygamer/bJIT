@@ -108,7 +108,7 @@ namespace bjit
 
     private:
         friend class WriteWatch;
-        friend class ExecutionStubs;
+        friend class ExecutionStubTable;
         friend class magnum::EntryCounterTable;
 
         // The map, placed so that its address is PageShift modulo 32: translated code

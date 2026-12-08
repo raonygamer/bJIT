@@ -18,7 +18,7 @@
 // translate/amd64/Translator.cpp): the general registers in the host's, ESP in R9, the
 // flags in RFLAGS, the x87, MMX and SSE state in the host's. Within it:
 //
-// - every op's value is a bil::Cell in the context's Values, at the op's index, as the
+// - every op's value is a bil::Cell in the context's LoweredValue, at the op's index, as the
 //   interpreter keeps them, so that ops without code of their own run their interpreter
 //   handler through the helper stub;
 // - the flags are in the context's FlagsImage, while the instruction's own code computes
@@ -26,7 +26,7 @@
 // - where the instruction reads or writes the x87, MMX, SSE or MXCSR state, all of it is
 //   in the context's FloatImage, as FXSAVE writes it, and the x87 is the code's to convert
 //   with. Where it reads or writes the x87 or MMX registers or TOP, they are in the
-//   context's FloatRegisters by their physical numbers, as bIL numbers them, while TOP
+//   context's PhysicalFPR by their physical numbers, as bIL numbers them, while TOP
 //   moves; an x87 register is converted to and from its f64 as it is read and written,
 //   registers the stack pops are tagged empty, and those written valid.
 //
@@ -43,7 +43,7 @@ namespace bjit::lower::amd64
         virtual ~Translation() = default;
 
         virtual asmjit::x86::Assembler& assembler() noexcept = 0;
-        // Whether title addresses are based; see ExecutionStubs.
+        // Whether title addresses are based; see ExecutionStubTable.
         virtual bool based() const noexcept = 0;
         // Data placed after the block's code.
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
