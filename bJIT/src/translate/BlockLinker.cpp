@@ -32,8 +32,7 @@ namespace bjit
             return false;
         }
         // Unlinked, as a jump that leaves for the dispatcher leads only there.
-        const auto displacement = std::atomic_ref(*reinterpret_cast<std::int32_t*>(jump + 1)).load(std::memory_order_relaxed);
-        const std::uintptr_t unlinked = jump + JumpSize + static_cast<std::intptr_t>(displacement);
+        const std::uintptr_t unlinked = destinationOf(jump);
         // Another thread that left through the same jump linked it first. A jump leads to
         // one block only: links to another are cleared when it is forgotten.
         if (unlinked == target.HostStart)
@@ -108,6 +107,40 @@ namespace bjit
         }
     }
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+    // B: 0b000101 and a signed 26-bit count of instructions from itself.
+    namespace
+    {
+        constexpr std::uint32_t BranchOpcode = 0x14000000;
+        constexpr std::uint32_t BranchOffsetMask = 0x03FFFFFF;
+    }
+
+    std::uintptr_t BlockLinker::destinationOf(std::uintptr_t jump) noexcept
+    {
+        const auto instruction = std::atomic_ref(*reinterpret_cast<std::uint32_t*>(jump)).load(std::memory_order_relaxed);
+        // Sign-extends the 26 bits.
+        const auto offset = static_cast<std::int32_t>((instruction & BranchOffsetMask) << 6) >> 6;
+        return jump + static_cast<std::intptr_t>(offset) * 4;
+    }
+
+    bool BlockLinker::patch(std::uintptr_t jump, std::uintptr_t destination)
+    {
+        const auto displacement = static_cast<std::int64_t>(destination) - static_cast<std::int64_t>(jump);
+        constexpr std::int64_t Reach = std::int64_t{ 1 } << 27;
+        if (displacement % 4 != 0 || displacement < -Reach || displacement >= Reach)
+        {
+            return false;
+        }
+        const std::uint32_t instruction = BranchOpcode | (static_cast<std::uint32_t>(displacement / 4) & BranchOffsetMask);
+        return store(jump, static_cast<std::int32_t>(instruction));
+    }
+#else
+    std::uintptr_t BlockLinker::destinationOf(std::uintptr_t jump) noexcept
+    {
+        const auto displacement = std::atomic_ref(*reinterpret_cast<std::int32_t*>(jump + 1)).load(std::memory_order_relaxed);
+        return jump + JumpSize + static_cast<std::intptr_t>(displacement);
+    }
+
     bool BlockLinker::patch(std::uintptr_t jump, std::uintptr_t destination)
     {
         const auto displacement = static_cast<std::int64_t>(destination) - static_cast<std::int64_t>(jump + JumpSize);
@@ -117,6 +150,7 @@ namespace bjit
         }
         return store(jump + 1, static_cast<std::int32_t>(displacement));
     }
+#endif
 
     bool BlockLinker::store(std::uintptr_t code, std::int32_t value)
     {
@@ -129,6 +163,12 @@ namespace bjit
         // the allocator maps code twice.
         auto* writable = static_cast<std::uint8_t*>(span.rw()) + (code - reinterpret_cast<std::uintptr_t>(span.rx()));
         std::atomic_ref(*reinterpret_cast<std::int32_t*>(writable)).store(value, std::memory_order_release);
+#if defined(__aarch64__) || defined(_M_ARM64)
+        // A64's instruction cache does not follow stores: the executable view is cleaned
+        // and invalidated, which a single-instruction change needs no more of.
+        auto* executable = reinterpret_cast<char*>(code);
+        __builtin___clear_cache(executable, executable + sizeof(value));
+#endif
         return true;
     }
 }

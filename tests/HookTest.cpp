@@ -167,6 +167,8 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Registers.EBX == 0x33);
         });
 
+#if defined(__x86_64__) || defined(_M_X64)
+        // x87 is translated on x86-64 hosts only.
         const TestCase s_FloatingState("The x87 stack the hooked instruction sees survives its hooks", []
         {
             constexpr std::uint8_t main[] = {
@@ -193,6 +195,7 @@ namespace bjit::tests
             BJIT_CHECK(eaxOf(run(recompiler)) == 2);
             BJIT_CHECK(product > 1);
         });
+#endif
 
         const TestCase s_FunctionHook("A function hook runs the title's function as its original", []
         {

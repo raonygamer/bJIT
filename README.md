@@ -38,6 +38,12 @@ Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that
 
 The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 
+## AArch64
+
+bJIT also translates to AArch64, on Linux, one title instruction at a time and without an intermediate form. It covers integer i386 code: bJIT's own tests pass on it, with title addressing at fixed addresses and based. The title's registers stay in host registers and its memory is addressed through a base register, with every address zero-extended from 32 bits. The carry stays in the processor's own flag, inverted after a subtraction where A64 leaves it so, the parity in a register, and only the flags read afterwards are computed. Title stores and loads that do not go through ESP or EBP are ordered with barriers, as the i386 orders them; locked instructions use the processor's atomics (LSE) where it has them, and exclusive loads and stores where it does not. Calls, returns, indirect branches, block linking, hooks, watches and write marks work as on x86-64; a patch point is a 4-byte NOP.
+
+Not translated yet: x87, SSE, RCL, RCR, ENTER and CPUID, instructions that read the auxiliary carry, and locked accesses not aligned to their size, which fault. Translation rules and Magnum are x86-64 only: on AArch64, rules can be added but are not applied, and Magnum does not rewrite blocks.
+
 ## Layout
 
 | Path | Contents |
@@ -66,6 +72,9 @@ ctest --preset linux-release
 | `windows-debug`, `windows-release` | Windows | Ninja, x64 developer prompt |
 | `windows-vs` | Windows | Visual Studio 2022 |
 | `windows-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an `xwin splat` output |
+| `linux-a64-debug` | Linux on AArch64, built on x86-64 | Ninja, `aarch64-linux-gnu-gcc` 14 or newer with its glibc |
+
+On an AArch64 machine with no toolchain of its own, such as Android, the tests run from the build's `bin` folder, copied with the cross toolchain's `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libstdc++.so.6` and `libgcc_s.so.1` into a `lib` folder beside it: `./lib/ld-linux-aarch64.so.1 --library-path ./lib ./bJITTests`. On Android, use a folder programs may run from, such as `/data/local/tmp` through `adb shell`.
 
 ## Embedding
 
@@ -74,7 +83,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-The parent project must target x86-64 and build position-independent executables, so that nothing of its own loads below 4 GB, where titles run at their own addresses. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
+The parent project must target x86-64 or AArch64 and build position-independent executables, so that nothing of its own loads below 4 GB, where titles run at their own addresses. When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing
 

@@ -17,9 +17,50 @@ namespace bjit
     {
         constexpr std::array<int, 4> s_Signals = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
 
-        // How far below RSP a write of translated code's own reaches: a call's return frame,
-        // or flags pushed.
+        // How far below the stack pointer a write of translated code's own reaches: a call's
+        // return frame, or flags pushed.
         constexpr std::uintptr_t HostStackReach = 64;
+
+        // The registers of the interrupted code that the handler reads and changes, and
+        // where the stack pointer goes to drop the return frames: right above the
+        // sentinel's, which is 8 bytes on x86-64 and 16 on A64. See ExecutionStubs.
+#if defined(__aarch64__)
+        constexpr std::uintptr_t SentinelFrame = 16;
+
+        std::uintptr_t& programCounter(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.pc);
+        }
+
+        std::uintptr_t& stackPointer(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.sp);
+        }
+
+        // X27.
+        std::uintptr_t contextRegister(const ucontext_t& machine)
+        {
+            return static_cast<std::uintptr_t>(machine.uc_mcontext.regs[27]);
+        }
+#else
+        constexpr std::uintptr_t SentinelFrame = 8;
+
+        std::uintptr_t& programCounter(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RIP]);
+        }
+
+        std::uintptr_t& stackPointer(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RSP]);
+        }
+
+        // R15.
+        std::uintptr_t contextRegister(const ucontext_t& machine)
+        {
+            return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[REG_R15]);
+        }
+#endif
 
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
@@ -40,29 +81,27 @@ namespace bjit
 
         void handleSignal(int signal, siginfo_t* info, void* raw)
         {
-            auto* machine = static_cast<ucontext_t*>(raw);
-            greg_t* registers = machine->uc_mcontext.gregs;
-            const auto pc = static_cast<std::uintptr_t>(registers[REG_RIP]);
+            ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             if (s_Cache)
             {
-                if (const auto address = s_Cache->titleAddressAt(pc))
+                if (const auto address = s_Cache->titleAddressAt(programCounter(machine)))
                 {
-                    auto* context = reinterpret_cast<ThreadContext*>(registers[REG_R15]);
+                    auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
                     // Return frames left by title code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
                     // again. See ExecutionStubs.
-                    const auto stackPointer = static_cast<std::uintptr_t>(registers[REG_RSP]);
+                    const std::uintptr_t stack = stackPointer(machine);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
-                    if (signal == SIGSEGV && written < stackPointer && stackPointer - written <= HostStackReach)
+                    if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                     {
-                        registers[REG_RSP] = static_cast<greg_t>(context->HostRSP - 8);
+                        stackPointer(machine) = context->HostRSP - SentinelFrame;
                         return;
                     }
                     context->EIP = *address;
                     context->Stop = StopReason::Fault;
                     context->Fault = faultKind(signal);
                     context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
-                    registers[REG_RIP] = static_cast<greg_t>(reinterpret_cast<std::uintptr_t>(s_ExitStub));
+                    programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
                     return;
                 }
             }

@@ -37,16 +37,21 @@ namespace bjit
     namespace
     {
         constexpr std::uint64_t s_TitleSpaceEnd = 0x100000000;
-        // Leaves room for bJIT's own code around the anchor within rel32 reach.
+        // Leaves room for bJIT's own code around the anchor within a direct branch's reach.
         constexpr std::uint64_t s_CodeReach = TitleArena::CodeReach;
 
-        // Translated code is x86-64, so it may live anywhere except where the title expects its
-        // own memory: everything below 4 GB is the title's. Within that constraint it is placed
-        // around bJIT's helpers, in a range shorter than 2 GB, so that blocks reach each other
-        // and the helpers with rel32 jumps; BlockLinker links blocks only that way. In a
+        // Translated code is the host's, so it may live anywhere except where the title
+        // expects its own memory: everything below 4 GB is the title's. Within that constraint
+        // it is placed around bJIT's helpers, in a range shorter than a direct branch reaches
+        // (rel32's 2 GB on x86-64, B's 128 MB on A64), so that blocks reach each other and the
+        // execution stubs with direct branches; BlockLinker links blocks only that way. In a
         // process that loads bJIT below 4 GB the range is kept above it, and calls to the
         // helpers go through absolute addresses.
+#if defined(__aarch64__) || defined(_M_ARM64)
+        static_assert(s_CodeReach < 0x8000000);
+#else
         static_assert(s_CodeReach < 0x80000000);
+#endif
 
         asmjit::JitAllocator::CreateParams codeAllocatorParams() noexcept
         {
