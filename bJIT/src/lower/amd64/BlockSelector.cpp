@@ -527,6 +527,10 @@ namespace bjit::lower::amd64
             std::uint32_t Result = Nothing;
             // A shift's or rotate's count.
             std::uint32_t Count = 0;
+            // A shift or rotate by CL: the count, which leaves each flag as it was where it is
+            // zero, and those values; Nothing for one by Count.
+            std::uint32_t Counted = Nothing;
+            std::array<std::uint32_t, FlagCount> Kept{ Nothing, Nothing, Nothing, Nothing, Nothing, Nothing };
             std::array<std::uint32_t, FlagCount> Written{ Nothing, Nothing, Nothing, Nothing, Nothing, Nothing };
             std::uint8_t Mask = 0;
             // The flags its host instruction sets as the title's does, and those it leaves
@@ -545,6 +549,8 @@ namespace bjit::lower::amd64
             std::uint32_t Count = 0;
             // For SHR and SAR, the value shifted one bit short, whose bit 0 is CF.
             std::uint32_t Shifted = Nothing;
+            // A count in a register, below 32 as CL's five bits are, or Nothing.
+            std::uint32_t Counted = Nothing;
         };
 
         // What RFLAGS holds for one flag.
@@ -760,7 +766,26 @@ namespace bjit::lower::amd64
                     }
                     if (group.Mask != 0)
                     {
-                        if (classify(group, first, end))
+                        // By CL, classified on what the flags compute where the count is not zero.
+                        Group computed = group;
+                        computed.Counted = unwrapCounted(computed);
+                        if (computed.Counted != Nothing && classify(computed, first, end))
+                        {
+                            for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                            {
+                                if (computed.Written[flag] != Nothing)
+                                {
+                                    cover(computed.Written[flag], first);
+                                    const std::uint32_t zero = opOf(group.Written[flag]).Operands[0];
+                                    m_Covered[group.Written[flag]] = true;
+                                    m_Covered[zero] = true;
+                                }
+                            }
+                            m_Covered[computed.Result] = false;
+                            computed.Written = group.Written;
+                            group = computed;
+                        }
+                        else if (classify(group, first, end))
                         {
                             for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                             {
@@ -1000,6 +1025,42 @@ namespace bjit::lower::amd64
             bool isNoCarry(std::uint32_t carry, std::uint32_t expected) const
             {
                 return expected == Nothing ? isConstant(carry, 0) : carry == expected;
+            }
+
+            // A shift or rotate by CL writes each flag as select(count == 0, the flag as the
+            // instruction starts, what it computes): where every flag written is, the count,
+            // with the flags what they compute and Kept what they keep; Nothing, with the flags
+            // as they are, where they are not.
+            std::uint32_t unwrapCounted(Group& group) const
+            {
+                std::uint32_t count = Nothing;
+                Group unwrapped = group;
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    if (group.Written[flag] == Nothing)
+                    {
+                        continue;
+                    }
+                    const Op& select = opOf(group.Written[flag]);
+                    if (select.Code != Opcode::Select)
+                    {
+                        return Nothing;
+                    }
+                    const Op& zero = opOf(select.Operands[0]);
+                    if (zero.Code != Opcode::Equal || !isConstant(zero.Operands[1], 0) || (count != Nothing && zero.Operands[0] != count))
+                    {
+                        return Nothing;
+                    }
+                    count = zero.Operands[0];
+                    unwrapped.Kept[flag] = select.Operands[1];
+                    unwrapped.Written[flag] = select.Operands[2];
+                }
+                if (count == Nothing || opOf(count).DataType != Type::I32 || !below(count, 32))
+                {
+                    return Nothing;
+                }
+                group = unwrapped;
+                return count;
             }
 
             // The host instruction a title instruction's flags come from, by what the lifter
@@ -1388,14 +1449,16 @@ namespace bjit::lower::amd64
                     const Op& extension = opOf(extended);
                     return extension.Code == code && opOf(extension.Operands[0]).DataType == op.DataType ? extension.Operands[0] : Nothing;
                 };
-                // A constant count: extended, or folded into a wide constant.
+                // A constant count, extended or folded into a wide constant; or one in a register,
+                // below 32, extended.
                 const auto constantCount = [&](std::uint32_t counted, WideShape& shape)
                 {
                     const Op& extended = opOf(counted);
                     const Op& count = extended.Code == Opcode::ZeroExtend ? opOf(extended.Operands[0]) : extended;
                     if (count.Code != Opcode::Const)
                     {
-                        return false;
+                        shape.Counted = extended.Code == Opcode::ZeroExtend && count.DataType == Type::I32 && below(extended.Operands[0], 32) ? extended.Operands[0] : Nothing;
+                        return shape.Counted != Nothing;
                     }
                     shape.Count = static_cast<std::uint32_t>(count.Immediate);
                     return shape.Count != 0;
@@ -1508,7 +1571,7 @@ namespace bjit::lower::amd64
             bool classifyShift(Group& group, std::uint32_t root) const
             {
                 const std::optional<WideShape> shape = wideShape(root);
-                if (!shape || shape->Kind == Form::Multiply)
+                if (!shape || shape->Kind == Form::Multiply || shape->Counted != group.Counted)
                 {
                     return false;
                 }
@@ -1529,7 +1592,8 @@ namespace bjit::lower::amd64
                 group.Result = root;
                 group.Defined = bitOf(Carry) | bitOf(Parity) | bitOf(Zero) | bitOf(Sign);
                 group.Undefined = bitOf(Adjust);
-                if (shape->Count != 1)
+                // By CL, OF is defined for a count of one only, which CL may not be.
+                if (shape->Count != 1 || group.Counted != Nothing)
                 {
                     group.Undefined |= bitOf(Overflow);
                     return true;
@@ -1625,7 +1689,8 @@ namespace bjit::lower::amd64
                     count = opOf(count).Operands[0];
                 }
                 const Op& countOp = opOf(count);
-                if (countOp.Code != Opcode::Const || countOp.Immediate == 0)
+                const bool byCL = group.Counted != Nothing;
+                if ((byCL && count != group.Counted) || (!byCL && (countOp.Code != Opcode::Const || countOp.Immediate == 0)))
                 {
                     return false;
                 }
@@ -1643,10 +1708,10 @@ namespace bjit::lower::amd64
                 }
                 group.Kind = left ? Form::RotateLeft : Form::RotateRight;
                 group.Left = op.Operands[0];
-                group.Count = static_cast<std::uint32_t>(countOp.Immediate);
+                group.Count = byCL ? 0 : static_cast<std::uint32_t>(countOp.Immediate);
                 group.Result = root;
                 group.Defined = bitOf(Carry);
-                if (group.Count != 1)
+                if (byCL || group.Count != 1)
                 {
                     group.Undefined = bitOf(Overflow);
                     return true;
@@ -5447,11 +5512,14 @@ namespace bjit::lower::amd64
                     {
                         count = opOf(count).Operands[0];
                     }
-                    if (opOf(count).Code != Opcode::Const || !isWidth(value))
+                    if (!isWidth(value))
                     {
                         return std::nullopt;
                     }
-                    shape = { .Kind = op.Code == Opcode::RotateLeft ? Form::RotateLeft : Form::RotateRight, .Left = op.Operands[0], .Count = static_cast<std::uint32_t>(opOf(count).Immediate) };
+                    // A rotate by any count in CL: the host's takes it modulo 32, and the
+                    // width divides 32.
+                    const bool constant = opOf(count).Code == Opcode::Const;
+                    shape = { .Kind = op.Code == Opcode::RotateLeft ? Form::RotateLeft : Form::RotateRight, .Left = op.Operands[0], .Count = constant ? static_cast<std::uint32_t>(opOf(count).Immediate) : 0, .Counted = constant ? Nothing : count };
                 }
                 else if (const std::optional<WideShape> found = wideShape(value))
                 {
@@ -5462,7 +5530,15 @@ namespace bjit::lower::amd64
                     return std::nullopt;
                 }
                 std::optional<Operand> right = Imm(static_cast<std::int64_t>(shape.Count));
-                if (shape.Kind == Form::Multiply)
+                if (shape.Counted != Nothing)
+                {
+                    right = countInCL(shape.Counted);
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                }
+                else if (shape.Kind == Form::Multiply)
                 {
                     right = operandOf(shape.Right, width, true, true);
                     if (!right)
@@ -5471,7 +5547,8 @@ namespace bjit::lower::amd64
                     }
                 }
                 const std::optional<std::uint32_t> reg = twoAddress(infoOf(shape.Kind).Id, value, shape.Left, shape.Kind == Form::Multiply ? shape.Right : Nothing, width, right);
-                leaveFlags(shape.Kind, shape.Count);
+                // By CL, as by a count other than one.
+                leaveFlags(shape.Kind, shape.Counted != Nothing ? 2 : shape.Count);
                 return reg;
             }
 
@@ -5715,7 +5792,21 @@ namespace bjit::lower::amd64
                 const bool unary = group.Kind == Form::Increment || group.Kind == Form::Decrement || group.Kind == Form::Negate;
                 const bool counted = group.Kind >= Form::ShiftLeft;
                 std::optional<Operand> right;
-                if (counted)
+                if (group.Counted != Nothing)
+                {
+                    // By CL, which leaves the flags where it is zero: they must hold what
+                    // the title's do as it starts, once the count's code has run.
+                    right = countInCL(group.Counted);
+                    if (!right)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    if (!keepCounted(group))
+                    {
+                        return false;
+                    }
+                }
+                else if (counted)
                 {
                     right = Imm(static_cast<std::int64_t>(group.Count));
                 }
@@ -5753,13 +5844,54 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // A count in a register, in CL for the host's shift or rotate, which masks it to
+            // five bits itself: a byte's masked so, the byte.
+            std::optional<Operand> countInCL(std::uint32_t count)
+            {
+                const Op& masked = opOf(count);
+                if (masked.Code == Opcode::And && isConstant(masked.Operands[1], 31) && opOf(masked.Operands[0]).Code == Opcode::ZeroExtend && widthOf(opOf(opOf(masked.Operands[0]).Operands[0]).DataType) == 8)
+                {
+                    count = opOf(masked.Operands[0]).Operands[0];
+                }
+                const std::optional<std::uint32_t> reg = compute(count);
+                if (!reg)
+                {
+                    return std::nullopt;
+                }
+                copy(x86::rcx, gpOf(*reg, 64));
+                return x86::cl;
+            }
+
+            // Whether RFLAGS holds, or holds once merged, the flags a group by CL keeps
+            // where its count is zero.
+            bool keepCounted(const Group& group)
+            {
+                std::uint8_t pending = 0;
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    const std::uint32_t kept = group.Kept[flag];
+                    if (kept == Nothing || holds(flag, kept))
+                    {
+                        continue;
+                    }
+                    if (!isPending(flag) || m_FlagSlot[flag] != kept)
+                    {
+                        return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
+                    }
+                    pending |= bitOf(flag);
+                }
+                return pending == 0 || reconcileFlags(pending);
+            }
+
             // RFLAGS as group's host instruction left it.
             void holdFlags(const Group& group)
             {
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const std::uint8_t bit = bitOf(flag);
-                    if ((group.Defined & bit) != 0 && group.Written[flag] != Nothing)
+                    // One the title's leaves undefined holds what the lifter wrote, which any
+                    // value is.
+                    if (((group.Defined | group.Undefined) & bit) != 0 && group.Written[flag] != Nothing)
                     {
                         m_Held[flag] = { .What = Held::Kind::Value, .Op = group.Written[flag], .Instruction = m_Instruction };
                     }
