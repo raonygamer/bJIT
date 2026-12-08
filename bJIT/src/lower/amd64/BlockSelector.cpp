@@ -866,7 +866,7 @@ namespace bjit::lower::amd64
                 m_SpillCount = 0;
                 m_FlagCell = Nothing;
                 m_FlagsSaved = false;
-                m_KeepAfterFlags = false;
+                m_SetsFlags = false;
                 m_GuardFlags = false;
                 m_TemporaryCount = 0;
                 for (std::uint32_t j = 0; j < count; j++)
@@ -1716,10 +1716,11 @@ namespace bjit::lower::amd64
             void inst(InstId id, std::initializer_list<Operand> operands)
             {
                 // The title's flags, kept from the first host instruction that writes RFLAGS
-                // in a title instruction that writes none of them.
+                // in a title instruction that writes none of them, or after its flags group
+                // in one that does.
                 if (m_GuardFlags && !m_FlagsSaved && writesFlags(id, operands))
                 {
-                    keepFlags(m_InstructionStart);
+                    keepFlags(m_GuardFrom);
                 }
                 MachineInstruction& instruction = add(Kind::Instruction);
                 instruction.Id = id;
@@ -1932,6 +1933,7 @@ namespace bjit::lower::amd64
             bool enter(Address source)
             {
                 restoreFlags();
+                m_SetsFlags = false;
                 m_Source = source;
                 const auto first = m_Instruction;
                 std::uint32_t index = m_At == 0 ? 0 : m_Instruction + 1;
@@ -2017,33 +2019,25 @@ namespace bjit::lower::amd64
             }
 
             // RFLAGS kept across what the instruction's host code does to them where the
-            // title's are read after: in one that writes none of them, from the first host
-            // instruction that writes RFLAGS on (see inst); in one that does, across the x87
-            // bookkeeping after its own flags (FCOMIP's pop after its compare).
+            // title's are read after, from the first host instruction that writes RFLAGS on
+            // (see inst): the flags an instruction leaves as they were, and in one with a
+            // flags group, those of the group from the first host instruction after it (see
+            // emitGroup), such as FCOMIP's pop after its compare or the shift that takes a
+            // widening multiply's high half. The flags it computes as bits are merged into
+            // what is restored where RFLAGS must hold them.
             bool saveFlags()
             {
-                bool keeps = false;
                 bool sets = false;
-                std::uint32_t last = m_At;
-                for (; last < m_Ops.size() && m_Ops[last].Source == m_Source; last++)
+                for (std::uint32_t at = m_At; at < m_Ops.size() && m_Ops[at].Source == m_Source; at++)
                 {
-                    const Op& op = m_Ops[last];
-                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                    const bool state = op.Code == Opcode::GetState || op.Code == Opcode::SetState;
+                    const auto slot = static_cast<std::uint32_t>(m_Ops[at].Immediate);
                     // DF too, which the host's is.
-                    if (op.Code == Opcode::SetState && (flagOfSlot(slot) || slot == slots::DF))
-                    {
-                        sets = true;
-                        keeps = false;
-                        continue;
-                    }
-                    keeps = keeps || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt || (state && (slot == slots::FPUTop || slot == slots::FPUTags || isConditionSlot(slot)));
+                    sets = sets || (m_Ops[at].Code == Opcode::SetState && (flagOfSlot(slot) || slot == slots::DF));
                 }
-                m_InstructionStart = m_At;
-                m_InstructionEnd = last;
-                m_KeepAfterFlags = keeps && sets;
-                m_GuardFlags = !sets;
-                if (!m_GuardFlags || m_FlagCell != Nothing || std::ranges::all_of(m_Held, [](const Held& held)
+                m_GuardFrom = m_At;
+                m_SetsFlags = sets;
+                m_GuardFlags = true;
+                if (m_FlagCell != Nothing || std::ranges::all_of(m_Held, [](const Held& held)
                 {
                     return held.What == Held::Kind::Garbage;
                 }))
@@ -2150,7 +2144,7 @@ namespace bjit::lower::amd64
                 }
                 if (m_GuardFlags && !m_FlagsSaved)
                 {
-                    keepFlags(m_InstructionStart);
+                    keepFlags(m_GuardFrom);
                 }
                 const std::array<Held, FlagCount> held = m_Held;
                 // RFLAGS as it is, before the image's code changes it.
@@ -2764,12 +2758,6 @@ namespace bjit::lower::amd64
                     {
                         return false;
                     }
-                    if (m_KeepAfterFlags)
-                    {
-                        m_KeepAfterFlags = false;
-                        m_FlagSlot[*flag] = value;
-                        return keepFlags(m_InstructionEnd);
-                    }
                 }
                 m_FlagSlot[*flag] = value;
                 return true;
@@ -3179,6 +3167,18 @@ namespace bjit::lower::amd64
                 case Opcode::Xor:
                 case Opcode::Neg:
                     return clobbering(value);
+                case Opcode::Mul: {
+                    // IMUL, whose low half is the product's of either sign; a byte's or a
+                    // word's in a whole register, whose low bits are theirs.
+                    const std::optional<Operand> right = operandOf(op.Operands[1], 32, true, width == 32);
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                    const std::optional<std::uint32_t> product = twoAddress(x86::Inst::kIdImul, value, op.Operands[0], op.Operands[1], 32, right);
+                    garble(AllFlags);
+                    return product;
+                }
                 case Opcode::Not: {
                     const std::optional<std::uint32_t> source = compute(op.Operands[0]);
                     if (!source)
@@ -4133,7 +4133,7 @@ namespace bjit::lower::amd64
                     // Its loop tests the status word it stores.
                     if (m_GuardFlags && !m_FlagsSaved)
                     {
-                        keepFlags(m_InstructionStart);
+                        keepFlags(m_GuardFrom);
                     }
                     MachineInstruction& remainder = add(Kind::Remainder);
                     remainder.Id = op.Code == Opcode::FRem ? x86::Inst::kIdFprem : x86::Inst::kIdFprem1;
@@ -5249,6 +5249,22 @@ namespace bjit::lower::amd64
                         return reg;
                     }
                 }
+                // PF of a value no group's host instruction computed: its low byte tested.
+                if (const FlagMatch match = bil::matchFlag(m_Block, value); match.Idiom == FlagIdiom::Parity && widthOf(opOf(match.Root).DataType) <= 32)
+                {
+                    const std::optional<std::uint32_t> root = compute(match.Root);
+                    if (!root)
+                    {
+                        return std::nullopt;
+                    }
+                    inst(x86::Inst::kIdTest, { gpOf(*root, 8), gpOf(*root, 8) });
+                    garble(AllFlags);
+                    const std::uint32_t reg = hinted(value);
+                    inst(x86::Inst::kIdSetp, { gpOf(reg, 8) });
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, 8) });
+                    m_Value[value] = reg;
+                    return reg;
+                }
                 constexpr std::pair<Opcode, InstId> LogicTable[] = { { Opcode::Or, x86::Inst::kIdOr }, { Opcode::And, x86::Inst::kIdAnd }, { Opcode::Xor, x86::Inst::kIdXor } };
                 std::uint32_t reg = Nothing;
                 switch (op.Code)
@@ -5619,8 +5635,27 @@ namespace bjit::lower::amd64
                 return gpOf(*reg, width);
             }
 
-            // The flags group's host instruction.
+            // The flags group's host instruction, in an instruction that writes the title's
+            // flags with RFLAGS kept from then on, while what it holds is read after: see
+            // saveFlags.
             bool emitGroup(Group& group)
+            {
+                if (!m_SetsFlags)
+                {
+                    return selectGroup(group);
+                }
+                // An earlier group's flags, kept, are RFLAGS' again for this one to write.
+                restoreFlags();
+                if (!selectGroup(group))
+                {
+                    return false;
+                }
+                m_GuardFlags = true;
+                m_GuardFrom = m_At + 1;
+                return true;
+            }
+
+            bool selectGroup(Group& group)
             {
                 group.Emitted = true;
                 const FormInfo& info = infoOf(group.Kind);
@@ -6332,13 +6367,12 @@ namespace bjit::lower::amd64
             // whether it is, and what it held.
             std::uint32_t m_FlagCell = Nothing;
             bool m_FlagsSaved = false;
-            // Whether to keep RFLAGS once the instruction's flags group is computed, and
-            // where the instruction's ops end.
-            bool m_KeepAfterFlags = false;
-            // Whether the instruction writes none of the title's flags: see inst.
+            // Whether the instruction writes the title's flags; whether RFLAGS is to be kept
+            // from the next host instruction that writes it, for what is read from op
+            // m_GuardFrom on: see inst.
+            bool m_SetsFlags = false;
             bool m_GuardFlags = false;
-            std::uint32_t m_InstructionStart = 0;
-            std::uint32_t m_InstructionEnd = 0;
+            std::uint32_t m_GuardFrom = 0;
             std::array<Held, FlagCount> m_SavedHeld{};
 
             std::array<std::uint32_t, RegisterCount> m_Entry{};
