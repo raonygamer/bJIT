@@ -21,7 +21,7 @@ namespace bjit
     // without SHRX shift by the immediate.
     //
     // ExecutionStubs set Map where translated code is entered, and nothing else changes
-    // it. Magnum's entry counters are reached from Map too, at the displacement EntryCounts
+    // it. Magnum's entry counters are reached from Map too, at the displacement EntryCounterTable
     // gives. Stores through ESP are not marked: the stack is not tracked.
     namespace marks
     {

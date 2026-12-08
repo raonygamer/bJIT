@@ -1,6 +1,6 @@
 #pragma once
 
-#include "magnum/EntryCounts.hpp"
+#include "magnum/EntryCounterTable.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -26,7 +26,7 @@ namespace bjit::magnum
 {
     // Optimizes hot blocks on a thread of its own, for Mode::InBackground.
     //
-    // Blocks are first translated as they are, counting their entries (see EntryCounts).
+    // Blocks are first translated as they are, counting their entries (see EntryCounterTable).
     // Every ScanInterval the optimizer reads the counters, queues the blocks entered
     // HotEntries times or more, and translates each again with Magnum's rewrites and
     // without a counter. The new block takes the old one's place in the cache, and the

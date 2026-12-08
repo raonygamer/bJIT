@@ -29,7 +29,7 @@ set(BJIT_SOURCES
     src/execute/ThreadTable.cpp
     src/hook/HookActivity.cpp
     src/hook/HookManager.cpp
-    src/magnum/EntryCounts.cpp
+    src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp

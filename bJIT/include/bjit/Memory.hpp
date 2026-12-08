@@ -12,7 +12,7 @@
 
 namespace bjit::magnum
 {
-    class EntryCounts;
+    class EntryCounterTable;
 }
 
 namespace bjit
@@ -109,7 +109,7 @@ namespace bjit
     private:
         friend class WriteWatch;
         friend class ExecutionStubs;
-        friend class magnum::EntryCounts;
+        friend class magnum::EntryCounterTable;
 
         // The map, placed so that its address is PageShift modulo 32: translated code
         // holds it in a register that SHRX also takes its count from. See WriteMarks.hpp.

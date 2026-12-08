@@ -20,7 +20,7 @@ namespace bjit::magnum
     // code reaches them from the register that holds the map.
     //
     // For the one Recompiler that runs a title: reset clears them for it.
-    class EntryCounts
+    class EntryCounterTable
     {
     public:
         static constexpr std::uint32_t Capacity = std::uint32_t{ 1 } << 18;

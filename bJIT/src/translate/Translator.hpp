@@ -1,6 +1,6 @@
 #pragma once
 
-#include "magnum/EntryCounts.hpp"
+#include "magnum/EntryCounterTable.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
 #include "translate/HostFeatures.hpp"

@@ -70,7 +70,7 @@ namespace bjit
         std::vector<ReturnCheck> ReturnChecks;
         // Host code offset and title address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
-        // The slot in magnum::EntryCounts that the block counts its entries in, if any.
+        // The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
         // The title's own code at a bound address, which only CallFrame::callOriginal runs:
         // found by findBypass, never by find, so nothing links to it.

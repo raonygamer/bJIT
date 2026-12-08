@@ -1,4 +1,4 @@
-#include "magnum/EntryCounts.hpp"
+#include "magnum/EntryCounterTable.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -10,11 +10,11 @@ namespace bjit::magnum
 {
     namespace
     {
-        alignas(64) std::uint32_t s_Counts[EntryCounts::Capacity];
+        alignas(64) std::uint32_t s_Counts[EntryCounterTable::Capacity];
         std::atomic<std::uint32_t> s_Taken = 0;
     }
 
-    void EntryCounts::reset() noexcept
+    void EntryCounterTable::reset() noexcept
     {
         for (std::uint32_t& count : s_Counts)
         {
@@ -23,7 +23,7 @@ namespace bjit::magnum
         s_Taken.store(0, std::memory_order_relaxed);
     }
 
-    std::optional<EntryCounter> EntryCounts::take() noexcept
+    std::optional<EntryCounter> EntryCounterTable::take() noexcept
     {
         const std::uint32_t slot = s_Taken.fetch_add(1, std::memory_order_relaxed);
         if (slot >= Capacity)
@@ -39,7 +39,7 @@ namespace bjit::magnum
         return EntryCounter{ slot, static_cast<std::int32_t>(displacement) };
     }
 
-    std::uint32_t EntryCounts::read(std::uint32_t slot) noexcept
+    std::uint32_t EntryCounterTable::read(std::uint32_t slot) noexcept
     {
         return std::atomic_ref(s_Counts[slot]).load(std::memory_order_relaxed);
     }

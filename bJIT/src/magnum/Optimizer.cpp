@@ -20,7 +20,7 @@ namespace bjit::magnum
         m_Log(log),
         m_StopRequested(stopRequested)
     {
-        EntryCounts::reset();
+        EntryCounterTable::reset();
         m_Thread = std::jthread([this](std::stop_token stop)
         {
             nameThisThread("Magnum Thread");
@@ -36,7 +36,7 @@ namespace bjit::magnum
 
     std::optional<EntryCounter> Optimizer::counter() noexcept
     {
-        return EntryCounts::take();
+        return EntryCounterTable::take();
     }
 
     void Optimizer::track(const TranslatedBlock& block)
@@ -79,7 +79,7 @@ namespace bjit::magnum
             std::erase_if(m_Counting, [&](const Counted& counted)
             {
                 const TranslatedBlock* block = counted.Block;
-                const std::uint32_t entries = EntryCounts::read(counted.Slot);
+                const std::uint32_t entries = EntryCounterTable::read(counted.Slot);
                 if (entries < HotEntries)
                 {
                     return prune && m_Cache.find(block->Entry) != block;
