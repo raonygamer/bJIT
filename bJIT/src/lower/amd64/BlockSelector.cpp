@@ -234,6 +234,9 @@ namespace bjit::lower::amd64
             Opcode::Neg,
             Opcode::Not,
             Opcode::PopCount,
+            Opcode::TrailingZeros,
+            Opcode::LeadingZeros,
+            Opcode::ByteSwap,
             Opcode::ZeroExtend,
             Opcode::SignExtend,
             Opcode::Truncate,
@@ -246,6 +249,8 @@ namespace bjit::lower::amd64
             Opcode::SubOverflow,
             Opcode::Load,
             Opcode::Store,
+            Opcode::AtomicRMW,
+            Opcode::CmpXchg,
             Opcode::Barrier,
             // SSE, on XMM registers and singles.
             Opcode::ExtractLane,
@@ -2334,6 +2339,10 @@ namespace bjit::lower::amd64
                     return compute(m_At).has_value() || failed(m_Instruction);
                 case Opcode::Store:
                     return store(op);
+                case Opcode::AtomicRMW:
+                    return atomic(m_At) || failed(m_Instruction);
+                case Opcode::CmpXchg:
+                    return compareExchange(m_At) || failed(m_Instruction);
                 case Opcode::Barrier:
                     // Those of the instruction's start, which entering it handled.
                     return true;
@@ -3167,6 +3176,20 @@ namespace bjit::lower::amd64
                 case Opcode::Xor:
                 case Opcode::Neg:
                     return clobbering(value);
+                case Opcode::ByteSwap: {
+                    const std::optional<std::uint32_t> source = width == 32 ? compute(op.Operands[0]) : std::nullopt;
+                    if (!source)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = fresh();
+                    copy(gpOf(reg, 64), gpOf(*source, 64));
+                    inst(x86::Inst::kIdBswap, { gpOf(reg, 32) });
+                    break;
+                }
+                case Opcode::TrailingZeros:
+                case Opcode::LeadingZeros:
+                    return bitScan(value);
                 case Opcode::Mul: {
                     // IMUL, whose low half is the product's of either sign; a byte's or a
                     // word's in a whole register, whose low bits are theirs.
@@ -5868,6 +5891,129 @@ namespace bjit::lower::amd64
                 garble(AllFlags);
                 m_Value[value] = reg;
                 return reg;
+            }
+
+            // Trailing zeros by BSF, leading zeros by BSR's index of the highest bit set, which
+            // is width - 1 less them; for zero, which leaves ZF set, the width, by CMOVZ.
+            std::optional<std::uint32_t> bitScan(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                const std::optional<Operand> source = width == 16 || width == 32 ? operandOf(op.Operands[0], width, false, true) : std::nullopt;
+                if (!source)
+                {
+                    return std::nullopt;
+                }
+                const bool trailing = op.Code == Opcode::TrailingZeros;
+                const std::uint32_t reg = hinted(value);
+                const std::uint32_t zero = newRegister(RegisterClass::General);
+                // For BSR, what the XOR after takes to the width.
+                inst(x86::Inst::kIdMov, { gpOf(zero, 32), Imm(static_cast<std::int64_t>(trailing ? width : 2 * width - 1)) });
+                inst(trailing ? x86::Inst::kIdBsf : x86::Inst::kIdBsr, { gpOf(reg, width), *source });
+                inst(x86::Inst::kIdCmovz, { gpOf(reg, 32), gpOf(zero, 32) });
+                if (!trailing)
+                {
+                    inst(x86::Inst::kIdXor, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(width - 1)) });
+                }
+                garble(AllFlags);
+                m_Value[value] = reg;
+                return reg;
+            }
+
+            void lockedInst(InstId id, std::initializer_list<Operand> operands)
+            {
+                inst(id, operands);
+                m_Code.Code.back().Options = InstOptions::kX86_Lock;
+            }
+
+            // A locked read-modify-write, as the title's: XADD and XCHG give memory's old
+            // value; AND, OR and XOR the locked forms where nothing reads it.
+            bool atomic(std::uint32_t value)
+            {
+                using bil::AtomicOperation;
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                constexpr std::pair<AtomicOperation, InstId> LockedTable[] = {
+                    { AtomicOperation::Add, x86::Inst::kIdXadd },
+                    { AtomicOperation::Exchange, x86::Inst::kIdXchg },
+                    { AtomicOperation::And, x86::Inst::kIdAnd },
+                    { AtomicOperation::Or, x86::Inst::kIdOr },
+                    { AtomicOperation::Xor, x86::Inst::kIdXor },
+                };
+                const auto operation = static_cast<AtomicOperation>(op.Immediate);
+                const auto form = std::ranges::find(LockedTable, operation, &std::pair<AtomicOperation, InstId>::first);
+                const bool returns = operation == AtomicOperation::Add || operation == AtomicOperation::Exchange;
+                if (form == std::end(LockedTable) || width > 32 || (!returns && m_Needed[value]))
+                {
+                    return false;
+                }
+                const std::optional<Operand> argument = operandOf(op.Operands[1], width, !returns, false);
+                AddressForm address;
+                const std::optional<x86::Mem> memory = argument ? memoryOf(op.Operands[0], width / 8, address) : std::nullopt;
+                if (!memory)
+                {
+                    return false;
+                }
+                if (returns)
+                {
+                    const std::uint32_t reg = hinted(value);
+                    copy(gpOf(reg, 64), argument->as<x86::Gp>().r64());
+                    // XCHG with memory is locked without the prefix.
+                    if (operation == AtomicOperation::Exchange)
+                    {
+                        inst(form->second, { *memory, gpOf(reg, width) });
+                    }
+                    else
+                    {
+                        lockedInst(form->second, { *memory, gpOf(reg, width) });
+                        garble(AllFlags);
+                    }
+                    m_Value[value] = reg;
+                }
+                else
+                {
+                    lockedInst(form->second, { *memory, *argument });
+                    garble(AllFlags);
+                }
+                if (!address.Stack)
+                {
+                    pendMarks(address, width / 8);
+                }
+                return true;
+            }
+
+            // CMPXCHG, locked, through the accumulator: memory's old value is in it after.
+            bool compareExchange(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t width = widthOf(op.DataType);
+                if (width > 32)
+                {
+                    return false;
+                }
+                const std::optional<std::uint32_t> expected = compute(op.Operands[1]);
+                const std::optional<std::uint32_t> replacement = expected ? compute(op.Operands[2]) : std::nullopt;
+                AddressForm address;
+                const std::optional<x86::Mem> memory = replacement ? memoryOf(op.Operands[0], width / 8, address) : std::nullopt;
+                if (!memory)
+                {
+                    return false;
+                }
+                constexpr std::pair<std::uint32_t, x86::Gp> AccumulatorTable[] = { { 8, x86::al }, { 16, x86::ax }, { 32, x86::eax } };
+                const x86::Gp accumulator = std::ranges::find(AccumulatorTable, width, &std::pair<std::uint32_t, x86::Gp>::first)->second;
+                copy(x86::rax, gpOf(*expected, 64));
+                lockedInst(x86::Inst::kIdCmpxchg, { *memory, gpOf(*replacement, width), accumulator });
+                // Which AsmJit has as read only: a mismatch loads it.
+                m_Code.Code.back().Writes = maskOf(x86::rax);
+                garble(AllFlags);
+                const std::uint32_t reg = hinted(value);
+                copy(gpOf(reg, 64), x86::rax);
+                m_Value[value] = reg;
+                if (!address.Stack)
+                {
+                    pendMarks(address, width / 8);
+                }
+                return true;
             }
 
             // 64-bit integers, in whole registers: FBLD's and FBSTP's BCD arithmetic.
