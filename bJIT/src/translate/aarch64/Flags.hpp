@@ -1,11 +1,11 @@
 #pragma once
 
-#include "translate/a64/Registers.hpp"
+#include "translate/aarch64/Registers.hpp"
 
 #include <asmjit/a64.h>
 
 // Between the title's flags as A64 translated code keeps them, NZCV and the parity register
-// (a64/Registers.hpp), and the i386's EFLAGS, as the context and PUSHFD hold them; and
+// (aarch64/Registers.hpp), and the i386's EFLAGS, as the context and PUSHFD hold them; and
 // between MXCSR and FPCR.
 namespace bjit::a64regs
 {

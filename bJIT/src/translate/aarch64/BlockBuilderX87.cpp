@@ -1,6 +1,6 @@
-#include "translate/a64/BlockBuilder.hpp"
+#include "translate/aarch64/BlockBuilder.hpp"
 
-#include "translate/a64/Flags.hpp"
+#include "translate/aarch64/Flags.hpp"
 
 #include <algorithm>
 #include <bit>

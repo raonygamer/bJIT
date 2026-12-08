@@ -13,7 +13,7 @@ namespace bjit
     struct ThreadContext;
 
     // The host code that switches between bJIT and translated code, for the host's processor:
-    // x64/ExecutionStubs.cpp or a64/ExecutionStubs.cpp, which say which registers hold what.
+    // amd64/ExecutionStubs.cpp or aarch64/ExecutionStubs.cpp, which say which registers hold what.
     //
     // enter saves the host's callee-saved state, loads the title's registers and flags from
     // the context into the registers translated code keeps them in, with the context, the

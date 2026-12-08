@@ -14,7 +14,7 @@
 #include <vector>
 
 // What translation does whatever the host: decoding blocks and following the flags through
-// them. Emitting their code is the host's: x64/Translator.cpp or a64/Translator.cpp.
+// them. Emitting their code is the host's: amd64/Translator.cpp or aarch64/Translator.cpp.
 namespace bjit
 {
     namespace

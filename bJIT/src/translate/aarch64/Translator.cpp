@@ -6,7 +6,7 @@
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
-#include "translate/a64/BlockBuilder.hpp"
+#include "translate/aarch64/BlockBuilder.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <cstddef>
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-// The A64 translation of a block: see a64/BlockBuilder.hpp.
+// The A64 translation of a block: see aarch64/BlockBuilder.hpp.
 namespace bjit
 {
     namespace

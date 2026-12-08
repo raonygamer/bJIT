@@ -2,8 +2,8 @@
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
-#include "translate/a64/Flags.hpp"
-#include "translate/a64/Registers.hpp"
+#include "translate/aarch64/Flags.hpp"
+#include "translate/aarch64/Registers.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <format>
 
-// The A64 stubs. enter jumps to Target with the title's state where a64/Registers.hpp says;
+// The A64 stubs. enter jumps to Target with the title's state where aarch64/Registers.hpp says;
 // a return frame is 16 bytes, the host code a return lands in at its start, and a return
 // lands there with the title address it returned to in W15. The context's EFLAGS is the
 // i386's, which enter and exit convert from and to NZCV and the parity register.

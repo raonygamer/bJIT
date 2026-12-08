@@ -47,7 +47,7 @@ block()
         endif()
         # The host's backend, and x86's, which title code is: rules and tools emit it on
         # any host.
-        if(BJIT_HOST_ARCHITECTURE STREQUAL "X64")
+        if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
             set(ASMJIT_NO_FOREIGN ON)
         else()
             set(ASMJIT_NO_FOREIGN OFF)

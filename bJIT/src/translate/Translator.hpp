@@ -40,7 +40,7 @@ namespace bjit
     };
 
     // Translates blocks of the title's i386 code into the host's code with i386 semantics:
-    // x86-64 code (x64/Translator.cpp) or A64 code (a64/Translator.cpp), whose comments say
+    // x86-64 code (amd64/Translator.cpp) or A64 code (aarch64/Translator.cpp), whose comments say
     // where translated code keeps the title's state. Either way, the host's stack holds a
     // return frame for each title call, so that a title return is a host return; see
     // ExecutionStubs.

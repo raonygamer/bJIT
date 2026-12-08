@@ -45,18 +45,18 @@ set(BJIT_SOURCES
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )
-# What translated code is: x86-64 or A64, as the host's processor runs it.
-string(TOLOWER "${BJIT_HOST_ARCHITECTURE}" BJIT_HOST_FOLDER)
-list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_FOLDER}/ExecutionStubs.cpp src/translate/${BJIT_HOST_FOLDER}/Translator.cpp)
-if(BJIT_HOST_ARCHITECTURE STREQUAL "A64")
-    list(APPEND BJIT_SOURCES src/translate/a64/BlockBuilder.cpp src/translate/a64/BlockBuilderVector.cpp src/translate/a64/BlockBuilderX87.cpp)
+# What translated code is: amd64 or aarch64, as the host's processor runs it.
+list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_ARCHITECTURE}/ExecutionStubs.cpp src/translate/${BJIT_HOST_ARCHITECTURE}/Translator.cpp)
+if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
+    list(APPEND BJIT_SOURCES src/translate/aarch64/BlockBuilder.cpp src/translate/aarch64/BlockBuilderVector.cpp src/translate/aarch64/BlockBuilderX87.cpp)
 endif()
 
 if(WIN32)
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerWindows.cpp src/execute/FaultStackWindows.cpp src/memory/AddressReservationWindows.cpp src/support/ProcessBarrierWindows.cpp src/support/ThreadNameWindows.cpp)
+    set(BJIT_PLATFORM windows)
 else()
-    list(APPEND BJIT_SOURCES src/execute/FaultHandlerPOSIX.cpp src/execute/FaultStackPOSIX.cpp src/memory/AddressReservationPOSIX.cpp src/support/ProcessBarrierPOSIX.cpp src/support/ThreadNamePOSIX.cpp)
+    set(BJIT_PLATFORM posix)
 endif()
+list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 
 # The static and shared libraries compile separately because their export decoration differs.
 function(bjit_configure_library target)
