@@ -49,10 +49,18 @@ namespace bjit::lower::amd64
             // Title instruction Instruction, run as the per-instruction lowering runs it,
             // title state at its homes before and after.
             Native,
+            // Title instruction Instruction as the host's own encoding, with Operands, as
+            // many as Count, in place of its operands that are general registers or memory:
+            // bit i of Immediate says that it reads operand i, bit 4 + i that it writes it.
+            Encoded,
             // Before a store of Immediate bytes at the title address in Operands[0]: the
             // pages it writes, in R11 and R8; after it, their marks.
             PreparePages,
             MarkPages,
+            // After a repeated string instruction that stored elements of Immediate bytes
+            // from the title address R11D held before it: the marks of the pages from there
+            // to the one in Operands[0], where it stopped.
+            MarkRange,
             // Ways out, title state at its homes: as Translation's, to Target, and for
             // Branch to Other where Condition does not hold. Indirect and Return go to the
             // title address in R14D; Call to it where it has no Target, its return to
@@ -68,6 +76,8 @@ namespace bjit::lower::amd64
 
         Kind What = Kind::Instruction;
         asmjit::InstId Id = asmjit::x86::Inst::kIdNone;
+        // Its prefixes, such as REP.
+        asmjit::InstOptions Options = asmjit::InstOptions::kNone;
         std::array<asmjit::Operand, 4> Operands{};
         std::uint8_t Count = 0;
         // Host registers it reads and writes besides its operands.

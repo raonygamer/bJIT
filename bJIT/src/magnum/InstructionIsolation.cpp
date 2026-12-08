@@ -61,15 +61,19 @@ namespace bjit::magnum
         }
     }
 
-    void isolateInstructions(bil::Block& block, std::span<const Address> isolated)
+    void isolateInstructions(bil::Block& block, std::span<const Address> isolated, std::span<const Address> hosted, std::uint64_t values)
     {
-        if (isolated.empty())
+        if (isolated.empty() && hosted.empty())
         {
             return;
         }
+        const auto isHosted = [&](Address source)
+        {
+            return std::ranges::find(hosted, source) != hosted.end();
+        };
         const auto isIsolated = [&](Address source)
         {
-            return std::ranges::find(isolated, source) != isolated.end();
+            return std::ranges::find(isolated, source) != isolated.end() || isHosted(source);
         };
         std::vector<bil::Op>& ops = block.Ops;
         thread_local std::vector<bil::Op> s_Ops;
@@ -96,6 +100,11 @@ namespace bjit::magnum
                     end++;
                 }
                 access = accessOf(block, at, end);
+                if (isHosted(op.Source))
+                {
+                    access.Read &= ~values;
+                    access.Written &= ~values;
+                }
                 barrier(op.Source, access.Read);
             }
             const std::uint32_t operandCount = bil::info(op.Code).OperandCount;

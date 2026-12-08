@@ -422,7 +422,7 @@ namespace bjit::lower::amd64
                             return m_Failed;
                         }
                     }
-                    if (m_Instructions[m_Instruction].Native)
+                    if (m_Instructions[m_Instruction].Native || m_Instructions[m_Instruction].Hosted)
                     {
                         if (bil::info(op.Code).Terminator)
                         {
@@ -1018,21 +1018,32 @@ namespace bjit::lower::amd64
                     const Op& extension = opOf(extended);
                     return extension.Code == code && opOf(extension.Operands[0]).DataType == op.DataType ? extension.Operands[0] : Nothing;
                 };
+                // A constant count: extended, or folded into a wide constant.
                 const auto constantCount = [&](std::uint32_t counted, WideShape& shape)
                 {
                     const Op& extended = opOf(counted);
-                    if (extended.Code != Opcode::ZeroExtend || opOf(extended.Operands[0]).Code != Opcode::Const)
+                    const Op& count = extended.Code == Opcode::ZeroExtend ? opOf(extended.Operands[0]) : extended;
+                    if (count.Code != Opcode::Const)
                     {
                         return false;
                     }
-                    shape.Count = static_cast<std::uint32_t>(opOf(extended.Operands[0]).Immediate);
+                    shape.Count = static_cast<std::uint32_t>(count.Immediate);
                     return shape.Count != 0;
                 };
                 WideShape shape;
                 if (inner.Code == Opcode::Mul)
                 {
+                    // A constant factor may be folded into a wide constant, whose low half is
+                    // the factor as an immediate takes it.
+                    const auto factor = [&](std::uint32_t value)
+                    {
+                        const Op& constant = opOf(value);
+                        const auto immediate = static_cast<std::int64_t>(constant.Immediate);
+                        const bool fits = constant.Code == Opcode::Const && immediate == static_cast<std::int32_t>(immediate);
+                        return fits ? value : extendedFrom(value, Opcode::SignExtend);
+                    };
                     shape.Left = extendedFrom(inner.Operands[0], Opcode::SignExtend);
-                    shape.Right = extendedFrom(inner.Operands[1], Opcode::SignExtend);
+                    shape.Right = factor(inner.Operands[1]);
                     if (width == 8 || shape.Left == Nothing || shape.Right == Nothing)
                     {
                         return std::nullopt;
@@ -1502,6 +1513,25 @@ namespace bjit::lower::amd64
                 }
                 m_Instruction = index;
                 const BlockInstruction& instruction = m_Instructions[index];
+                if (instruction.Hosted)
+                {
+                    if (instruction.Barrier)
+                    {
+                        if (!home())
+                        {
+                            return false;
+                        }
+                        MachineInstruction& begin = add(Kind::Begin);
+                        begin.Reads = AllHomes;
+                        begin.Writes = ~RegisterMask{ 0 };
+                        restart();
+                    }
+                    else
+                    {
+                        add(Kind::Begin);
+                    }
+                    return host(instruction.Host);
+                }
                 if (instruction.Barrier || instruction.Native)
                 {
                     // What its code reads, and reads or writes, of title state: all of it at
@@ -1635,6 +1665,283 @@ namespace bjit::lower::amd64
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     m_Held[flag] = { .What = Held::Kind::Undefined, .Op = m_FlagSlot[flag], .Instruction = m_Instruction };
+                }
+                return true;
+            }
+
+            // The ops of the instruction at m_At: from first up to end.
+            std::pair<std::uint32_t, std::uint32_t> rangeAt() const
+            {
+                std::uint32_t first = m_At;
+                while (first > 0 && m_Ops[first - 1].Source == m_Source)
+                {
+                    first--;
+                }
+                std::uint32_t end = m_At;
+                while (end < m_Ops.size() && m_Ops[end].Source == m_Source)
+                {
+                    end++;
+                }
+                return { first, end };
+            }
+
+            // The value the instruction's ops set slot to, or Nothing where the passes left
+            // no setstate of it.
+            std::uint32_t settingOf(std::uint32_t slot, std::uint32_t first, std::uint32_t end) const
+            {
+                std::uint32_t value = Nothing;
+                for (std::uint32_t i = first; i < end; i++)
+                {
+                    if (m_Ops[i].Code == Opcode::SetState && m_Ops[i].Immediate == slot)
+                    {
+                        value = m_Ops[i].Operands[0];
+                    }
+                }
+                return value;
+            }
+
+            // Slot becomes reg, which holds what the instruction set it to, where its ops
+            // set it.
+            bool setFrom(std::uint32_t slot, std::uint32_t reg, std::uint32_t first, std::uint32_t end)
+            {
+                const std::uint32_t value = settingOf(slot, first, end);
+                if (value == Nothing)
+                {
+                    return true;
+                }
+                if (m_Value[value] == Nothing && value >= first)
+                {
+                    m_Value[value] = reg;
+                }
+                return setState(slot, value);
+            }
+
+            // The instruction at m_At as host, which computes what its ops do: they are not
+            // selected. Its general registers and addresses are the block's values, and what
+            // it writes of them and of the flags, the values its ops set them to.
+            bool host(const HostInstruction& host)
+            {
+                const auto [first, end] = rangeAt();
+                // Its ops' reads of registers, which the passes may have forwarded to later
+                // ops: the values the registers have as it starts.
+                std::uint8_t set = 0;
+                for (std::uint32_t i = first; i < end; i++)
+                {
+                    const Op& op = m_Ops[i];
+                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                    if (op.Code == Opcode::SetState && isRegisterSlot(slot))
+                    {
+                        set |= static_cast<std::uint8_t>(1u << slot);
+                    }
+                    if (op.Code != Opcode::GetState || !isRegisterSlot(slot) || (set & (1u << slot)) != 0)
+                    {
+                        continue;
+                    }
+                    const std::optional<std::uint32_t> reg = slotRegister(slot);
+                    if (!reg)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    m_Value[i] = *reg;
+                }
+                const Seen flagsRead = seenOf(host.FlagsRead);
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    if ((flagsRead.Flags & bitOf(flag)) != 0 && !holdsCurrent(flag))
+                    {
+                        return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
+                    }
+                }
+                std::array<Operand, 4> operands{};
+                std::array<std::uint32_t, 4> written{ Nothing, Nothing, Nothing, Nothing };
+                std::optional<AddressForm> stored;
+                std::uint32_t storedSize = 0;
+                for (std::uint32_t i = 0; i < host.Count; i++)
+                {
+                    const HostOperand& operand = host.Operands[i];
+                    if (operand.What == HostOperand::Kind::Fixed)
+                    {
+                        operands[i] = operand.Fixed;
+                        continue;
+                    }
+                    if (operand.What == HostOperand::Kind::TitleRegister)
+                    {
+                        const bool keeps = operand.Reads || operand.Width < 32;
+                        std::optional<std::uint32_t> old;
+                        if (keeps)
+                        {
+                            old = slotRegister(operand.Slot);
+                            if (!old)
+                            {
+                                return failed(m_Instruction);
+                            }
+                        }
+                        if (!operand.Writes)
+                        {
+                            operands[i] = gpOf(*old, operand.Width);
+                            continue;
+                        }
+                        const std::uint32_t reg = hinted(settingOf(operand.Slot, first, end));
+                        if (keeps)
+                        {
+                            copy(gpOf(reg, 64), gpOf(*old, 64));
+                        }
+                        operands[i] = gpOf(reg, operand.Width);
+                        written[i] = reg;
+                        continue;
+                    }
+                    AddressForm form{ .Displacement = operand.Displacement, .Stack = operand.Base == slots::ESP && operand.Index == NoSlot };
+                    for (const auto& [slot, part] : { std::pair{ operand.Base, &form.Base }, std::pair{ operand.Index, &form.Index } })
+                    {
+                        if (slot == NoSlot)
+                        {
+                            continue;
+                        }
+                        const std::optional<std::uint32_t> reg = slotRegister(slot);
+                        if (!reg)
+                        {
+                            return failed(m_Instruction);
+                        }
+                        *part = *reg;
+                    }
+                    form.Shift = operand.Shift;
+                    operands[i] = memoryAt(form, operand.Size);
+                    if (operand.Writes)
+                    {
+                        stored = form;
+                        storedSize = operand.Size;
+                    }
+                }
+                // Title registers in their homes: every value first, then the copies.
+                std::array<std::uint32_t, RegisterCount> homed{};
+                for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
+                {
+                    if ((host.HomeReads & (1u << slot)) == 0)
+                    {
+                        continue;
+                    }
+                    const std::optional<std::uint32_t> reg = slotRegister(slot);
+                    if (!reg)
+                    {
+                        return failed(m_Instruction);
+                    }
+                    homed[slot] = *reg;
+                }
+                for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
+                {
+                    if ((host.HomeReads & (1u << slot)) != 0)
+                    {
+                        copy(x86::gpq(HomeTable[slot]), gpOf(homed[slot], 64));
+                    }
+                }
+                const bool ranged = host.Stores && host.Repeated;
+                if (ranged)
+                {
+                    inst(x86::Inst::kIdMov, { x86::r11d, x86::edi });
+                }
+                const auto rebase = [&](bool on)
+                {
+                    for (std::uint32_t slot = 0; slot < RegisterCount && m_Based; slot++)
+                    {
+                        if ((host.Rebased & (1u << slot)) == 0)
+                        {
+                            continue;
+                        }
+                        const x86::Gp home = x86::gpq(HomeTable[slot]);
+                        // The base's low half is zero, so the low half is the title's address.
+                        if (on)
+                        {
+                            inst(x86::Inst::kIdLea, { home, x86::ptr(home, x86::r12) });
+                        }
+                        else
+                        {
+                            inst(x86::Inst::kIdMov, { home.r32(), home.r32() });
+                        }
+                    }
+                };
+                rebase(true);
+                const bool encoded = host.Id == x86::Inst::kIdNone;
+                MachineInstruction& instruction = add(encoded ? Kind::Encoded : Kind::Instruction);
+                instruction.Id = host.Id;
+                instruction.Options = host.Options;
+                instruction.Count = host.Count;
+                std::copy_n(operands.begin(), host.Count, instruction.Operands.begin());
+                instruction.Reads = homesOf(host.HomeReads);
+                instruction.Writes = homesOf(host.HomeWrites);
+                for (std::uint32_t i = 0; i < host.Count && encoded; i++)
+                {
+                    instruction.Immediate |= (host.Operands[i].Reads ? 1u : 0u) << i;
+                    instruction.Immediate |= (host.Operands[i].Writes ? 1u : 0u) << (4 + i);
+                }
+                rebase(false);
+                if (ranged)
+                {
+                    MachineInstruction& mark = add(Kind::MarkRange);
+                    mark.Operands[0] = x86::edi;
+                    mark.Count = 1;
+                    mark.Immediate = host.ElementSize;
+                    mark.Reads = maskOf(x86::r11) | maskOf(x86::rdi);
+                    mark.Writes = maskOf(x86::r11) | maskOf(x86::r13) | maskOf(x86::r14);
+                }
+                else if (host.Stores)
+                {
+                    pendMarks({ .Base = homed[slots::EDI] }, host.ElementSize);
+                }
+                if (stored && !stored->Stack)
+                {
+                    pendMarks(*stored, storedSize);
+                }
+                // What it wrote, as the values its ops set.
+                std::array<std::uint32_t, RegisterCount> out{};
+                for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
+                {
+                    if ((host.HomeWrites & (1u << slot)) != 0)
+                    {
+                        out[slot] = newRegister(RegisterClass::General, HomeTable[slot], false);
+                        copy(gpOf(out[slot], 64), x86::gpq(HomeTable[slot]));
+                    }
+                }
+                for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
+                {
+                    if ((host.HomeWrites & (1u << slot)) != 0 && !setFrom(slot, out[slot], first, end))
+                    {
+                        return false;
+                    }
+                }
+                for (std::uint32_t i = 0; i < host.Count; i++)
+                {
+                    if (written[i] != Nothing && !setFrom(host.Operands[i].Slot, written[i], first, end))
+                    {
+                        return false;
+                    }
+                }
+                const Seen flagsWritten = seenOf(host.FlagsWritten);
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    if ((flagsWritten.Flags & bitOf(flag)) == 0)
+                    {
+                        continue;
+                    }
+                    const std::uint32_t value = settingOf(FlagSlotTable[flag], first, end);
+                    if (value == Nothing)
+                    {
+                        m_Held[flag] = { .What = Held::Kind::Garbage, .Op = Nothing, .Instruction = m_Instruction };
+                        continue;
+                    }
+                    m_Held[flag] = { .What = Held::Kind::Value, .Op = value, .Instruction = m_Instruction };
+                    m_FlagSlot[flag] = value;
+                }
+                // Where its ops end the block, as a repeated one's loop does or where the
+                // instructions ran out, the host's goes on after it.
+                if (bil::info(m_Ops[end - 1].Code).Terminator)
+                {
+                    if (!home())
+                    {
+                        return false;
+                    }
+                    MachineInstruction& jump = add(Kind::Jump);
+                    jump.Reads = AllHomes;
+                    jump.Target = host.Next;
                 }
                 return true;
             }
@@ -2754,6 +3061,12 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
+                return memoryAt(form, size);
+            }
+
+            // The title memory at form, whose registers are computed, of size bytes.
+            x86::Mem memoryAt(AddressForm& form, std::uint32_t size)
+            {
                 form.Stack = form.Stack && form.Index == Nothing;
                 const auto displacement = static_cast<std::int32_t>(form.Displacement);
                 // The stack's addresses never wrap around 4 GB.

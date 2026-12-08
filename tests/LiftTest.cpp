@@ -1241,6 +1241,27 @@ namespace bjit::tests
                 a.movups(x86::xmmword_ptr(Out), x86::xmm0);
                 a.movups(x86::xmmword_ptr(Out + 16), x86::xmm1);
             });
+            // Instructions the host runs as its own, between selected ones that read and write
+            // what they do: shifts and IMUL whose flags the next instruction overwrites, a
+            // register their ops read, FNSTSW AX's half of EAX, and a string instruction.
+            expectSame("cvttss2si; shl, shr, imul with dead flags; fnstsw ax; stosd", [](A& a)
+            {
+                ssePrologue(a);
+                a.cvttss2si(x86::eax, x86::xmm0);
+                a.shl(x86::eax, 3);
+                a.shr(x86::ecx, 2);
+                a.imul(x86::edx, x86::eax, 0x12345);
+                a.xor_(x86::eax, x86::ecx);
+                a.cvtsi2ss(x86::xmm1, x86::ebx);
+                a.add(x86::ebx, x86::edx);
+                a.mov(x86::esi, x86::eax);
+                a.fninit();
+                a.fnstsw(x86::ax);
+                a.mov(x86::edi, Out + 32);
+                a.cld();
+                a.stosd();
+                a.movups(x86::xmmword_ptr(Out), x86::xmm1);
+            });
             expectSame("comiss, ucomiss", [](A& a)
             {
                 ssePrologue(a);

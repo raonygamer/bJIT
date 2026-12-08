@@ -18,6 +18,7 @@
 #include "translate/MarkPlan.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
+#include "translate/amd64/HostForm.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
@@ -1820,17 +1821,19 @@ namespace bjit
 
             virtual void begin(std::uint32_t index) = 0;
             virtual lower::amd64::Outcome native(std::uint32_t index) = 0;
+            virtual void encode(std::uint32_t index, std::span<const Operand> operands) = 0;
         };
 
-        // A segment's instructions, from the block's index First on, begun and run natively
-        // by the translation's own.
-        template <typename Begin, typename Native>
+        // A segment's instructions, from the block's index First on, begun, run natively and
+        // encoded by the translation's own.
+        template <typename Begin, typename Native, typename Encode>
         class InstructionSegment final : public Segment
         {
         public:
-            InstructionSegment(Begin& begin, Native& native, std::uint32_t first) noexcept :
+            InstructionSegment(Begin& begin, Native& native, Encode& encode, std::uint32_t first) noexcept :
                 m_Begin(begin),
                 m_Native(native),
+                m_Encode(encode),
                 m_First(first)
             {
             }
@@ -1845,9 +1848,15 @@ namespace bjit
                 return m_Native(m_First + index);
             }
 
+            void encode(std::uint32_t index, std::span<const Operand> operands) override
+            {
+                m_Encode(m_First + index, operands);
+            }
+
         private:
             Begin& m_Begin;
             Native& m_Native;
+            Encode& m_Encode;
             std::uint32_t m_First;
         };
 
@@ -1871,6 +1880,11 @@ namespace bjit
             lower::amd64::Outcome native(std::uint32_t index) override
             {
                 return m_Segment->native(index);
+            }
+
+            void encode(std::uint32_t index, std::span<const Operand> operands) override
+            {
+                m_Segment->encode(index, operands);
             }
 
             x86::Assembler& assembler() noexcept override
@@ -1986,6 +2000,23 @@ namespace bjit
             return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
         }
 
+        // The slots a hosted instruction reads and writes as the block's values: the general
+        // registers and the status flags.
+        constexpr std::uint64_t HostedValues = 0xFFu | (std::uint64_t{ 1 } << lift::slots::CF) | (std::uint64_t{ 1 } << lift::slots::PF) | (std::uint64_t{ 1 } << lift::slots::AF) | (std::uint64_t{ 1 } << lift::slots::ZF) | (std::uint64_t{ 1 } << lift::slots::SF) | (std::uint64_t{ 1 } << lift::slots::OF);
+
+        // Whether the ops of an instruction from first up to end do what the host's runs
+        // whole: they leave nowhere partway, but for a repeated string instruction's loop,
+        // and for the jump to next that ends a block the instructions ran out in.
+        bool hostable(const bil::Block& block, std::uint32_t first, std::uint32_t end, bool repeated, Address next)
+        {
+            return std::all_of(block.Ops.begin() + first, block.Ops.begin() + end, [&](const bil::Op& op)
+            {
+                const bool leaves = op.Code == bil::Opcode::FaultIf || op.Code == bil::Opcode::ExitIf || bil::info(op.Code).Terminator;
+                const bool onward = op.Code == bil::Opcode::Jump && op.Immediate == next;
+                return !leaves || onward || (repeated && (op.Code == bil::Opcode::ExitIf || op.Code == bil::Opcode::Branch));
+            });
+        }
+
         // The block's instructions from index up to the first that ends a bIL block, or up to
         // end, lifted, optimized by Magnum and lowered whole, with those the block selector
         // does not take run by segment as the per-instruction lowering runs them. count is
@@ -1995,10 +2026,13 @@ namespace bjit
             const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
             thread_local bil::Block s_Lifted;
             thread_local std::vector<Address> s_Natives;
+            thread_local std::vector<Address> s_Hosted;
             thread_local std::vector<lower::amd64::BlockInstruction> s_Instructions;
             thread_local lower::amd64::MachineBlock s_Code;
             std::vector<Address>& natives = s_Natives;
+            std::vector<Address>& hosted = s_Hosted;
             natives.clear();
+            hosted.clear();
             const auto lift = [&]
             {
                 s_Lifted.Layout = &lift::titleLayout();
@@ -2008,30 +2042,54 @@ namespace bjit
                 return lifter.lift(instructions);
             };
             count = lift();
-            // The instructions the block selector has no patterns for.
-            for (std::uint32_t first = 0; first < s_Lifted.Ops.size();)
+            s_Instructions.clear();
+            for (std::uint32_t i = 0; i < count; i++)
+            {
+                const DecodedInstruction& instruction = instructions[i];
+                s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier() });
+            }
+            // The instructions the block selector has no patterns for: run by the host as
+            // its own where it can, as the per-instruction lowering runs them otherwise.
+            for (std::uint32_t first = 0, i = 0; first < s_Lifted.Ops.size(); i++)
             {
                 std::uint32_t last = first;
                 while (last < s_Lifted.Ops.size() && s_Lifted.Ops[last].Source == s_Lifted.Ops[first].Source)
                 {
                     last++;
                 }
+                const Address source = s_Lifted.Ops[first].Source;
+                while (s_Instructions[i].Source != source)
+                {
+                    i++;
+                }
                 if (!lower::amd64::selectable(s_Lifted, first, last))
                 {
-                    natives.push_back(s_Lifted.Ops[first].Source);
+                    std::optional<lower::amd64::HostInstruction> host = hostForm(instructions[i], builder.based());
+                    if (host && hostable(s_Lifted, first, last, host->Repeated, instructions[i].next()))
+                    {
+                        s_Instructions[i].Hosted = true;
+                        s_Instructions[i].Host = *host;
+                        hosted.push_back(source);
+                    }
+                    else
+                    {
+                        natives.push_back(source);
+                    }
                 }
                 first = last;
             }
             for (;;)
             {
-                s_Instructions.clear();
-                for (std::uint32_t i = 0; i < count; i++)
+                for (lower::amd64::BlockInstruction& instruction : s_Instructions)
                 {
-                    const DecodedInstruction& instruction = instructions[i];
-                    const bool native = std::ranges::find(natives, instruction.Address) != natives.end();
-                    s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .Native = native });
+                    instruction.Native = std::ranges::find(natives, instruction.Source) != natives.end();
+                    instruction.Hosted = instruction.Hosted && !instruction.Native;
                 }
-                magnum::isolateInstructions(s_Lifted, natives);
+                std::erase_if(hosted, [&](Address address)
+                {
+                    return std::ranges::find(natives, address) != natives.end();
+                });
+                magnum::isolateInstructions(s_Lifted, natives, hosted, HostedValues);
                 magnum::optimize(s_Lifted);
                 std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.bmi2(), s_Code);
                 if (!failed)
@@ -2329,13 +2387,22 @@ namespace bjit
             }
             return builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, nullptr, marks[index], flagsLiveAfter) == Outcome::EndBlock ? lower::amd64::Outcome::EndBlock : lower::amd64::Outcome::Continue;
         };
+        // Instruction index as the host's own, with the block's registers and memory; which
+        // hostForm checked it encodes with.
+        auto encodeAt = [&](std::uint32_t index, std::span<const Operand> operands)
+        {
+            if (!encodeHosted(decoded[index], operands, builder.assembler()))
+            {
+                builder.stop(StopReason::UnsupportedInstruction, decoded[index].Address);
+            }
+        };
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const DecodedInstruction& instruction = decoded[index];
             if (lowering && (ruling == rulings.end() || ruling->Index != index))
             {
                 const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
-                InstructionSegment segment(beginAt, nativeAt, index);
+                InstructionSegment segment(beginAt, nativeAt, encodeAt, index);
                 std::uint32_t count = 0;
                 ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, nativeCount) == lower::amd64::Outcome::EndBlock;
                 index += count - 1;

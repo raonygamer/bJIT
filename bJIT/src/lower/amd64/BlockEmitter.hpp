@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <span>
 
 // A block's machine code into host code: its virtual registers given host registers by a
 // linear scan, as it emits.
@@ -27,6 +28,9 @@ namespace bjit::lower::amd64
         virtual void begin(std::uint32_t index) = 0;
         // Runs title instruction index as the per-instruction lowering runs it.
         virtual Outcome native(std::uint32_t index) = 0;
+        // Emits title instruction index as the host's own encoding, with operands in place
+        // of its operands that are general registers or memory.
+        virtual void encode(std::uint32_t index, std::span<const asmjit::Operand> operands) = 0;
     };
 
     // Emits code into translation. next is the address after the block's last instruction;

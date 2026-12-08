@@ -286,6 +286,31 @@ namespace bjit::lower::amd64
                     memory(instruction.Operands[0]);
                     return;
                 }
+                if (instruction.What == Kind::Encoded)
+                {
+                    for (std::uint32_t i = 0; i < instruction.Count; i++)
+                    {
+                        const Operand& operand = instruction.Operands[i];
+                        const bool reads = ((instruction.Immediate >> i) & 1) != 0;
+                        const bool writes = ((instruction.Immediate >> (4 + i)) & 1) != 0;
+                        memory(operand);
+                        if (!isVirtual(operand))
+                        {
+                            continue;
+                        }
+                        const std::uint32_t reg = virtualIndex(operand.id());
+                        const bool partial = writes && operand.as<x86::Gp>().size() < 4;
+                        if (reads || partial)
+                        {
+                            access.read(reg);
+                        }
+                        if (writes)
+                        {
+                            access.write(reg, reads || partial);
+                        }
+                    }
+                    return;
+                }
                 if (instruction.What != Kind::Instruction)
                 {
                     return;
@@ -721,7 +746,17 @@ namespace bjit::lower::amd64
                     {
                         operands[i] = substitute(instruction.Operands[i]);
                     }
+                    m_Assembler.add_inst_options(instruction.Options);
                     m_Assembler.emit_op_array(instruction.Id, operands.data(), instruction.Count);
+                    return Outcome::Continue;
+                }
+                case Kind::Encoded: {
+                    std::array<Operand, 4> operands;
+                    for (std::uint32_t i = 0; i < instruction.Count; i++)
+                    {
+                        operands[i] = substitute(instruction.Operands[i]);
+                    }
+                    m_Translation.encode(instruction.Instruction, std::span(operands.data(), instruction.Count));
                     return Outcome::Continue;
                 }
                 case Kind::Begin:
@@ -734,6 +769,9 @@ namespace bjit::lower::amd64
                     return Outcome::Continue;
                 case Kind::MarkPages:
                     m_Translation.markPages(static_cast<std::int32_t>(instruction.Immediate));
+                    return Outcome::Continue;
+                case Kind::MarkRange:
+                    m_Translation.markRange(instruction.Operands[0].as<x86::Gp>(), static_cast<std::int32_t>(instruction.Immediate));
                     return Outcome::Continue;
                 case Kind::Jump:
                     if (m_Continues && instruction.Target == m_Next)
