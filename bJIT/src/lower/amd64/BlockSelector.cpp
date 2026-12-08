@@ -111,6 +111,12 @@ namespace bjit::lower::amd64
             Opcode::Load,
             Opcode::Store,
             Opcode::Barrier,
+            // Only as DIV and IDIV: see divisionIn.
+            Opcode::DivUnsigned,
+            Opcode::DivSigned,
+            Opcode::RemUnsigned,
+            Opcode::RemSigned,
+            Opcode::FaultIf,
             Opcode::Jump,
             Opcode::Branch,
             Opcode::Exit,
@@ -120,6 +126,81 @@ namespace bjit::lower::amd64
             Opcode::Return,
             Opcode::Stop,
         };
+
+        // DIV and IDIV of EDX:EAX by a 32-bit operand, as Lifter::divide lifts them: the
+        // quotient and remainder of or(shl(zext(High), 32), zext(Low)) by ext(Divisor), and
+        // the fault where the quotient does not fit, which the host's #DE is too.
+        struct Division
+        {
+            std::uint32_t Quotient = Nothing;
+            std::uint32_t Remainder = Nothing;
+            std::uint32_t High = Nothing;
+            std::uint32_t Low = Nothing;
+            std::uint32_t Divisor = Nothing;
+            bool Signed = false;
+        };
+
+        // The division the ops from first up to end are, where they are one.
+        std::optional<Division> divisionIn(const bil::Block& block, std::uint32_t first, std::uint32_t end)
+        {
+            Division division;
+            std::uint32_t faults = 0;
+            for (std::uint32_t i = first; i < end; i++)
+            {
+                const Opcode code = block.Ops[i].Code;
+                if (code == Opcode::DivUnsigned || code == Opcode::DivSigned)
+                {
+                    if (division.Quotient != Nothing)
+                    {
+                        return std::nullopt;
+                    }
+                    division.Quotient = i;
+                    division.Signed = code == Opcode::DivSigned;
+                }
+                else if (code == Opcode::RemUnsigned || code == Opcode::RemSigned)
+                {
+                    division.Remainder = i;
+                }
+                faults += code == Opcode::FaultIf ? 1 : 0;
+            }
+            if (division.Quotient == Nothing || faults != 1)
+            {
+                return std::nullopt;
+            }
+            const Op& quotient = block.Ops[division.Quotient];
+            const auto extendedFrom = [&](std::uint32_t value, Opcode code)
+            {
+                const Op& op = block.Ops[value];
+                return op.Code == code && block.Ops[op.Operands[0]].DataType == Type::I32 ? op.Operands[0] : Nothing;
+            };
+            const Op& dividend = block.Ops[quotient.Operands[0]];
+            if (quotient.DataType != Type::I64 || dividend.Code != Opcode::Or)
+            {
+                return std::nullopt;
+            }
+            const Op& high = block.Ops[dividend.Operands[0]];
+            if (high.Code != Opcode::ShiftLeft || !bil::isConstant(block, high.Operands[1], 32))
+            {
+                return std::nullopt;
+            }
+            division.High = extendedFrom(high.Operands[0], Opcode::ZeroExtend);
+            division.Low = extendedFrom(dividend.Operands[1], Opcode::ZeroExtend);
+            division.Divisor = extendedFrom(quotient.Operands[1], division.Signed ? Opcode::SignExtend : Opcode::ZeroExtend);
+            if (division.High == Nothing || division.Low == Nothing || division.Divisor == Nothing)
+            {
+                return std::nullopt;
+            }
+            if (division.Remainder != Nothing)
+            {
+                const Op& remainder = block.Ops[division.Remainder];
+                const Opcode expected = division.Signed ? Opcode::RemSigned : Opcode::RemUnsigned;
+                if (remainder.Code != expected || remainder.Operands[0] != quotient.Operands[0] || remainder.Operands[1] != quotient.Operands[1])
+                {
+                    return std::nullopt;
+                }
+            }
+            return division;
+        }
 
         // The forms of host instruction that set the flags of a title instruction.
         enum class Form : std::uint8_t
@@ -1493,6 +1574,12 @@ namespace bjit::lower::amd64
                 case Opcode::Barrier:
                     // Those of the instruction's start, which entering it handled.
                     return true;
+                case Opcode::DivUnsigned:
+                case Opcode::DivSigned:
+                    return divide();
+                case Opcode::FaultIf:
+                    // A division's, whose host instruction faults itself.
+                    return true;
                 default:
                     if (bil::info(op.Code).Terminator)
                     {
@@ -1501,6 +1588,55 @@ namespace bjit::lower::amd64
                     // Pure ops are computed where they are used.
                     return true;
                 }
+            }
+
+            // DIV and IDIV, of the instruction at m_At's division, as the host's, with title
+            // state at its homes as a #DE sees it. The flags are undefined, the title's kept.
+            bool divide()
+            {
+                std::uint32_t first = m_At;
+                while (first > 0 && m_Ops[first - 1].Source == m_Source)
+                {
+                    first--;
+                }
+                std::uint32_t end = m_At;
+                while (end < m_Ops.size() && m_Ops[end].Source == m_Source)
+                {
+                    end++;
+                }
+                const std::optional<Division> division = divisionIn(m_Block, first, end);
+                if (!division || !home())
+                {
+                    return failed(m_Instruction);
+                }
+                const std::optional<std::uint32_t> high = compute(division->High);
+                const std::optional<std::uint32_t> low = compute(division->Low);
+                const std::optional<Operand> divisor = operandOf(division->Divisor, 32, false, true);
+                if (!high || !low || !divisor)
+                {
+                    return failed(m_Instruction);
+                }
+                copy(x86::rdx, gpOf(*high, 64));
+                copy(x86::rax, gpOf(*low, 64));
+                inst(division->Signed ? x86::Inst::kIdIdiv : x86::Inst::kIdDiv, { x86::edx, x86::eax, *divisor });
+                // The quotient's and remainder's low halves, as the instruction's ops take them.
+                for (std::uint32_t i = first; i < end; i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code != Opcode::Truncate || op.DataType != Type::I32 || (op.Operands[0] != division->Quotient && op.Operands[0] != division->Remainder))
+                    {
+                        continue;
+                    }
+                    const bool quotient = op.Operands[0] == division->Quotient;
+                    const std::uint32_t reg = newRegister(RegisterClass::General, quotient ? 0 : 2);
+                    copy(gpOf(reg, 64), quotient ? x86::rax : x86::rdx);
+                    m_Value[i] = reg;
+                }
+                for (std::uint32_t flag = 0; flag < FlagCount; flag++)
+                {
+                    m_Held[flag] = { .What = Held::Kind::Undefined, .Op = m_FlagSlot[flag], .Instruction = m_Instruction };
+                }
+                return true;
             }
 
             bool setState(std::uint32_t slot, std::uint32_t value)
@@ -2727,10 +2863,16 @@ namespace bjit::lower::amd64
 
     bool selectable(const bil::Block& block, std::uint32_t first, std::uint32_t end) noexcept
     {
+        const bool divides = divisionIn(block, first, end).has_value();
         for (std::uint32_t i = first; i < end; i++)
         {
             const Op& op = block.Ops[i];
             if (std::ranges::find(SelectableTable, op.Code) == std::end(SelectableTable))
+            {
+                return false;
+            }
+            const bool dividing = op.Code == Opcode::DivUnsigned || op.Code == Opcode::DivSigned || op.Code == Opcode::RemUnsigned || op.Code == Opcode::RemSigned || op.Code == Opcode::FaultIf;
+            if (dividing && !divides)
             {
                 return false;
             }

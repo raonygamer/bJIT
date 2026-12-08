@@ -423,6 +423,40 @@ namespace bjit::tests
             {
                 a.adc(dword(Buffer), x86::edx);
             });
+            // Loads of what the block stored or loaded, and those it must not forward.
+            expectSame("mov [buffer], eax; add [buffer], ecx; mov ebx, [buffer]; mov edx, [buffer + 8]; mov esi, [buffer + 8]", [](A& a)
+            {
+                a.mov(dword(Buffer), x86::eax);
+                a.add(dword(Buffer), x86::ecx);
+                a.mov(x86::ebx, dword(Buffer));
+                a.mov(x86::edx, dword(Buffer + 8));
+                a.mov(x86::esi, dword(Buffer + 8));
+            });
+            expectSame("mov [buffer], eax; mov [buffer + 1], cl; mov edx, [buffer]; mov bx, [buffer + 2]", [](A& a)
+            {
+                a.mov(dword(Buffer), x86::eax);
+                a.mov(x86::byte_ptr(Buffer + 1), x86::cl);
+                a.mov(x86::edx, dword(Buffer));
+                a.mov(x86::bx, x86::word_ptr(Buffer + 2));
+            });
+            expectSame("stores through two registers at one address", [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, Buffer + 4);
+                a.mov(x86::dword_ptr(x86::esi, 4), x86::eax);
+                a.mov(x86::dword_ptr(x86::edi), x86::ebx);
+                a.mov(x86::ecx, x86::dword_ptr(x86::esi, 4));
+            });
+            expectSame("push eax; push ebx; pop ecx; pop edx; push 5; mov ebp, [esp]; pop esi", [](A& a)
+            {
+                a.push(x86::eax);
+                a.push(x86::ebx);
+                a.pop(x86::ecx);
+                a.pop(x86::edx);
+                a.push(5);
+                a.mov(x86::ebp, x86::dword_ptr(x86::esp));
+                a.pop(x86::esi);
+            });
             expectSame("sbb ebx, [buffer + 4]", [](A& a)
             {
                 a.sbb(x86::ebx, dword(Buffer + 4));

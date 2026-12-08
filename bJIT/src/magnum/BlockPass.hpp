@@ -20,6 +20,12 @@ namespace bjit::magnum
     // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
     void forwardState(bil::Block& block);
 
+    // A load of what the block stored at its address, or of the same size and type, a
+    // load's of local memory, before: the value stored or loaded, where no store that may
+    // overlap it, atomic access, fence, barrier or call comes between. Addresses are values
+    // plus constants; those of different values may overlap.
+    void forwardMemory(bil::Block& block);
+
     // Values an op already computes, used in place of the op that recomputes them: the low
     // bits of an extension, truncation or insert; and an extension's operand where it is
     // already that wide.

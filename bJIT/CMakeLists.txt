@@ -49,6 +49,7 @@ set(BJIT_SOURCES
     src/magnum/EntryCounterTable.cpp
     src/magnum/InstructionIsolation.cpp
     src/magnum/Magnum.cpp
+    src/magnum/MemoryForwarding.cpp
     src/magnum/Optimizer.cpp
     src/magnum/Simplification.cpp
     src/magnum/StackForwarding.cpp
