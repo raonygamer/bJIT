@@ -244,6 +244,9 @@ int main(int argc, char** argv)
             std::println("checksum {:016x} {}", bjit::tests::s_Checksum, test.Name);
         }
         std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);
+        // A test that crashes takes what is buffered with it: the lines before it tell
+        // which.
+        std::fflush(stdout);
     }
     // Checked against the interpreter, a run that checked nothing has shown nothing.
     if (only.empty() && bjit::coherenceReference() == bjit::CoherenceReference::Interpreted && bjit::coherenceChecks() == 0)
