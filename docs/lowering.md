@@ -17,10 +17,13 @@ through the plain version of each stage. A lowered guest leaves what an interpre
 does, slot for slot: the gate below passes, and from here each step replaces generic forms
 or plain decisions with better ones.
 
-- Stages with code: Boundary, Cover, Settle, FloatControl, Placement, Verifier, the amd64
-  Encoder. Schedule and Stacking have nothing to do yet: bIL's order stands, and no x87
-  value is in a host register. Demand has its first part, below; Dependence and Liveness
-  come with the steps that first use them.
+- Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Verifier,
+  the amd64 Encoder. Stacking has nothing to do yet: no x87 value is in a host register.
+  Demand and Dependence have their first parts, below; Liveness comes with the step that
+  first uses it.
+- Schedule moves what leaves a flags register to right before the read that names it,
+  where Dependence allows; `LoweringOptimization::Schedule` switches that off
+  (`--without=schedule`), which leaves bIL's order.
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
@@ -246,6 +249,36 @@ takes whatever the interpreter prepares, so an operation without one is a block 
 interpreter cannot run either. The census counts generic forms chosen; the goal for
 BLACK is zero, but a block with generic forms is a correct block.
 
+## Dependence and Schedule
+
+Dependence is what orders a block's instructions, found from the Block alone. The
+instructions are in groups that stay whole: one that reads the host's flags and names no
+flags register stays with the instruction that wrote them, and all between. A group stays
+after the groups before it that it depends on:
+
+- **data**: it reads a register one of them writes, or writes one it reads or writes. A
+  flags register is one, so a read by name stays after what leaves it, and no more: where
+  the host's flags have gone by then is Settle's to mend;
+- **memory**: the same of the bytes of the thread's context, by the bytes two accesses
+  share, and of all other memory, the guest's and the write marks, as one place;
+- **faults**: an access that may fault leaves the block there with guest state as it is,
+  so nothing that writes memory crosses it, nor another such access;
+- **ordering points**: nothing crosses a marker, a call, an exit, a label, a jump to one,
+  or a copy of a register of the host's own, which the boundary's are.
+
+Any order of the groups that keeps each after those it depends on does what the block
+does. Schedule makes one, and fails if what it made does not hold by Dependence
+(`holds`), on every block: the check is the stage's, not a test's. It chooses from the
+block's end to its start, each group once all that depend on it are placed: the group
+that leaves the flags register wanted where the placed ones start, where it can go there;
+else the last in the block's own order. With nothing wanted that is bIL's order, which is
+also the plain version. So a comparison only a branch reads goes right before the branch,
+past the writes of the guest's flags that the lift puts between them, and Settle keeps
+the read.
+
+Control words, the x87 stack and register pressure are not Dependence's yet: no form
+has a value in them. They come with the steps that add those forms.
+
 ## Settle
 
 A comparison's result is a condition of the host's flags before it is a value, and what
@@ -402,8 +435,9 @@ Every phase step passes, before it is pushed:
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
-   script's `generic` modes run lowered `--without=forms`, and `plain-flags` and
-   `plain-demand` `--without=flags` and `--without=demand`, with coherence.
+   script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
+   `plain-demand` and `plain-schedule` `--without=flags`, `--without=demand` and
+   `--without=schedule`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

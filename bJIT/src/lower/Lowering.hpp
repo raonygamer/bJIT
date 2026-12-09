@@ -43,11 +43,11 @@ namespace bjit::lower
     };
 
     // Runs the stages on source, in the order docs/lowering.md gives, the verifier after
-    // each: Boundary, Cover with the host's forms and the generic form, Settle,
-    // FloatControl and Placement. Schedule and Stacking have nothing to do yet: bIL's
-    // order stands, and no x87 value is in a register. Each stage runs its plain version
-    // but where optimizations has its optimization: without Forms, Cover takes every
-    // operation by the generic form; without Flags, Settle reads every condition from a
-    // value. Each stage tells log of its work, and where staged, leaves its block's text.
+    // each: Boundary, Cover with the host's forms and the generic form, Schedule, Settle,
+    // FloatControl and Placement. Stacking has nothing to do yet: no x87 value is in a
+    // register. Each stage runs its plain version but where optimizations has its
+    // optimization: without Forms, Cover takes every operation by the generic form;
+    // without Demand, every value has its register; without Schedule, bIL's order
+    // stands; without Flags, Settle reads every condition from a value. Each stage tells log of its work, and where staged, leaves its block's text.
     std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged);
 }

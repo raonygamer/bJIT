@@ -366,15 +366,17 @@ namespace bjit::tests
             BJIT_CHECK(lowered->GenericForms == 5);
             // Every virtual register in a spill slot of its own.
             BJIT_CHECK(lowered->SlotCount == 3);
-            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "settle" && lowered->Stages[2].Stage == "floatcontrol" && lowered->Stages[3].Stage == "placement");
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement");
             // The texts name each instruction's operation after it; a call's registers are
-            // their slots once placed.
-            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
-            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[3].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            // their slots once placed. With every operation a call, nothing is moved.
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[1].Text == lowered->Stages[0].Text);
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[4].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
                     "cover 0x00011000: 5 operations, 5 generic, 69 instructions",
+                    "schedule 0x00011000: 69 groups, 0 moved",
                     "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
                     "placement 0x00011000: 3 registers, 3 slots, 0 copies"
@@ -1519,7 +1521,7 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
             // and the lowered block's with every optimization and with flags plain.
-            BJIT_CHECK(changed == cases * 4 && marked == cases * 4);
+            BJIT_CHECK(changed == cases * 5 && marked == cases * 5);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
@@ -1794,6 +1796,67 @@ namespace bjit::tests
             // What reads the value from a register has it made: a bit moved to a home.
             const std::string stored = textOf(storing, Demanded, true, 0, 1);
             BJIT_CHECK(stored.find(compared) != std::string::npos && stored.ends_with("  test.32 v3, v3\n  je L0\n" + leaves));
+        });
+
+        const TestCase s_SchedulesConditions("Schedule has a comparison only a branch reads go right before the branch, past what writes the flags between them", []
+        {
+            const Host& host = amd64::host();
+            // A sum to EBX between the comparison and the branch: its add writes the flags.
+            const bil::Block block = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[3], ConditionReadTable[0]);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+            const std::string leaves = linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002);
+            // What the block is scheduled, and what Settle tells the log of it, lowered
+            // with optimizations.
+            const auto loweredWith = [&](LoweringOptimizations optimizations) -> std::pair<std::string, std::string>
+            {
+                Log log;
+                std::string settled;
+                log.set([&](LogCategory, std::string_view line)
+                {
+                    if (line.starts_with("settle"))
+                    {
+                        settled = line;
+                    }
+                }, static_cast<LogCategories>(LogCategory::Lowering));
+                const auto lowered = lower::lower(source, {}, amd64::forms(), optimizations, log, true);
+                BJIT_CHECK(lowered && lowered->Stages.size() == 5 && verify(lowered->Code, host, BlockStage::Placed));
+                return { lowered && lowered->Stages.size() == 5 ? lowered->Stages[1].Text : std::string(), settled };
+            };
+            const auto text = [](const std::string& staged)
+            {
+                // Without the operations the dump names after each instruction.
+                std::string plain;
+                for (std::size_t at = 0; at < staged.size();)
+                {
+                    const std::size_t end = staged.find('\n', at);
+                    const std::string_view line = std::string_view(staged).substr(at, end - at);
+                    const std::size_t note = line.find("    ; ");
+                    plain += line.substr(0, note);
+                    plain += '\n';
+                    at = end + 1;
+                }
+                return plain;
+            };
+            const auto [scheduled, kept] = loweredWith(AllLoweringOptimizations);
+            BJIT_CHECK(text(scheduled).ends_with("  f2 = cmp.32 v0, v1\n  jnl L0 by f2\n" + leaves));
+            if (logBuilt())
+            {
+                BJIT_CHECK(kept == "settle 0x00011000: 1 reads kept, 0 tested, 0 values made");
+            }
+            // In bIL's order the add is between them, and the branch reads a value made
+            // where the comparison is.
+            const auto [unscheduled, tested] = loweredWith(AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule));
+            BJIT_CHECK(text(unscheduled).find("  f2 = cmp.32 v0, v1\n  mov.32 v3, ") != std::string::npos && text(unscheduled).ends_with("  jnl L0 by f2\n" + leaves));
+            if (logBuilt())
+            {
+                BJIT_CHECK(tested == "settle 0x00011000: 0 reads kept, 1 tested, 1 values made");
+            }
         });
 
         const TestCase s_ConditionFormsAgree("amd64's forms that read a condition from the host's flags leave what the interpreter leaves, whatever is between the condition and its read", []

@@ -49,11 +49,13 @@ set(BJIT_SOURCES
     src/lower/Builder.cpp
     src/lower/Cover.cpp
     src/lower/Demand.cpp
+    src/lower/Dependence.cpp
     src/lower/FloatControl.cpp
     src/lower/Lowering.cpp
     src/lower/Placement.cpp
     src/lower/Printer.cpp
     src/lower/RecordedExit.cpp
+    src/lower/Schedule.cpp
     src/lower/Settle.cpp
     src/lower/Verifier.cpp
     src/magnum/BlockPass.cpp

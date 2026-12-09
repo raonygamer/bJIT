@@ -123,6 +123,11 @@ namespace bjit::tests
         {
             return "without demand: " + *plain;
         }
+        constexpr LoweringOptimizations PlainSchedule = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainSchedule))
+        {
+            return "without schedule: " + *plain;
+        }
         return std::nullopt;
     }
 

@@ -5,6 +5,7 @@
 #include "lower/FloatControl.hpp"
 #include "lower/Placement.hpp"
 #include "lower/Printer.hpp"
+#include "lower/Schedule.hpp"
 #include "lower/Settle.hpp"
 #include "lower/Verifier.hpp"
 #include "support/Log.hpp"
@@ -18,6 +19,7 @@ namespace bjit::lower
     namespace
     {
         constexpr std::string_view CoverStage = "cover";
+        constexpr std::string_view ScheduleStage = "schedule";
         constexpr std::string_view SettleStage = "settle";
         constexpr std::string_view FloatControlStage = "floatcontrol";
         constexpr std::string_view PlacementStage = "placement";
@@ -64,6 +66,18 @@ namespace bjit::lower
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} operations, {} generic, {} instructions", CoverStage, start, source.Code.Operations.size(), lowering.GenericForms, lowering.Code.Instructions.size());
+
+        auto scheduled = schedule(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Schedule));
+        if (!scheduled)
+        {
+            return std::unexpected(std::move(scheduled.error()));
+        }
+        lowering.Code = std::move(scheduled->Code);
+        if (auto failure = finish(ScheduleStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
+        {
+            return std::unexpected(std::move(*failure));
+        }
+        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} groups, {} moved", ScheduleStage, start, scheduled->Groups, scheduled->Moved);
 
         auto settled = settle(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Flags));
         if (!settled)

@@ -117,11 +117,15 @@ namespace bjit
         // A value its form leaves in the host's flags made in a register only where
         // something reads it from one. Without it, every such value has its register.
         Demand = 1u << 2,
+        // Instructions reordered where what orders them allows: what leaves a condition
+        // in the host's flags right before what reads it. Without it, they stay in bIL's
+        // order.
+        Schedule = 1u << 3,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xF;
 
     // The name an optimization is chosen by, "forms", "flags" and "demand"; and the one of that
     // name, or zero where there is none.
