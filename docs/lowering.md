@@ -22,9 +22,11 @@ or plain decisions with better ones.
   in their slots, and no x87 value is in a host register. Demand, Dependence and Liveness
   come with the steps that first use them.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
-  slots of the integer types; `add`, `sub`, `and`, `or`, `xor`, `not` and `neg`. Every other
-  operation has its generic form. `LoweringOptimization::Forms` switches them off
-  (`--without=forms` in the tests and benchmarks), which leaves step 1's code.
+  slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `and`, `or`, `xor`,
+  `not` and `neg`; `zext` and `trunc`; `extract` and `insert`; the six integer comparisons;
+  `select` of the integer types and i1. Every other operation has its generic form.
+  `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
+  benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
   operands in the host's temporaries while it runs.
 - Exits leave through the dispatcher; blocks are not linked. Hooked and watched instructions
@@ -137,14 +139,24 @@ turns x87 values into stack positions; allocation the others into host registers
 
 A general register holds its value zero-extended from its type's bits to the register's 64,
 as an interpreter's cell does, so a spill slot is a cell whichever instruction wrote it, a
-form's or a handler's. An i1 is 0 or 1. The verifier holds host instructions to it: none
-writes fewer than 32 bits of a register, which would leave the rest. Only a cell's low half
-is a general register's; what a handler leaves in the high half is nothing's value.
+form's or a handler's. An i1 is 0 or 1. It holds where an operation's instructions end:
+among them, the register they compute may hold more until one drops it, as an 8-bit sum
+does before its `movzx`. The verifier holds host instructions to it: none only writes fewer
+than 32 bits of a register, which would leave the rest; one that reads the register too,
+as a `setcc` of a zeroed one, keeps what it read. Only a cell's low half is a general
+register's; what a handler leaves in the high half is nothing's value.
 
 **Host instructions** are named by the host's codes (`amd64/Instruction.hpp`). The host
 description says, for each, its name, how many operands it has, which it reads and writes,
-and the bits of each where they are not the instruction's width; the stages that are not
-the host's own know an instruction by that alone.
+what each may be (a register, memory, an immediate), the bits of each where they are not
+the instruction's width, and what it does with the flags: leaves them, writes them, reads
+them. The stages that are not the host's own know an instruction by that alone.
+
+**Flags** between host instructions are the host's own, and nothing's value: bIL's flags
+are i1s in their slots. An instruction may read them only as a host instruction before it
+left them, with nothing between that has its own way with them: a marker, a call, an exit,
+a copy of the flags themselves. Copies of other registers, to and from slots too, leave
+them, and so does making the frame, so a placed `cmp` and its `setcc` still meet.
 
 **Placed**, a block names no virtual register: each operand is a host register, memory, an
 immediate or a spill slot. The plain Placement gives every virtual register a slot of its
@@ -197,10 +209,13 @@ through the block and its linked exits (2c), x87 values on the host's stack (5b)
 ## Frame and faults
 
 A block that calls handlers or has spill slots has a frame on the host's stack, below the
-return frames and 16-byte aligned: the interpreter's frame, the exit a handler records, and
-the spill slots, a cell each. It is made at the first call or use of a slot, once the flags
-the block was entered with are stored. An exit through the dispatcher drops it with the
-return frames.
+return frames: the interpreter's frame, the exit a handler records, and the spill slots, a
+cell each. It is made at the first call or use of a slot, by instructions that leave the
+flags. On amd64 a block is entered as a function is after its call, the stack 8 bytes
+below a 16-byte boundary (the enter stub's frame ends on one, and the sentinel is under
+it), so the frame's size alone leaves the stack aligned for the handlers' calls; forms
+that push return frames will keep that. An exit through the dispatcher drops the frame
+with the return frames.
 
 A handler's fault in guest memory is host code's fault. The dispatcher's loop recovers it as
 it does when interpreting, armed while lowered code runs and not while a binding or a hook

@@ -42,8 +42,11 @@ namespace bjit::lower::amd64
     //
     // The code keeps a frame on the host's stack from its first call or its first use of a
     // spill slot on: the interpreter's frame, the exit a handler records, and a cell for
-    // each spill slot, 16-byte aligned. A general register is a cell's Low in its slot, a
-    // vector one the whole cell. A call passes its handler the operation and that frame,
+    // each spill slot. A block is entered as a function is after its call, the stack 8
+    // bytes below a 16-byte boundary (see ExecutionStubTable), and the frame's size leaves
+    // it on one; making the frame leaves the flags, which an instruction after it may
+    // read. A general register is a cell's Low in its slot, a vector one the whole cell.
+    // A call passes its handler the operation and that frame,
     // as the interpreter's loop does; an exit as recorded has leaveAsRecorded make the
     // record the thread's and goes to the stubs' leave, which drops the frame with the
     // return frames.

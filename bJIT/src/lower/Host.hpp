@@ -19,8 +19,38 @@ namespace bjit::lower
         std::uint8_t Size = 0;
     };
 
+    // What an instruction does with the host's flags: nothing, or it leaves them as its
+    // result has them, or it reads them as the instruction before it that writes them left
+    // them, or both.
+    enum class FlagEffect : std::uint8_t
+    {
+        Leaves,
+        Writes,
+        Reads,
+        ReadsAndWrites
+    };
+
+    constexpr bool readsFlags(FlagEffect effect) noexcept
+    {
+        return effect == FlagEffect::Reads || effect == FlagEffect::ReadsAndWrites;
+    }
+
+    constexpr bool writesFlags(FlagEffect effect) noexcept
+    {
+        return effect == FlagEffect::Writes || effect == FlagEffect::ReadsAndWrites;
+    }
+
+    // What an operand of a host instruction may be, a bit each: a register (virtual, or once
+    // placed, the host's), memory or an immediate. None of them, the default: any.
+    using OperandKinds = std::uint8_t;
+
+    constexpr OperandKinds RegisterKind = 1u << 0;
+    constexpr OperandKinds MemoryKind = 1u << 1;
+    constexpr OperandKinds ImmediateKind = 1u << 2;
+    constexpr OperandKinds AnyKind = 0;
+
     // An instruction of the host's, as the stages that are not the host's own know it: its
-    // name, for dumps and logs, and what it does with each of its operands.
+    // name, for dumps and logs, and what it does with each of its operands and the flags.
     struct HostInstruction
     {
         std::string_view Name;
@@ -29,6 +59,9 @@ namespace bjit::lower
         // The bits each operand is, where they are not the instruction's Width: zero where
         // they are.
         std::array<std::uint8_t, MaxOperandCount> Widths{};
+        FlagEffect Flags = FlagEffect::Leaves;
+        // What each operand may be.
+        std::array<OperandKinds, MaxOperandCount> Kinds{};
 
         constexpr std::uint8_t widthOf(std::uint32_t operand, std::uint8_t width) const noexcept
         {

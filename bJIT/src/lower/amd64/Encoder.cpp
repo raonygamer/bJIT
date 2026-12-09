@@ -25,6 +25,9 @@ namespace bjit::lower::amd64
 
         constexpr std::int32_t FrameAlignment = 16;
         constexpr std::int32_t PageSize = 4096;
+        // How far below a 16-byte boundary RSP is where a block is entered: the stubs enter
+        // one as a function is entered after its call, see ExecutionStubTable.
+        constexpr std::int32_t EntryMisalignment = 8;
 
         constexpr std::int32_t aligned(std::size_t size) noexcept
         {
@@ -58,7 +61,18 @@ namespace bjit::lower::amd64
             x86::Inst::kIdOr,
             x86::Inst::kIdXor,
             x86::Inst::kIdNot,
-            x86::Inst::kIdNeg
+            x86::Inst::kIdNeg,
+            x86::Inst::kIdCmp,
+            x86::Inst::kIdTest,
+            x86::Inst::kIdSete,
+            x86::Inst::kIdSetne,
+            x86::Inst::kIdSetb,
+            x86::Inst::kIdSetbe,
+            x86::Inst::kIdSetl,
+            x86::Inst::kIdSetle,
+            x86::Inst::kIdCmovne,
+            x86::Inst::kIdShl,
+            x86::Inst::kIdShr
         };
 
         // The general register number as width bits of it: 8, 16, 32 or 64.
@@ -288,18 +302,19 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // Makes the frame, before the first call: a call leaves the flags as it may,
-            // so making it may too. Frames of more than a page touch each page on the way
-            // down, for hosts whose stacks grow a page at a time.
+            // Makes the frame, before the first call or use of a spill slot, and leaves the
+            // flags, which an instruction after it may read: MOV and LEA do. A block is
+            // entered with RSP EntryMisalignment below a 16-byte boundary, so the frame
+            // is that and whole cells below. Frames of more than a page read each page on
+            // the way down, for hosts whose stacks grow a page at a time.
             void frame()
             {
-                const std::int32_t size = aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
+                const std::int32_t size = EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
                 for (std::int32_t page = PageSize; page < size; page += PageSize)
                 {
-                    m_Assembler.test(x86::byte_ptr(x86::rsp, -page), 0);
+                    m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
                 }
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, -size));
-                m_Assembler.and_(x86::rsp, -FrameAlignment);
                 m_Assembler.lea(Scratch, x86::ptr(x86::rsp, CellsOffset));
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Values)), Scratch);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, State)), x86::gpq(Context.Number));

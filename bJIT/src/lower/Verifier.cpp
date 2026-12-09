@@ -13,6 +13,15 @@ namespace bjit::lower
     {
         using Problem = std::optional<std::string>;
 
+        // What the verifier has seen of a block where it checks an instruction.
+        struct Progress
+        {
+            // The virtual registers written so far.
+            std::vector<bool> Written;
+            // Whether the flags are as a host instruction left them.
+            bool FlagsHeld = false;
+        };
+
         // The class of the register an operand is, if it is one.
         std::optional<RegisterClass> registerClass(const Block& block, const Operand& operand)
         {
@@ -27,7 +36,7 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkCopy(const Block& block, const Host&, std::uint32_t index)
+        Problem checkCopy(const Block& block, const Host&, std::uint32_t index, const Progress&)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.OperandCount != 2)
@@ -57,7 +66,7 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkMarker(const Block& block, const Host&, std::uint32_t index)
+        Problem checkMarker(const Block& block, const Host&, std::uint32_t index, const Progress&)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.OperandCount != 0)
@@ -71,7 +80,7 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkCall(const Block& block, const Host&, std::uint32_t index)
+        Problem checkCall(const Block& block, const Host&, std::uint32_t index, const Progress&)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.Detail >= block.Calls.size())
@@ -97,7 +106,7 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkExit(const Block& block, const Host&, std::uint32_t index)
+        Problem checkExit(const Block& block, const Host&, std::uint32_t index, const Progress&)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.OperandCount != 0)
@@ -124,7 +133,11 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkHost(const Block& block, const Host& host, std::uint32_t index)
+        // What an operand of each kind is to a host instruction, in OperandKind's order: a
+        // spill slot is nothing to one.
+        constexpr std::array<OperandKinds, 6> OperandKindTable = { 0, RegisterKind, RegisterKind, MemoryKind, ImmediateKind, 0 };
+
+        Problem checkHost(const Block& block, const Host& host, std::uint32_t index, const Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.Code >= host.Instructions.size())
@@ -140,6 +153,11 @@ namespace bjit::lower
             {
                 return std::format("{} is of {} bits", known.Name, instruction.Width);
             }
+            if (readsFlags(known.Flags) && !progress.FlagsHeld)
+            {
+                return std::format("{} reads flags that no instruction of the host's left", known.Name);
+            }
+            bool addressed = false;
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
@@ -155,8 +173,18 @@ namespace bjit::lower
                 {
                     return std::format("{}'s operand {} is a spill slot, which only copies and calls take", known.Name, i);
                 }
+                if (known.Kinds[i] != AnyKind && (known.Kinds[i] & OperandKindTable[static_cast<std::size_t>(operand.Kind)]) == 0)
+                {
+                    return std::format("{}'s operand {} is of a kind the instruction does not take there", known.Name, i);
+                }
+                if (operand.Kind == OperandKind::Memory && addressed)
+                {
+                    return std::format("{} has two operands in memory", known.Name);
+                }
+                addressed = addressed || operand.Kind == OperandKind::Memory;
+                // An operand read too has the rest of its register as it was.
                 const bool isRegister = operand.Kind == OperandKind::Virtual || operand.Kind == OperandKind::Host;
-                if (isRegister && writes(operand.Access) && known.widthOf(i, instruction.Width) < NarrowestRegisterWrite)
+                if (isRegister && operand.Access == Access::Write && known.widthOf(i, instruction.Width) < NarrowestRegisterWrite)
                 {
                     return std::format("{} writes {} bits of a register, and leaves the rest", known.Name, known.widthOf(i, instruction.Width));
                 }
@@ -165,12 +193,38 @@ namespace bjit::lower
         }
 
         // In InstructionKind's order.
-        constexpr std::array<Problem (*)(const Block&, const Host&, std::uint32_t), InstructionKindCount> KindTable = { &checkCopy, &checkMarker, &checkCall, &checkExit, &checkHost };
+        constexpr std::array<Problem (*)(const Block&, const Host&, std::uint32_t, const Progress&), InstructionKindCount> KindTable = { &checkCopy, &checkMarker, &checkCall, &checkExit, &checkHost };
+
+        // Whether the flags are as a host instruction left them after an instruction, held
+        // being whether they were before it. A copy leaves them, but one of the flags
+        // themselves.
+        bool heldAfterCopy(const Instruction& instruction, const Host&, bool held)
+        {
+            const auto isFlags = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::Flags;
+            };
+            return held && !isFlags(instruction.Operands[0]) && !isFlags(instruction.Operands[1]);
+        }
+
+        // What a marker's, a call's and an exit's code does with the flags is its own.
+        bool heldAfterNone(const Instruction&, const Host&, bool)
+        {
+            return false;
+        }
+
+        bool heldAfterHost(const Instruction& instruction, const Host& host, bool held)
+        {
+            return held || writesFlags(host.Instructions[instruction.Code].Flags);
+        }
+
+        // In InstructionKind's order.
+        constexpr std::array<bool (*)(const Instruction&, const Host&, bool), InstructionKindCount> HeldTable = { &heldAfterCopy, &heldAfterNone, &heldAfterNone, &heldAfterNone, &heldAfterHost };
 
         // The operands every kind's must be: of a kind, virtual registers that exist and are
         // read only once written, and spill slots only once placed, with no virtual
         // register left.
-        Problem checkOperands(const Block& block, const Instruction& instruction, bool placed, std::vector<bool>& written)
+        Problem checkOperands(const Block& block, const Instruction& instruction, bool placed, const std::vector<bool>& written)
         {
             if (instruction.OperandCount > MaxOperandCount)
             {
@@ -210,18 +264,19 @@ namespace bjit::lower
 
     std::expected<void, Violation> verify(const Block& block, const Host& host, bool placed)
     {
-        std::vector<bool> written(block.Registers.size(), false);
+        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false };
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
-            if (static_cast<std::size_t>(instruction.Kind) >= KindTable.size())
+            const auto kind = static_cast<std::size_t>(instruction.Kind);
+            if (kind >= KindTable.size())
             {
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "its kind is unknown" });
             }
-            Problem problem = checkOperands(block, instruction, placed, written);
+            Problem problem = checkOperands(block, instruction, placed, progress.Written);
             if (!problem)
             {
-                problem = KindTable[static_cast<std::size_t>(instruction.Kind)](block, host, index);
+                problem = KindTable[kind](block, host, index, progress);
             }
             if (problem)
             {
@@ -232,9 +287,10 @@ namespace bjit::lower
                 const Operand& operand = instruction.Operands[i];
                 if (operand.Kind == OperandKind::Virtual && writes(operand.Access))
                 {
-                    written[operand.Virtual] = true;
+                    progress.Written[operand.Virtual] = true;
                 }
             }
+            progress.FlagsHeld = HeldTable[kind](instruction, host, progress.FlagsHeld);
         }
         if (block.Instructions.empty() || block.Instructions.back().Kind != InstructionKind::Exit || block.Instructions.back().Condition != ExitCondition::Always)
         {

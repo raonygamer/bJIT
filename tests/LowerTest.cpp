@@ -2,6 +2,7 @@
 
 #include "bil/Builder.hpp"
 #include "bil/Interpreter.hpp"
+#include "bil/Verifier.hpp"
 #include "execute/ExecutionStubTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "lift/i386/GuestLayout.hpp"
@@ -28,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <optional>
 #include <span>
@@ -371,7 +373,7 @@ namespace bjit::tests
             {
                 builder.host(amd64::codeOf(amd64::Code::Count), 32, {});
                 ended(builder);
-            }) == "amd64 has no instruction 9");
+            }) == std::format("amd64 has no instruction {}", amd64::CodeCount));
             BJIT_CHECK(violationOf([&](Block&, Builder& builder)
             {
                 const std::uint32_t value = builder.add(bil::Type::I32);
@@ -409,6 +411,30 @@ namespace bjit::tests
                 builder.host(mov, 32, { hostOperand(EAX, Access::Write), slotOperand(0, Access::Read) });
                 ended(builder);
             }) == "operand 1 is a spill slot before placement");
+            // An operand is of a kind its instruction takes there, and one is in memory at
+            // most.
+            const std::uint16_t movzx = amd64::codeOf(amd64::Code::MovZeroExtend);
+            const std::uint16_t shl = amd64::codeOf(amd64::Code::ShiftLeft);
+            const Operand byte = memoryOperand({ .Base = amd64::Context, .Displacement = 0, .Size = 1 }, Access::Write);
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) });
+                builder.host(movzx, 8, { byte, virtualOperand(value, Access::Read) });
+                ended(builder);
+            }) == "movzx's operand 0 is of a kind the instruction does not take there");
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) });
+                builder.host(shl, 32, { virtualOperand(value, Access::ReadWrite), virtualOperand(value, Access::Read) });
+                ended(builder);
+            }) == "shl's operand 1 is of a kind the instruction does not take there");
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                builder.host(mov, 8, { byte, contextField(4, 1) });
+                ended(builder);
+            }) == "mov has two operands in memory");
             // Placed, a block has no virtual register left.
             Block block;
             Builder builder(block);
@@ -418,6 +444,58 @@ namespace bjit::tests
             BJIT_CHECK(verify(block, amd64::host()));
             const auto placed = verify(block, amd64::host(), true);
             BJIT_CHECK(!placed && placed.error().Reason == "v0 has no place");
+        });
+
+        const TestCase s_VerifiesFlags("The lowering's verifier lets an instruction read the flags only as a host instruction left them", []
+        {
+            const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
+            const std::uint16_t compare = amd64::codeOf(amd64::Code::Compare);
+            const std::uint16_t set = amd64::codeOf(amd64::Code::SetEqual);
+            constexpr std::string_view Lost = "sete reads flags that no instruction of the host's left";
+            // A zeroed register and a comparison, what between leaves, and the byte set.
+            const auto violationAfter = [&](const std::function<void(Builder&)>& between)
+            {
+                return violationOf([&](Block&, Builder& builder)
+                {
+                    const std::uint32_t value = builder.add(bil::Type::I1);
+                    builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+                    builder.host(compare, 32, { virtualOperand(value, Access::Read), immediateOperand(4) });
+                    between(builder);
+                    // Of 8 bits, but read too: the rest of the register is as mov left it.
+                    builder.host(set, 8, { virtualOperand(value, Access::ReadWrite) });
+                    builder.call(Handled, std::nullopt, {}, NoOperation);
+                    builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                });
+            };
+            BJIT_CHECK(violationAfter([](Builder&)
+            {
+            }).empty());
+            // A mov leaves the flags, and so does a copy that is not of them.
+            BJIT_CHECK(violationAfter([&](Builder& builder)
+            {
+                builder.host(mov, 32, { hostOperand(EAX, Access::Write), immediateOperand(1) });
+                builder.copy(contextField(0, 4), hostOperand(EAX, Access::Read));
+            }).empty());
+            BJIT_CHECK(violationAfter([](Builder& builder)
+            {
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+            }) == Lost);
+            BJIT_CHECK(violationAfter([](Builder& builder)
+            {
+                builder.marker({});
+            }) == Lost);
+            BJIT_CHECK(violationAfter([](Builder& builder)
+            {
+                builder.copy(hostOperand(amd64::Flags, Access::Write), contextField(offsetof(ThreadContext, EFLAGS), 8));
+            }) == Lost);
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I1);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+                builder.host(set, 8, { virtualOperand(value, Access::ReadWrite) });
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+                builder.exit(ExitCode::Recorded, ExitCondition::Always);
+            }) == Lost);
         });
 
         const TestCase s_CoversWithForms("Cover takes the operations amd64 has forms of by them, and the rest by the generic form", []
@@ -590,8 +668,7 @@ namespace bjit::tests
         }
 
         // Stores value where the state comparison sees all of it, and any bit a form left
-        // above its type's: zero-extended by the interpreter's handler, which copies the
-        // cell.
+        // above its type's: a zero extension copies the register whole.
         void keep(bil::Builder& b, bil::Value value, bil::Type type)
         {
             if (type == bil::Type::I64)
@@ -603,23 +680,38 @@ namespace bjit::tests
             {
                 b.setState(lift::slots::FPUTags, value);
             }
+            if (type == bil::Type::I1)
+            {
+                b.setState(lift::slots::ZF, value);
+            }
             b.setState(lift::slots::EDX, type == bil::Type::I32 ? value : b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, value));
             b.setState(lift::slots::MM + 2, b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, value));
         }
+
+        // What the forms leave to its handler of the blocks below: the jump.
+        constexpr std::uint32_t OnlyJump = 1;
+
+        // Whether the block build makes, ended by a jump, is bIL that holds and runs the
+        // same both ways, with only the jump left to its handler.
+        bool formed(BothWays& both, const ThreadContext& start, const std::function<void(bil::Builder&)>& build)
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            build(b);
+            b.jump(0x12000);
+            return bil::verify(block) && both.agree(block, start, amd64::forms(), OnlyJump);
+        }
+
+        constexpr std::array<bil::Type, 4> IntegerTable = { bil::Type::I8, bil::Type::I16, bil::Type::I32, bil::Type::I64 };
+        constexpr std::array<bil::Type, 5> BitTable = { bil::Type::I1, bil::Type::I8, bil::Type::I16, bil::Type::I32, bil::Type::I64 };
 
         const TestCase s_FormsAgree("amd64's integer forms leave what the interpreter leaves, of every type they take", []
         {
             BothWays both;
             const ThreadContext start = startingState();
-            constexpr std::array<bil::Type, 4> IntegerTable = { bil::Type::I8, bil::Type::I16, bil::Type::I32, bil::Type::I64 };
             constexpr std::array<bil::Opcode, 5> BinaryTable = { bil::Opcode::Add, bil::Opcode::Sub, bil::Opcode::And, bil::Opcode::Or, bil::Opcode::Xor };
             constexpr std::array<bil::Opcode, 2> UnaryTable = { bil::Opcode::Neg, bil::Opcode::Not };
-            // The zero extensions keep makes, and the jump.
-            const auto genericOf = [](bil::Type type)
-            {
-                constexpr std::uint32_t CountTable[bil::TypeCount] = { 3, 3, 3, 2, 1, 0, 0, 0, 0 };
-                return CountTable[static_cast<std::size_t>(type)];
-            };
             std::uint32_t failures = 0;
             for (const bil::Type type : IntegerTable)
             {
@@ -627,25 +719,191 @@ namespace bjit::tests
                 {
                     for (const bil::Opcode code : UnaryTable)
                     {
-                        bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-                        bil::Builder b(block);
-                        b.setSource(0x11000);
-                        keep(b, b.unary(code, b.constant(type, cut(left, type))), type);
-                        b.jump(0x12000);
-                        failures += both.agree(block, start, amd64::forms(), genericOf(type)) ? 0 : 1;
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            keep(b, b.unary(code, b.constant(type, cut(left, type))), type);
+                        })
+                                        ? 0
+                                        : 1;
                     }
                     for (const std::uint64_t right : ValueTable)
                     {
                         for (const bil::Opcode code : BinaryTable)
                         {
-                            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-                            bil::Builder b(block);
-                            b.setSource(0x11000);
-                            keep(b, b.binary(code, b.constant(type, cut(left, type)), b.constant(type, cut(right, type))), type);
-                            b.jump(0x12000);
-                            failures += both.agree(block, start, amd64::forms(), genericOf(type)) ? 0 : 1;
+                            failures += formed(both, start, [&](bil::Builder& b)
+                            {
+                                keep(b, b.binary(code, b.constant(type, cut(left, type)), b.constant(type, cut(right, type))), type);
+                            })
+                                            ? 0
+                                            : 1;
                         }
                     }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
+        const TestCase s_ComparisonFormsAgree("amd64's comparison and select forms leave what the interpreter leaves, of every type they take", []
+        {
+            BothWays both;
+            const ThreadContext start = startingState();
+            constexpr std::array<bil::Opcode, 2> EqualityTable = { bil::Opcode::Equal, bil::Opcode::NotEqual };
+            constexpr std::array<bil::Opcode, 4> OrderTable = { bil::Opcode::LessUnsigned, bil::Opcode::LessEqualUnsigned, bil::Opcode::LessSigned, bil::Opcode::LessEqualSigned };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : BitTable)
+            {
+                for (const std::uint64_t left : ValueTable)
+                {
+                    for (const std::uint64_t right : ValueTable)
+                    {
+                        const auto compared = [&](bil::Opcode code)
+                        {
+                            return formed(both, start, [&](bil::Builder& b)
+                            {
+                                keep(b, b.compare(code, b.constant(type, cut(left, type)), b.constant(type, cut(right, type))), bil::Type::I1);
+                            });
+                        };
+                        failures += static_cast<std::uint32_t>(std::ranges::count(EqualityTable, false, compared));
+                        if (type != bil::Type::I1)
+                        {
+                            failures += static_cast<std::uint32_t>(std::ranges::count(OrderTable, false, compared));
+                        }
+                        // Each of the two, by a condition clear and set.
+                        for (const std::uint64_t condition : { 0, 1 })
+                        {
+                            failures += formed(both, start, [&](bil::Builder& b)
+                            {
+                                keep(b, b.select(b.constant(bil::Type::I1, condition), b.constant(type, cut(left, type)), b.constant(type, cut(right, type))), type);
+                            })
+                                            ? 0
+                                            : 1;
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
+        const TestCase s_BitFieldFormsAgree("amd64's truncation, extract and insert forms leave what the interpreter leaves, of every field", []
+        {
+            BothWays both;
+            const ThreadContext start = startingState();
+            constexpr std::array<unsigned, 9> OffsetTable = { 0, 1, 7, 8, 15, 16, 31, 32, 63 };
+            constexpr std::array<unsigned, 9> BitCountTable = { 1, 7, 8, 9, 16, 31, 32, 33, 64 };
+            constexpr std::array<std::uint64_t, 4> FieldValueTable = { 0, 0xFFFFFFFFFFFFFFFF, 0x123456789ABCDEF0, 0xA5A5A5A55A5A5A5A };
+            // The narrowest type that holds a field.
+            const auto holding = [](unsigned bits)
+            {
+                return *std::ranges::find_if(BitTable, [&](bil::Type type)
+                {
+                    return bil::bitWidth(type) >= bits;
+                });
+            };
+            std::uint32_t failures = 0;
+            std::uint32_t fields = 0;
+            for (const bil::Type from : IntegerTable)
+            {
+                for (const bil::Type to : BitTable)
+                {
+                    if (bil::bitWidth(to) >= bil::bitWidth(from))
+                    {
+                        continue;
+                    }
+                    for (const std::uint64_t value : ValueTable)
+                    {
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            keep(b, b.convert(bil::Opcode::Truncate, to, b.constant(from, cut(value, from))), to);
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                }
+            }
+            for (const bil::Type type : BitTable)
+            {
+                for (const unsigned offset : OffsetTable)
+                {
+                    for (const unsigned bits : BitCountTable)
+                    {
+                        if (offset + bits > bil::bitWidth(type))
+                        {
+                            continue;
+                        }
+                        fields++;
+                        for (const std::uint64_t value : FieldValueTable)
+                        {
+                            // The field, as its narrowest type and as an i64.
+                            for (const bil::Type to : { holding(bits), bil::Type::I64 })
+                            {
+                                failures += formed(both, start, [&](bil::Builder& b)
+                                {
+                                    keep(b, b.extract(to, b.constant(type, cut(value, type)), offset, bits), to);
+                                })
+                                                ? 0
+                                                : 1;
+                            }
+                            if (type == bil::Type::I1)
+                            {
+                                continue;
+                            }
+                            // Into the value, from a part of each type that has the bits.
+                            for (const bil::Type part : BitTable)
+                            {
+                                if (bil::bitWidth(part) < bits)
+                                {
+                                    continue;
+                                }
+                                for (const std::uint64_t inserted : FieldValueTable)
+                                {
+                                    failures += formed(both, start, [&](bil::Builder& b)
+                                    {
+                                        keep(b, b.insert(b.constant(type, cut(value, type)), b.constant(part, cut(inserted, part)), offset, bits), type);
+                                    })
+                                                    ? 0
+                                                    : 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            // Fields at both ends of each type, and across an i64's halves.
+            BJIT_CHECK(fields > 60);
+        });
+
+        const TestCase s_BitStateFormsAgree("amd64's forms of guest state read and write i1 slots at their bits", []
+        {
+            BothWays both;
+            constexpr std::array<std::uint32_t, 11> BitSlotTable = { lift::slots::CF, lift::slots::PF, lift::slots::AF, lift::slots::ZF, lift::slots::SF, lift::slots::DF, lift::slots::OF, lift::slots::C0, lift::slots::C1, lift::slots::C2, lift::slots::C3 };
+            // Bit 1 is always set; then the arithmetic flags, DF, and some of them.
+            constexpr std::array<std::uint32_t, 4> FlagsTable = { 0x202, 0xAD7, 0x602, 0xA43 };
+            constexpr std::array<std::uint16_t, 2> StatusTable = { 0, 0x4700 };
+            std::uint32_t failures = 0;
+            for (const std::uint32_t flags : FlagsTable)
+            {
+                for (const std::uint16_t status : StatusTable)
+                {
+                    ThreadContext start = startingState();
+                    start.EFLAGS = flags;
+                    start.FPUStatus = status;
+                    // Each slot becomes the one after it, every other one complemented.
+                    failures += formed(both, start, [&](bil::Builder& b)
+                    {
+                        std::array<bil::Value, BitSlotTable.size()> read{};
+                        for (std::size_t i = 0; i < BitSlotTable.size(); i++)
+                        {
+                            read[i] = b.getState(BitSlotTable[i]);
+                        }
+                        for (std::size_t i = 0; i < BitSlotTable.size(); i++)
+                        {
+                            const bil::Value next = read[(i + 1) % BitSlotTable.size()];
+                            b.setState(BitSlotTable[i], i % 2 == 0 ? next : b.unary(bil::Opcode::Not, next));
+                        }
+                    })
+                                    ? 0
+                                    : 1;
                 }
             }
             BJIT_CHECK(failures == 0);
@@ -668,18 +926,17 @@ namespace bjit::tests
             b.setState(lift::slots::FPUTags, b.unary(bil::Opcode::Not, tags));
             b.setState(lift::slots::ESI, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.unary(bil::Opcode::Neg, control)));
             b.setState(lift::slots::EDI, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, tags));
-            // An i1's bit is left to its handler, and what the forms make of i1s is not.
+            // An i1's, and what the forms make of i1s.
             const bil::Value carry = b.getState(lift::slots::CF);
             const bil::Value one = b.constant(bil::Type::I1, 1);
             b.setState(lift::slots::ZF, b.unary(bil::Opcode::Not, carry));
             b.setState(lift::slots::SF, b.binary(bil::Opcode::Xor, carry, one));
             b.setState(lift::slots::OF, b.binary(bil::Opcode::And, b.binary(bil::Opcode::Or, carry, one), one));
             b.jump(0x12000);
-            // The two zero extensions, the flag read and the three flag writes, and the jump.
-            BJIT_CHECK(both.agree(block, start, amd64::forms(), 7));
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
             ThreadContext carrying = start;
             carrying.EFLAGS |= 1;
-            BJIT_CHECK(both.agree(block, carrying, amd64::forms(), 7));
+            BJIT_CHECK(both.agree(block, carrying, amd64::forms(), OnlyJump));
             // The same block by the generic form alone is what both stand on.
             BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
         });

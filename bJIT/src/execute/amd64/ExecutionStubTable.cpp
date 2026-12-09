@@ -35,8 +35,10 @@ namespace bjit
         const x86::Gp s_CalleeSaved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
         // Windows also preserves XMM6-15; the guest can only touch XMM0-7.
         constexpr std::uint32_t s_SavedXMMCount = 10;
-        // After 8 pushes the stack is 8 bytes off alignment.
+        // After 8 pushes the stack is 8 bytes off alignment: with this, enter's frame ends
+        // at a 16-byte boundary, which lowered blocks make their frames by.
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
+        static_assert((8 + std::size(s_CalleeSaved) * 8 + s_XMMSaveSize) % 16 == 0);
         // FXSAVE's area, which keeps the 16-byte alignment host code runs with.
         constexpr std::int32_t s_FloatingStateSize = 512;
         // How far below enter's frame return frames may reach: 16384 of them.

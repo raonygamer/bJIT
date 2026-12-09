@@ -2,6 +2,7 @@
 
 #include "lower/amd64/Instruction.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -9,15 +10,19 @@ namespace bjit::lower::amd64
 {
     namespace
     {
-        // What a form costs: the instructions it expands to.
+        // What a form costs: the instructions it expands to, at most.
         constexpr std::uint32_t OneInstruction = 1;
         constexpr std::uint32_t TwoInstructions = 2;
         constexpr std::uint32_t ThreeInstructions = 3;
+        constexpr std::uint32_t FourInstructions = 4;
+        constexpr std::uint32_t SevenInstructions = 7;
 
         // The widths amd64 computes in: a write of the narrower clears the register's other
         // bits.
         constexpr std::uint8_t HalfWidth = 32;
         constexpr std::uint8_t FullWidth = 64;
+        // A byte's: what a flag's home is, and what a condition sets.
+        constexpr std::uint8_t ByteWidth = 8;
 
         // The bits an instruction computes a value of type in: a type narrower than 32
         // bits is computed in 32, and narrowed after where the instruction leaves bits
@@ -25,6 +30,12 @@ namespace bjit::lower::amd64
         constexpr std::uint8_t computedWidth(bil::Type type) noexcept
         {
             return bil::bitWidth(type) > HalfWidth ? FullWidth : HalfWidth;
+        }
+
+        // The low width bits, set.
+        constexpr std::uint64_t lowBits(unsigned width) noexcept
+        {
+            return width >= FullWidth ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
         }
 
         const bil::Slot& slotOf(const CoverSource& source, std::uint32_t index)
@@ -45,6 +56,12 @@ namespace bjit::lower::amd64
             return virtualOperand(target.RegisterOf[source.Code.Operations[index].Operands[operand]], Access::Read);
         }
 
+        // The type of the operation's operand'th operand.
+        bil::Type operandType(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[operand]].DataType;
+        }
+
         // Zero-extends reg from its type's bits, after an instruction that computed it in
         // more.
         void narrow(Builder& out, std::uint32_t reg, bil::Type type, std::uint32_t index)
@@ -62,10 +79,23 @@ namespace bjit::lower::amd64
             return bil::isIn(source.Code.Operations[index].DataType, Types);
         }
 
+        // Whether the operation's operands are of one of Types: a comparison's, whose
+        // result is an i1 whatever it compares.
+        template <bil::TypeMask Types>
+        bool compares(const CoverSource& source, std::uint32_t index)
+        {
+            return bil::isIn(operandType(source, index, 0), Types);
+        }
+
         // Whether the operation's slot is of an integer type: an i1's is a bit of a byte.
         bool accessesInteger(const CoverSource& source, std::uint32_t index)
         {
             return bil::isIn(slotOf(source, index).DataType, bil::IntegerTypeMask);
+        }
+
+        bool accessesBit(const CoverSource& source, std::uint32_t index)
+        {
+            return slotOf(source, index).DataType == bil::Type::I1;
         }
 
         // mov, of the 32 bits that hold the constant where they do: the write clears the
@@ -77,9 +107,10 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), value > UINT32_MAX ? FullWidth : HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(static_cast<std::int64_t>(value)) }, index);
         }
 
+        // The bytes of the slot's home: of an i1's, the byte its bit is in.
         Memory homeOf(const CoverSource& source, const bil::Slot& slot)
         {
-            return { .Base = source.Target.Context, .Displacement = static_cast<std::int32_t>(slot.Home.Offset), .Size = static_cast<std::uint8_t>(bil::bitWidth(slot.DataType) / 8) };
+            return { .Base = source.Target.Context, .Displacement = static_cast<std::int32_t>(slot.Home.Offset), .Size = static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8) };
         }
 
         // mov from the slot's home, or movzx where it is narrower than a register write.
@@ -131,9 +162,172 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Xor), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
         }
 
+        // An i1 slot's byte, zero-extended, its bit moved to bit 0 and the others dropped.
+        void expandGetStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::MovZeroExtend), ByteWidth, { virtualOperand(result, Access::Write), memoryOperand(homeOf(source, slot), Access::Read) }, index);
+            if (slot.Home.Bit != 0)
+            {
+                target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(slot.Home.Bit) }, index);
+            }
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
+        }
+
+        // An i1 slot's bit cleared in its byte, then set from the value, which is moved to
+        // the bit's place in a register of its own.
+        void expandSetStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            const Memory home = homeOf(source, slot);
+            const std::int64_t others = 0xFF & ~(1 << slot.Home.Bit);
+            target.Out.host(codeOf(Code::And), ByteWidth, { memoryOperand(home, Access::ReadWrite), immediateOperand(others) }, index);
+            Operand bit = operandOf(source, index, 0, target);
+            if (slot.Home.Bit != 0)
+            {
+                const std::uint32_t placed = target.Out.add(bil::Type::I8);
+                target.Out.copy(virtualOperand(placed, Access::Write), bit, index);
+                target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(placed, Access::ReadWrite), immediateOperand(slot.Home.Bit) }, index);
+                bit = virtualOperand(placed, Access::Read);
+            }
+            target.Out.host(codeOf(Code::Or), ByteWidth, { memoryOperand(home, Access::ReadWrite), bit }, index);
+        }
+
+        // The result zeroed, the operands compared in their type's own bits, and the
+        // result's low byte set where Condition holds of them. The zero is a mov's, before
+        // the comparison: it leaves the flags.
+        template <Code Condition>
+        void expandCompare(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto width = static_cast<std::uint8_t>(std::max<unsigned>(bil::bitWidth(operandType(source, index, 0)), ByteWidth));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            target.Out.host(codeOf(Code::Compare), width, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+            target.Out.host(codeOf(Condition), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
+        }
+
+        // The result becomes operand 2, then operand 1 where the condition is not zero.
+        void expandSelect(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const std::uint32_t result = define(source, index, target);
+            const Operand condition = operandOf(source, index, 0, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 2, target), index);
+            target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
+            target.Out.host(codeOf(Code::MovNotZero), computedWidth(type), { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+        }
+
+        // A register holds its value zero-extended, so a wider type's is the same register's.
+        void expandZeroExtend(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+        }
+
+        // To an i32: a mov of the low 32 bits, which clears the rest.
+        void expandTruncateHalf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // To an i8 or an i16: movzx of its bits.
+        void expandTruncateNarrow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::MovZeroExtend), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // To an i1: the low bit.
+        void expandTruncateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
+        }
+
+        // A shift of reg by count bits, where there are any to shift by.
+        void shift(Builder& out, Code direction, std::uint8_t width, std::uint32_t reg, unsigned count, std::uint32_t index)
+        {
+            if (count != 0)
+            {
+                out.host(codeOf(direction), width, { virtualOperand(reg, Access::ReadWrite), immediateOperand(count) }, index);
+            }
+        }
+
+        // The field shifted down to bit 0. One that ends where its value's type does has
+        // only zeros above it; another is shifted up first, to the top of the bits the
+        // value is computed in, which drops what is above it.
+        void expandExtract(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bil::Type from = operandType(source, index, 0);
+            const std::uint8_t width = computedWidth(from);
+            const auto offset = static_cast<unsigned>(operation.Immediate);
+            const unsigned bits = operation.Auxiliary;
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            if (offset + bits == bil::bitWidth(from))
+            {
+                shift(target.Out, Code::ShiftRight, width, result, offset, index);
+                return;
+            }
+            shift(target.Out, Code::ShiftLeft, width, result, width - offset - bits, index);
+            shift(target.Out, Code::ShiftRight, width, result, width - bits, index);
+        }
+
+        // The value with the field's bits cleared, and the part's low bits, alone at the
+        // field's place in a register of their own, ored in. The mask that clears is an
+        // immediate where and takes it: 32 bits, sign-extended.
+        void expandInsert(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bil::Type type = operation.DataType;
+            const std::uint8_t width = computedWidth(type);
+            const auto offset = static_cast<unsigned>(operation.Immediate);
+            const unsigned bits = operation.Auxiliary;
+            const std::uint64_t others = ~(lowBits(bits) << offset) & lowBits(width);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            const auto extended = static_cast<std::int64_t>(static_cast<std::int32_t>(others));
+            if (width == HalfWidth || static_cast<std::uint64_t>(extended) == others)
+            {
+                target.Out.host(codeOf(Code::And), width, { virtualOperand(result, Access::ReadWrite), immediateOperand(static_cast<std::int64_t>(others)) }, index);
+            }
+            else
+            {
+                const std::uint32_t mask = target.Out.add(bil::Type::I64);
+                target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(mask, Access::Write), immediateOperand(static_cast<std::int64_t>(others)) }, index);
+                target.Out.host(codeOf(Code::And), width, { virtualOperand(result, Access::ReadWrite), virtualOperand(mask, Access::Read) }, index);
+            }
+            // The part, in the bits the result is computed in: a wider one's low 32.
+            const std::uint32_t part = target.Out.add(type);
+            if (bil::bitWidth(operandType(source, index, 1)) > width)
+            {
+                target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(part, Access::Write), operandOf(source, index, 1, target) }, index);
+            }
+            else
+            {
+                target.Out.copy(virtualOperand(part, Access::Write), operandOf(source, index, 1, target), index);
+            }
+            shift(target.Out, Code::ShiftLeft, width, part, width - bits, index);
+            shift(target.Out, Code::ShiftRight, width, part, width - bits - offset, index);
+            target.Out.host(codeOf(Code::Or), width, { virtualOperand(result, Access::ReadWrite), virtualOperand(part, Access::Read) }, index);
+        }
+
         constexpr Form ConstantFormTable[] = { { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant } };
-        constexpr Form GetStateFormTable[] = { { "mov from home", OneInstruction, &accessesInteger, &expandGetState } };
-        constexpr Form SetStateFormTable[] = { { "mov to home", OneInstruction, &accessesInteger, &expandSetState } };
+        constexpr Form GetStateFormTable[] = {
+            { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
+            { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit }
+        };
+        constexpr Form SetStateFormTable[] = {
+            { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
+            { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
+        };
+        constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
+        constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true> } };
         constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true> } };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
@@ -145,6 +339,23 @@ namespace bjit::lower::amd64
             { "xor 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandNotBit }
         };
         constexpr Form NegFormTable[] = { { "neg", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandUnary<Code::Neg> } };
+        constexpr Form ZeroExtendFormTable[] = { { "copy", OneInstruction, &computes<bil::IntegerTypeMask>, &expandZeroExtend } };
+        // The types narrower than a register write.
+        constexpr bil::TypeMask NarrowTypeMask = bil::maskOf(bil::Type::I8) | bil::maskOf(bil::Type::I16);
+        constexpr Form TruncateFormTable[] = {
+            { "mov low half", OneInstruction, &computes<bil::maskOf(bil::Type::I32)>, &expandTruncateHalf },
+            { "movzx", OneInstruction, &computes<NarrowTypeMask>, &expandTruncateNarrow },
+            { "and 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandTruncateBit }
+        };
+        // Operands are zero-extended, and compared in their own bits: below and less are
+        // the unsigned and the signed orders.
+        constexpr Form EqualFormTable[] = { { "cmp, sete", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Code::SetEqual> } };
+        constexpr Form NotEqualFormTable[] = { { "cmp, setne", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Code::SetNotEqual> } };
+        constexpr Form LessUnsignedFormTable[] = { { "cmp, setb", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetBelow> } };
+        constexpr Form LessEqualUnsignedFormTable[] = { { "cmp, setbe", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetBelowEqual> } };
+        constexpr Form LessSignedFormTable[] = { { "cmp, setl", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetLess> } };
+        constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetLessEqual> } };
+        constexpr Form SelectFormTable[] = { { "test, cmovnz", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect } };
 
         constexpr FormTable makeTable() noexcept
         {
@@ -156,6 +367,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Const) = ConstantFormTable;
             at(bil::Opcode::GetState) = GetStateFormTable;
             at(bil::Opcode::SetState) = SetStateFormTable;
+            at(bil::Opcode::Extract) = ExtractFormTable;
+            at(bil::Opcode::Insert) = InsertFormTable;
             at(bil::Opcode::Add) = AddFormTable;
             at(bil::Opcode::Sub) = SubFormTable;
             at(bil::Opcode::And) = AndFormTable;
@@ -163,6 +376,15 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Xor) = XorFormTable;
             at(bil::Opcode::Not) = NotFormTable;
             at(bil::Opcode::Neg) = NegFormTable;
+            at(bil::Opcode::ZeroExtend) = ZeroExtendFormTable;
+            at(bil::Opcode::Truncate) = TruncateFormTable;
+            at(bil::Opcode::Equal) = EqualFormTable;
+            at(bil::Opcode::NotEqual) = NotEqualFormTable;
+            at(bil::Opcode::LessUnsigned) = LessUnsignedFormTable;
+            at(bil::Opcode::LessEqualUnsigned) = LessEqualUnsignedFormTable;
+            at(bil::Opcode::LessSigned) = LessSignedFormTable;
+            at(bil::Opcode::LessEqualSigned) = LessEqualSignedFormTable;
+            at(bil::Opcode::Select) = SelectFormTable;
             return table;
         }
 

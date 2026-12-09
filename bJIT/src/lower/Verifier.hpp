@@ -22,8 +22,11 @@ namespace bjit::lower
     // - a copy is between registers of one class, or a register and memory or a spill slot;
     // - a virtual register is written before it is read;
     // - a marker and a call name their entries;
-    // - a host instruction is one the host has, with the operands it takes, accessed as
-    //   it accesses them, and writes a register whole or with its upper bits zeroed;
+    // - a host instruction is one the host has, with operands of the kinds it takes, one
+    //   in memory at most, accessed as it accesses them, and writes a register whole or
+    //   with its upper bits zeroed;
+    // - a host instruction that reads the flags has them as a host instruction before it
+    //   left them: no marker, call, exit or copy of the flags since;
     // - an exit taken where a call ended the block follows a call, and an exit as recorded
     //   has a call before it;
     // - the block ends with an exit always taken, the only one.

@@ -31,6 +31,11 @@ namespace bjit
     // in place. Frames left by guest code that does not return, such as a longjmp, are
     // dropped whenever a stub finds them past StackLimit, and whenever the guest leaves for
     // the dispatcher.
+    //
+    // On amd64, enter's frame ends at a 16-byte boundary of the host's stack, and the
+    // sentinel is 8 bytes below it: code entered with only the sentinel under it finds the
+    // stack as a function does after its call. Lowered blocks, which push no return
+    // frames, are always entered so, and make their frames by it.
     class ExecutionStubTable
     {
     public:

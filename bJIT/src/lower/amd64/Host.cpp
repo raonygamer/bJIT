@@ -66,18 +66,37 @@ namespace bjit::lower::amd64
         constexpr Access R = Access::Read;
         constexpr Access W = Access::Write;
         constexpr Access RW = Access::ReadWrite;
+        constexpr FlagEffect Leaves = FlagEffect::Leaves;
+        constexpr FlagEffect Writes = FlagEffect::Writes;
+        constexpr FlagEffect Reads = FlagEffect::Reads;
+        // A register or memory; a register; an immediate.
+        constexpr OperandKinds Place = RegisterKind | MemoryKind;
+        constexpr OperandKinds Reg = RegisterKind;
+        constexpr OperandKinds Imm = ImmediateKind;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
-            { "mov", 2, { W, R }, {} },
-            { "movzx", 2, { W, R }, { 32 } },
-            { "add", 2, { RW, R }, {} },
-            { "sub", 2, { RW, R }, {} },
-            { "and", 2, { RW, R }, {} },
-            { "or", 2, { RW, R }, {} },
-            { "xor", 2, { RW, R }, {} },
-            { "not", 1, { RW }, {} },
-            { "neg", 1, { RW }, {} },
+            { "mov", 2, { W, R }, {}, Leaves, { Place } },
+            { "movzx", 2, { W, R }, { 32 }, Leaves, { Reg, Place } },
+            { "add", 2, { RW, R }, {}, Writes, { Place } },
+            { "sub", 2, { RW, R }, {}, Writes, { Place } },
+            { "and", 2, { RW, R }, {}, Writes, { Place } },
+            { "or", 2, { RW, R }, {}, Writes, { Place } },
+            { "xor", 2, { RW, R }, {}, Writes, { Place } },
+            { "not", 1, { RW }, {}, Leaves, { Place } },
+            { "neg", 1, { RW }, {}, Writes, { Place } },
+            { "cmp", 2, { R, R }, {}, Writes, { Place } },
+            { "test", 2, { R, R }, {}, Writes, { Place, Reg } },
+            // Of a register: what the rest of it holds stays, so it is read too.
+            { "sete", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "setne", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "setb", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "setbe", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "setl", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "setle", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "cmovnz", 2, { RW, R }, {}, Reads, { Reg, Place } },
+            { "shl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "shr", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
         } };
 
         // Registers no edge has guest state in but as a home, which holds nothing between

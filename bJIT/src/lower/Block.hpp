@@ -64,7 +64,9 @@ namespace bjit::lower
     // A register of the block's own, numbered in Block::Registers, which allocation gives
     // a place. A general one holds its value zero-extended from its type's width to the
     // register's 64 bits, as the interpreter's cells do, so that a spill slot is a cell
-    // whichever instruction wrote it.
+    // whichever instruction wrote it. It does where an operation's instructions end:
+    // among them, the register they compute may hold bits above its type's until one
+    // drops them.
     struct VirtualRegister
     {
         RegisterClass Class = RegisterClass::General;
