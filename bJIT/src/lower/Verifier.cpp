@@ -53,6 +53,14 @@ namespace bjit::lower
             {
                 return "a copy has an immediate";
             }
+            const auto addressed = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
+            };
+            if (addressed(to) || addressed(from))
+            {
+                return "a copy's memory is addressed by a register of the block's own";
+            }
             const std::optional<RegisterClass> toClass = registerClass(block, to);
             const std::optional<RegisterClass> fromClass = registerClass(block, from);
             if (!toClass && !fromClass)
@@ -241,21 +249,29 @@ namespace bjit::lower
                 {
                     return std::format("operand {} is a spill slot before placement", i);
                 }
-                if (operand.Kind != OperandKind::Virtual)
+                // The register of the block's own that the operand names, and whether the
+                // instruction reads it: one that addresses memory always is.
+                const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
+                if (operand.Kind != OperandKind::Virtual && !addresses)
                 {
                     continue;
                 }
+                const std::uint32_t named = addresses ? operand.Memory.Base.Number : operand.Virtual;
                 if (placed)
                 {
-                    return std::format("v{} has no place", operand.Virtual);
+                    return std::format("v{} has no place", named);
                 }
-                if (operand.Virtual >= block.Registers.size())
+                if (named >= block.Registers.size())
                 {
-                    return std::format("v{} is not in the block", operand.Virtual);
+                    return std::format("v{} is not in the block", named);
                 }
-                if (reads(operand.Access) && !written[operand.Virtual])
+                if ((addresses || reads(operand.Access)) && !written[named])
                 {
-                    return std::format("v{} is read before it is written", operand.Virtual);
+                    return std::format("v{} is read before it is written", named);
+                }
+                if (addresses && block.Registers[named].Class != RegisterClass::General)
+                {
+                    return std::format("v{} addresses memory, and is not a general register", named);
                 }
             }
             return std::nullopt;

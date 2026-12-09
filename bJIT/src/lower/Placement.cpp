@@ -123,32 +123,53 @@ namespace bjit::lower
                 std::array<bool, MaxOperandCount> read{};
                 std::array<bool, MaxOperandCount> written{};
                 std::uint32_t count = 0;
-                for (std::uint32_t i = 0; i < placed.OperandCount; i++)
+                // The temporary of the virtual register reg, which the instruction reads or
+                // writes so: its own from the first time it is named.
+                const auto hold = [&](std::uint32_t reg, Access access) -> std::optional<HostRegister>
                 {
-                    Operand& operand = placed.Operands[i];
-                    if (operand.Kind != OperandKind::Virtual)
-                    {
-                        continue;
-                    }
                     std::uint32_t at = 0;
-                    while (at < count && named[at] != operand.Virtual)
+                    while (at < count && named[at] != reg)
                     {
                         at++;
                     }
                     if (at == count)
                     {
-                        const std::optional<HostRegister> reg = temporary(operand.Virtual, count);
-                        if (!reg)
+                        const std::optional<HostRegister> temporary = this->temporary(reg, count);
+                        if (!temporary)
                         {
-                            return "the host has too few temporaries of the register's class";
+                            return std::nullopt;
                         }
-                        named[count] = operand.Virtual;
-                        held[count] = *reg;
+                        named[count] = reg;
+                        held[count] = *temporary;
                         count++;
                     }
-                    read[at] = read[at] || reads(operand.Access);
-                    written[at] = written[at] || writes(operand.Access);
-                    operand = hostOperand(held[at], operand.Access);
+                    read[at] = read[at] || reads(access);
+                    written[at] = written[at] || writes(access);
+                    return held[at];
+                };
+                for (std::uint32_t i = 0; i < placed.OperandCount; i++)
+                {
+                    Operand& operand = placed.Operands[i];
+                    const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
+                    if (operand.Kind != OperandKind::Virtual && !addresses)
+                    {
+                        continue;
+                    }
+                    // A register that addresses memory is read, whatever is done with the
+                    // memory.
+                    const std::optional<HostRegister> reg = addresses ? hold(operand.Memory.Base.Number, Access::Read) : hold(operand.Virtual, operand.Access);
+                    if (!reg)
+                    {
+                        return "the host has too few temporaries of the register's class";
+                    }
+                    if (addresses)
+                    {
+                        operand.Memory.Base = { .Virtual = false, .Host = *reg, .Number = 0 };
+                    }
+                    else
+                    {
+                        operand = hostOperand(*reg, operand.Access);
+                    }
                 }
                 for (std::uint32_t i = 0; i < count; i++)
                 {

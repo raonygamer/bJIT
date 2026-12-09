@@ -253,11 +253,11 @@ namespace bjit::lower::amd64
                     memory = x86::ptr(x86::rsp, CellsOffset + CellSize * static_cast<std::int32_t>(operand.Slot), size);
                     return std::nullopt;
                 }
-                if (operand.Memory.Base.Class != RegisterClass::General)
+                if (operand.Memory.Base.Virtual || operand.Memory.Base.Host.Class != RegisterClass::General)
                 {
-                    return "memory is not addressed by a general register";
+                    return "memory is not addressed by a general register of the host's";
                 }
-                memory = x86::ptr(x86::gpq(operand.Memory.Base.Number), operand.Memory.Displacement, operand.Memory.Size);
+                memory = x86::ptr(x86::gpq(operand.Memory.Base.Host.Number), operand.Memory.Displacement, operand.Memory.Size);
                 return std::nullopt;
             }
 
@@ -418,15 +418,15 @@ namespace bjit::lower::amd64
 
             Problem encodeMemory(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
             {
-                if (operand.Memory.Base.Class != RegisterClass::General)
+                if (operand.Memory.Base.Virtual || operand.Memory.Base.Host.Class != RegisterClass::General)
                 {
-                    return "its memory is not addressed by a general register";
+                    return "its memory is not addressed by a general register of the host's";
                 }
                 if (operand.Memory.Size * 8 != width)
                 {
                     return std::format("its memory is {} bytes, not {} bits", operand.Memory.Size, width);
                 }
-                out = x86::ptr(x86::gpq(operand.Memory.Base.Number), operand.Memory.Displacement, operand.Memory.Size);
+                out = x86::ptr(x86::gpq(operand.Memory.Base.Host.Number), operand.Memory.Displacement, operand.Memory.Size);
                 return std::nullopt;
             }
 

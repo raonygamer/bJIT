@@ -30,7 +30,9 @@ namespace bjit::lower
 
         std::string printMemory(const Operand& operand, const Host& host)
         {
-            return std::format("[{}{:+#x}]:{}", host.RegisterName(operand.Memory.Base), operand.Memory.Displacement, operand.Memory.Size);
+            const AddressRegister& base = operand.Memory.Base;
+            const std::string name = base.Virtual ? std::format("v{}", base.Number) : std::string(host.RegisterName(base.Host));
+            return std::format("[{}{:+#x}]:{}", name, operand.Memory.Displacement, operand.Memory.Size);
         }
 
         std::string printImmediate(const Operand& operand, const Host&)

@@ -111,7 +111,7 @@ namespace bjit::lower::amd64
         // The bytes of the slot's home: of an i1's, the byte its bit is in.
         Memory homeOf(const CoverSource& source, const bil::Slot& slot)
         {
-            return { .Base = source.Target.Context, .Displacement = static_cast<std::int32_t>(slot.Home.Offset), .Size = static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8) };
+            return hostMemory(source.Target.Context, static_cast<std::int32_t>(slot.Home.Offset), static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8));
         }
 
         // mov from the slot's home, or movzx where it is narrower than a register write.

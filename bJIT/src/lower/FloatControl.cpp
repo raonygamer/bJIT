@@ -33,7 +33,7 @@ namespace bjit::lower
 
         Operand ownValue(const Host& host, const Home& control)
         {
-            return memoryOperand({ .Base = host.Context, .Displacement = static_cast<std::int32_t>(control.Offset), .Size = control.Size }, Access::Read);
+            return memoryOperand(hostMemory(host.Context, static_cast<std::int32_t>(control.Offset), control.Size), Access::Read);
         }
     }
 

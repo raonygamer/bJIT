@@ -89,7 +89,7 @@ namespace bjit::lower
 
     // Whether an instruction reads its operand, writes it, or reads it and then writes it.
     // A memory operand's is of the memory, not of the register that addresses it, which is
-    // read.
+    // read, and before the instruction writes any register.
     enum class Access : std::uint8_t
     {
         Read,
@@ -107,13 +107,33 @@ namespace bjit::lower
         return access != Access::Read;
     }
 
-    // Size bytes at Displacement from the host register Base.
+    // A register that addresses memory: one of the host's, or one of the block's own, by
+    // its number, which Placement gives a place as it does an operand's.
+    struct AddressRegister
+    {
+        bool Virtual = false;
+        HostRegister Host;
+        std::uint32_t Number = 0;
+    };
+
+    // Size bytes at Displacement from Base. An instruction reads the register that
+    // addresses its memory, whatever it does with the memory.
     struct Memory
     {
-        HostRegister Base;
+        AddressRegister Base;
         std::int32_t Displacement = 0;
         std::uint8_t Size = 0;
     };
+
+    constexpr Memory hostMemory(HostRegister base, std::int32_t displacement, std::uint8_t size) noexcept
+    {
+        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size };
+    }
+
+    constexpr Memory virtualMemory(std::uint32_t base, std::int32_t displacement, std::uint8_t size) noexcept
+    {
+        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size };
+    }
 
     struct Operand
     {

@@ -40,7 +40,7 @@ namespace bjit::lower
 
         Operand slotOf(const Host& host, const Home& home)
         {
-            return memoryOperand({ .Base = host.Context, .Displacement = static_cast<std::int32_t>(home.Offset), .Size = home.Size }, Access::Read);
+            return memoryOperand(hostMemory(host.Context, static_cast<std::int32_t>(home.Offset), home.Size), Access::Read);
         }
 
         // Brings each part of guest state from where from has it to where to has it: the

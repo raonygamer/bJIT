@@ -55,7 +55,7 @@ namespace bjit::tests
 
         Operand contextField(std::size_t offset, std::uint8_t size)
         {
-            return memoryOperand({ .Base = amd64::Context, .Displacement = static_cast<std::int32_t>(offset), .Size = size }, Access::Read);
+            return memoryOperand(hostMemory(amd64::Context, static_cast<std::int32_t>(offset), size), Access::Read);
         }
 
         // What verify finds wrong with the block that build makes, or nothing.
@@ -366,7 +366,7 @@ namespace bjit::tests
                 const std::uint32_t value = builder.add(bil::Type::I32);
                 builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) });
                 builder.host(add, 32, { virtualOperand(value, Access::ReadWrite), contextField(0, 4) });
-                builder.host(mov, 8, { memoryOperand({ .Base = amd64::Context, .Displacement = 0, .Size = 1 }, Access::Write), virtualOperand(value, Access::Read) });
+                builder.host(mov, 8, { memoryOperand(hostMemory(amd64::Context, 0, 1), Access::Write), virtualOperand(value, Access::Read) });
                 ended(builder);
             }).empty());
             BJIT_CHECK(violationOf([&](Block&, Builder& builder)
@@ -415,7 +415,7 @@ namespace bjit::tests
             // most.
             const std::uint16_t movzx = amd64::codeOf(amd64::Code::MovZeroExtend);
             const std::uint16_t shl = amd64::codeOf(amd64::Code::ShiftLeft);
-            const Operand byte = memoryOperand({ .Base = amd64::Context, .Displacement = 0, .Size = 1 }, Access::Write);
+            const Operand byte = memoryOperand(hostMemory(amd64::Context, 0, 1), Access::Write);
             BJIT_CHECK(violationOf([&](Block&, Builder& builder)
             {
                 const std::uint32_t value = builder.add(bil::Type::I32);
@@ -435,6 +435,42 @@ namespace bjit::tests
                 builder.host(mov, 8, { byte, contextField(4, 1) });
                 ended(builder);
             }) == "mov has two operands in memory");
+            // A register of the block's that addresses memory is read there: written
+            // before, and a general one.
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t address = builder.add(bil::Type::I64);
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 64, { virtualOperand(address, Access::Write), hostOperand(amd64::Context, Access::Read) });
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(virtualMemory(address, 4, 4), Access::Read) });
+                builder.host(mov, 32, { memoryOperand(virtualMemory(address, 8, 4), Access::Write), virtualOperand(value, Access::Read) });
+                ended(builder);
+            }).empty());
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t address = builder.add(bil::Type::I64);
+                builder.host(mov, 32, { memoryOperand(virtualMemory(address, 0, 4), Access::Write), immediateOperand(4) });
+                ended(builder);
+            }) == "v0 is read before it is written");
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                builder.host(mov, 32, { memoryOperand(virtualMemory(2, 0, 4), Access::Write), immediateOperand(4) });
+                ended(builder);
+            }) == "v2 is not in the block");
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t address = builder.add(bil::Type::V128);
+                builder.copy(virtualOperand(address, Access::Write), hostOperand(XMM0, Access::Read));
+                builder.host(mov, 32, { memoryOperand(virtualMemory(address, 0, 4), Access::Write), immediateOperand(4) });
+                ended(builder);
+            }) == "v0 addresses memory, and is not a general register");
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t address = builder.add(bil::Type::I64);
+                builder.host(mov, 64, { virtualOperand(address, Access::Write), hostOperand(amd64::Context, Access::Read) });
+                builder.copy(hostOperand(EAX, Access::Write), memoryOperand(virtualMemory(address, 0, 4), Access::Read));
+                ended(builder);
+            }) == "a copy's memory is addressed by a register of the block's own");
             // Placed, a block has no virtual register left.
             Block block;
             Builder builder(block);
@@ -561,6 +597,36 @@ namespace bjit::tests
             bare.Temporaries = {};
             const auto failed = place(covered->Code, bare);
             BJIT_CHECK(!failed && failed.error().Stage == "placement");
+            // A register that addresses memory is loaded into a temporary as one read is,
+            // and not stored after; one that is an operand too has the one temporary.
+            Block addressed;
+            Builder builder(addressed);
+            const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
+            const std::uint32_t address = builder.add(bil::Type::I64);
+            const std::uint32_t value = builder.add(bil::Type::I32);
+            builder.host(mov, 64, { virtualOperand(address, Access::Write), hostOperand(amd64::Context, Access::Read) });
+            builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(virtualMemory(address, 4, 4), Access::Read) });
+            builder.host(mov, 64, { memoryOperand(virtualMemory(address, 8, 8), Access::Write), virtualOperand(address, Access::Read) });
+            builder.call(Handled, std::nullopt, {}, NoOperation);
+            builder.exit(ExitCode::Recorded, ExitCondition::Always);
+            const auto through = place(addressed, amd64::host());
+            BJIT_CHECK(through);
+            if (!through)
+            {
+                return;
+            }
+            BJIT_CHECK(verify(through->Code, amd64::host(), true));
+            constexpr std::string_view addressedExpected =
+                "  mov.64 rax, r15\n"
+                "  copy s0, rax\n"
+                "  copy rcx, s0\n"
+                "  mov.32 rax, [rcx+0x4]:4\n"
+                "  copy s1, rax\n"
+                "  copy rax, s0\n"
+                "  mov.64 [rax+0x8]:8, rax\n"
+                "  call\n"
+                "  exit recorded\n";
+            BJIT_CHECK(print(through->Code, amd64::host()) == addressedExpected);
         });
 
         std::uint32_t neverRuns(ThreadContext*)
