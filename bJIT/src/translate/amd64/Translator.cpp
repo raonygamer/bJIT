@@ -25,6 +25,7 @@
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
 
+#include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
 
 #include <asmjit/x86.h>
@@ -182,7 +183,8 @@ namespace bjit
                 m_Based(based),
                 m_Features(features),
                 m_Spans(spans),
-                m_ReturnChecks(returnChecks)
+                m_ReturnChecks(returnChecks),
+                m_Checked(executionMode() == ExecutionMode::Lowered && coherenceReference() != CoherenceReference::None)
             {
             }
 
@@ -517,6 +519,11 @@ namespace bjit
             void indirectExit()
             {
                 storeHostFloat();
+                if (m_Checked)
+                {
+                    m_Assembler.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss))));
+                    return;
+                }
                 const SpanScope scope(*this, CodePart::IndirectLookup);
                 m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
@@ -1013,6 +1020,11 @@ namespace bjit
             void hostReturn()
             {
                 storeHostFloat();
+                if (m_Checked)
+                {
+                    m_Assembler.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss))));
+                    return;
+                }
                 m_Assembler.ret();
             }
 
@@ -1729,6 +1741,9 @@ namespace bjit
             HostFeatures m_Features;
             std::vector<CodeSpan>* m_Spans;
             std::vector<ReturnCheck>& m_ReturnChecks;
+            // Whether lowered blocks are checked against a reference: their indirect jumps
+            // and returns leave through the dispatcher, which checks a block where it ends.
+            bool m_Checked;
             std::vector<ColdPath> m_Cold;
 
             // Data a rule's code reads, placed after the block's code.

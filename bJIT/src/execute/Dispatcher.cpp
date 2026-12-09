@@ -317,10 +317,14 @@ namespace bjit
             {
                 m_Environment.Links.remember(next);
             }
-            // Host code runs first where something is bound or hooked at the block.
+            // Host code runs where something is bound at the block or hooked in it.
             if (m_Coherence)
             {
-                m_Coherence->prepare(context, address, next, !bypass && !m_Environment.Bindings.contains(address) && !m_Environment.InstructionHooks.contains(address));
+                const bool hooked = std::ranges::any_of(next.Instructions, [&](const auto& instruction)
+                {
+                    return m_Environment.InstructionHooks.contains(instruction.second);
+                });
+                m_Coherence->prepare(context, address, next, !bypass && !m_Environment.Bindings.contains(address) && !hooked);
             }
             context.Target = next.HostStart;
             context.IndirectTable = m_Environment.Links.table();

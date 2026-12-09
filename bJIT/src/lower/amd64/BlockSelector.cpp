@@ -746,6 +746,11 @@ namespace bjit::lower::amd64
                         failed(m_Instruction);
                         return m_Failed;
                     }
+                    if (m_TagsWanted && m_TagsCell == Nothing && !storeEntryTags())
+                    {
+                        failed(m_Instruction);
+                        return m_Failed;
+                    }
                     if (!statement(op))
                     {
                         return m_Failed;
@@ -2563,8 +2568,27 @@ namespace bjit::lower::amd64
                     {
                         return compute(m_At).has_value() || failed(m_Instruction);
                     }
+                    // and those that read a load as their memory operand, which a write after
+                    // them may change, but for those stored back where it was loaded from.
+                    if (readsFoldedLoad(op) && m_Needed[m_At] && m_Value[m_At] == Nothing && !m_Covered[m_At] && m_StoredInto[m_At] == Nothing)
+                    {
+                        return compute(m_At).has_value() || failed(m_Instruction);
+                    }
                     return true;
                 }
+            }
+
+            bool readsFoldedLoad(const Op& op) const
+            {
+                const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+                for (std::uint32_t operand = 0; operand < operandCount; operand++)
+                {
+                    if (m_Ops[op.Operands[operand]].Code == Opcode::Load && m_Foldable[op.Operands[operand]])
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             // Whether value is an integer from an f80 computed at its op, which reads the
@@ -3959,10 +3983,10 @@ namespace bjit::lower::amd64
                 {
                     return true;
                 }
-                // Or its one use computes it from f80s the block keeps, which no write
-                // changes, and from values in registers.
+                // Or it is a rounding FISTP does, its one use, of an f80 the block keeps,
+                // which no write changes.
                 const Op& op = opOf(value);
-                if (op.DataType != Type::F80 || m_Users[value] != 1 || readsState(op))
+                if (op.Code != Opcode::FRound || m_Users[value] != 1 || m_Ops[m_User[value]].Code != Opcode::FloatToInt)
                 {
                     return false;
                 }
@@ -3970,17 +3994,12 @@ namespace bjit::lower::amd64
                 for (std::uint32_t operand = 0; operand < operandCount; operand++)
                 {
                     const Op& from = opOf(op.Operands[operand]);
-                    if (from.DataType == Type::F80 ? fusableWhereRead(op.Operands[operand]) : readsState(from))
+                    if (from.DataType == Type::F80 ? fusableWhereRead(op.Operands[operand]) : from.Code == Opcode::GetState || from.Code == Opcode::GetStateAt || from.Code == Opcode::Load)
                     {
                         return false;
                     }
                 }
                 return true;
-            }
-
-            bool readsState(const Op& op) const
-            {
-                return op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt || op.Code == Opcode::Load;
             }
 
             // Whether value may be computed where it is used, from what it reads there.
@@ -4245,6 +4264,8 @@ namespace bjit::lower::amd64
                 m_EpochAbsolute = absolute;
                 m_EpochPending = false;
                 m_EpochRebase = false;
+                m_TagsWanted = false;
+                m_TagsCell = Nothing;
                 m_X87.fill(X87Slot{ .Kind = empty ? X87Kind::Empty : X87Kind::Original });
                 m_X87Top = 0;
                 m_TitleTop = 0;
@@ -4273,6 +4294,10 @@ namespace bjit::lower::amd64
                     {
                         m_EpochRebase = true;
                         break;
+                    }
+                    if (!m_EpochAbsolute && op.Code == Opcode::GetState && op.Immediate == slots::FPUTags && m_Needed[end])
+                    {
+                        m_TagsWanted = true;
                     }
                     if (op.Code == Opcode::SetState && op.Immediate == slots::FPUTags)
                     {
@@ -4356,6 +4381,11 @@ namespace bjit::lower::amd64
                     // Where they are not resolved, the setstate's selection fails.
                     m_FinalTags = tagForm(tags).value_or(TagForm{ .Keep = 0, .Set = 0xFF });
                 }
+                else if (overwritesX87(end))
+                {
+                    // None: the instruction the generic lowering runs next replaces them.
+                    m_FinalTags = TagForm{ .Keep = 0, .Set = 0 };
+                }
                 m_EntryFinal = 0;
                 for (std::uint32_t position = 0; position < RegisterCount; position++)
                 {
@@ -4376,6 +4406,24 @@ namespace bjit::lower::amd64
                 // The entry reads' values are found where the selection reads them first.
                 m_FirstEntryRead = m_EntryValue;
                 m_EntryValue.fill(Nothing);
+            }
+
+            // Whether the instruction the generic lowering runs from op at writes the x87's
+            // registers and tags without reading them, as FRSTOR does: its barriers say so.
+            bool overwritesX87(std::uint32_t at) const
+            {
+                if (at >= m_Ops.size() || !m_Instructions[m_InstructionOf[at]].GenericLowering || m_Ops[at].Code != Opcode::Barrier)
+                {
+                    return false;
+                }
+                std::uint32_t last = at;
+                while (last + 1 < m_Ops.size() && m_InstructionOf[last + 1] == m_InstructionOf[at])
+                {
+                    last++;
+                }
+                const Op& before = m_Ops[at];
+                const Op& after = m_Ops[last];
+                return last != at && after.Code == Opcode::Barrier && !bil::namesSlot(before, slots::FPUTags) && !bil::namesSlot(before, slots::FPR) && bil::namesSlot(after, slots::FPUTags) && bil::namesSlot(after, slots::FPR);
             }
 
             std::uint32_t canonical(std::uint32_t value) const
@@ -4601,15 +4649,9 @@ namespace bjit::lower::amd64
                 {
                     return true;
                 }
-                // Over an operand nothing wants after, as the title's instruction computes it.
-                const Op& op = opOf(value);
-                for (std::uint32_t operand = 0; operand < std::min<std::uint32_t>(bil::info(op.Code).OperandCount, 2); operand++)
+                if (computeOver(value))
                 {
-                    const std::optional<std::uint32_t> position = opOf(op.Operands[operand]).DataType == Type::F80 ? located(op.Operands[operand]) : std::nullopt;
-                    if (position && consumable(op.Operands[operand], *position) && computeInPlace(*position, value))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
                 if (!pushX87(value, 0))
                 {
@@ -4617,6 +4659,33 @@ namespace bjit::lower::amd64
                 }
                 holdPushed(value);
                 return true;
+            }
+
+            // value computed now over an operand nothing wants after, as the title's
+            // instruction computes it: one held, or one computed where it is used that can be
+            // computed so in turn. Its position, where it is.
+            std::optional<std::uint32_t> computeOver(std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const std::uint32_t count = std::min<std::uint32_t>(bil::info(op.Code).OperandCount, 2);
+                for (std::uint32_t operand = 0; operand < count; operand++)
+                {
+                    const std::uint32_t from = op.Operands[operand];
+                    if (opOf(from).DataType != Type::F80)
+                    {
+                        continue;
+                    }
+                    std::optional<std::uint32_t> position = located(from);
+                    if (!position && !kept(from) && fusable(from))
+                    {
+                        position = computeOver(from);
+                    }
+                    if (position && consumable(from, *position) && computeInPlace(*position, value))
+                    {
+                        return position;
+                    }
+                }
+                return std::nullopt;
             }
 
             // Whether the f80 at value is kept, on the host's x87 or in a cell, rather than
@@ -4709,6 +4778,10 @@ namespace bjit::lower::amd64
                     m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
                     return true;
                 }
+                if (op.Code == Opcode::Select)
+                {
+                    return selectInPlace(position, value);
+                }
                 const auto form = std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
                 if (form == std::end(X87ArithmeticTable) || !isCurrent(op.Operands[2], slots::FPUControl) || logarithmic(op))
                 {
@@ -4773,6 +4846,36 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 inst(popping, { x86::st1 });
+                m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                return true;
+            }
+
+            // A select of f80s computed at position, over the one there nothing wants after:
+            // FCMOVNE of the true one over the false one, or FCMOVE the other way round, as
+            // FCMOVcc does on the title's stack.
+            bool selectInPlace(std::uint32_t position, std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                const bool overFalse = consumable(op.Operands[2], position);
+                if (!overFalse && !consumable(op.Operands[1], position))
+                {
+                    return false;
+                }
+                const std::uint32_t moved = op.Operands[overFalse ? 1 : 2];
+                if (!located(moved))
+                {
+                    return false;
+                }
+                const std::optional<std::uint32_t> condition = computeBit(op.Operands[0]);
+                const std::optional<std::uint32_t> at = located(moved);
+                if (!condition || !at || !consumable(op.Operands[overFalse ? 2 : 1], position))
+                {
+                    return false;
+                }
+                inst(x86::Inst::kIdTest, { gpOf(*condition, 32), gpOf(*condition, 32) });
+                garble(AllFlags);
+                moveTop(position);
+                inst(overFalse ? x86::Inst::kIdFcmovne : x86::Inst::kIdFcmove, { x86::st(stackNumber(*at)) });
                 m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
                 return true;
             }
@@ -4849,6 +4952,62 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 m_TitleTop = form->Offset;
+                return true;
+            }
+
+            // The tags where the epoch began, the title's and the host's alike there, stored
+            // by FNSTENV into two cells, before the epoch's code changes the host's.
+            bool storeEntryTags()
+            {
+                const std::optional<std::uint32_t> first = newSpillCell();
+                const std::optional<std::uint32_t> second = newSpillCell();
+                if (!first || !second || *second != *first + 1)
+                {
+                    return false;
+                }
+                m_TagsCell = *first;
+                // FNSTENV masks the exceptions; the control word it stored is the title's.
+                inst(x86::Inst::kIdFnstenv, { spillCell(*first, 0) });
+                inst(x86::Inst::kIdFldcw, { spillCell(*first, 2) });
+                return true;
+            }
+
+            // The tags as bIL has them, a bit a register valid, from the tag word, two bits a
+            // register, 3 where it is empty: read where the epoch began, and not written since.
+            bool readEntryTags()
+            {
+                if (m_TagsCell == Nothing || m_At < m_EpochBegin)
+                {
+                    return false;
+                }
+                for (std::uint32_t i = m_EpochBegin; i < m_At; i++)
+                {
+                    if (m_Ops[i].Code == Opcode::SetState && m_Ops[i].Immediate == slots::FPUTags)
+                    {
+                        return false;
+                    }
+                }
+                const std::uint32_t reg = hinted(m_At);
+                const std::uint32_t other = newRegister(RegisterClass::General);
+                const x86::Gp tags = gpOf(reg, 32);
+                const x86::Gp shifted = gpOf(other, 32);
+                inst(x86::Inst::kIdMovzx, { tags, contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ m_TagsCell } * 16 + 8, 2) });
+                // A bit at each pair's low one where both are set, then those bits together.
+                inst(x86::Inst::kIdMov, { shifted, tags });
+                inst(x86::Inst::kIdShr, { shifted, Imm(1) });
+                inst(x86::Inst::kIdAnd, { tags, shifted });
+                inst(x86::Inst::kIdAnd, { tags, Imm(0x5555) });
+                constexpr std::pair<std::int64_t, std::int64_t> CompressTable[] = { { 1, 0x3333 }, { 2, 0x0F0F }, { 4, 0x00FF } };
+                for (const auto& [by, mask] : CompressTable)
+                {
+                    inst(x86::Inst::kIdMov, { shifted, tags });
+                    inst(x86::Inst::kIdShr, { shifted, Imm(by) });
+                    inst(x86::Inst::kIdOr, { tags, shifted });
+                    inst(x86::Inst::kIdAnd, { tags, Imm(mask) });
+                }
+                inst(x86::Inst::kIdXor, { tags, Imm(0xFF) });
+                garble(AllFlags);
+                m_Value[m_At] = reg;
                 return true;
             }
 
@@ -5116,8 +5275,23 @@ namespace bjit::lower::amd64
                     return 1;
                 }
                 const Op& op = opOf(value);
+                // FYL2X and FYL2XP1 of their operands pushed, F2XM1 of its.
+                if (std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code) != std::end(X87ArithmeticTable) && isCurrent(op.Operands[2], slots::FPUControl) && logarithmic(op))
+                {
+                    if (op.Code == Opcode::FSub)
+                    {
+                        return x87Need(opOf(op.Operands[0]).Operands[0]);
+                    }
+                    std::uint32_t x = opOf(op.Operands[1]).Operands[0];
+                    const Op& sum = opOf(x);
+                    if (sum.Code == Opcode::FAdd && !kept(x) && isX87Constant(sum.Operands[1], lift::x87constants::One) && sum.Operands[2] == op.Operands[2])
+                    {
+                        x = sum.Operands[0];
+                    }
+                    return std::max(x87Need(op.Operands[0]), x87Need(x) + 1);
+                }
                 // An arithmetic op on an operand a register holds, the other pushed.
-                if (std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code) != std::end(X87ArithmeticTable) && isCurrent(op.Operands[2], slots::FPUControl) && !logarithmic(op))
+                if (std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code) != std::end(X87ArithmeticTable) && !(isCurrent(op.Operands[2], slots::FPUControl) && logarithmic(op)))
                 {
                     if (located(op.Operands[1]))
                     {
@@ -5126,6 +5300,10 @@ namespace bjit::lower::amd64
                     if (located(op.Operands[0]) && !fromMemory(op.Operands[1]))
                     {
                         return x87Need(op.Operands[1]);
+                    }
+                    if (fromMemory(op.Operands[1]))
+                    {
+                        return x87Need(op.Operands[0]);
                     }
                 }
                 // An f80 narrowed and back, through a cell.
@@ -5175,10 +5353,9 @@ namespace bjit::lower::amd64
                     m_Value[m_At] = reg;
                     return true;
                 }
-                // The tags as a number are the generic lowering's.
                 if (slot == slots::FPUTags)
                 {
-                    return false;
+                    return readEntryTags();
                 }
                 const std::uint32_t reg = hinted(m_At);
                 if (slot == slots::FPUTop)
@@ -5585,28 +5762,32 @@ namespace bjit::lower::amd64
                 case Opcode::FSub:
                 case Opcode::FMul:
                 case Opcode::FDiv: {
-                    if (!isCurrent(op.Operands[2], slots::FPUControl))
+                    const bool current = isCurrent(op.Operands[2], slots::FPUControl);
+                    if (current)
                     {
-                        // In a control word of its own, both operands pushed first.
-                        if (!pushX87(op.Operands[0], depth) || !pushX87(op.Operands[1], depth + 1))
+                        if (const std::optional<bool> pushed = pushLogarithmic(op, depth))
                         {
-                            return false;
+                            return *pushed;
                         }
-                        const std::optional<x86::Mem> saved = switchControl(op.Operands[2], false, depth + 2);
-                        if (!saved)
-                        {
-                            return false;
-                        }
-                        inst(std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code)->Popping, { x86::st1 });
-                        inst(x86::Inst::kIdFldcw, { *saved });
-                        return true;
-                    }
-                    if (const std::optional<bool> pushed = pushLogarithmic(op, depth))
-                    {
-                        return *pushed;
                     }
                     const X87Arithmetic& form = *std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
                     const std::uint32_t right = op.Operands[1];
+                    // The operation in its control word, where that is not the title's: the
+                    // operands pushed first, in theirs.
+                    const auto operate = [&](InstId id, std::initializer_list<Operand> operands, std::uint32_t pushed)
+                    {
+                        const std::optional<x86::Mem> saved = current ? std::nullopt : switchControl(op.Operands[2], false, pushed);
+                        if (!current && !saved)
+                        {
+                            return false;
+                        }
+                        inst(id, operands);
+                        if (saved)
+                        {
+                            inst(x86::Inst::kIdFldcw, { *saved });
+                        }
+                        return true;
+                    };
                     // An operand a register holds, as the instruction's other: the other
                     // pushed, then ST(0) op ST(i), or ST(i) op ST(0) where it is the left.
                     if (const std::optional<std::uint32_t> at = located(right))
@@ -5615,8 +5796,7 @@ namespace bjit::lower::amd64
                         {
                             return false;
                         }
-                        inst(form.Real, { x86::st0, x86::st(stackNumber(*at, under + 1)) });
-                        return true;
+                        return operate(form.Real, { x86::st0, x86::st(stackNumber(*at, under + 1)) }, depth + 1);
                     }
                     if (const std::optional<std::uint32_t> at = located(op.Operands[0]); at && !fromMemory(right))
                     {
@@ -5624,15 +5804,14 @@ namespace bjit::lower::amd64
                         {
                             return false;
                         }
-                        inst(form.Reversed, { x86::st0, x86::st(stackNumber(*at, under + 1)) });
-                        return true;
+                        return operate(form.Reversed, { x86::st0, x86::st(stackNumber(*at, under + 1)) }, depth + 1);
                     }
                     if (!pushX87(op.Operands[0], depth))
                     {
                         return false;
                     }
                     // A single, a double or a 16- or 32-bit integer from memory, as the
-                    // instruction's operand.
+                    // instruction's operand, which it converts exactly.
                     if (fromMemory(right))
                     {
                         if (const std::optional<X87Source> source = above(depth + 1, [&]
@@ -5640,8 +5819,7 @@ namespace bjit::lower::amd64
                             return x87Source(right);
                         }))
                         {
-                            inst(source->Integer ? form.Integer : form.Real, { source->Memory });
-                            return true;
+                            return operate(source->Integer ? form.Integer : form.Real, { source->Memory }, depth + 1);
                         }
                     }
                     if (!pushX87(right, depth + 1))
@@ -5649,8 +5827,7 @@ namespace bjit::lower::amd64
                         return false;
                     }
                     // ST(1) op ST(0), into ST(1), popped.
-                    inst(form.Popping, { x86::st1 });
-                    return true;
+                    return operate(form.Popping, { x86::st1 }, depth + 2);
                 }
                 case Opcode::FSqrt: {
                     if (isCurrent(op.Operands[1], slots::FPUControl))
@@ -7070,6 +7247,48 @@ namespace bjit::lower::amd64
                     reg = hinted(value);
                     copy(gpOf(reg, 64), gpOf(*otherwise, 64));
                     inst(cmovOf(*condition), { gpOf(reg, 32), gpOf(*chosen, 32) });
+                    break;
+                }
+                case Opcode::AddCarry:
+                case Opcode::AddOverflow:
+                case Opcode::SubBorrow:
+                case Opcode::SubOverflow: {
+                    // No group's host instruction holds it: the host's ADD, ADC, SUB or SBB on a
+                    // copy of the left operand, from the carry in CF, which BT puts there.
+                    const std::uint32_t width = widthOf(opOf(op.Operands[0]).DataType);
+                    const Op& carry = opOf(op.Operands[2]);
+                    const bool constant = carry.Code == Opcode::Const;
+                    const std::optional<std::uint32_t> left = width >= 8 && width <= 64 ? compute(op.Operands[0]) : std::nullopt;
+                    const std::optional<Operand> right = left ? operandOf(op.Operands[1], width, width < 64, false) : std::nullopt;
+                    const std::optional<std::uint32_t> in = right && !constant ? computeBit(op.Operands[2]) : std::optional<std::uint32_t>(Nothing);
+                    if (!right || !in)
+                    {
+                        return std::nullopt;
+                    }
+                    const bool adds = op.Code == Opcode::AddCarry || op.Code == Opcode::AddOverflow;
+                    const std::uint32_t scratch = newRegister(RegisterClass::General);
+                    copy(gpOf(scratch, 64), gpOf(*left, 64));
+                    if (constant && (carry.Immediate & 1) == 0)
+                    {
+                        inst(adds ? x86::Inst::kIdAdd : x86::Inst::kIdSub, { gpOf(scratch, width), *right });
+                    }
+                    else
+                    {
+                        if (constant)
+                        {
+                            inst(x86::Inst::kIdStc, {});
+                        }
+                        else
+                        {
+                            inst(x86::Inst::kIdBt, { gpOf(*in, 32), Imm(0) });
+                        }
+                        inst(adds ? x86::Inst::kIdAdc : x86::Inst::kIdSbb, { gpOf(scratch, width), *right });
+                    }
+                    garble(AllFlags);
+                    reg = hinted(value);
+                    const bool overflow = op.Code == Opcode::AddOverflow || op.Code == Opcode::SubOverflow;
+                    inst(overflow ? x86::Inst::kIdSeto : x86::Inst::kIdSetc, { gpOf(reg, 8) });
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, 8) });
                     break;
                 }
                 case Opcode::Equal:
@@ -8498,6 +8717,10 @@ namespace bjit::lower::amd64
             bool m_EpochAbsolute = false;
             bool m_EpochRebase = false;
             bool m_EpochPending = false;
+            // Whether the epoch reads the tags it began with as a number, and the cells
+            // FNSTENV stored them in where it began.
+            bool m_TagsWanted = false;
+            std::uint32_t m_TagsCell = Nothing;
             // The tags where it ends; the positions whose values where it began the title
             // has where it ends.
             TagForm m_FinalTags{};

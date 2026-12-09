@@ -36,6 +36,8 @@ namespace bjit::benchmarks
             // Runs only the micro kernels whose names contain it, and no macro program,
             // where not empty.
             std::string Only;
+            // Logs where lowered blocks differ from the interpreter, in builds with the log.
+            bool Coherence = false;
         };
 
         struct Micro
@@ -193,6 +195,13 @@ namespace bjit::benchmarks
                 return 1;
             }
             addHooks(recompiler, program);
+            if (options.Coherence)
+            {
+                recompiler.setLog([](LogCategory, std::string_view line)
+                {
+                    std::println(stderr, "{}", line);
+                }, static_cast<LogCategories>(LogCategory::Coherence));
+            }
 
             int failures = 0;
             std::println("\n{:<24} {:>12} {:>12} {:>10} {:>10}  {}", "micro kernel", "iterations", "cold ms", "ns/iter", "M iter/s", "check");
@@ -252,7 +261,8 @@ namespace bjit::benchmarks
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
 // --based for based title addressing, --lowered for every instruction lowered from bIL,
-// --magnum or --magnum-background for the optimizer.
+// --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
+// against the interpreter and log where they differ.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -273,6 +283,12 @@ int main(int argc, char** argv)
         if (argument == "--lowered")
         {
             bjit::setExecutionMode(bjit::ExecutionMode::Lowered);
+            continue;
+        }
+        if (argument == "--coherence")
+        {
+            bjit::setCoherenceReference(bjit::CoherenceReference::Interpreted);
+            options.Coherence = true;
             continue;
         }
         if (argument == "--magnum")

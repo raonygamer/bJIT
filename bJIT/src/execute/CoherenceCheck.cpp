@@ -138,6 +138,9 @@ namespace bjit
         {
             live->second = m_Environment.BlockTranslator.flagsLiveAt(address);
         }
+        // The x87 registers tagged empty in both, whose bits nothing reads as a value.
+        const std::uint32_t tagsAt = layout.slot(lift::slots::FPUTags).Home.Offset;
+        const auto valid = static_cast<std::uint8_t>(actual[tagsAt] | expected[tagsAt]);
         for (std::uint32_t number = 0; number < layout.size(); number++)
         {
             const bil::Slot& slot = layout.slot(number);
@@ -146,7 +149,24 @@ namespace bjit
             {
                 continue;
             }
+            if (number >= lift::slots::FPR && number < lift::slots::FPR + 8 && ((valid >> (number - lift::slots::FPR)) & 1) == 0)
+            {
+                continue;
+            }
             const std::uint32_t offset = slot.Home.Offset;
+            // MXCSR's exception flags, which bIL does not keep: the host's stand.
+            if (number == lift::slots::MXCSR)
+            {
+                std::uint32_t lowered = 0;
+                std::uint32_t interpreted = 0;
+                std::memcpy(&lowered, actual + offset, 4);
+                std::memcpy(&interpreted, expected + offset, 4);
+                constexpr std::uint32_t ExceptionFlags = 0x3F;
+                if ((lowered & ~ExceptionFlags) == (interpreted & ~ExceptionFlags))
+                {
+                    continue;
+                }
+            }
             if (slot.DataType == bil::Type::I1)
             {
                 const auto bit = static_cast<std::byte>(1u << slot.Home.Bit);
