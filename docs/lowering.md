@@ -393,6 +393,61 @@ not yet checked is reached through the dispatcher. A return is not predicted yet
 frames on the host's stack, which the direct translator's calls push, come later, as an
 optimization over this.
 
+## Liveness and allocation
+
+Step 2d-2, in three parts, each gated on its own. The plain Placement stays under them: a
+switch, `LoweringOptimization::Registers` (`--without=registers`), puts it back.
+
+**What there is to allocate.** On amd64 the guest's eight registers have eight of the
+host's as their homes, RSP is the host's stack, R15 the context, R14 the exit's target and
+the encoder's scratch, R12 the guest's base where addressing is based. That leaves four
+general registers, the temporaries, for every value of a block that is not a guest
+register. Lowered code is as fast as directly translated code only where a value that
+comes from a guest register, or goes to one, is in that register and nowhere else: the
+homes are most of what allocation has, and using them is most of its gain.
+
+**Liveness** (2d-2a) is an analysis: for each virtual register, the last instruction that
+reads it, and for each home, where the value it holds is still needed. A block's jumps go
+forward only, which the verifier holds, so one backward walk is exact: what is live at a
+jump is what is live at its label, already seen, with what is live after the jump. A home
+is needed wherever guest state is read from it: by a copy from it, at an exit by a linked
+jump, around a hooked or watched instruction, and at an access that may fault, whose
+landing stores every home. Between its last such read and the copy that next writes it, a
+home is free.
+
+**Allocation** (2d-2b) walks the block once, in order, as LLVM's fast allocator does a
+basic block: it knows which register or spill slot each live virtual register is in, and
+at each instruction gives the instruction's operands registers.
+
+- A register read takes the virtual register's own register; one in its slot is loaded
+  into a free register first. A register written takes a free register.
+- With none free, a virtual register that the instruction does not name gives its
+  register up, and is stored to its slot unless the slot already holds it or Liveness has
+  it dead. An instruction names four registers at most and a class has at least four, so
+  this always succeeds.
+- A virtual register that Liveness has dead after the instruction frees its register,
+  with no store.
+- A copy from a home makes no instruction: the virtual register is the home for as long
+  as the home is not written, and gets a register of its own only at that write, if it
+  still lives.
+- Where the block's ways meet or part (a label, a jump to one) every virtual register is
+  in its slot, so each way finds the same; and at a call, whose handler takes its operands
+  from slots and leaves its result in one. An exit needs nothing: no virtual register
+  lives past it.
+
+A spill slot is a virtual register's own, as in the plain Placement, so a store to it is
+never of another's value, and the frame has slots only for the registers that were ever
+stored.
+
+**Writes to homes, and calls** (2d-2c). A virtual register whose value ends in a copy to a
+home is computed in that home where Liveness has the home free from the value's first
+instruction to the copy, which then makes no instruction: `add eax, 4` is `add` on the
+home. A virtual register that lives across a call that only computes stays in a register
+the call does not change, where it has one.
+
+Each part is measured on release builds against `benchmarks/baseline-amd64.txt`: the
+direct translator's speed is the goal, and then to pass it.
+
 ## Frame and faults
 
 A block has a frame on the host's stack, below the return frames: the interpreter's frame,
@@ -511,7 +566,9 @@ translator, warm-up included, and the time to Press Start.
 | 2a | integer, memory and control forms, with Settle |
 | 2b | Dependence and Schedule |
 | 2c | Boundary's home registers |
-| 2d | host calls with clobber masks, HookStub and ContextLayout |
+| 2d-1 | the host's calling convention, Boundary's `Called`, bIL's effects |
+| 2d-2 | Liveness, allocation with spilling, values kept across calls |
+| 2d-3 | HookStub and ContextLayout |
 | 3 | richer integer forms, costs |
 | 4a | SSE forms, FloatControl for MXCSR |
 | 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
