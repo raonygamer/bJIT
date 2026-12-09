@@ -379,8 +379,8 @@ namespace bjit::tests
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
-                    "cover 0x00011000: 5 operations, 5 generic, 69 instructions",
-                    "schedule 0x00011000: 69 groups, 0 moved",
+                    "cover 0x00011000: 5 operations, 5 generic, 65 instructions",
+                    "schedule 0x00011000: 65 groups, 0 moved",
                     "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
                     "placement 0x00011000: 3 registers, 3 slots, 0 copies"
@@ -1360,13 +1360,23 @@ namespace bjit::tests
                 BJIT_CHECK(text.find("  copy v0, rax\n") != std::string::npos && text.find("  copy rax, v2\n") != std::string::npos);
                 BJIT_CHECK(generalCopies(covered->Code) == std::pair(std::size_t{ 0 }, std::size_t{ 0 }));
             }
-            // A handler finds them in the context, and leaves them there: stored before
-            // each of the five calls, and loaded after each that the block goes on from.
+            // A handler that touches guest state or ends the block finds them in the
+            // context, and leaves them there: the getstate's, the setstate's and the
+            // jump's have all of them stored before the call, and loaded after it where
+            // the block goes on. The constant's and the add's only compute: around those,
+            // only the registers a call may change are. Only the jump's may end the
+            // block, so only its call has an exit after it.
+            const std::size_t changed = static_cast<std::size_t>(std::ranges::count_if(host.Homes, [&](const Home& home)
+            {
+                return home.Register.Class == RegisterClass::General && host.Clobbered(home.Register);
+            }));
+            BJIT_CHECK(changed > 0 && changed < general);
             const auto generic = cover(sample.source(), {}, edge, {});
             BJIT_CHECK(generic && verify(generic->Code, host) && generic->GenericForms == 5);
             if (generic)
             {
-                BJIT_CHECK(generalCopies(generic->Code) == std::pair(5 * general, 4 * general));
+                BJIT_CHECK(generalCopies(generic->Code) == std::pair(3 * general + 2 * changed, 2 * general + 2 * changed));
+                BJIT_CHECK(countOf(generic->Code, InstructionKind::Call) == 5 && countOf(generic->Code, InstructionKind::Exit) == 1);
             }
             // A fault leaves by the landing, which stores them: the thread stops with
             // its state in the context.

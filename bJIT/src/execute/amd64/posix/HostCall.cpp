@@ -14,4 +14,21 @@ namespace bjit::amd64
     {
         assembler.call(function);
     }
+
+    namespace
+    {
+        // All but RBX, RSP, RBP and R12 to R15, and every XMM register.
+        constexpr std::uint8_t s_ClobberedGeneral[] = { 0, 1, 2, 6, 7, 8, 9, 10, 11 };
+        constexpr std::uint8_t s_ClobberedVector[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    }
+
+    std::span<const std::uint8_t> hostClobberedGeneral() noexcept
+    {
+        return s_ClobberedGeneral;
+    }
+
+    std::span<const std::uint8_t> hostClobberedVector() noexcept
+    {
+        return s_ClobberedVector;
+    }
 }

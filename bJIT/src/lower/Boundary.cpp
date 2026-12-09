@@ -24,7 +24,15 @@ namespace bjit::lower
                 within[i] = Location::Home;
             }
         }
-        return { .Entry = homes, .Within = within, .Seen = homes, .Dispatched = slots, .Linked = homes };
+        std::vector<Location> called = within;
+        for (std::size_t i = 0; i < host.Homes.size(); i++)
+        {
+            if (host.Clobbered(host.Homes[i].Register))
+            {
+                called[i] = Location::Slot;
+            }
+        }
+        return { .Entry = homes, .Within = within, .Seen = homes, .Dispatched = slots, .Called = called, .Linked = homes };
     }
 
     std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size)

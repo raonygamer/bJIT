@@ -31,18 +31,24 @@ namespace bjit::lower
                 result = target.Out.add(operation.DataType);
                 target.RegisterOf[index] = *result;
             }
-            // The handler finds guest state in the context, and leaves it there: as where
-            // the block leaves through the dispatcher, which it does where the handler
-            // ended it.
-            synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
+            // A handler that touches guest state, may end the block or may fault finds
+            // the state in the context, and leaves it there: as where the block leaves
+            // through the dispatcher, which it does where the handler ended it. Any
+            // other only computes, and has in the context what its call may change.
+            const bil::Effects effects = bil::effects(operation.Code);
+            const std::vector<Location>& across = effects != 0 ? target.Edge.Dispatched : target.Edge.Called;
+            synchronize(target.Out, source.Target, target.Edge.Within, across, index);
             const bil::Instruction& prepared = source.Prepared.Instructions[index];
             target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source }, result, std::span(operands).first(shape.OperandCount), index);
             // The last operation is the terminator, whose handler always ends the block.
             const bool last = index + 1 == source.Code.Operations.size();
-            target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
+            if (bil::has(effects, bil::Effect::Leaves))
+            {
+                target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
+            }
             if (!last)
             {
-                synchronize(target.Out, source.Target, target.Edge.Dispatched, target.Edge.Within, index);
+                synchronize(target.Out, source.Target, across, target.Edge.Within, index);
             }
         }
 

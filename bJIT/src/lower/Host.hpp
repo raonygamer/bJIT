@@ -119,6 +119,10 @@ namespace bjit::lower
         // rather than the guest's.
         Home VectorControl;
         Home FloatControl;
+        // Whether a call of the host's functions, by the platform's convention, may change
+        // the register: what holds a value across one is in a register it does not, or
+        // stored before the call and loaded after it.
+        bool (*Clobbered)(HostRegister reg) = nullptr;
         // A register's name, for dumps and logs.
         std::string_view (*RegisterName)(HostRegister reg) = nullptr;
     };

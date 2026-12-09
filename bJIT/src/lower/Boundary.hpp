@@ -31,6 +31,9 @@ namespace bjit::lower
         std::vector<Location> Seen;
         // At an exit through the dispatcher.
         std::vector<Location> Dispatched;
+        // Across a call of a host function that touches no guest state: as within, but a
+        // part whose home the call may change, which is in the context.
+        std::vector<Location> Called;
         // At an exit by a linked jump: where the next block is entered, so as Entry has it.
         std::vector<Location> Linked;
     };

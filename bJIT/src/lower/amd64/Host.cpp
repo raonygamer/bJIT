@@ -1,10 +1,13 @@
 #include "lower/amd64/Host.hpp"
 
 #include "execute/ThreadContext.hpp"
+#include "execute/amd64/HostCall.hpp"
 #include "lower/amd64/Instruction.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <span>
 
 namespace bjit::lower::amd64
 {
@@ -129,6 +132,19 @@ namespace bjit::lower::amd64
             return conditionOf(oppositeOf(static_cast<Condition>(condition)));
         }
 
+        // The convention's general and XMM registers; the flags and the x87 registers,
+        // which no convention keeps; and not the control registers, which every one does.
+        bool clobbered(HostRegister reg)
+        {
+            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false };
+            if (reg.Class != RegisterClass::General && reg.Class != RegisterClass::Vector)
+            {
+                return AlwaysTable[static_cast<std::size_t>(reg.Class)];
+            }
+            const std::span<const std::uint8_t> changed = reg.Class == RegisterClass::General ? bjit::amd64::hostClobberedGeneral() : bjit::amd64::hostClobberedVector();
+            return std::ranges::find(changed, reg.Number) != changed.end();
+        }
+
         // Registers no edge has guest state in, and that are no part's home, so a part
         // may stay in its home through a block: R8, R10, R11 and R13, and XMM8 to XMM11.
         // R12 is the guest's base where addressing is based, R14 the exit target and the
@@ -150,6 +166,7 @@ namespace bjit::lower::amd64
             .Homes = HomeTable,
             .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4 },
             .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2 },
+            .Clobbered = &clobbered,
             .RegisterName = &registerName
         };
     }

@@ -246,9 +246,12 @@ registered.
 The fallback is built in: **every bIL operation has a generic form**, shared by every host,
 which runs the operation's interpreter handler as the interpreter's loop does: a call with
 the operation as the interpreter prepares it and a frame whose cells are the spill slots of
-the operation's virtual registers, then an exit taken where the handler ended the block. The
-handler records how it ended, so terminators, conditional exits and faults have their
-generic form too: the exit leaves through the dispatcher, for where the record says. It
+the operation's virtual registers, then, for an operation that may end the block, an exit
+taken where the handler did. The handler records how it ended, so terminators, conditional
+exits and faults have their generic form too: the exit leaves through the dispatcher, for
+where the record says. bIL tells what an operation does beyond computing (`bil::effects`:
+whether it reads or writes guest state, may end the block, accesses the guest's memory), by
+its shape, which is what the form goes by for what its call needs around it. It
 takes whatever the interpreter prepares, so an operation without one is a block the
 interpreter cannot run either. The census counts generic forms chosen; the goal for
 BLACK is zero, but a block with generic forms is a correct block.
@@ -347,9 +350,12 @@ asks `residentOf` for the register its slot is in, and copies between it and the
 register; with none, it reads or writes the context as before. Where the context is read,
 the registers are brought there, by the same `synchronize`:
 
-- a generic form's handler finds guest state in the context and leaves it there, so the
-  registers are stored before its call and loaded after it, past the exit taken where the
-  handler ended the block;
+- a generic form's handler that touches guest state, may end the block or may fault finds
+  the state in the context and leaves it there, so the registers are stored before its
+  call and loaded after it, past the exit taken where the handler ended the block. A
+  handler with none of those effects only computes: around its call the contract is
+  `Called`, which has in the context only the parts whose homes a call of the host's
+  functions may change, by the platform's convention (`Host::Clobbered`);
 - the landing stores them, so that a faulting access stops the thread with its state in
   the context, as an exit through the dispatcher and a stop do.
 
