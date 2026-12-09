@@ -110,6 +110,20 @@ namespace bjit::lower::amd64
         // In Condition's order.
         constexpr std::array<std::string_view, ConditionCount> ConditionNameTable = { "o", "no", "b", "nb", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "nl", "le", "g" };
 
+        // The register zeroed by a mov, which leaves the flags, and its low byte set by
+        // the condition.
+        void makeValue(Builder& out, std::uint32_t value, std::uint8_t condition, std::uint32_t flags, std::uint32_t operation)
+        {
+            out.host(codeOf(Code::Mov), 32, { virtualOperand(value, Access::Write), immediateOperand(0) }, operation);
+            out.conditional(codeOf(Code::Set), condition, 8, { virtualOperand(value, Access::ReadWrite) }, operation, flags);
+        }
+
+        // The register anded with itself: not equal to zero where it is set.
+        void testValue(Builder& out, std::uint32_t value, std::uint32_t operation)
+        {
+            out.host(codeOf(Code::Test), 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) }, operation);
+        }
+
         // Registers no edge has guest state in but as a home, which holds nothing between
         // two instructions where its part of guest state is in the context: RAX, RCX, RDX
         // and R8, and XMM8 to XMM11.
@@ -120,6 +134,9 @@ namespace bjit::lower::amd64
             .Name = "amd64",
             .Instructions = InstructionTable,
             .Conditions = ConditionNameTable,
+            .MakeValue = &makeValue,
+            .TestValue = &testValue,
+            .ValueSet = conditionOf(Condition::NotEqual),
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,

@@ -53,6 +53,7 @@ set(BJIT_SOURCES
     src/lower/Placement.cpp
     src/lower/Printer.cpp
     src/lower/RecordedExit.cpp
+    src/lower/Settle.cpp
     src/lower/Verifier.cpp
     src/magnum/BlockPass.cpp
     src/magnum/DeadOperationElimination.cpp

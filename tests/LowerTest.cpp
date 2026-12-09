@@ -355,25 +355,26 @@ namespace bjit::tests
             {
                 lines.emplace_back(line);
             }, static_cast<LogCategories>(LogCategory::Lowering));
-            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, log, true);
+            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, AllLoweringOptimizations, log, true);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
                 return;
             }
-            BJIT_CHECK(verify(lowered->Code, amd64::host(), true));
+            BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Placed));
             BJIT_CHECK(lowered->GenericForms == 5);
             // Every virtual register in a spill slot of its own.
             BJIT_CHECK(lowered->SlotCount == 3);
-            BJIT_CHECK(lowered->Stages.size() == 3 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "floatcontrol" && lowered->Stages[2].Stage == "placement");
+            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "settle" && lowered->Stages[2].Stage == "floatcontrol" && lowered->Stages[3].Stage == "placement");
             // The texts name each instruction's operation after it; a call's registers are
             // their slots once placed.
-            BJIT_CHECK(lowered->Stages.size() == 3 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
-            BJIT_CHECK(lowered->Stages.size() == 3 && lowered->Stages[2].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 4 && lowered->Stages[3].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
                     "cover 0x00011000: 5 operations, 5 generic, 69 instructions",
+                    "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
                     "placement 0x00011000: 3 registers, 3 slots, 0 copies"
                 };
@@ -508,7 +509,7 @@ namespace bjit::tests
             builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) });
             ended(builder);
             BJIT_CHECK(verify(block, amd64::host()));
-            const auto placed = verify(block, amd64::host(), true);
+            const auto placed = verify(block, amd64::host(), BlockStage::Placed);
             BJIT_CHECK(!placed && placed.error().Reason == "v0 has no place");
         });
 
@@ -873,7 +874,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(verify(placed->Code, amd64::host(), true));
+            BJIT_CHECK(verify(placed->Code, amd64::host(), BlockStage::Placed));
             BJIT_CHECK(placed->SlotCount == 3);
             // Read operands loaded before their instruction and written ones stored after
             // it; a copy between two slots goes through a temporary.
@@ -916,7 +917,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(verify(through->Code, amd64::host(), true));
+            BJIT_CHECK(verify(through->Code, amd64::host(), BlockStage::Placed));
             constexpr std::string_view addressedExpected =
                 "  mov.64 rax, r15\n"
                 "  copy s0, rax\n"
@@ -1348,13 +1349,13 @@ namespace bjit::tests
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
-            const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
+            const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
                 return;
             }
-            BJIT_CHECK(verify(lowered->Code, host, true));
+            BJIT_CHECK(verify(lowered->Code, host, BlockStage::Placed));
             const std::string text = print(lowered->Code, host);
             BJIT_CHECK(text.find("  copy rcx, s0\n  mov.32 rax, guest[rcx]:4 faults L0\n  copy s1, rax\n") != std::string::npos);
             BJIT_CHECK(text.find(linkedExit(0x12000) + "L0:\n") != std::string::npos);
@@ -1515,8 +1516,9 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
-            // Each way stored, and marked: what agreed was not nothing.
-            BJIT_CHECK(changed == cases * 2 && marked == cases * 2);
+            // Each way stored, and marked: what agreed was not nothing. The interpreter's,
+            // and the lowered block's with every optimization and with flags plain.
+            BJIT_CHECK(changed == cases * 3 && marked == cases * 3);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
@@ -1568,8 +1570,8 @@ namespace bjit::tests
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.LabelCount == 1);
                 // Through the stages, the block holds placed too.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
-                BJIT_CHECK(lowered && verify(lowered->Code, host, true));
+                const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 return covered ? print(covered->Code, host) : std::string();
             };
             // The condition's register is the last the block made before the test.
@@ -1727,8 +1729,8 @@ namespace bjit::tests
                 // Placed, the address goes from its slot to the register, with no
                 // temporary between.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
-                BJIT_CHECK(lowered && verify(lowered->Code, host, true));
+                const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 if (lowered && computed)
                 {
                     BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s0\n" + homesLoaded() + "  exit indirect\n"));
@@ -1837,8 +1839,8 @@ namespace bjit::tests
                 if (lowered)
                 {
                     Log log;
-                    const auto all = lower::lower(source, {}, amd64::forms(), log, false);
-                    BJIT_CHECK(all && verify(all->Code, host, true));
+                    const auto all = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                    BJIT_CHECK(all && verify(all->Code, host, BlockStage::Placed));
                     return all ? print(all->Code, host) : std::string();
                 }
                 const auto covered = cover(source, {}, boundary(host), amd64::forms());

@@ -8,9 +8,10 @@
 #                                  blocks differ from the interpreter's.
 #   lowered + based                lowered with based guest addressing, which the code's own
 #                                  accesses to guest memory go by; agrees with interpreted too.
-#   generic, generic + coherence   lowered with each of the lowering's optimizations off
-#                                  (--without): what the lowered modes stand on, which must
-#                                  agree with interpreted as they do.
+#   generic, generic + coherence   lowered with one of the lowering's optimizations off
+#   plain-flags                    (--without), forms and flags, the latter with coherence:
+#                                  what the lowered modes stand on, which must agree with
+#                                  interpreted as they do.
 #
 # The directly translated modes are not compared with interpreted: they leave the flags the
 # i386 leaves undefined as the host's instructions do, where bIL defines them.
@@ -43,8 +44,9 @@ declare -A modes=(
     [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms"
     [generic-coherence]="--lowered --without=forms --coherence"
+    [plain-flags]="--lowered --without=flags --coherence"
 )
-order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence)
+order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence plain-flags)
 status=0
 
 sums() {
@@ -102,6 +104,7 @@ compare coherence interpreted
 compare lowered-based interpreted
 compare generic interpreted
 compare generic-coherence interpreted
+compare plain-flags interpreted
 
 [[ $status == 0 ]] && echo "all modes agree"
 exit $status

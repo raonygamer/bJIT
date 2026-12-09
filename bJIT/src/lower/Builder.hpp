@@ -41,8 +41,20 @@ namespace bjit::lower
         // that accesses the guest's memory names the label it goes on at if it faults.
         void host(std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
 
-        // A conditional one, which reads the flags by the host's condition.
-        void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation);
+        // A new flags register, and its number: the flags as the instruction that names it
+        // leaves them.
+        std::uint32_t flags();
+
+        // An instruction of the host's that leaves the flags as the flags register is,
+        // from here.
+        void leaving(std::uint32_t flags, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
+
+        // A conditional one, which reads the flags by the host's condition: those of the
+        // flags register, or with none, as the instruction before it left them.
+        void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t flags = NoRegister);
+
+        // The general register value holds what the flags register says by condition.
+        void truth(std::uint32_t flags, std::uint8_t condition, std::uint32_t value);
 
         // A new label, and its number: for instructions to name, until bind places it.
         std::uint32_t label();

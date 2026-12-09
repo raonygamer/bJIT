@@ -5,6 +5,7 @@
 #include "lower/FloatControl.hpp"
 #include "lower/Placement.hpp"
 #include "lower/Printer.hpp"
+#include "lower/Settle.hpp"
 #include "lower/Verifier.hpp"
 #include "support/Log.hpp"
 
@@ -17,18 +18,27 @@ namespace bjit::lower
     namespace
     {
         constexpr std::string_view CoverStage = "cover";
+        constexpr std::string_view SettleStage = "settle";
         constexpr std::string_view FloatControlStage = "floatcontrol";
         constexpr std::string_view PlacementStage = "placement";
 
-        // Checks the block stage left, placed or not yet, and keeps its text where staged:
-        // the failure where it does not hold.
-        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, bool placed, bool staged, std::vector<StageText>& stages)
+        // Without the host's forms, every operation has the generic one.
+        constexpr FormTable GenericOnly{};
+
+        constexpr bool has(LoweringOptimizations optimizations, LoweringOptimization optimization) noexcept
+        {
+            return (optimizations & static_cast<LoweringOptimizations>(optimization)) != 0;
+        }
+
+        // Checks the block a stage left, as far as the stages have taken it, and keeps
+        // its text where staged: the failure where it does not hold.
+        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, BlockStage reached, bool staged, std::vector<StageText>& stages)
         {
             if (staged)
             {
                 stages.push_back({ .Stage = stage, .Text = print(code, source.Target, &source.Code) });
             }
-            const auto verified = verify(code, source.Target, placed);
+            const auto verified = verify(code, source.Target, reached);
             if (verified)
             {
                 return std::nullopt;
@@ -39,25 +49,37 @@ namespace bjit::lower
         }
     }
 
-    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, const Log& log, bool staged)
+    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
     {
         const Address start = source.Code.Start;
         const Boundary edges = boundary(source.Target);
-        auto covered = cover(source, markers, edges, forms);
+        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly);
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));
         }
         Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stages = {} };
-        if (auto failure = finish(CoverStage, lowering.Code, source, false, staged, lowering.Stages))
+        if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} operations, {} generic, {} instructions", CoverStage, start, source.Code.Operations.size(), lowering.GenericForms, lowering.Code.Instructions.size());
 
+        auto settled = settle(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Flags));
+        if (!settled)
+        {
+            return std::unexpected(std::move(settled.error()));
+        }
+        lowering.Code = std::move(settled->Code);
+        if (auto failure = finish(SettleStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
+        {
+            return std::unexpected(std::move(*failure));
+        }
+        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} reads kept, {} tested, {} values made", SettleStage, start, settled->Kept, settled->Tested, settled->Made);
+
         const std::size_t covering = lowering.Code.Instructions.size();
         writeControls(lowering.Code, source.Target);
-        if (auto failure = finish(FloatControlStage, lowering.Code, source, false, staged, lowering.Stages))
+        if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
@@ -72,7 +94,7 @@ namespace bjit::lower
         const std::size_t unplaced = lowering.Code.Instructions.size();
         lowering.Code = std::move(placed->Code);
         lowering.SlotCount = placed->SlotCount;
-        if (auto failure = finish(PlacementStage, lowering.Code, source, true, staged, lowering.Stages))
+        if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }

@@ -19,8 +19,13 @@ namespace bjit::lower
         {
             // The virtual registers written so far.
             std::vector<bool> Written;
-            // Whether the flags are as a host instruction left them.
+            // Whether the flags are as a host instruction left them, and the flags register
+            // they are, where that instruction named one.
             bool FlagsHeld = false;
+            std::uint32_t Standing = NoRegister;
+            // Whether the block is settled: a read of a flags register is of the flags
+            // that stand.
+            bool Settled = false;
             // Whether the host's exit target register is as a copy left it.
             bool TargetHeld = false;
             // Each label: whether it is bound, and the registers written wherever an
@@ -232,6 +237,61 @@ namespace bjit::lower
             return std::nullopt;
         }
 
+        // Whether the block has the flags register: one of its registers, of that class.
+        bool isFlagsRegister(const Block& block, std::uint32_t number)
+        {
+            return number < block.Registers.size() && block.Registers[number].Class == RegisterClass::Flags;
+        }
+
+        // The flags a host instruction reads are an instruction's: those of the flags
+        // register it names, which an instruction before it left, and once the block is
+        // settled, which the host's flags still are; or with none named, whatever the
+        // instruction before it left. The flags register it leaves is left once.
+        Problem checkFlags(const Block& block, const Instruction& instruction, const HostInstruction& known, std::string_view name, const Progress& progress)
+        {
+            const std::uint32_t read = instruction.FlagsRead;
+            const std::uint32_t written = instruction.FlagsWritten;
+            if (read == NoRegister && readsFlags(known.Flags) && !progress.FlagsHeld)
+            {
+                return std::format("{} reads flags that no instruction of the host's left", name);
+            }
+            if (read != NoRegister)
+            {
+                if (!known.Conditional)
+                {
+                    return std::format("{} names a flags register to read, and reads the flags by no condition", name);
+                }
+                if (!isFlagsRegister(block, read))
+                {
+                    return std::format("{} reads v{} as a flags register, which it is not", name, read);
+                }
+                if (!progress.Written[read])
+                {
+                    return std::format("{} reads f{} before an instruction leaves it", name, read);
+                }
+                if (progress.Settled && progress.Standing != read)
+                {
+                    return std::format("{} reads f{}, which the host's flags no longer are", name, read);
+                }
+            }
+            if (written != NoRegister)
+            {
+                if (!writesFlags(known.Flags))
+                {
+                    return std::format("{} names a flags register to leave, and leaves the flags as they were", name);
+                }
+                if (!isFlagsRegister(block, written))
+                {
+                    return std::format("{} leaves v{} as a flags register, which it is not", name, written);
+                }
+                if (progress.Written[written])
+                {
+                    return std::format("f{} is left twice", written);
+                }
+            }
+            return std::nullopt;
+        }
+
         Problem checkHost(const Block& block, const Host& host, std::uint32_t index, const Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -257,9 +317,9 @@ namespace bjit::lower
             {
                 return problem;
             }
-            if (readsFlags(known.Flags) && !progress.FlagsHeld)
+            if (Problem problem = checkFlags(block, instruction, known, name, progress))
             {
-                return std::format("{} reads flags that no instruction of the host's left", name);
+                return problem;
             }
             bool addressed = false;
             bool guarded = false;
@@ -377,6 +437,7 @@ namespace bjit::lower
                 return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::Flags;
             };
             progress.FlagsHeld = progress.FlagsHeld && !isFlags(instruction.Operands[0]) && !isFlags(instruction.Operands[1]);
+            progress.Standing = progress.FlagsHeld ? progress.Standing : NoRegister;
             const Operand& to = instruction.Operands[0];
             progress.TargetHeld = progress.TargetHeld || (to.Kind == OperandKind::Host && to.Host == host.ExitTarget);
         }
@@ -386,6 +447,7 @@ namespace bjit::lower
         void advanceOwn(const Block&, const Host&, std::uint32_t, Progress& progress)
         {
             progress.FlagsHeld = false;
+            progress.Standing = NoRegister;
             progress.TargetHeld = false;
         }
 
@@ -394,7 +456,9 @@ namespace bjit::lower
         void advanceHost(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
-            progress.FlagsHeld = progress.FlagsHeld || writesFlags(host.Instructions[instruction.Code].Flags);
+            const bool leaves = writesFlags(host.Instructions[instruction.Code].Flags);
+            progress.FlagsHeld = progress.FlagsHeld || leaves;
+            progress.Standing = leaves ? instruction.FlagsWritten : progress.Standing;
             progress.TargetHeld = false;
             if (instruction.Landing != NoLabel)
             {
@@ -406,6 +470,12 @@ namespace bjit::lower
                 {
                     meet(progress.Reaching[instruction.Operands[i].Label], progress.Written);
                 }
+            }
+            // A flags register is left where its instruction goes on: not at the landing
+            // of one that faults.
+            if (instruction.FlagsWritten != NoRegister)
+            {
+                progress.Written[instruction.FlagsWritten] = true;
             }
         }
 
@@ -421,6 +491,7 @@ namespace bjit::lower
             progress.Written = *progress.Reaching[label];
             progress.Bound[label] = true;
             progress.FlagsHeld = false;
+            progress.Standing = NoRegister;
             progress.TargetHeld = false;
         }
 
@@ -463,6 +534,10 @@ namespace bjit::lower
                 {
                     return std::format("v{} is not in the block", named);
                 }
+                if (block.Registers[named].Class == RegisterClass::Flags)
+                {
+                    return std::format("f{} is an operand, and a flags register has no place", named);
+                }
                 if ((addresses || reads(operand.Access)) && !written[named])
                 {
                     return std::format("v{} is read before it is written", named);
@@ -476,9 +551,18 @@ namespace bjit::lower
         }
     }
 
-    std::expected<void, Violation> verify(const Block& block, const Host& host, bool placed)
+    std::expected<void, Violation> verify(const Block& block, const Host& host, BlockStage stage)
     {
-        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount) };
+        const bool placed = stage == BlockStage::Placed;
+        for (const Truth& truth : block.Truths)
+        {
+            const bool general = truth.Value < block.Registers.size() && block.Registers[truth.Value].Class == RegisterClass::General;
+            if (!isFlagsRegister(block, truth.Flags) || !general || truth.Condition >= host.Conditions.size())
+            {
+                return std::unexpected(Violation{ .Instruction = 0, .Reason = std::format("a truth has v{} hold what v{} says by condition {}: a general register, a flags register and a condition of {}'s they are not", truth.Value, truth.Flags, truth.Condition, host.Name) });
+            }
+        }
+        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Standing = NoRegister, .Settled = stage != BlockStage::Covered, .TargetHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount) };
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -486,6 +570,10 @@ namespace bjit::lower
             if (kind >= KindTable.size())
             {
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "its kind is unknown" });
+            }
+            if (instruction.Kind != InstructionKind::Host && (instruction.FlagsRead != NoRegister || instruction.FlagsWritten != NoRegister))
+            {
+                return std::unexpected(Violation{ .Instruction = index, .Reason = "it names a flags register, and is no instruction of the host's" });
             }
             Problem problem = checkOperands(block, instruction, placed, progress.Written);
             if (!problem)

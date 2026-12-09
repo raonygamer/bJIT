@@ -125,7 +125,9 @@ namespace bjit::lower
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)
         {
-            std::string text = nameOf(host, instruction);
+            // The flags register it leaves, as a call's result is written.
+            std::string text = instruction.FlagsWritten != NoRegister ? std::format("f{} = ", instruction.FlagsWritten) : std::string();
+            text += nameOf(host, instruction);
             // One of no bits, which has only labels, is its name alone.
             if (instruction.Width != 0)
             {
@@ -135,6 +137,10 @@ namespace bjit::lower
             {
                 text += i == 0 ? " " : ", ";
                 text += printOperand(instruction.Operands[i], host);
+            }
+            if (instruction.FlagsRead != NoRegister)
+            {
+                text += std::format(" by f{}", instruction.FlagsRead);
             }
             if (instruction.Landing != NoLabel)
             {
@@ -166,6 +172,12 @@ namespace bjit::lower
     std::string print(const Block& block, const Host& host, const bil::Block* source)
     {
         std::string text;
+        // The truths first: they are the block's, and no instruction's.
+        for (const Truth& truth : block.Truths)
+        {
+            const std::string condition = truth.Condition < host.Conditions.size() ? std::string(host.Conditions[truth.Condition]) : std::format("unknown{}", truth.Condition);
+            text += std::format("  truth v{} = f{} {}\n", truth.Value, truth.Flags, condition);
+        }
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const InstructionKind kind = block.Instructions[index].Kind;

@@ -16,6 +16,18 @@ namespace bjit::lower
         std::string Reason;
     };
 
+    // How far the stages have taken a block: each holds what the ones before it do.
+    enum class BlockStage : std::uint8_t
+    {
+        // Out of Cover: a conditional instruction may name a flags register that the
+        // host's flags no longer are where it reads.
+        Covered,
+        // Out of Settle: one that names a flags register reads the flags that stand.
+        Settled,
+        // Out of Placement: no virtual register is an operand, and spill slots are.
+        Placed
+    };
+
     // Checks what every stage must leave true of a block for host, and names the first
     // instruction where it is not:
     // - an instruction's operands are those its kind takes, and name registers that exist;
@@ -26,7 +38,10 @@ namespace bjit::lower
     //   in memory at most, accessed as it accesses them, and writes a register whole or
     //   with its upper bits zeroed;
     // - a host instruction that reads the flags has them as a host instruction before it
-    //   left them: no marker, call, exit or copy of the flags since;
+    //   left them: no marker, call, exit, label or copy of the flags since. One that names
+    //   a flags register is conditional, and reads what one instruction before it, and no
+    //   other, left by that name; settled, the host's flags are still that where it reads;
+    // - a truth is of a general register, a flags register and a condition of the host's;
     // - a host instruction that accesses the guest's memory does so at the address an i32
     //   holds, and names its landing, a label after it; no other instruction names one;
     // - a label is bound once, and something goes to it: the instruction before it, or one
@@ -35,6 +50,7 @@ namespace bjit::lower
     // - an exit taken where a call ended the block follows a call, and an exit as recorded
     //   has a call before it;
     // - the block ends with an exit always taken, and only a label follows another.
-    // Until a block is placed it has no spill slot; once placed, no virtual register.
-    std::expected<void, Violation> verify(const Block& block, const Host& host, bool placed = false);
+    // Until a block is placed it has no spill slot; once placed, no virtual register is an
+    // operand.
+    std::expected<void, Violation> verify(const Block& block, const Host& host, BlockStage stage = BlockStage::Covered);
 }

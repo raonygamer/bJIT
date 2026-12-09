@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lower/Block.hpp"
+#include "lower/Builder.hpp"
 
 #include <array>
 #include <cstdint>
@@ -89,6 +90,16 @@ namespace bjit::lower
         // The conditions its conditional instructions read the flags by, by their numbers:
         // the name of each.
         std::span<const std::string_view> Conditions;
+        // How a condition is made a value: appends instructions that leave the flags and
+        // make the general register value 1 where the flags say condition, 0 otherwise.
+        // The flags are those of the flags register, or with none, as the instruction
+        // before left them.
+        void (*MakeValue)(Builder& out, std::uint32_t value, std::uint8_t condition, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        // And how such a value is read as a condition again: appends the instruction
+        // after which the flags say ValueSet where the general register value is not
+        // zero.
+        void (*TestValue)(Builder& out, std::uint32_t value, std::uint32_t operation) = nullptr;
+        std::uint8_t ValueSet = 0;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

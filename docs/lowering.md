@@ -17,10 +17,15 @@ through the plain version of each stage. A lowered guest leaves what an interpre
 does, slot for slot: the gate below passes, and from here each step replaces generic forms
 or plain decisions with better ones.
 
-- Stages with code: Boundary, Cover, FloatControl, Placement, Verifier, the amd64 Encoder.
-  Schedule, Settle and Stacking have nothing to do yet: bIL's order stands, flags are values
-  in their slots, and no x87 value is in a host register. Demand, Dependence and Liveness
-  come with the steps that first use them.
+- Stages with code: Boundary, Cover, Settle, FloatControl, Placement, Verifier, the amd64
+  Encoder. Schedule and Stacking have nothing to do yet: bIL's order stands, and no x87
+  value is in a host register. Demand, Dependence and Liveness come with the steps that
+  first use them.
+- Settle reads a condition from the host's flags where they still hold it, and from a
+  value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
+  which leaves every condition a value. The comparisons and the carry and overflow forms
+  name the flags they leave and the value they make of them; no form reads a condition
+  from the flags yet, so every block is settled as Cover left it.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
@@ -164,8 +169,17 @@ them. The stages that are not the host's own know an instruction by that alone.
 **Flags** between host instructions are the host's own, and nothing's value: bIL's flags
 are i1s in their slots. An instruction may read them only as a host instruction before it
 left them, with nothing between that has its own way with them: a marker, a call, an exit,
-a copy of the flags themselves. Copies of other registers, to and from slots too, leave
-them, and so does making the frame, so a placed `cmp` and its `setcc` still meet.
+a label, a copy of the flags themselves. Copies of other registers, to and from slots too,
+leave them, and so does making the frame, so a placed `cmp` and its `setcc` still meet.
+
+A **flags register** is a virtual register of its own class: the flags as one instruction
+of the block left them. The instruction names the register it leaves, and a conditional
+instruction anywhere after it may name the one it reads, whatever is between: that is a
+form saying which flags it means, not that they are still the host's. Settle makes it true.
+An instruction that names none reads the flags as the instruction before it left them, as
+a form's own `bt` and `adc` do. A **truth** says a general register holds what a flags
+register says by a condition, 1 or 0: the form that made both records it, so that nothing
+makes the value twice.
 
 **Memory** is addressed by a register, the host's or one of the block's own, which the
 instruction reads whatever it does with the memory. The guest's memory is at a guest
@@ -181,13 +195,17 @@ it. The verifier follows that: at a label a register is written only if it is wh
 label is gone to from, so a landing cannot read what the access that faulted would have
 written, and the flags there are no instruction's.
 
+**Conditional instructions** read the flags by one of the host's conditions, which the
+instruction carries beside its code: amd64's `set`, `cmov` and `j`, each of its sixteen
+conditions. One's name ends with its condition's (`sete`, `cmovne`, `jb`).
+
 **Jumps** within a block are host instructions with a label as an operand, where the host
-description says the instruction takes one: `jz` and `jnz` on amd64, which read the flags.
+description says the instruction takes one: `j` on amd64, a conditional instruction.
 One goes on at its label or at the next instruction. It is of no width, and prints as its
 name and its label.
 
-**Placed**, a block names no virtual register: each operand is a host register, memory, an
-immediate or a spill slot. The plain Placement gives every virtual register a slot of its
+**Placed**, a block has no virtual register as an operand: each is a host register, memory,
+an immediate or a spill slot. Flags registers stay named, for the verifier. The plain Placement gives every virtual register a slot of its
 own; around a host instruction it copies the operands read from their slots into the host's
 temporaries, which hold nothing between two instructions, and the operands written back
 after it; a register that addresses memory is read so. Calls take the slots themselves.
@@ -213,6 +231,37 @@ generic form too: the exit leaves through the dispatcher, for where the record s
 takes whatever the interpreter prepares, so an operation without one is a block the
 interpreter cannot run either. The census counts generic forms chosen; the goal for
 BLACK is zero, but a block with generic forms is a correct block.
+
+## Settle
+
+A comparison's result is a condition of the host's flags before it is a value, and what
+reads it next (a jump, a conditional move, a set) reads flags. A form says so with a flags
+register: the comparing instruction names the register it leaves, and the instruction
+that reads the condition names it too, however far after. Settle then decides, for each
+such read, where the condition is read from:
+
+- **a value**, the plain version: a general register that holds the condition as 1 or 0,
+  the one a truth names or one Settle makes where the flags register is left (`MakeValue`,
+  the host's instructions for it, which leave the flags). The read becomes the host's test
+  of that register (`TestValue`) and the same instruction by the condition the test
+  leaves where the value is set;
+- **the flags themselves**, the optimization: where the register the read names is still
+  what the host's flags hold, the read stays as it is. Nothing between the two has its own
+  way with the flags, or writes them: Settle walks the block as the verifier does, with
+  its own tests counted.
+
+A test Settle adds writes the flags, so a read after it that named what stood before is
+of a value too. One that names no register and would read past such a test is a form's
+defect, and fails the stage.
+
+Settled, a block's reads of a flags register are all of the flags that stand, and the
+verifier holds every later stage to it: FloatControl and Placement add copies, which leave
+the flags. `LoweringOptimization::Flags` switches the optimization off (`--without=flags`),
+which leaves every condition a value.
+
+Guest flags are not Settle's yet: bIL's flags are i1s stored to their slots' bits, each
+from its own value. Keeping them in the host's flags across a block's edge, where a linked
+exit has them at home, comes with Boundary's home registers (2c).
 
 ## Boundary
 
@@ -328,7 +377,8 @@ Every phase step passes, before it is pushed:
    Cover's choices, Schedule against Dependence, allocation under pressure, Stacking, edge
    contracts at links, Verifier rejecting broken blocks, every operation having its form.
    Forms run against the interpreter on bIL the tests build, over each type they take and
-   the values at each width's ends (LowerTest's `BothWays`).
+   the values at each width's ends (`BothWays`), lowered with every optimization and
+   again with each of the others off.
 2. **Differential checksums**, `tools/check-modes.sh`. Each test's guest runs are hashed as
    they stop: the stop, the registers, and the image's loaded sections. Lowered must equal
    interpreted exactly, undefined flags included; the directly translated modes must equal
@@ -336,7 +386,8 @@ Every phase step passes, before it is pushed:
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
-   script's `generic` modes run lowered `--without=forms`.
+   script's `generic` modes run lowered `--without=forms`, and `plain-flags`
+   `--without=flags`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

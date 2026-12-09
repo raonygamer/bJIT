@@ -103,13 +103,30 @@ namespace bjit::tests
         {
             return std::format("the interpreter does not take the block: {}", prepared.error().Message);
         }
-        ThreadContext interpreted = start;
-        const bil::BlockExit exit = m_Interpreter.run(*prepared, &interpreted);
-        leaveAsRecorded(&interpreted, &exit);
-        const std::vector<std::byte> interpretedLeft = m_Left ? m_Left() : std::vector<std::byte>();
+        Reference reference{ .State = start, .Left = {} };
+        const bil::BlockExit exit = m_Interpreter.run(*prepared, &reference.State);
+        leaveAsRecorded(&reference.State, &exit);
+        reference.Left = m_Left ? m_Left() : std::vector<std::byte>();
+        // With every optimization but forms, which the caller chooses by the table, and
+        // with each of them off: what the others stand on.
+        if (std::optional<std::string> all = differenceFrom(reference, code, *prepared, start, forms, generic, AllLoweringOptimizations))
+        {
+            return all;
+        }
+        constexpr LoweringOptimizations PlainFlags = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Flags);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainFlags))
+        {
+            return "without flags: " + *plain;
+        }
+        return std::nullopt;
+    }
 
+    std::optional<std::string> BothWays::differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations)
+    {
+        const ThreadContext& interpreted = reference.State;
+        const std::vector<std::byte>& interpretedLeft = reference.Left;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
-        const auto lowering = lower::lower({ .Code = code, .Prepared = *prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, m_Log, false);
+        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, optimizations, m_Log, false);
         if (!lowering)
         {
             return std::format("{}: {}", lowering.error().Stage, lowering.error().Reason);

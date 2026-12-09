@@ -4,6 +4,8 @@
 #include "lower/Failure.hpp"
 #include "lower/Form.hpp"
 
+#include <bjit/Execution.hpp>
+
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -41,10 +43,11 @@ namespace bjit::lower
     };
 
     // Runs the stages on source, in the order docs/lowering.md gives, the verifier after
-    // each that changes the block: Boundary, Cover with forms and the generic form,
-    // FloatControl and Placement. Schedule, Settle and Stacking have nothing to do yet:
-    // bIL's order stands, flags are values in their slots, and no x87 value is in a
-    // register. Each stage tells log of its work, and where staged, leaves its block's
-    // text.
-    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, const Log& log, bool staged);
+    // each: Boundary, Cover with the host's forms and the generic form, Settle,
+    // FloatControl and Placement. Schedule and Stacking have nothing to do yet: bIL's
+    // order stands, and no x87 value is in a register. Each stage runs its plain version
+    // but where optimizations has its optimization: without Forms, Cover takes every
+    // operation by the generic form; without Flags, Settle reads every condition from a
+    // value. Each stage tells log of its work, and where staged, leaves its block's text.
+    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged);
 }

@@ -112,7 +112,7 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
         }
-        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .LabelCount = 0 }, .GenericForms = 0 };
+        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0 };
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
         std::uint32_t landing = NoLabel;

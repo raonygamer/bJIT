@@ -23,11 +23,9 @@ namespace bjit::lower
         const Host& Target;
     };
 
-    // Of CoverTarget::RegisterOf: a value that has no virtual register.
-    constexpr std::uint32_t NoRegister = UINT32_MAX;
-
     // Where a form's expansion goes: the block being built, the virtual register of each
-    // of the bIL block's values that has one so far, the label of the block's landing,
+    // of the bIL block's values that has one so far, NoRegister of the others, the label
+    // of the block's landing,
     // NoLabel until a form asks for it, and the contract at the block's edges, which a form
     // that leaves the block brings guest state to.
     struct CoverTarget

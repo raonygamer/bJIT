@@ -274,9 +274,11 @@ namespace bjit::lower::amd64
         {
             const auto width = static_cast<std::uint8_t>(std::max<unsigned>(bil::bitWidth(operandType(source, index, 0)), ByteWidth));
             const std::uint32_t result = define(source, index, target);
+            const std::uint32_t flags = target.Out.flags();
             target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
-            target.Out.host(codeOf(Code::Compare), width, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+            target.Out.leaving(flags, codeOf(Code::Compare), width, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
             target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
+            target.Out.truth(flags, conditionOf(Holds), result);
         }
 
         // The carry or borrow in made the host's, the sum or difference with it made in the
@@ -288,11 +290,13 @@ namespace bjit::lower::amd64
             const bil::Type type = operandType(source, index, 0);
             const std::uint32_t result = define(source, index, target);
             const std::uint32_t computed = target.Out.add(type);
+            const std::uint32_t flags = target.Out.flags();
             target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
             target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::BitTest), HalfWidth, { operandOf(source, index, 2, target), immediateOperand(0) }, index);
-            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            target.Out.leaving(flags, codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
             target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
+            target.Out.truth(flags, conditionOf(Holds), result);
         }
 
         // The result becomes operand 2, then operand 1 where the condition is not zero.

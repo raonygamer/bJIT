@@ -14,7 +14,7 @@
 // between bIL and host code exchange. See docs/lowering.md.
 namespace bjit::lower
 {
-    // What a register holds. Virtual registers are of the first three; the rest are
+    // What a register holds. Virtual registers are of the first four; the rest are
     // registers only a host has.
     enum class RegisterClass : std::uint8_t
     {
@@ -24,7 +24,10 @@ namespace bjit::lower
         Vector,
         // An x87 value, an f80.
         Float,
-        // The host's flags.
+        // The host's flags. A virtual one, a flags register, is the flags as one
+        // instruction of the block left them: no place of its own, only what the
+        // instructions that read a condition name, for Settle to have them read it where
+        // the host's flags still are that, or from a value where they are not.
         Flags,
         // What the host's vector arithmetic rounds by: MXCSR.
         VectorControl,
@@ -259,6 +262,8 @@ namespace bjit::lower
     constexpr std::uint32_t NoOperation = UINT32_MAX;
     // Of Instruction::Landing: no label.
     constexpr std::uint32_t NoLabel = UINT32_MAX;
+    // No register of the block's.
+    constexpr std::uint32_t NoRegister = UINT32_MAX;
 
     struct Instruction
     {
@@ -281,6 +286,13 @@ namespace bjit::lower
         // that the block goes on at where the access faults. The fault is the thread's
         // stop by then, and nothing the instruction writes is written.
         std::uint32_t Landing = NoLabel;
+        // Of a host instruction that writes the flags: the flags register that is the
+        // flags as it leaves them, where a form gave them one.
+        std::uint32_t FlagsWritten = NoRegister;
+        // Of a conditional instruction: the flags register it reads its condition of,
+        // whatever the host's flags hold where it is until the block is settled. With
+        // none, it reads them as the instruction before it left them.
+        std::uint32_t FlagsRead = NoRegister;
     };
 
     // A guest instruction in the block: At, the one after it at Next. A hooked one goes to
@@ -312,6 +324,15 @@ namespace bjit::lower
         Address Source = 0;
     };
 
+    // A general register that holds what a flags register says by a condition of the
+    // host's: 1 where it says so, 0 otherwise, from where the flags register is left.
+    struct Truth
+    {
+        std::uint32_t Flags = NoRegister;
+        std::uint8_t Condition = 0;
+        std::uint32_t Value = NoRegister;
+    };
+
     struct Block
     {
         // The guest address the block starts at.
@@ -321,6 +342,8 @@ namespace bjit::lower
         std::vector<Marker> Markers;
         std::vector<GenericCall> Calls;
         std::vector<StopRecord> Stops;
+        // The conditions that are in a register too, each once.
+        std::vector<Truth> Truths;
         // How many labels it has, numbered from 0.
         std::uint32_t LabelCount = 0;
     };

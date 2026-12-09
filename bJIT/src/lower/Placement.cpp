@@ -203,7 +203,7 @@ namespace bjit::lower
 
     std::expected<Placed, Failure> place(const Block& block, const Host& host)
     {
-        Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .LabelCount = block.LabelCount }, .SlotCount = static_cast<std::uint32_t>(block.Registers.size()) };
+        Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = static_cast<std::uint32_t>(block.Registers.size()) };
         placed.Code.Instructions.reserve(block.Instructions.size());
         PlainPlacement placement(block, host, placed.Code);
         if (std::optional<Failure> failure = placement.run())

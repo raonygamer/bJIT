@@ -111,14 +111,17 @@ namespace bjit
         // The host's own instructions for the bIL operations it has forms of. Without it,
         // every operation is a call of its interpreter handler.
         Forms = 1u << 0,
+        // A condition read from the host's flags where they still hold it. Without it,
+        // every condition is made a value in a register, and read from that.
+        Flags = 1u << 1,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3;
 
-    // The name an optimization is chosen by, as "forms"; and the one of that name, or
-    // zero where there is none.
+    // The name an optimization is chosen by, "forms" and "flags"; and the one of that
+    // name, or zero where there is none.
     BJIT_API std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept;
     BJIT_API LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept;
 

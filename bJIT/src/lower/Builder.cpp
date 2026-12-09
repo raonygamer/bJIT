@@ -97,9 +97,28 @@ namespace bjit::lower
         }
     }
 
-    void Builder::conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation)
+    std::uint32_t Builder::flags()
+    {
+        m_Block.Registers.push_back({ .Class = RegisterClass::Flags, .Type = bil::Type::I1 });
+        return static_cast<std::uint32_t>(m_Block.Registers.size() - 1);
+    }
+
+    void Builder::leaving(std::uint32_t flags, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation, std::uint32_t landing)
+    {
+        host(code, width, operands, operation, landing);
+        m_Block.Instructions.back().FlagsWritten = flags;
+    }
+
+    void Builder::conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation, std::uint32_t flags)
     {
         host(code, width, operands, operation);
-        m_Block.Instructions.back().FlagCondition = condition;
+        Instruction& instruction = m_Block.Instructions.back();
+        instruction.FlagCondition = condition;
+        instruction.FlagsRead = flags;
+    }
+
+    void Builder::truth(std::uint32_t flags, std::uint8_t condition, std::uint32_t value)
+    {
+        m_Block.Truths.push_back({ .Flags = flags, .Condition = condition, .Value = value });
     }
 }

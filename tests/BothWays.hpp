@@ -7,6 +7,8 @@
 #include "lower/Form.hpp"
 #include "support/Log.hpp"
 
+#include <bjit/Execution.hpp>
+
 #include <asmjit/x86.h>
 
 #include <cstddef>
@@ -36,7 +38,9 @@ namespace bjit::tests
         // flags, which bIL does not keep, where the guest goes on or why it stops, and
         // what observe is told. A block that cannot be run both ways differs, and so does
         // one that leaves another count of its operations to the generic form than
-        // generic, where that is given.
+        // generic, where that is given. The block is lowered with forms and every other
+        // optimization of the lowering, then with each of the others off, and must leave
+        // the same each time.
         std::optional<std::string> difference(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic = std::nullopt);
 
         // Whether it leaves the same, with generic of its operations left to the generic
@@ -44,6 +48,16 @@ namespace bjit::tests
         bool agree(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::uint32_t generic);
 
     private:
+        // What the interpreter left: the state, and what observe is told.
+        struct Reference
+        {
+            ThreadContext State;
+            std::vector<std::byte> Left;
+        };
+
+        // The difference of the block lowered with optimizations from the reference.
+        std::optional<std::string> differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations);
+
         asmjit::JitRuntime m_Runtime;
         std::optional<ExecutionStubTable> m_Stubs;
         // The table of indirect entries, as BlockLinker has it with no block in it.
