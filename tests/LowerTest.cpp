@@ -1803,7 +1803,8 @@ namespace bjit::tests
                 const std::string text = print(loading->Code, host);
                 BJIT_CHECK(text.find("  copy v0, rsi\n  mov.32 v1, guest[v0]:4 faults L0\n  copy rax, v1\n") != std::string::npos);
                 BJIT_CHECK(generalCopies(loading->Code) == std::pair(general, std::size_t{ 0 }));
-                BJIT_CHECK(text.ends_with("  copy [r15+0x1c]:4, rdi\n  exit stopped\n"));
+                // The XMM registers after them, which stay in their homes too.
+                BJIT_CHECK(text.find("  copy [r15+0x1c]:4, rdi\n  copy [r15+0xb0]:16, xmm0\n") != std::string::npos && text.ends_with("  copy [r15+0x120]:16, xmm7\n  exit stopped\n"));
             }
         });
 

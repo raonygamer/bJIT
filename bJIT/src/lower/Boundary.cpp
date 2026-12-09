@@ -37,7 +37,9 @@ namespace bjit::lower
         for (std::size_t i = 0; i < count; i++)
         {
             const HostRegister reg = host.Homes[i].Register;
-            if (resident && reg.Class == RegisterClass::General)
+            // The registers that hold values: a control register's part stays where the
+            // code that runs needs it.
+            if (resident && (reg.Class == RegisterClass::General || reg.Class == RegisterClass::Vector))
             {
                 within[i] = Location::Home;
             }

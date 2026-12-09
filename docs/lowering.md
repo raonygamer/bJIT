@@ -24,7 +24,8 @@ or plain decisions with better ones.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
-- Boundary keeps the guest's general registers in their homes within a block, and
+- Boundary keeps the guest's general registers, and since 4a-4 its XMM registers, in
+  their homes within a block, and
   brings them to the context around a generic form's call and at the landing;
   `LoweringOptimization::Homes` switches that off (`--without=homes`), which leaves all of
   guest state in the context between a block's edges.
@@ -401,7 +402,8 @@ stops the thread, whose code makes the stop the thread's from the block's record
 optimization, leaves parts where they are: home registers through the block and its
 linked exits, x87 values on the host's stack (5b).
 
-The resident Boundary has the guest's general registers in their homes within the block
+The resident Boundary has the guest's general registers and its XMM registers, the
+registers that hold values, in their homes within the block
 too (`boundary(host, true)`), so `synchronize` has nothing to do for them at entry, around
 a hooked or watched instruction and at a linked exit: a block of forms that is entered and
 left by linked jumps never has them in the context. A form of a `getstate` or a `setstate`
