@@ -8,7 +8,8 @@
 // it: the x87 registers in FPR by their physical numbers, TOP in FPUTop, C0 to C3 in
 // FPUStatus, the tags in FPUTags, and the MMX registers in MM, apart from the x87's. The
 // control word stays the host's, as MXCSR does. The host's x87 holds nothing of the
-// title's in between, and is the lowering's own to compute with.
+// title's in between, and is the lowering's own to compute with: a block keeps values on
+// it, and empties it before code that uses it and where it leaves. A fault empties it too.
 //
 // Code that works on the x87 or MMX state in the host's (an instruction's generic
 // lowering, a translation rule's x86 code, a patch point's hook) finds that state in the

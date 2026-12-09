@@ -728,6 +728,7 @@ namespace bjit::lower::amd64
                     {
                         return std::nullopt;
                     }
+                    dropDeadX87();
                 }
                 return fail(m_Instruction);
             }
@@ -932,6 +933,40 @@ namespace bjit::lower::amd64
                         continue;
                     }
                     m_StoredInto[result] = j;
+                }
+                // The last op whose code may push each value onto the host's x87: its users,
+                // and the users of those computed where they are used, on to the f80s kept
+                // where they are computed. A register or flag the block sets may be computed
+                // as late as the block's end.
+                // See lastUse: later ops first, so that a narrowing's is whole when it is
+                // passed on.
+                m_LastUse.assign(m_User.begin(), m_User.begin() + count);
+                for (std::uint32_t i = count; i-- > 0;)
+                {
+                    const Op& op = m_Ops[i];
+                    if (op.Code == Opcode::FConvert && op.DataType != Type::F80 && m_Users[i] != 0)
+                    {
+                        m_LastUse[op.Operands[0]] = std::max(m_LastUse[op.Operands[0]], m_LastUse[i]);
+                    }
+                }
+                m_X87Stack.clear();
+                m_X87Above = 0;
+                m_Reach.assign(count, 0);
+                for (std::uint32_t j = count; j-- > 0;)
+                {
+                    if (m_Covered[j])
+                    {
+                        continue;
+                    }
+                    const Op& op = m_Ops[j];
+                    const bool late = op.Code == Opcode::SetState && !isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate));
+                    const std::uint32_t reach = late ? static_cast<std::uint32_t>(count - 1) : op.DataType == Type::F80 && !fusable(j) ? j
+                                                                                                                                       : std::max(j, m_Reach[j]);
+                    const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+                    for (std::uint32_t operand = 0; operand < operandCount; operand++)
+                    {
+                        m_Reach[op.Operands[operand]] = std::max(m_Reach[op.Operands[operand]], reach);
+                    }
                 }
             }
 
@@ -2059,7 +2094,7 @@ namespace bjit::lower::amd64
                 {
                     if (instruction.Barrier)
                     {
-                        if (!home())
+                        if (!home() || !settleX87(m_At))
                         {
                             return false;
                         }
@@ -2076,7 +2111,8 @@ namespace bjit::lower::amd64
                 }
                 if (instruction.Barrier || instruction.GenericLowering)
                 {
-                    if (!home(seenOf(read)))
+                    // The host's x87 emptied: the generic lowering and a hook or watch use it.
+                    if (!home(seenOf(read)) || !settleX87(m_At))
                     {
                         return false;
                     }
@@ -3123,7 +3159,7 @@ namespace bjit::lower::amd64
                     }
                 }
                 restoreFlags();
-                if (!home())
+                if (!home() || !settleX87(m_At + 1))
                 {
                     return false;
                 }
@@ -3856,33 +3892,159 @@ namespace bjit::lower::amd64
             // again, as FSTP and FLD would round it.
             std::uint32_t lastUse(std::uint32_t value) const
             {
-                std::uint32_t last = m_User[value];
-                for (std::uint32_t i = value + 1; i < m_Ops.size(); i++)
-                {
-                    const Op& op = m_Ops[i];
-                    if (op.Code == Opcode::FConvert && op.Operands[0] == value && op.DataType != Type::F80 && m_Users[i] != 0)
-                    {
-                        last = std::max(last, lastUse(i));
-                    }
-                }
-                return last;
+                return m_LastUse[value];
             }
 
-            // The f80 at value, computed now and kept where it is not fusable.
+            // The f80 at value, computed now and kept where it is not fusable: on the host's
+            // x87, under what is pushed after.
             bool keepX87(std::uint32_t value)
             {
-                if (!m_Needed[value] || fusable(value) || m_Spill[value] != Nothing)
+                if (!m_Needed[value] || fusable(value) || kept(value))
                 {
                     return true;
                 }
-                const std::optional<std::uint32_t> cell = newSpillCell();
-                if (!cell || !pushX87(value, 0))
+                if (!pushX87(value, 0))
                 {
                     return false;
                 }
-                m_Spill[value] = *cell;
-                inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                m_X87Stack.push_back(value);
                 return true;
+            }
+
+            // Whether the f80 at value is kept, on the host's x87 or in a cell, rather than
+            // computed where it is used.
+            bool kept(std::uint32_t value) const
+            {
+                return m_Spill[value] != Nothing || stackIndex(value).has_value();
+            }
+
+            // The ST number of a value kept on the host's x87, under what is pushed above.
+            std::optional<std::uint32_t> stackIndex(std::uint32_t value) const
+            {
+                const auto at = std::ranges::find(m_X87Stack, value);
+                if (at == m_X87Stack.end())
+                {
+                    return std::nullopt;
+                }
+                return static_cast<std::uint32_t>(m_X87Stack.end() - at - 1);
+            }
+
+            // Pops the kept value at ST(index): FSTP moves the one at ST(0) into its place.
+            void dropX87(std::uint32_t index)
+            {
+                inst(x86::Inst::kIdFstp, { x86::st(index) });
+                const std::size_t at = m_X87Stack.size() - 1 - index;
+                m_X87Stack[at] = m_X87Stack.back();
+                m_X87Stack.pop_back();
+            }
+
+            // Moves the kept value at ST(index) into a cell, where it is kept instead.
+            bool spillX87(std::uint32_t index)
+            {
+                const std::optional<std::uint32_t> cell = newSpillCell();
+                if (!cell)
+                {
+                    return false;
+                }
+                if (index != 0)
+                {
+                    inst(x86::Inst::kIdFxch, { x86::st(index) });
+                    std::swap(m_X87Stack[m_X87Stack.size() - 1 - index], m_X87Stack.back());
+                }
+                m_Spill[m_X87Stack.back()] = *cell;
+                inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                m_X87Stack.pop_back();
+                return true;
+            }
+
+            // Pops the kept values no op from m_At on pushes, after the statement at m_At.
+            void dropDeadX87()
+            {
+                for (std::uint32_t index = 0; index < m_X87Stack.size();)
+                {
+                    if (m_Reach[m_X87Stack[m_X87Stack.size() - 1 - index]] <= m_At)
+                    {
+                        dropX87(index);
+                        continue;
+                    }
+                    index++;
+                }
+            }
+
+            // Empties the host's x87 for code that uses it or for leaving: the values ops from
+            // op from on push moved into cells, the rest popped.
+            bool settleX87(std::uint32_t from)
+            {
+                while (!m_X87Stack.empty())
+                {
+                    if (m_Reach[m_X87Stack.back()] >= from)
+                    {
+                        if (!spillX87(0))
+                        {
+                            return failed(m_Instruction);
+                        }
+                        continue;
+                    }
+                    dropX87(0);
+                }
+                return true;
+            }
+
+            // Room on the host's x87 for code that pushes need values at most, made where
+            // nothing is pushed above the kept values: those pushed furthest on moved into
+            // cells.
+            bool roomX87(std::uint32_t need)
+            {
+                while (m_X87Stack.size() + need > RegisterCount)
+                {
+                    if (m_X87Above != 0 || m_X87Stack.empty())
+                    {
+                        return false;
+                    }
+                    std::uint32_t victim = 0;
+                    for (std::uint32_t index = 1; index < m_X87Stack.size(); index++)
+                    {
+                        if (m_Reach[m_X87Stack[m_X87Stack.size() - 1 - index]] > m_Reach[m_X87Stack[m_X87Stack.size() - 1 - victim]])
+                        {
+                            victim = index;
+                        }
+                    }
+                    if (!spillX87(victim))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // How many host x87 registers pushX87 takes to push value: at most, its own and
+            // those it pushes above it meanwhile.
+            std::uint32_t x87Need(std::uint32_t value) const
+            {
+                if (kept(value))
+                {
+                    return 1;
+                }
+                const Op& op = opOf(value);
+                // An f80 narrowed and back, through a cell.
+                if (op.Code == Opcode::FConvert && opOf(op.Operands[0]).Code == Opcode::FConvert && opOf(opOf(op.Operands[0]).Operands[0]).DataType == Type::F80)
+                {
+                    return x87Need(opOf(op.Operands[0]).Operands[0]);
+                }
+                std::uint32_t pushed = 0;
+                std::uint32_t most = 1;
+                const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+                for (std::uint32_t operand = 0; operand < operandCount; operand++)
+                {
+                    if (opOf(op.Operands[operand]).DataType == Type::F80)
+                    {
+                        most = std::max(most, x87Need(op.Operands[operand]));
+                        pushed++;
+                    }
+                }
+                // FPTAN's 1 and FLD1 under FYL2X's operand take one more.
+                const std::uint32_t extra = op.Code == Opcode::FTan || op.Code == Opcode::FLog2 ? 1 : 0;
+                return most + (pushed == 0 ? 0 : pushed - 1) + extra;
             }
 
             // An x87 register's cell, of a getstate, setstate, getstateat or setstateat: at
@@ -4237,12 +4399,35 @@ namespace bjit::lower::amd64
                 { Opcode::FDiv, x86::Inst::kIdFdiv, x86::Inst::kIdFidiv, x86::Inst::kIdFdivp },
             };
 
-            // value pushed onto the host's x87 stack, which holds depth values below it.
+            // What run returns, where code it runs may push values of its own onto the host's
+            // x87 above depth values the code calling it pushed.
+            template <typename Run>
+            auto above(std::uint32_t depth, const Run& run)
+            {
+                m_X87Above += depth;
+                auto result = run();
+                m_X87Above -= depth;
+                return result;
+            }
+
+            // value pushed onto the host's x87 stack, which holds depth values below it, above
+            // those code it runs in pushed and the values kept there. At the start of a
+            // statement's pushes, room is made for those it takes.
             bool pushX87(std::uint32_t value, std::uint32_t depth)
             {
-                if (depth >= RegisterCount)
+                if (m_X87Above == 0 && depth == 0 && !roomX87(x87Need(value)))
                 {
                     return false;
+                }
+                const std::uint32_t under = m_X87Above + depth;
+                if (under + m_X87Stack.size() >= RegisterCount)
+                {
+                    return false;
+                }
+                if (const std::optional<std::uint32_t> index = stackIndex(value))
+                {
+                    inst(x86::Inst::kIdFld, { x86::st(under + *index) });
+                    return true;
                 }
                 if (m_Spill[value] != Nothing)
                 {
@@ -4265,7 +4450,10 @@ namespace bjit::lower::amd64
                     return pushConstant(op);
                 case Opcode::GetState:
                 case Opcode::GetStateAt: {
-                    const std::optional<x86::Mem> cell = registerCell(op);
+                    const std::optional<x86::Mem> cell = above(depth, [&]
+                    {
+                        return registerCell(op);
+                    });
                     if (!cell)
                     {
                         return false;
@@ -4290,7 +4478,10 @@ namespace bjit::lower::amd64
                         inst(x86::Inst::kIdFld, { spillCell(*cell, size) });
                         return true;
                     }
-                    const std::optional<X87Source> source = x87Source(value);
+                    const std::optional<X87Source> source = above(depth, [&]
+                    {
+                        return x87Source(value);
+                    });
                     if (!source)
                     {
                         return false;
@@ -4331,10 +4522,13 @@ namespace bjit::lower::amd64
                     // instruction's operand.
                     const std::uint32_t right = op.Operands[1];
                     const Op& rightOp = opOf(right);
-                    const bool fromMemory = m_Spill[right] == Nothing && (rightOp.Code == Opcode::FConvert || (rightOp.Code == Opcode::IntToFloat && widthOf(opOf(rightOp.Operands[0]).DataType) != 64));
+                    const bool fromMemory = !kept(right) && (rightOp.Code == Opcode::FConvert || (rightOp.Code == Opcode::IntToFloat && widthOf(opOf(rightOp.Operands[0]).DataType) != 64));
                     if (fromMemory)
                     {
-                        if (const std::optional<X87Source> source = x87Source(right))
+                        if (const std::optional<X87Source> source = above(depth + 1, [&]
+                        {
+                            return x87Source(right);
+                        }))
                         {
                             inst(source->Integer ? form.Integer : form.Real, { source->Memory });
                             return true;
@@ -4390,7 +4584,7 @@ namespace bjit::lower::amd64
                     return unary(x86::Inst::kIdFcos);
                 case Opcode::FTan:
                     // FPTAN pushes 1 after the tangent.
-                    if (!unary(x86::Inst::kIdFptan))
+                    if (under + 1 + m_X87Stack.size() >= RegisterCount || !unary(x86::Inst::kIdFptan))
                     {
                         return false;
                     }
@@ -4428,7 +4622,7 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::FLog2:
                     // 1 · log2(x), by FYL2X.
-                    if (depth + 1 >= RegisterCount)
+                    if (under + 1 + m_X87Stack.size() >= RegisterCount)
                     {
                         return false;
                     }
@@ -4440,17 +4634,26 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdFyl2x, {});
                     return true;
                 case Opcode::UnpackF80: {
-                    if (const std::optional<x86::Mem> memory = extendedOperand(value))
+                    if (const std::optional<x86::Mem> memory = above(depth, [&]
+                    {
+                        return extendedOperand(value);
+                    }))
                     {
                         inst(x86::Inst::kIdFld, { *memory });
                         return true;
                     }
-                    return pushHalves(op);
+                    return above(depth, [&]
+                    {
+                        return pushHalves(op);
+                    });
                 }
                 case Opcode::Select: {
                     // The condition as a bit before the pushes change the flags, then FCMOVNE
                     // of the true one over the false one.
-                    const std::optional<std::uint32_t> condition = computeBit(op.Operands[0]);
+                    const std::optional<std::uint32_t> condition = above(depth, [&]
+                    {
+                        return computeBit(op.Operands[0]);
+                    });
                     if (!condition || !pushX87(op.Operands[1], depth) || !pushX87(op.Operands[2], depth + 1))
                     {
                         return false;
@@ -4505,11 +4708,11 @@ namespace bjit::lower::amd64
             {
                 const std::uint32_t right = op.Operands[1];
                 const Op& rightOp = opOf(right);
-                if (op.Code == Opcode::FMul && rightOp.Code == Opcode::FLog2 && m_Spill[right] == Nothing)
+                if (op.Code == Opcode::FMul && rightOp.Code == Opcode::FLog2 && !kept(right))
                 {
                     std::uint32_t x = rightOp.Operands[0];
                     const Op& sum = opOf(x);
-                    const bool plusOne = sum.Code == Opcode::FAdd && m_Spill[x] == Nothing && isX87Constant(sum.Operands[1], lift::x87constants::One) && sum.Operands[2] == op.Operands[2];
+                    const bool plusOne = sum.Code == Opcode::FAdd && !kept(x) && isX87Constant(sum.Operands[1], lift::x87constants::One) && sum.Operands[2] == op.Operands[2];
                     if (plusOne)
                     {
                         x = sum.Operands[0];
@@ -4522,7 +4725,7 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const Op& leftOp = opOf(op.Operands[0]);
-                if (op.Code == Opcode::FSub && leftOp.Code == Opcode::FExp2 && m_Spill[op.Operands[0]] == Nothing && isX87Constant(right, lift::x87constants::One))
+                if (op.Code == Opcode::FSub && leftOp.Code == Opcode::FExp2 && !kept(op.Operands[0]) && isX87Constant(right, lift::x87constants::One))
                 {
                     if (!pushX87(leftOp.Operands[0], depth))
                     {
@@ -4573,7 +4776,7 @@ namespace bjit::lower::amd64
             // does: 111 unordered, 100 equal, 001 less, 000 greater.
             bool compareX87(std::uint32_t left, std::uint32_t right)
             {
-                if (!pushX87(right, 0) || !pushX87(left, 1))
+                if ((m_X87Above == 0 && !roomX87(std::max(x87Need(right), 1 + x87Need(left)))) || !pushX87(right, 0) || !pushX87(left, 1))
                 {
                     return false;
                 }
@@ -4673,7 +4876,7 @@ namespace bjit::lower::amd64
                 }
                 const std::uint32_t operand = op.Operands[0];
                 const Op& rounded = opOf(operand);
-                if (rounded.Code == Opcode::FRound && m_Spill[operand] == Nothing && isX87Rounding(rounded.Operands[1]))
+                if (rounded.Code == Opcode::FRound && !kept(operand) && isX87Rounding(rounded.Operands[1]))
                 {
                     return X87Integer{ .Operand = rounded.Operands[0], .Store = x86::Inst::kIdFistp };
                 }
@@ -4758,6 +4961,11 @@ namespace bjit::lower::amd64
                 }
                 else if (stored.Code == Opcode::FloatToInt && opOf(stored.Operands[0]).DataType == Type::F80)
                 {
+                    // An integer a register has already is stored from it.
+                    if (m_Value[value] != Nothing)
+                    {
+                        return std::nullopt;
+                    }
                     const std::optional<X87Integer> integer = x87Integer(value);
                     if (!integer)
                     {
@@ -7014,6 +7222,17 @@ namespace bjit::lower::amd64
             static thread_local inline std::vector<std::uint32_t> s_Spill;
             // The FloatSpill cell each f80 value is kept in, once computed, if any.
             std::vector<std::uint32_t>& m_Spill = s_Spill;
+            static thread_local inline std::vector<std::uint32_t> s_LastUse;
+            // See lastUse.
+            std::vector<std::uint32_t>& m_LastUse = s_LastUse;
+            static thread_local inline std::vector<std::uint32_t> s_Reach;
+            // The last op whose code may push each value onto the host's x87.
+            std::vector<std::uint32_t>& m_Reach = s_Reach;
+            // The f80s kept on the host's x87 between statements, the last at ST(0), and the
+            // values pushed above them by the code being selected, which they are under.
+            static thread_local inline std::vector<std::uint32_t> s_X87Stack;
+            std::vector<std::uint32_t>& m_X87Stack = s_X87Stack;
+            std::uint32_t m_X87Above = 0;
             std::uint32_t m_SpillCount = 0;
             std::uint32_t m_TemporaryCount = 0;
             // The FloatSpill cell RFLAGS is kept in across an x87 instruction's bookkeeping,

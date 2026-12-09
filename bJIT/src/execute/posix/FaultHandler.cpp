@@ -3,6 +3,8 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/CodeCache.hpp"
 
+#include <bjit/Execution.hpp>
+
 #include <array>
 #include <cerrno>
 #include <csetjmp>
@@ -63,6 +65,26 @@ namespace bjit
         }
 #endif
 
+#if defined(__aarch64__)
+        void emptyX87(ucontext_t&)
+        {
+        }
+#else
+        // TOP, in the x87 status word.
+        constexpr std::uint16_t X87Top = 0x3800;
+
+        // Lowered code keeps values of its own on the host's x87, nothing of the title's:
+        // emptied for the code after.
+        void emptyX87(ucontext_t& machine)
+        {
+            if (executionMode() == ExecutionMode::Lowered && machine.uc_mcontext.fpregs)
+            {
+                machine.uc_mcontext.fpregs->ftw = 0;
+                machine.uc_mcontext.fpregs->swd &= static_cast<std::uint16_t>(~X87Top);
+            }
+        }
+#endif
+
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
         std::array<struct sigaction, s_Signals.size()> s_Previous{};
@@ -103,6 +125,7 @@ namespace bjit
                     context->Fault = faultKind(signal);
                     context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
                     programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                    emptyX87(machine);
                     return;
                 }
             }
