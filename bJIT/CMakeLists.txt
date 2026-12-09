@@ -45,6 +45,9 @@ set(BJIT_SOURCES
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
+    src/lower/Builder.cpp
+    src/lower/Printer.cpp
+    src/lower/Verifier.cpp
     src/magnum/BlockPass.cpp
     src/magnum/DeadOperationElimination.cpp
     src/magnum/DeadStateElimination.cpp
@@ -78,6 +81,10 @@ set(BJIT_SOURCES
 list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_ARCHITECTURE}/ExecutionStubTable.cpp src/translate/${BJIT_HOST_ARCHITECTURE}/Translator.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
     list(APPEND BJIT_SOURCES src/translate/aarch64/BlockBuilder.cpp src/translate/aarch64/BlockBuilderVector.cpp src/translate/aarch64/BlockBuilderX87.cpp)
+endif()
+# The hosts the lowering has: see docs/lowering.md.
+if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
+    list(APPEND BJIT_SOURCES src/lower/amd64/Host.cpp)
 endif()
 
 if(WIN32)

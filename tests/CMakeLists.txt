@@ -1,8 +1,8 @@
 set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp CommitMapTest.cpp BILTest.cpp LiftTest.cpp RuleTest.cpp Float80Test.cpp CapturedBlockTest.cpp)
 # Patch points hooked with x86-64 jumps, Magnum's rewrites and the log of them are the
-# x86-64 translation's.
+# x86-64 translation's, and the lowering has x86-64 as its only host.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_TEST_SOURCES WatchTest.cpp MagnumTest.cpp LogTest.cpp)
+    list(APPEND BJIT_TEST_SOURCES WatchTest.cpp MagnumTest.cpp LogTest.cpp LowerTest.cpp)
 elseif(NOT WIN32)
     # The A64 translation's far links, on code mapped far apart with mmap.
     list(APPEND BJIT_TEST_SOURCES FarLinkTest.cpp)

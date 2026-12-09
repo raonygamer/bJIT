@@ -1,0 +1,107 @@
+#include "lower/Printer.hpp"
+
+#include "bil/Printer.hpp"
+
+#include <array>
+#include <cstddef>
+#include <format>
+#include <string_view>
+
+namespace bjit::lower
+{
+    namespace
+    {
+        constexpr std::array<std::string_view, 1> ExitNameTable = { "recorded" };
+
+        std::string printNone(const Operand&, const Host&)
+        {
+            return "none";
+        }
+
+        std::string printVirtual(const Operand& operand, const Host&)
+        {
+            return std::format("v{}", operand.Virtual);
+        }
+
+        std::string printHost(const Operand& operand, const Host& host)
+        {
+            return std::string(host.RegisterName(operand.Host));
+        }
+
+        std::string printMemory(const Operand& operand, const Host& host)
+        {
+            return std::format("[{}{:+#x}]:{}", host.RegisterName(operand.Memory.Base), operand.Memory.Displacement, operand.Memory.Size);
+        }
+
+        // In OperandKind's order.
+        constexpr std::array<std::string (*)(const Operand&, const Host&), 4> OperandTable = { &printNone, &printVirtual, &printHost, &printMemory };
+
+        std::string printOperand(const Operand& operand, const Host& host)
+        {
+            return OperandTable[static_cast<std::size_t>(operand.Kind)](operand, host);
+        }
+
+        std::string printCopy(const Block&, const Instruction& instruction, const Host& host)
+        {
+            return std::format("copy {}, {}", printOperand(instruction.Operands[0], host), printOperand(instruction.Operands[1], host));
+        }
+
+        std::string printMarker(const Block& block, const Instruction& instruction, const Host&)
+        {
+            const Marker& marker = block.Markers[instruction.Detail];
+            return std::format("; 0x{:08X}{}{}", marker.At, marker.Hooked ? " hooked" : "", marker.Watched ? " watched" : "");
+        }
+
+        std::string printCall(const Block&, const Instruction& instruction, const Host& host)
+        {
+            std::string text;
+            std::uint32_t first = 0;
+            if (instruction.OperandCount != 0 && instruction.Operands[0].Access == Access::Write)
+            {
+                text = printOperand(instruction.Operands[0], host) + " = ";
+                first = 1;
+            }
+            text += "call";
+            for (std::uint32_t i = first; i < instruction.OperandCount; i++)
+            {
+                text += i == first ? " " : ", ";
+                text += printOperand(instruction.Operands[i], host);
+            }
+            return text;
+        }
+
+        std::string printExit(const Block&, const Instruction& instruction, const Host&)
+        {
+            return std::format("exit {}{}", ExitNameTable[static_cast<std::size_t>(instruction.Exit)], instruction.Condition == ExitCondition::Ended ? " if ended" : "");
+        }
+
+        // In InstructionKind's order.
+        constexpr std::array<std::string (*)(const Block&, const Instruction&, const Host&), 4> KindTable = { &printCopy, &printMarker, &printCall, &printExit };
+    }
+
+    std::string printInstruction(const Block& block, const Host& host, std::uint32_t index, const bil::Block* source)
+    {
+        const Instruction& instruction = block.Instructions[index];
+        std::string text = KindTable[static_cast<std::size_t>(instruction.Kind)](block, instruction, host);
+        if (source != nullptr && instruction.Operation != NoOperation)
+        {
+            text += "    ; " + bil::printOperation(*source, instruction.Operation);
+        }
+        return text;
+    }
+
+    std::string print(const Block& block, const Host& host, const bil::Block* source)
+    {
+        std::string text;
+        for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
+        {
+            if (block.Instructions[index].Kind != InstructionKind::Marker)
+            {
+                text += "  ";
+            }
+            text += printInstruction(block, host, index, source);
+            text += '\n';
+        }
+        return text;
+    }
+}

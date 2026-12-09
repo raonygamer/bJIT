@@ -86,14 +86,16 @@ calling convention, instruction effects), the form entries, `Stacking` (x86 host
     Boundary → Demand → Cover → Schedule → Settle → FloatControl → Placement+Spill → Stacking → Encoder
 
 Dependence feeds Schedule, Settle and FloatControl; Liveness feeds allocation. Verifier runs
-between every two stages. Each stage logs under its own category (`lower.cover`, …), writes
-its block to the translation dump, and fails only by returning a failure, never by emitting
-part of a block:
+between every two stages. Each stage logs under `LogCategory::Lowering`, its lines starting
+with its name (`cover`, …), writes its block to the translation dump, and fails only by
+returning a failure, never by emitting part of a block:
 
     Failure { Stage, Operation, Form, Reason }
 
-A failure fails the translation, which falls back to the direct translator for that block and
-is counted.
+A failure fails the translation, and the guest's run with it. Nothing falls back to the
+direct translator: its code re-encodes the guest's instructions, which passes over the
+rules' bIL and hides the block from Magnum. With a generic form for every operation, only a
+defect makes a failure.
 
 ## Data
 
@@ -124,19 +126,44 @@ user's form. It picks the cheapest tiling by dynamic programming, and every oper
 covered exactly once.
 
 The fallback is built in: **every bIL operation has a generic form**, shared by every host,
-which runs the operation's interpreter handler on its operand cells, as the interpreter does.
-A test proves every opcode and type has one. The census counts generic forms chosen; the
-goal for BLACK is zero, but a block with generic forms is a correct block.
+which runs the operation's interpreter handler as the interpreter's loop does: a call with
+the operation as the interpreter prepares it and a frame whose cells are the spill slots of
+the operation's virtual registers, then an exit taken where the handler ended the block. The
+handler records how it ended, so terminators, conditional exits and faults have their
+generic form too: the exit leaves through the dispatcher, for where the record says. A test
+proves every opcode and type has one. The census counts generic forms chosen; the goal for
+BLACK is zero, but a block with generic forms is a correct block.
 
 ## Boundary
 
-The edge contract says, at entry and at each exit: where each part of guest state is (a host
-register, the x87 stack, the context) and what is known of it (x87 depth, whether flags are
-live). Lowered blocks link with the direct translator's, so the baseline contract is the
-translated code's homes: guest registers in the host's 32-bit registers, ESP in R9, flags in
-RFLAGS, x87, MMX and SSE state in the host's, R15 the context. The plain Boundary saves the
-homes into the context's slots at entry and restores them at each exit. Residency, the
-optimization, leaves them where they are.
+The edge contract says, at entry, at each exit and at each instruction a hook or a watch
+may see: where each part of guest state is (a host register, the x87 stack, the context) and
+what is known of it (x87 depth, whether flags are live).
+
+The stubs fix part of it. A block is entered as the direct translator's are, from the enter
+stub, the indirect table or a linked jump, with what the stubs carry at its home: the
+guest's registers in the host's 32-bit ones, ESP in R9, EFLAGS in RFLAGS, XMM0 to XMM7,
+MXCSR and the x87 control word in the host's, R15 the context. A hook's stub and the code
+written over a patch point find them there too. What no stub carries stays in the context's
+slots between blocks, as when the guest is interpreted: the x87 registers with their top,
+tags and condition bits, and the MMX registers, which bIL keeps apart from them.
+
+The plain Boundary has every part in its slot within the block: it stores the homes there at
+entry, and around a hooked or watched instruction loads them back and stores them again. An
+exit through the dispatcher leaves with the state in the context, by the stubs' leave, and
+loads nothing. Residency, the optimization, leaves parts where they are: home registers
+through the block and its linked exits (2c), x87 values on the host's stack (5b).
+
+## Frame and faults
+
+A block that calls handlers has a frame on the host's stack, below the return frames and
+16-byte aligned: the interpreter's frame, the exit a handler records, and the spill slots.
+An exit through the dispatcher drops it with the return frames.
+
+A handler's fault in guest memory is host code's fault. The dispatcher's loop recovers it as
+it does when interpreting, armed while lowered code runs and not while a binding or a hook
+does: the guest's state is in the context, and EIP too, which the block stores at each
+instruction before the instruction's handlers run.
 
 ## Host calls and hooks
 
@@ -146,7 +173,9 @@ where it cannot prove they already are. A hook adds such a call at its address w
 block is retranslated (HookManager's `retranslate`), so code without hooks pays nothing. The
 call goes through `HookStub`, which saves what it touches, and `ContextLayout` tells it where
 each register of the InstructionContext is, so the stub builds the context and writes back
-what the hook changed.
+what the hook changed. Until step 2d, a hooked instruction goes to the direct translator's
+hook stub, and a watched one has its patch point, with the state at its homes as Boundary
+has it there.
 
 ## Floating point
 

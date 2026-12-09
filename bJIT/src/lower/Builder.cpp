@@ -1,0 +1,56 @@
+#include "lower/Builder.hpp"
+
+namespace bjit::lower
+{
+    std::uint32_t Builder::add(bil::Type type)
+    {
+        m_Block.Registers.push_back({ .Class = classOf(type), .Type = type });
+        return static_cast<std::uint32_t>(m_Block.Registers.size() - 1);
+    }
+
+    void Builder::copy(Operand to, Operand from, std::uint32_t operation)
+    {
+        to.Access = Access::Write;
+        from.Access = Access::Read;
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Copy;
+        instruction.OperandCount = 2;
+        instruction.Operands[0] = to;
+        instruction.Operands[1] = from;
+        instruction.Operation = operation;
+    }
+
+    void Builder::marker(const Marker& marker)
+    {
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Marker;
+        instruction.Detail = static_cast<std::uint32_t>(m_Block.Markers.size());
+        m_Block.Markers.push_back(marker);
+    }
+
+    void Builder::call(const GenericCall& call, std::optional<std::uint32_t> result, std::span<const std::uint32_t> operands, std::uint32_t operation)
+    {
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Call;
+        instruction.Detail = static_cast<std::uint32_t>(m_Block.Calls.size());
+        instruction.Operation = operation;
+        if (result)
+        {
+            instruction.Operands[instruction.OperandCount++] = virtualOperand(*result, Access::Write);
+        }
+        for (const std::uint32_t operand : operands)
+        {
+            instruction.Operands[instruction.OperandCount++] = virtualOperand(operand, Access::Read);
+        }
+        m_Block.Calls.push_back(call);
+    }
+
+    void Builder::exit(ExitCode code, ExitCondition condition, std::uint32_t operation)
+    {
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Exit;
+        instruction.Exit = code;
+        instruction.Condition = condition;
+        instruction.Operation = operation;
+    }
+}
