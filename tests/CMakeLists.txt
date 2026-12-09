@@ -13,6 +13,7 @@ target_link_libraries(bJITTests PRIVATE bJIT::bJIT)
 # For the unit tests of bJIT's own parts, as CommitMapTest's of host pages larger than this
 # machine's.
 target_include_directories(bJITTests PRIVATE ${PROJECT_SOURCE_DIR}/bJIT/src)
+target_precompile_headers(bJITTests PRIVATE ${BJIT_PRECOMPILED_HEADERS})
 set_target_properties(bJITTests PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Tests)
 add_test(NAME unit COMMAND bJITTests)
 add_test(NAME unit-based COMMAND bJITTests --based)

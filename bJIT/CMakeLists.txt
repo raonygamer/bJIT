@@ -109,6 +109,19 @@ if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
     list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 endif()
 
+# What most of bJIT's sources include and none of them changes, parsed once for each target:
+# the standard library's headers and the assembler's for the host. The tests take the same.
+set(BJIT_PRECOMPILED_HEADERS
+    <algorithm> <array> <atomic> <bit> <cstddef> <cstdint> <cstring> <expected> <filesystem> <format> <functional>
+    <limits> <memory> <mutex> <optional> <span> <string> <string_view> <utility> <vector>
+    <Zydis/Zydis.h>
+)
+if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
+    list(APPEND BJIT_PRECOMPILED_HEADERS <asmjit/a64.h>)
+else()
+    list(APPEND BJIT_PRECOMPILED_HEADERS <asmjit/x86.h>)
+endif()
+
 # The static and shared libraries compile separately because their export decoration differs.
 function(bjit_configure_library target)
     target_sources(${target}
@@ -137,6 +150,7 @@ function(bjit_configure_library target)
         POSITION_INDEPENDENT_CODE ON
         FOLDER bJIT
     )
+    target_precompile_headers(${target} PRIVATE ${BJIT_PRECOMPILED_HEADERS})
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
