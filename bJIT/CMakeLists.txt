@@ -50,6 +50,7 @@ set(BJIT_SOURCES
     src/lower/Cover.cpp
     src/lower/Demand.cpp
     src/lower/Dependence.cpp
+    src/lower/Liveness.cpp
     src/lower/FloatControl.cpp
     src/lower/Lowering.cpp
     src/lower/Placement.cpp

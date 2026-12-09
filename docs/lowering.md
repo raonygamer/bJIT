@@ -19,8 +19,8 @@ or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Verifier,
   the amd64 Encoder. Stacking has nothing to do yet: no x87 value is in a host register.
-  Demand and Dependence have their first parts, below; Liveness comes with the step that
-  first uses it.
+  Demand and Dependence have their first parts, below. Liveness is computed and tested,
+  and nothing reads it yet: allocation, the next part of step 2d-2, will.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
