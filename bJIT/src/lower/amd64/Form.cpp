@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace bjit::lower::amd64
 {
@@ -147,19 +148,38 @@ namespace bjit::lower::amd64
             return hostMemory(source.Target.Context, static_cast<std::int32_t>(slot.Home.Offset), static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8));
         }
 
-        // mov from the slot's home, or movzx where it is narrower than a register write.
+        // The register the slot is in within the block, where it is a part of guest state
+        // that stays in its home there.
+        std::optional<HostRegister> residentOf(const CoverSource& source, const bil::Slot& slot, const CoverTarget& target)
+        {
+            return lower::residentOf(source.Target, target.Edge.Within, slot.Home.Offset, (bil::bitWidth(slot.DataType) + 7) / 8);
+        }
+
+        // A copy from the register the slot is in; else mov from the slot's home, or
+        // movzx where it is narrower than a register write.
         void expandGetState(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
             const unsigned width = bil::bitWidth(slot.DataType);
             const std::uint32_t result = define(source, index, target);
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target))
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), hostOperand(*resident, Access::Read), index);
+                return;
+            }
             target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(homeOf(source, slot), Access::Read) }, index);
         }
 
-        // mov to the slot's home, of the slot's bits.
+        // A copy to the register the slot is in; else mov to the slot's home, of the
+        // slot's bits.
         void expandSetState(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target))
+            {
+                target.Out.copy(hostOperand(*resident, Access::Write), operandOf(source, index, 0, target), index);
+                return;
+            }
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(homeOf(source, slot), Access::Write), operandOf(source, index, 0, target) }, index);
         }
 

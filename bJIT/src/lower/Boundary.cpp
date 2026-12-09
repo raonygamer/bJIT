@@ -12,11 +12,32 @@ namespace bjit::lower
         }
     }
 
-    Boundary boundary(const Host& host)
+    Boundary boundary(const Host& host, bool resident)
     {
         const std::vector<Location> homes(host.Homes.size(), Location::Home);
         const std::vector<Location> slots(host.Homes.size(), Location::Slot);
-        return { .Entry = homes, .Within = slots, .Seen = homes, .Dispatched = slots, .Linked = homes };
+        std::vector<Location> within = slots;
+        for (std::size_t i = 0; resident && i < host.Homes.size(); i++)
+        {
+            if (host.Homes[i].Register.Class == RegisterClass::General)
+            {
+                within[i] = Location::Home;
+            }
+        }
+        return { .Entry = homes, .Within = within, .Seen = homes, .Dispatched = slots, .Linked = homes };
+    }
+
+    std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size)
+    {
+        for (std::size_t i = 0; i < host.Homes.size(); i++)
+        {
+            const Home& home = host.Homes[i];
+            if (at[i] == Location::Home && home.Offset == offset && home.Size == size)
+            {
+                return home.Register;
+            }
+        }
+        return std::nullopt;
     }
 
     void synchronize(Builder& out, const Host& host, std::span<const Location> from, std::span<const Location> to, std::uint32_t operation)

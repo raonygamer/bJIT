@@ -200,6 +200,19 @@ namespace bjit::lower::amd64
                 {
                     return std::format("a general register is not {} bytes", size);
                 }
+                // ESP's home holds it as a pointer, with the guest's base where there is
+                // one: the value is its low half, and a register's other half is zero.
+                if (reg == StackPointer && m_Environment.Based && size == 8)
+                {
+                    x86::Mem high = memory;
+                    high.add_offset(4);
+                    high.set_size(4);
+                    x86::Mem low = memory;
+                    low.set_size(4);
+                    m_Assembler.mov(low, x86::gpd(reg.Number));
+                    m_Assembler.mov(high, 0);
+                    return std::nullopt;
+                }
                 m_Assembler.mov(memory, size == 8 ? x86::gpq(reg.Number) : x86::gpd(reg.Number));
                 return std::nullopt;
             }

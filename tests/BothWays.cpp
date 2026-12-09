@@ -128,6 +128,11 @@ namespace bjit::tests
         {
             return "without schedule: " + *plain;
         }
+        constexpr LoweringOptimizations PlainHomes = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainHomes))
+        {
+            return "without homes: " + *plain;
+        }
         return std::nullopt;
     }
 

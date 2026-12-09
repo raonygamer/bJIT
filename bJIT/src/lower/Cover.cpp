@@ -31,11 +31,19 @@ namespace bjit::lower
                 result = target.Out.add(operation.DataType);
                 target.RegisterOf[index] = *result;
             }
+            // The handler finds guest state in the context, and leaves it there: as where
+            // the block leaves through the dispatcher, which it does where the handler
+            // ended it.
+            synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
             const bil::Instruction& prepared = source.Prepared.Instructions[index];
             target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source }, result, std::span(operands).first(shape.OperandCount), index);
             // The last operation is the terminator, whose handler always ends the block.
             const bool last = index + 1 == source.Code.Operations.size();
             target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
+            if (!last)
+            {
+                synchronize(target.Out, source.Target, target.Edge.Dispatched, target.Edge.Within, index);
+            }
         }
 
         // The cheapest of its opcode's forms that takes the operation at index, or else the
@@ -163,11 +171,12 @@ namespace bjit::lower
             }
         }
         // Where the forms' accesses to the guest's memory go on if they fault, after the
-        // terminator: the state is in the context there as where the block leaves through
-        // the dispatcher, and the fault is the thread's stop.
+        // terminator: the state is brought to the context there as where the block leaves
+        // through the dispatcher, and the fault is the thread's stop.
         if (landing != NoLabel)
         {
             out.bind(landing);
+            synchronize(out, host, boundary.Within, boundary.Dispatched);
             out.exit(ExitCode::Stopped, ExitCondition::Always);
         }
         return covered;

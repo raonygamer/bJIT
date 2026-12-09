@@ -105,6 +105,10 @@ namespace bjit::tests
             }
         };
 
+        // Every optimization but Homes: what the texts here expect of a block's edges is
+        // the plain boundary's copies.
+        constexpr LoweringOptimizations PlainBoundary = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes);
+
         std::size_t countOf(const Block& block, InstructionKind kind)
         {
             return static_cast<std::size_t>(std::ranges::count(block.Instructions, kind, &Instruction::Kind));
@@ -356,7 +360,7 @@ namespace bjit::tests
             {
                 lines.emplace_back(line);
             }, static_cast<LogCategories>(LogCategory::Lowering));
-            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, AllLoweringOptimizations, log, true);
+            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, PlainBoundary, log, true);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -1318,6 +1322,72 @@ namespace bjit::tests
             return block;
         }
 
+        // How many of the block's copies store a general register to memory, and load one.
+        std::pair<std::size_t, std::size_t> generalCopies(const Block& block)
+        {
+            std::size_t stores = 0;
+            std::size_t loads = 0;
+            for (const Instruction& instruction : block.Instructions)
+            {
+                stores += isStore(instruction) && instruction.Operands[1].Host.Class == RegisterClass::General ? 1 : 0;
+                loads += isLoad(instruction) && instruction.Operands[0].Host.Class == RegisterClass::General ? 1 : 0;
+            }
+            return { stores, loads };
+        }
+
+        const TestCase s_KeepsHomes("A resident boundary keeps the general registers in their homes within a block: their slots' forms copy the registers, and a call and the landing have them in the context", []
+        {
+            const Host& host = amd64::host();
+            const Boundary edge = boundary(host, true);
+            const std::size_t general = static_cast<std::size_t>(std::ranges::count(host.Homes, RegisterClass::General, [](const Home& home)
+            {
+                return home.Register.Class;
+            }));
+            BJIT_CHECK(general == 8);
+            constexpr HostRegister First{ RegisterClass::General, 0 };
+            BJIT_CHECK(residentOf(host, edge.Within, offsetof(ThreadContext, GPR), 4) == First);
+            BJIT_CHECK(!residentOf(host, boundary(host).Within, offsetof(ThreadContext, GPR), 4));
+            BJIT_CHECK(!residentOf(host, edge.Within, offsetof(ThreadContext, GPR), 2));
+            BJIT_CHECK(!residentOf(host, edge.Within, offsetof(ThreadContext, EFLAGS), 8));
+            // By forms, the registers are never in the context: the block is entered and
+            // left by a linked jump with them in their homes.
+            const Sample sample;
+            const auto covered = cover(sample.source(), {}, edge, amd64::forms());
+            BJIT_CHECK(covered && verify(covered->Code, host));
+            if (covered)
+            {
+                const std::string text = print(covered->Code, host);
+                BJIT_CHECK(text.find("  copy v0, rax\n") != std::string::npos && text.find("  copy rax, v2\n") != std::string::npos);
+                BJIT_CHECK(generalCopies(covered->Code) == std::pair(std::size_t{ 0 }, std::size_t{ 0 }));
+            }
+            // A handler finds them in the context, and leaves them there: stored before
+            // each of the five calls, and loaded after each that the block goes on from.
+            const auto generic = cover(sample.source(), {}, edge, {});
+            BJIT_CHECK(generic && verify(generic->Code, host) && generic->GenericForms == 5);
+            if (generic)
+            {
+                BJIT_CHECK(generalCopies(generic->Code) == std::pair(5 * general, 4 * general));
+            }
+            // A fault leaves by the landing, which stores them: the thread stops with
+            // its state in the context.
+            const bil::Block block = loadingBlock();
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const auto loading = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, edge, amd64::forms());
+            BJIT_CHECK(loading && verify(loading->Code, host));
+            if (loading)
+            {
+                const std::string text = print(loading->Code, host);
+                BJIT_CHECK(text.find("  copy v0, rsi\n  mov.32 v1, guest[v0]:4 faults L0\n  copy rax, v1\n") != std::string::npos);
+                BJIT_CHECK(generalCopies(loading->Code) == std::pair(general, std::size_t{ 0 }));
+                BJIT_CHECK(text.ends_with("  copy [r15+0x1c]:4, rdi\n  exit stopped\n"));
+            }
+        });
+
         const TestCase s_CoversLoads("A load's form names the block's landing, where Cover has the block leave with the stop the thread's", []
         {
             const bil::Block block = loadingBlock();
@@ -1352,7 +1422,7 @@ namespace bjit::tests
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
-            const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -1520,8 +1590,8 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
-            // and the lowered block's with every optimization and with flags plain.
-            BJIT_CHECK(changed == cases * 5 && marked == cases * 5);
+            // and the lowered block's with every optimization and with each of four plain.
+            BJIT_CHECK(changed == cases * 6 && marked == cases * 6);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
@@ -1573,7 +1643,7 @@ namespace bjit::tests
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.LabelCount == 1);
                 // Through the stages, the block holds placed too.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 return covered ? print(covered->Code, host) : std::string();
             };
@@ -1843,7 +1913,7 @@ namespace bjit::tests
                 }
                 return plain;
             };
-            const auto [scheduled, kept] = loweredWith(AllLoweringOptimizations);
+            const auto [scheduled, kept] = loweredWith(PlainBoundary);
             BJIT_CHECK(text(scheduled).ends_with("  f2 = cmp.32 v0, v1\n  jnl L0 by f2\n" + leaves));
             if (logBuilt())
             {
@@ -1851,7 +1921,7 @@ namespace bjit::tests
             }
             // In bIL's order the add is between them, and the branch reads a value made
             // where the comparison is.
-            const auto [unscheduled, tested] = loweredWith(AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule));
+            const auto [unscheduled, tested] = loweredWith(PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule));
             BJIT_CHECK(text(unscheduled).find("  f2 = cmp.32 v0, v1\n  mov.32 v3, ") != std::string::npos && text(unscheduled).ends_with("  jnl L0 by f2\n" + leaves));
             if (logBuilt())
             {
@@ -1999,7 +2069,7 @@ namespace bjit::tests
                 // Placed, the address goes from its slot to the register, with no
                 // temporary between.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 if (lowered && computed)
                 {
@@ -2109,7 +2179,7 @@ namespace bjit::tests
                 if (lowered)
                 {
                     Log log;
-                    const auto all = lower::lower(source, {}, amd64::forms(), AllLoweringOptimizations, log, false);
+                    const auto all = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
                     BJIT_CHECK(all && verify(all->Code, host, BlockStage::Placed));
                     return all ? print(all->Code, host) : std::string();
                 }

@@ -4,6 +4,7 @@
 #include "lower/Host.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -34,10 +35,15 @@ namespace bjit::lower
         std::vector<Location> Linked;
     };
 
-    // The plain contract: the stubs' at entry, where a hook or a watch sees and at a linked
-    // exit, all of it in the context within the block and where it leaves through the
-    // dispatcher.
-    Boundary boundary(const Host& host);
+    // The contract: the stubs' at entry, where a hook or a watch sees and at a linked exit,
+    // and all of it in the context where the block leaves through the dispatcher. Within
+    // the block, plain, all of it is in the context too; resident, the general registers
+    // stay in their homes.
+    Boundary boundary(const Host& host, bool resident = false);
+
+    // The register that the size bytes of guest state at offset in the context are in
+    // where at has them, if they are a part that is in its home there.
+    std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size);
 
     // Brings each part of guest state from where from has it to where to has it, for the
     // bIL operation, if one asks: the homes stored in the host's order, then loaded in its

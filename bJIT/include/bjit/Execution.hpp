@@ -121,13 +121,17 @@ namespace bjit
         // in the host's flags right before what reads it. Without it, they stay in bIL's
         // order.
         Schedule = 1u << 3,
+        // The guest's general registers kept in the host's that are their homes through a
+        // block, and stored to the context only where something reads them there.
+        // Without it, each is in the context between a block's edges.
+        Homes = 1u << 4,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1F;
 
-    // The name an optimization is chosen by, "forms", "flags" and "demand"; and the one of that
+    // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.
     BJIT_API std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept;
     BJIT_API LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept;

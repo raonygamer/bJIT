@@ -24,6 +24,10 @@ or plain decisions with better ones.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
+- Boundary keeps the guest's general registers in their homes within a block, and
+  brings them to the context around a generic form's call and at the landing;
+  `LoweringOptimization::Homes` switches that off (`--without=homes`), which leaves all of
+  guest state in the context between a block's edges.
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
@@ -331,8 +335,30 @@ entry, and around a hooked or watched instruction loads them back and stores the
 exit through the dispatcher leaves with the state in the context, by the stubs' leave, and
 loads nothing: an exit as a handler recorded it, an `exit`'s, for its target, and one that
 stops the thread, whose code makes the stop the thread's from the block's record of it
-(why, which fault, at which guest instruction), as a recorded one is made. Residency, the optimization, leaves parts where they are: home registers
-through the block and its linked exits (2c), x87 values on the host's stack (5b).
+(why, which fault, at which guest instruction), as a recorded one is made. Residency, the
+optimization, leaves parts where they are: home registers through the block and its
+linked exits, x87 values on the host's stack (5b).
+
+The resident Boundary has the guest's general registers in their homes within the block
+too (`boundary(host, true)`), so `synchronize` has nothing to do for them at entry, around
+a hooked or watched instruction and at a linked exit: a block of forms that is entered and
+left by linked jumps never has them in the context. A form of a `getstate` or a `setstate`
+asks `residentOf` for the register its slot is in, and copies between it and the value's
+register; with none, it reads or writes the context as before. Where the context is read,
+the registers are brought there, by the same `synchronize`:
+
+- a generic form's handler finds guest state in the context and leaves it there, so the
+  registers are stored before its call and loaded after it, past the exit taken where the
+  handler ended the block;
+- the landing stores them, so that a faulting access stops the thread with its state in
+  the context, as an exit through the dispatcher and a stop do.
+
+Nothing writes a home across an access that may fault: Dependence has a home as a place, and
+its write as one of guest state. The temporaries are no part's home (on amd64 R8, R10, R11
+and R13), so an instruction's operands never take a register a part is in. The flags, the
+vector registers and the control registers stay in the context within a block for now.
+`LoweringOptimization::Homes` switches residency off (`--without=homes`), which leaves the
+plain Boundary.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
 form that leaves so has the homes loaded first (`synchronize`, the flags last), then the
@@ -436,8 +462,8 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
    script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
-   `plain-demand` and `plain-schedule` `--without=flags`, `--without=demand` and
-   `--without=schedule`, with coherence.
+   `plain-demand`, `plain-schedule` and `plain-homes` `--without=flags`,
+   `--without=demand`, `--without=schedule` and `--without=homes`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

@@ -48,6 +48,7 @@ namespace bjit::lower
     // register. Each stage runs its plain version but where optimizations has its
     // optimization: without Forms, Cover takes every operation by the generic form;
     // without Demand, every value has its register; without Schedule, bIL's order
-    // stands; without Flags, Settle reads every condition from a value. Each stage tells log of its work, and where staged, leaves its block's text.
+    // stands; without Homes, Boundary has all of guest state in the context within the
+    // block; without Flags, Settle reads every condition from a value. Each stage tells log of its work, and where staged, leaves its block's text.
     std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged);
 }
