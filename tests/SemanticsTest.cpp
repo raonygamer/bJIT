@@ -274,6 +274,22 @@ namespace bjit::tests
                 a.stc();
                 a.shl(x86::edx, x86::cl);
             }, { { 0, 0, 0x20, 0x1234 }, 1, AllFlags, 0 });
+            // The flags kept for a zero count are an ADD's on ESP, which no host ADD may
+            // compute where its sum only goes into addresses.
+            expect("cmp; sub esp, 4; add esp, 4; shl edx, cl by 0", { 0, 0, 0x20, 0x1234 }, 0, [](A& a)
+            {
+                a.cmp(x86::eax, 1);
+                a.sub(x86::esp, 4);
+                a.add(x86::esp, 4);
+                a.shl(x86::edx, x86::cl);
+            }, { { 0, 0, 0x20, 0x1234 }, 0, Carry | Zero | 0x880, 0 });
+            expect("xor; sub esp, 4; add esp, 4; shl edx, cl by 0", { 0, 0, 0x20, 0x1234 }, 0, [](A& a)
+            {
+                a.xor_(x86::eax, x86::eax);
+                a.sub(x86::esp, 4);
+                a.add(x86::esp, 4);
+                a.shl(x86::edx, x86::cl);
+            }, { { 0, 0, 0x20, 0x1234 }, 0, Carry | Zero | 0x880, 0 });
             expect("shl ecx, cl", { 0, 0, 3, 0 }, 0, [](A& a)
             {
                 a.shl(x86::ecx, x86::cl);
@@ -518,6 +534,66 @@ namespace bjit::tests
                 a.mov(x86::ebx, 3);
                 a.bind(done);
             }, { { 1, 2, 2, 0 }, 0, AllFlags, 0 });
+            // SBB after SBB from the carry a block starts with: the first's borrow, which
+            // the second overwrites, is still the second's carry.
+            for (const bool carry : { false, true })
+            {
+                expect(carry ? "stc; sbb; sbb" : "clc; sbb; sbb", { 5, 7, 1, 0 }, 0, [carry](A& a)
+                {
+                    asmjit::Label next = a.new_label();
+                    carry ? a.stc() : a.clc();
+                    a.jmp(next);
+                    a.bind(next);
+                    a.sbb(x86::eax, x86::ebx);
+                    a.sbb(x86::eax, x86::ecx);
+                }, { { carry ? 0xFFFFFFFBu : 0xFFFFFFFCu, 7, 1, 0 }, carry ? 0x80u : 0x84u, AllFlags, 0 });
+                expect(carry ? "stc; sbb eax, eax; sbb eax, -1" : "clc; sbb eax, eax; sbb eax, -1", { 5, 0, 0, 0 }, 0, [carry](A& a)
+                {
+                    asmjit::Label next = a.new_label();
+                    carry ? a.stc() : a.clc();
+                    a.jmp(next);
+                    a.bind(next);
+                    a.sbb(x86::eax, x86::eax);
+                    a.sbb(x86::eax, -1);
+                }, { { carry ? 0xFFFFFFFFu : 1u, 0, 0, 0 }, Carry, Carry | Zero, 0 });
+            }
+            // ADC on CMP's borrow, then SBB on ADC's carry: neither's flags are kept.
+            expect("cmp; adc; sbb, borrow", { 0x10, 2, 1, 2 }, 0, [](A& a)
+            {
+                a.cmp(x86::ecx, x86::edx);
+                a.adc(x86::eax, 0xBA);
+                a.sbb(x86::ebx, x86::edx);
+            }, { { 0xCB, 0, 1, 2 }, 0x44, AllFlags, 0 });
+            expect("cmp; adc; sbb, carry", { 0xFFFFFF50, 2, 3, 2 }, 0, [](A& a)
+            {
+                a.cmp(x86::ecx, x86::edx);
+                a.adc(x86::eax, 0xBA);
+                a.sbb(x86::ebx, x86::edx);
+            }, { { 0xA, 0xFFFFFFFF, 3, 2 }, 0x85, AllFlags, 0 });
+            // SBB's operand a SETcc whose CMP is computed late: SBB's carry, ADC's, still in
+            // CF after.
+            expect("cmp; setbe; add; cmp; adc; sbb", { 0x100, 0x10, 5, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ecx, x86::ebx);
+                a.setbe(x86::dl);
+                a.movzx(x86::edx, x86::dl);
+                a.add(x86::eax, x86::edx);
+                a.cmp(x86::ebx, x86::ecx);
+                a.adc(x86::eax, 0xF8);
+                a.sbb(x86::ebx, x86::edx);
+            }, { { 0x1F9, 0xF, 5, 1 }, 0x04, AllFlags, 0 });
+            // TEST's OF is the constant zero, as its CF is: JLE on it is still LE.
+            for (const std::uint32_t value : { 0u, 5u, 0x80000000u })
+            {
+                expect("test; jle", { value, 0, 0, 0 }, 0, [](A& a)
+                {
+                    asmjit::Label taken = a.new_label();
+                    a.test(x86::eax, x86::eax);
+                    a.jle(taken);
+                    a.mov(x86::ebx, 1);
+                    a.bind(taken);
+                }, { { value, value == 5 ? 1u : 0u, 0, 0 }, 0, Carry | 0x800, 0 });
+            }
             expect("lahf and sahf", { 0xC500, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sahf();

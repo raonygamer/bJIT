@@ -810,7 +810,25 @@ namespace bjit::lower::amd64
                             }
                         }
                     }
-                    if (group.Mask != 0)
+                    // A carry the passes left unwritten, where the next instruction's flags
+                    // overwrite it, but that a later ADC or SBB takes in (SBB after SBB): the
+                    // host's instruction computes it with the result.
+                    if (group.Mask == 0)
+                    {
+                        for (std::uint32_t i = first; i < end; i++)
+                        {
+                            if ((m_Ops[i].Code == Opcode::AddCarry || m_Ops[i].Code == Opcode::SubBorrow) && carriedOn(i, end))
+                            {
+                                group.Written[Carry] = i;
+                            }
+                        }
+                        Group probe = group;
+                        if (group.Written[Carry] != Nothing && (!classify(probe, first, end) || probe.Result == Nothing))
+                        {
+                            group = Group{};
+                        }
+                    }
+                    if (group.Mask != 0 || group.Written[Carry] != Nothing)
                     {
                         // By CL, classified on what the flags compute where the count is not zero.
                         Group computed = group;
@@ -899,9 +917,11 @@ namespace bjit::lower::amd64
                     const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
                     for (std::uint32_t operand = 0; operand < operandCount; operand++)
                     {
-                        // A select's condition is a condition code; an x87 register's position is
-                        // resolved.
-                        if ((op.Code == Opcode::Select || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt) && operand == 0)
+                        // A select's condition is a condition code, but DF, which none tests; an
+                        // x87 register's position is resolved.
+                        const Op& condition = opOf(op.Operands[0]);
+                        const bool direction = condition.Code == Opcode::GetState && condition.Immediate == slots::DF;
+                        if (((op.Code == Opcode::Select && !direction) || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt) && operand == 0)
                         {
                             continue;
                         }
@@ -1114,10 +1134,31 @@ namespace bjit::lower::amd64
                 {
                     return op.Immediate == slots::CF;
                 }
+                // A carry an ADD, ADC, SUB or SBB computes, whose write the passes removed where
+                // the next instruction overwrites it.
+                if (op.Code == Opcode::AddCarry || op.Code == Opcode::SubBorrow)
+                {
+                    return true;
+                }
                 return std::ranges::any_of(m_Ops, [&](const Op& written)
                 {
                     return written.Code == Opcode::SetState && written.Immediate == slots::CF && written.Operands[0] == value;
                 });
+            }
+
+            // Whether a carry is taken in, from end on, by an ADC or SBB: (left op right) op
+            // zext(carry).
+            bool carriedOn(std::uint32_t carry, std::uint32_t end) const
+            {
+                for (std::uint32_t i = end; i < m_Ops.size(); i++)
+                {
+                    const Op& op = m_Ops[i];
+                    if ((op.Code == Opcode::Add || op.Code == Opcode::Sub) && opOf(op.Operands[1]).Code == Opcode::ZeroExtend && opOf(op.Operands[1]).Operands[0] == carry && opOf(op.Operands[0]).Code == op.Code)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
 
             bool isNoCarry(std::uint32_t carry, std::uint32_t expected) const
@@ -2016,6 +2057,14 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
+                // Kept while the values' code ran: RFLAGS' again, kept again from the next
+                // host instruction that writes it.
+                if (m_FlagsSaved && seen.Flags != 0)
+                {
+                    const bool guard = m_GuardFlags;
+                    restoreFlags();
+                    m_GuardFlags = guard;
+                }
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     if ((seen.Flags & bitOf(flag)) != 0 && !holdsCurrent(flag))
@@ -2463,7 +2512,8 @@ namespace bjit::lower::amd64
                     {
                         return op.Code == Opcode::GetState;
                     }
-                    if (op.Code == Opcode::Barrier || bil::info(op.Code).Terminator)
+                    // A fault's handler sees the title's flags.
+                    if (op.Code == Opcode::Barrier || op.Code == Opcode::FaultIf || bil::info(op.Code).Terminator)
                     {
                         return true;
                     }
@@ -2580,6 +2630,12 @@ namespace bjit::lower::amd64
 
             bool readsFoldedLoad(const Op& op) const
             {
+                // f80s are the x87's, which computes one where it is used only if nothing
+                // it reads changes before (fusableWhereRead), and folds a memory operand.
+                if (op.DataType == Type::F80)
+                {
+                    return false;
+                }
                 const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
                 for (std::uint32_t operand = 0; operand < operandCount; operand++)
                 {
@@ -3384,21 +3440,32 @@ namespace bjit::lower::amd64
                     }
                     return x86::negate_cond(*inner);
                 }
-                const std::uint32_t a = op.Code == Opcode::Xor || op.Code == Opcode::Or ? flagOf(op.Operands[0]) : Nothing;
-                const std::uint32_t b = op.Code == Opcode::Xor || op.Code == Opcode::Or ? flagOf(op.Operands[1]) : Nothing;
-                if (op.Code == Opcode::Xor && ((a == Sign && b == Overflow) || (a == Overflow && b == Sign)))
+                if (op.Code != Opcode::Xor && op.Code != Opcode::Or)
+                {
+                    return std::nullopt;
+                }
+                // One value may be several flags (a constant CF and OF both hold), so each
+                // side is tested for the flag the pair names.
+                const auto pair = [&](std::uint32_t first, std::uint32_t second)
+                {
+                    return (holds(first, op.Operands[0]) && holds(second, op.Operands[1])) || (holds(first, op.Operands[1]) && holds(second, op.Operands[0]));
+                };
+                if (op.Code == Opcode::Xor && pair(Sign, Overflow))
                 {
                     return x86::CondCode::kL;
                 }
                 if (op.Code == Opcode::Or)
                 {
-                    if ((a == Carry && b == Zero) || (a == Zero && b == Carry))
+                    if (pair(Carry, Zero))
                     {
                         return x86::CondCode::kBE;
                     }
-                    if (a == Zero && conditionOf(op.Operands[1]) == x86::CondCode::kL)
+                    for (std::uint32_t side = 0; side < 2; side++)
                     {
-                        return x86::CondCode::kLE;
+                        if (holds(Zero, op.Operands[side]) && conditionOf(op.Operands[1 - side]) == x86::CondCode::kL)
+                        {
+                            return x86::CondCode::kLE;
+                        }
                     }
                 }
                 return std::nullopt;
@@ -4887,6 +4954,12 @@ namespace bjit::lower::amd64
                 {
                     return true;
                 }
+                // Over an operand computed in place in turn (FMUL m32 then FADD m32 on ST0);
+                // where it lands elsewhere, moved from there.
+                if (const std::optional<std::uint32_t> at = computeOver(value); at && *at == position)
+                {
+                    return true;
+                }
                 if (!vacateX87(position))
                 {
                     return false;
@@ -6139,10 +6212,10 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // A comparison of f80s as the conditions after compareX87 say it: less or
-            // unordered is CF, equal or unordered ZF, unordered PF; less is the other way
-            // round's above, and equal ZF without PF.
-            struct X87Condition
+            // A comparison of floats as the conditions after compareX87, UCOMISS or UCOMISD
+            // say it: less or unordered is CF, equal or unordered ZF, unordered PF; less is
+            // the other way round's above, and equal ZF without PF.
+            struct FloatCondition
             {
                 std::uint32_t Left = Nothing;
                 std::uint32_t Right = Nothing;
@@ -6151,13 +6224,14 @@ namespace bjit::lower::amd64
                 bool Ordered = false;
             };
 
-            std::optional<X87Condition> x87Condition(std::uint32_t value) const
+            std::optional<FloatCondition> floatCondition(std::uint32_t value) const
             {
                 const Op& op = opOf(value);
                 const auto compares = [&](std::uint32_t operand, Opcode code) -> const Op*
                 {
                     const Op& compare = opOf(operand);
-                    return compare.Code == code && opOf(compare.Operands[0]).DataType == Type::F80 ? &compare : nullptr;
+                    const Type type = opOf(compare.Operands[0]).DataType;
+                    return compare.Code == code && (type == Type::F80 || type == Type::F32 || type == Type::F64) ? &compare : nullptr;
                 };
                 if (op.Code == Opcode::Or)
                 {
@@ -6170,7 +6244,7 @@ namespace bjit::lower::amd64
                             const Op* ordered = compares(op.Operands[i], code);
                             if (ordered && unordered && ordered->Operands[0] == unordered->Operands[0] && ordered->Operands[1] == unordered->Operands[1])
                             {
-                                return X87Condition{ .Left = ordered->Operands[0], .Right = ordered->Operands[1], .Condition = condition };
+                                return FloatCondition{ .Left = ordered->Operands[0], .Right = ordered->Operands[1], .Condition = condition };
                             }
                         }
                     }
@@ -6183,21 +6257,36 @@ namespace bjit::lower::amd64
                 switch (op.Code)
                 {
                 case Opcode::FCmpUnordered:
-                    return X87Condition{ .Left = op.Operands[0], .Right = op.Operands[1], .Condition = x86::CondCode::kP };
+                    return FloatCondition{ .Left = op.Operands[0], .Right = op.Operands[1], .Condition = x86::CondCode::kP };
                 case Opcode::FCmpLess:
-                    return X87Condition{ .Left = op.Operands[1], .Right = op.Operands[0], .Condition = x86::CondCode::kA };
+                    return FloatCondition{ .Left = op.Operands[1], .Right = op.Operands[0], .Condition = x86::CondCode::kA };
                 case Opcode::FCmpEqual:
-                    return X87Condition{ .Left = op.Operands[0], .Right = op.Operands[1], .Condition = x86::CondCode::kE, .Ordered = true };
+                    return FloatCondition{ .Left = op.Operands[0], .Right = op.Operands[1], .Condition = x86::CondCode::kE, .Ordered = true };
                 default:
                     return std::nullopt;
                 }
             }
 
-            std::optional<std::uint32_t> conditionOfX87(std::uint32_t value, const X87Condition& condition)
+            std::optional<std::uint32_t> conditionOfFloat(std::uint32_t value, const FloatCondition& condition)
             {
-                if (!compareX87(condition.Left, condition.Right))
+                const Type type = opOf(condition.Left).DataType;
+                if (type == Type::F80)
                 {
-                    return std::nullopt;
+                    if (!compareX87(condition.Left, condition.Right))
+                    {
+                        return std::nullopt;
+                    }
+                }
+                else
+                {
+                    const std::uint32_t size = type == Type::F32 ? 4 : 8;
+                    const std::optional<std::uint32_t> left = compute(condition.Left);
+                    const std::optional<Operand> right = left ? vectorOperandOf(condition.Right, size) : std::nullopt;
+                    if (!right)
+                    {
+                        return std::nullopt;
+                    }
+                    inst(size == 4 ? x86::Inst::kIdUcomiss : x86::Inst::kIdUcomisd, { vecOf(*left), *right });
                 }
                 const std::uint32_t reg = hinted(value);
                 inst(x86::Inst::setcc_from_cond(condition.Condition), { gpOf(reg, 8) });
@@ -7142,19 +7231,19 @@ namespace bjit::lower::amd64
                     m_Value[value] = reg;
                     return reg;
                 }
-                if (const std::optional<X87Condition> condition = x87Condition(value))
+                if (const std::optional<FloatCondition> condition = floatCondition(value))
                 {
-                    return conditionOfX87(value, *condition);
+                    return conditionOfFloat(value, *condition);
                 }
                 // A flag RFLAGS holds that no condition code reads, AF: from its image, or
-                // where RFLAGS is kept.
+                // where RFLAGS is kept, as any flag RFLAGS lost since is.
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const bool live = holds(flag, value);
                     std::swap(m_Held, m_SavedHeld);
                     const bool kept = m_FlagsSaved && holds(flag, value);
                     std::swap(m_Held, m_SavedHeld);
-                    if (!FlagConditionTable[flag] && (live || kept))
+                    if ((!FlagConditionTable[flag] && live) || (kept && !live))
                     {
                         const std::uint32_t reg = hinted(value);
                         if (live)
@@ -7648,7 +7737,8 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                if (!m_SetsFlags)
+                // A carry alone, which no flag of the title keeps: see the groups.
+                if (!m_SetsFlags || group.Mask == 0)
                 {
                     return selectGroup(group);
                 }
@@ -7693,10 +7783,31 @@ namespace bjit::lower::amd64
                 group.Emitted = true;
                 const FormInfo& info = infoOf(group.Kind);
                 const std::uint32_t width = widthOf(opOf(group.Left).DataType);
-                // A carry RFLAGS does not hold, merged into CF.
-                if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn) && !mergeFlags({ { .Position = FlagBitTable[Carry], .Flag = Carry, .Value = group.CarryIn } }))
+                // The operands first, whose code may change RFLAGS, then the carry in CF: one an
+                // earlier group computes, from its host instruction, or a bit by BT.
+                if (group.CarryIn != Nothing && (!compute(group.Left) || (opOf(group.Right).Code != Opcode::Const && !(opOf(group.Right).Code == Opcode::Load && m_Foldable[group.Right]) && !compute(group.Right))))
                 {
-                    return failed(m_Held[Carry].Instruction != Nothing ? m_Held[Carry].Instruction : m_Instruction);
+                    return failed(m_Instruction);
+                }
+                if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn) && m_GroupAt[group.CarryIn] != Nothing)
+                {
+                    Group& earlier = m_Groups[m_GroupAt[group.CarryIn]];
+                    if (&earlier != &group && earlier.Kind != Form::None && !earlier.Emitted && earlier.Written[Carry] == group.CarryIn && !emitGroup(earlier))
+                    {
+                        return false;
+                    }
+                }
+                if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn))
+                {
+                    // Into RFLAGS as it is, where the title's flags may be kept apart.
+                    const std::optional<std::uint32_t> bit = computeBit(group.CarryIn);
+                    if (!bit)
+                    {
+                        return failed(m_Held[Carry].Instruction != Nothing ? m_Held[Carry].Instruction : m_Instruction);
+                    }
+                    inst(x86::Inst::kIdBt, { gpOf(*bit, 32), Imm(0) });
+                    garble(AllFlags);
+                    m_Held[Carry] = { .What = Held::Kind::Value, .Op = group.CarryIn, .Instruction = m_Instruction };
                 }
                 if (group.Kind == Form::FloatCompare && opOf(group.Left).DataType == Type::F80)
                 {
@@ -7799,7 +7910,9 @@ namespace bjit::lower::amd64
             // where its count is zero.
             bool keepCounted(const Group& group)
             {
-                std::uint8_t pending = 0;
+                // A flag RFLAGS does not hold is merged as its bit, computed if no code has
+                // computed it yet (an ADD on ESP folded into addresses computes no flags).
+                std::vector<FlagBit> merged;
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const std::uint32_t kept = group.Kept[flag];
@@ -7807,13 +7920,13 @@ namespace bjit::lower::amd64
                     {
                         continue;
                     }
-                    if (!isPending(flag) || m_FlagSlot[flag] != kept)
+                    if (kept == AtEntry || opOf(kept).DataType != Type::I1)
                     {
                         return failed(m_Held[flag].Instruction != Nothing ? m_Held[flag].Instruction : m_Instruction);
                     }
-                    pending |= bitOf(flag);
+                    merged.push_back({ .Position = FlagBitTable[flag], .Flag = flag, .Value = kept });
                 }
-                return pending == 0 || reconcileFlags(pending);
+                return merged.empty() || mergeFlags(merged);
             }
 
             // RFLAGS as group's host instruction left it.
