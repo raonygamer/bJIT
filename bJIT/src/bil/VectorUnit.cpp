@@ -44,14 +44,7 @@ namespace bjit::bil::handlers
             template <typename L>
             static L apply(L left, L right) noexcept
             {
-                if constexpr (std::is_floating_point_v<L>)
-                {
-                    return left + right;
-                }
-                else
-                {
-                    return static_cast<L>(Promoted<L>(left) + Promoted<L>(right));
-                }
+                return static_cast<L>(Promoted<L>(left) + Promoted<L>(right));
             }
         };
 
@@ -60,14 +53,7 @@ namespace bjit::bil::handlers
             template <typename L>
             static L apply(L left, L right) noexcept
             {
-                if constexpr (std::is_floating_point_v<L>)
-                {
-                    return left - right;
-                }
-                else
-                {
-                    return static_cast<L>(Promoted<L>(left) - Promoted<L>(right));
-                }
+                return static_cast<L>(Promoted<L>(left) - Promoted<L>(right));
             }
         };
 
@@ -76,23 +62,7 @@ namespace bjit::bil::handlers
             template <typename L>
             static L apply(L left, L right) noexcept
             {
-                if constexpr (std::is_floating_point_v<L>)
-                {
-                    return left * right;
-                }
-                else
-                {
-                    return static_cast<L>(Promoted<L>(left) * Promoted<L>(right));
-                }
-            }
-        };
-
-        struct VDiv
-        {
-            template <typename L>
-            static L apply(L left, L right) noexcept
-            {
-                return left / right;
+                return static_cast<L>(Promoted<L>(left) * Promoted<L>(right));
             }
         };
 
@@ -238,15 +208,6 @@ namespace bjit::bil::handlers
             static L apply(L left, L right) noexcept
             {
                 return static_cast<Signed<L>>(left) > static_cast<Signed<L>>(right) ? static_cast<L>(~L{ 0 }) : L{ 0 };
-            }
-        };
-
-        struct VSqrt
-        {
-            template <typename L>
-            static L apply(L value) noexcept
-            {
-                return std::sqrt(value);
             }
         };
 
@@ -656,10 +617,9 @@ namespace bjit::bil::handlers
         LaneTable makeTable() noexcept
         {
             LaneTable table{};
-            table[at(Opcode::VAdd)] = fullRow<Lanewise<VAdd>>();
-            table[at(Opcode::VSub)] = fullRow<Lanewise<VSub>>();
-            table[at(Opcode::VMul)] = fullRow<Lanewise<VMul>>();
-            table[at(Opcode::VDiv)] = floatRow<Lanewise<VDiv>>();
+            table[at(Opcode::VAdd)] = integerRow<Lanewise<VAdd>>();
+            table[at(Opcode::VSub)] = integerRow<Lanewise<VSub>>();
+            table[at(Opcode::VMul)] = integerRow<Lanewise<VMul>>();
             table[at(Opcode::VMin)] = fullRow<Lanewise<VMin>>();
             table[at(Opcode::VMax)] = fullRow<Lanewise<VMax>>();
             table[at(Opcode::VMinUnsigned)] = integerRow<Lanewise<VMinUnsigned>>();
@@ -693,7 +653,6 @@ namespace bjit::bil::handlers
             table[at(Opcode::VShuffle)][at(LaneFormat::I32x4)] = &Shuffle::run<std::uint32_t>;
             table[at(Opcode::VShuffle)][at(LaneFormat::F32x4)] = &Shuffle::run<std::uint32_t>;
             table[at(Opcode::VShuffle)][at(LaneFormat::I64x2)] = &Shuffle::run<std::uint64_t>;
-            table[at(Opcode::VSqrt)] = floatRow<LanewiseUnary<VSqrt>>();
             table[at(Opcode::VRecip)] = floatRow<LanewiseUnary<VRecip>>();
             table[at(Opcode::VRSqrt)] = floatRow<LanewiseUnary<VRSqrt>>();
             table[at(Opcode::VIntToFloat)] = every(&intToFloat);

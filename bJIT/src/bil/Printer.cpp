@@ -164,6 +164,12 @@ namespace bjit::bil
         case Shape::SignMask:
             std::format_to(out, "{}.{} {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(operation.Auxiliary)), operand(0));
             break;
+        case Shape::RoundedVectorUnary:
+            std::format_to(out, "{} {}, {}", opcode.Name, operand(0), operand(1));
+            break;
+        case Shape::RoundedVectorBinary:
+            std::format_to(out, "{} {}, {}, {}", opcode.Name, operand(0), operand(1), operand(2));
+            break;
         case Shape::VectorBinary:
         case Shape::VectorRound:
         case Shape::VectorShift:

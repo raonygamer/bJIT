@@ -296,6 +296,22 @@ namespace bjit::bil
                 return expectType(operand(1), Type::I16, "the sign and exponent");
             case Shape::PackF80:
                 return expectType(operand(0), Type::F80, "the operand");
+            case Shape::RoundedVectorUnary:
+                if (auto problem = expectType(operand(0), Type::V128, "the operand"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), Type::I32, "the environment");
+            case Shape::RoundedVectorBinary:
+                if (auto problem = expectType(operand(0), Type::V128, "operand 0"))
+                {
+                    return problem;
+                }
+                if (auto problem = expectType(operand(1), Type::V128, "operand 1"))
+                {
+                    return problem;
+                }
+                return expectType(operand(2), Type::I32, "the environment");
             default:
                 return checkVector(block, operation);
             }

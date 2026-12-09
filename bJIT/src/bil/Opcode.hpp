@@ -152,9 +152,14 @@ namespace bjit::bil
         // v128 operations, their lanes as Auxiliary's LaneFormat says.
         VAdd,
         VSub,
-        // The low half of each lane's product, or the float product.
+        // The low half of each lane's product.
         VMul,
-        VDiv,
+        // As FAdd, FSub, FMul and FDiv of f32s, a lane at a time: each lane rounded in the
+        // i32 operand 2's environment.
+        VFAdd,
+        VFSub,
+        VFMul,
+        VFDiv,
         // Signed, or as FMin and FMax for floats.
         VMin,
         VMax,
@@ -195,7 +200,8 @@ namespace bjit::bil
         // Each result lane i from lane (Immediate >> 4 * i) & 15 of operand 0 then 1's
         // lanes; up to eight lanes.
         VShuffle,
-        VSqrt,
+        // As FSqrt of f32s, a lane at a time, in the i32 operand 1's environment.
+        VFSqrt,
         // As FRecip and FRSqrt, a lane at a time.
         VRecip,
         VRSqrt,
@@ -364,6 +370,9 @@ namespace bjit::bil
         // v128s, lanes in Auxiliary.
         VectorUnary,
         VectorBinary,
+        // v128s of f32 lanes and their rounding environment.
+        RoundedVectorUnary,
+        RoundedVectorBinary,
         // A v128 and an i32 rounding mode.
         VectorRound,
         // A v128 and an i64 count.
@@ -479,7 +488,10 @@ namespace bjit::bil
         { Opcode::VAdd, "vadd", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VSub, "vsub", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VMul, "vmul", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
-        { Opcode::VDiv, "vdiv", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
+        { Opcode::VFAdd, "vfadd", Shape::RoundedVectorBinary, 3, true, false, maskOf(Type::V128) },
+        { Opcode::VFSub, "vfsub", Shape::RoundedVectorBinary, 3, true, false, maskOf(Type::V128) },
+        { Opcode::VFMul, "vfmul", Shape::RoundedVectorBinary, 3, true, false, maskOf(Type::V128) },
+        { Opcode::VFDiv, "vfdiv", Shape::RoundedVectorBinary, 3, true, false, maskOf(Type::V128) },
         { Opcode::VMin, "vmin", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VMax, "vmax", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VMinUnsigned, "vminu", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
@@ -505,7 +517,7 @@ namespace bjit::bil
         { Opcode::VUnpackLow, "vunpacklo", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VUnpackHigh, "vunpackhi", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VShuffle, "vshuffle", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
-        { Opcode::VSqrt, "vsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VFSqrt, "vfsqrt", Shape::RoundedVectorUnary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VRecip, "vrecip", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
         { Opcode::VRSqrt, "vrsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
         { Opcode::VIntToFloat, "vitof", Shape::VectorRound, 2, true, false, maskOf(Type::V128) },

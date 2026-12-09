@@ -286,9 +286,28 @@ namespace bjit::bil::handlers
         };
 
         template <typename F>
+        F floatOf(std::uint64_t bits) noexcept
+        {
+            return std::bit_cast<F>(static_cast<FloatBitType<F>>(bits));
+        }
+
+        template <typename F>
         bool isNaNBits(std::uint64_t bits) noexcept
         {
-            return std::isnan(std::bit_cast<F>(static_cast<FloatBitType<F>>(bits)));
+            return std::isnan(floatOf<F>(bits));
+        }
+
+        // A v128's f32 lanes: two to each half of its cell, the lower lane low.
+        constexpr unsigned SingleLaneCount = 4;
+
+        std::uint64_t singleLane(const Cell& cell, unsigned lane) noexcept
+        {
+            return static_cast<std::uint32_t>((lane < 2 ? cell.Low : cell.High) >> (32 * (lane & 1)));
+        }
+
+        void putSingleLane(Cell& cell, unsigned lane, std::uint64_t bits) noexcept
+        {
+            (lane < 2 ? cell.Low : cell.High) |= (bits & 0xFFFFFFFF) << (32 * (lane & 1));
         }
 
         // An operand as MXCSR has it read: a denormal as zero under DAZ.
@@ -338,36 +357,50 @@ namespace bjit::bil::handlers
         template <Float80 (*Operation)(Float80, Float80, Control), typename Host>
         struct RoundedBinary
         {
+            // The result's bits, of operands' bits.
+            template <typename F>
+            static std::uint64_t of(std::uint64_t left, std::uint64_t right, std::uint32_t mxcsr) noexcept
+            {
+                if ((mxcsr & HostDefault) == 0)
+                {
+                    const F result = Host::template apply<F>(floatOf<F>(left), floatOf<F>(right));
+                    if (!std::isnan(result))
+                    {
+                        return std::bit_cast<FloatBitType<F>>(result);
+                    }
+                }
+                if (isNaNBits<F>(left) || isNaNBits<F>(right))
+                {
+                    return propagatedNaN<F>(left, right);
+                }
+                const Float80 x = operandIn<F>(left, mxcsr);
+                const Float80 y = operandIn<F>(right, mxcsr);
+                return inMXCSR<F>(mxcsr, [&](Control control)
+                {
+                    return Operation(x, y, control);
+                });
+            }
+
             template <typename F>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                const std::uint64_t left = frame.Values[instruction->Operands[0]].Low;
-                const std::uint64_t right = frame.Values[instruction->Operands[1]].Low;
                 const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[2]);
-                if ((mxcsr & HostDefault) == 0)
+                frame.Values[instruction->Result] = { of<F>(frame.Values[instruction->Operands[0]].Low, frame.Values[instruction->Operands[1]].Low, mxcsr), 0 };
+                return instruction + 1;
+            }
+
+            // A v128's four f32 lanes, each as run's.
+            static const Instruction* runLanes(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const Cell left = frame.Values[instruction->Operands[0]];
+                const Cell right = frame.Values[instruction->Operands[1]];
+                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[2]);
+                Cell result{};
+                for (unsigned lane = 0; lane < SingleLaneCount; lane++)
                 {
-                    const F result = Host::template apply<F>(getFloat<F>(frame, instruction->Operands[0]), getFloat<F>(frame, instruction->Operands[1]));
-                    if (!std::isnan(result))
-                    {
-                        putFloat<F>(frame, instruction->Result, result);
-                        return instruction + 1;
-                    }
+                    putSingleLane(result, lane, of<float>(singleLane(left, lane), singleLane(right, lane), mxcsr));
                 }
-                std::uint64_t bits = 0;
-                if (isNaNBits<F>(left) || isNaNBits<F>(right))
-                {
-                    bits = propagatedNaN<F>(left, right);
-                }
-                else
-                {
-                    const Float80 x = operandIn<F>(left, mxcsr);
-                    const Float80 y = operandIn<F>(right, mxcsr);
-                    bits = inMXCSR<F>(mxcsr, [&](Control control)
-                    {
-                        return Operation(x, y, control);
-                    });
-                }
-                frame.Values[instruction->Result] = { bits, 0 };
+                frame.Values[instruction->Result] = result;
                 return instruction + 1;
             }
         };
@@ -375,29 +408,45 @@ namespace bjit::bil::handlers
         struct RoundedSquareRoot
         {
             template <typename F>
-            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            static std::uint64_t of(std::uint64_t operand, std::uint32_t mxcsr) noexcept
             {
-                const std::uint64_t operand = frame.Values[instruction->Operands[0]].Low;
-                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[1]);
                 if ((mxcsr & HostDefault) == 0)
                 {
-                    const F result = std::sqrt(getFloat<F>(frame, instruction->Operands[0]));
+                    const F result = std::sqrt(floatOf<F>(operand));
                     if (!std::isnan(result))
                     {
-                        putFloat<F>(frame, instruction->Result, result);
-                        return instruction + 1;
+                        return std::bit_cast<FloatBitType<F>>(result);
                     }
                 }
-                std::uint64_t bits = operand | Format<F>::Quiet;
-                if (!isNaNBits<F>(operand))
+                if (isNaNBits<F>(operand))
                 {
-                    const Float80 x = operandIn<F>(operand, mxcsr);
-                    bits = inMXCSR<F>(mxcsr, [&](Control control)
-                    {
-                        return Float80::squareRoot(x, control);
-                    });
+                    return operand | Format<F>::Quiet;
                 }
-                frame.Values[instruction->Result] = { bits, 0 };
+                const Float80 x = operandIn<F>(operand, mxcsr);
+                return inMXCSR<F>(mxcsr, [&](Control control)
+                {
+                    return Float80::squareRoot(x, control);
+                });
+            }
+
+            template <typename F>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[1]);
+                frame.Values[instruction->Result] = { of<F>(frame.Values[instruction->Operands[0]].Low, mxcsr), 0 };
+                return instruction + 1;
+            }
+
+            static const Instruction* runLanes(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const Cell operand = frame.Values[instruction->Operands[0]];
+                const auto mxcsr = get<std::uint32_t>(frame, instruction->Operands[1]);
+                Cell result{};
+                for (unsigned lane = 0; lane < SingleLaneCount; lane++)
+                {
+                    putSingleLane(result, lane, of<float>(singleLane(operand, lane), mxcsr));
+                }
+                frame.Values[instruction->Result] = result;
                 return instruction + 1;
             }
         };
@@ -708,6 +757,12 @@ namespace bjit::bil::handlers
         table[at(Opcode::IntToFloat)] = floatRow<FromInt>();
         table[at(Opcode::FConvert)] = floatRow<Convert>();
         table[at(Opcode::UnpackF80)][at(Type::F80)] = &unpackF80;
+        // v128s of f32 lanes.
+        table[at(Opcode::VFAdd)][at(Type::V128)] = &RoundedBinary<&Float80::add, FAdd>::runLanes;
+        table[at(Opcode::VFSub)][at(Type::V128)] = &RoundedBinary<&Float80::subtract, FSub>::runLanes;
+        table[at(Opcode::VFMul)][at(Type::V128)] = &RoundedBinary<&Float80::multiply, FMul>::runLanes;
+        table[at(Opcode::VFDiv)][at(Type::V128)] = &RoundedBinary<&Float80::divide, FDiv>::runLanes;
+        table[at(Opcode::VFSqrt)][at(Type::V128)] = &RoundedSquareRoot::runLanes;
         // f80s.
         table[at(Opcode::FAdd)][at(Type::F80)] = &binary80<&Float80::add>;
         table[at(Opcode::FSub)][at(Type::F80)] = &binary80<&Float80::subtract>;

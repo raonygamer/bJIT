@@ -182,6 +182,11 @@ namespace bjit::lift
         {
             setLane0(b().unary(code, floatOperand(second)));
         };
+        // dest operation= source, a lane at a time, each rounded in MXCSR.
+        const auto packedRounded = [&](Opcode code)
+        {
+            writeXMM(first.reg.value, b().emit(code, Type::V128, { readXMM(first.reg.value), vectorOperand(second, 16), b().getState(slots::MXCSR) }));
+        };
         const auto packedUnary = [&](Opcode code)
         {
             writeXMM(first.reg.value, b().vector(code, LaneFormat::F32x4, { vectorOperand(second, 16) }));
@@ -355,16 +360,16 @@ namespace bjit::lift
             scalarUnary(Opcode::FRSqrt);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_ADDPS:
-            packed(Opcode::VAdd, LaneFormat::F32x4);
+            packedRounded(Opcode::VFAdd);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_SUBPS:
-            packed(Opcode::VSub, LaneFormat::F32x4);
+            packedRounded(Opcode::VFSub);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MULPS:
-            packed(Opcode::VMul, LaneFormat::F32x4);
+            packedRounded(Opcode::VFMul);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_DIVPS:
-            packed(Opcode::VDiv, LaneFormat::F32x4);
+            packedRounded(Opcode::VFDiv);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MINPS:
             packed(Opcode::VMin, LaneFormat::F32x4);
@@ -373,7 +378,7 @@ namespace bjit::lift
             packed(Opcode::VMax, LaneFormat::F32x4);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_SQRTPS:
-            packedUnary(Opcode::VSqrt);
+            writeXMM(first.reg.value, b().emit(Opcode::VFSqrt, Type::V128, { vectorOperand(second, 16), b().getState(slots::MXCSR) }));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_RCPPS:
             packedUnary(Opcode::VRecip);

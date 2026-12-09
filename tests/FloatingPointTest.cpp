@@ -273,6 +273,52 @@ namespace bjit::tests
             }, { 0x41300000, 0x41b00000, 0x42040000, 0x42300000, 0x40800000, 0x40400000, 0x41a00000, 0x41200000, 0x3f800000, 0x41200000, 0x40000000, 0x41a00000, 0x40400000, 0x41f00000, 0x40800000, 0x42200000, 0x41f00000, 0x42200000, 0x40400000, 0x40800000, 0x3f800000, 0x40000000, 0x41200000, 0x41a00000, 0xc2b40000, 0xc3340000, 0xc3870000, 0xc3b40000, 0x40800000, 0x3f800000, 0x40000000, 0x40400000 });
         });
 
+        // Each lane rounds as MXCSR says, as the scalar forms do: toward zero where to nearest
+        // would differ, and tiny products flushed to zero.
+        const TestCase s_PackedSingleRounding("SSE packed arithmetic rounds in MXCSR", []
+        {
+            expect("packed rounding", { bits(-1.0f), bits(1.5f), bits(1.0f), bits(5.0f), 0x33000000, 0x3F800001, bits(3.0f), bits(2.0f), 0x7F80, 0x9F80, 0x1F80, 0x00800001, bits(1.0f), 0x80800001, bits(2.0f), bits(0.5f), bits(0.5f), bits(0.5f), bits(0.5f), bits(5.0f), bits(2.0f), bits(4.0f), bits(0.25f) }, [](A& a)
+            {
+                a.ldmxcsr(in(8));
+                a.movups(x86::xmm0, in(0, 16));
+                a.movups(x86::xmm1, in(4, 16));
+                const auto with = [&](std::int32_t index, auto operation)
+                {
+                    a.movaps(x86::xmm2, x86::xmm0);
+                    operation();
+                    a.movups(out(index, 16), x86::xmm2);
+                };
+                with(0, [&]
+                {
+                    a.addps(x86::xmm2, x86::xmm1);
+                });
+                with(4, [&]
+                {
+                    a.subps(x86::xmm2, x86::xmm1);
+                });
+                with(8, [&]
+                {
+                    a.mulps(x86::xmm2, in(4, 16));
+                });
+                with(12, [&]
+                {
+                    a.divps(x86::xmm2, x86::xmm1);
+                });
+                a.movups(x86::xmm6, in(19, 16));
+                a.sqrtps(x86::xmm3, x86::xmm6);
+                a.movups(out(16, 16), x86::xmm3);
+                a.ldmxcsr(in(9));
+                a.movups(x86::xmm4, in(11, 16));
+                a.movups(x86::xmm6, in(15, 16));
+                a.movaps(x86::xmm5, x86::xmm4);
+                a.mulps(x86::xmm5, x86::xmm6);
+                a.movups(out(20, 16), x86::xmm5);
+                a.ldmxcsr(in(10));
+                a.mulps(x86::xmm4, x86::xmm6);
+                a.movups(out(24, 16), x86::xmm4);
+            }, { 0xbf7fffff, 0x40200000, 0x40800000, 0x40e00000, 0xbf800000, 0x3efffffc, 0xc0000000, 0x40400000, 0xb3000000, 0x3fc00001, 0x40400000, 0x41200000, 0xcc000000, 0x3fbffffe, 0x3eaaaaaa, 0x40200000, 0x400f1bbc, 0x3fb504f3, 0x40000000, 0x3f000000, 0x00000000, 0x3f000000, 0x80000000, 0x3f800000, 0x00400000, 0x3f000000, 0x80400000, 0x3f800000 });
+        });
+
         const TestCase s_LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
         {
             expect("logic", { bits(1.0f), bits(-0.0f), bits(NaN), bits(5.0f), bits(2.0f), bits(0.0f), bits(3.0f), bits(NaN) }, [](A& a)
