@@ -4,10 +4,19 @@
 
 #include <cstdint>
 
-// Magnum, bJIT's optimizer: rewrites of translated code that keep the title's semantics
-// and make it run faster on the host.
+// Magnum, bJIT's optimizer: what makes a block run faster on the host without changing what
+// the title sees, and nothing else. It owns:
 //
-// Its first rewrite repairs store forwarding on the title's stack. Code built for the
+// - bIL's passes, which take a lifted block and leave an equivalent, cheaper one, for every
+//   host's lowering and the interpreter alike;
+// - when blocks are optimized: as they are first translated, or again in the background
+//   once they are entered often;
+// - the rewrites of the direct translator's code, such as the one below.
+//
+// It does not choose host instructions, order them, assign registers or encode them: the
+// lowering does, from the block Magnum's passes leave.
+//
+// The direct translator's rewrite repairs store forwarding on the title's stack. Code built for the
 // console's CPU often writes a vector's lanes to the stack one at a time and reads them
 // back with one 16-byte load, which the host cannot forward from the narrower stores and
 // stalls on until they reach the cache. The rewrite keeps the stores, also copies each

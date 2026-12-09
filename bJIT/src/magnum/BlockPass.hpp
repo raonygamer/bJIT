@@ -8,7 +8,8 @@
 #include <span>
 
 // Magnum's passes on bIL: each takes a lifted block and leaves an equivalent one, for every
-// host's lowering and the interpreter alike.
+// host's lowering and the interpreter alike. They know no host: what a host's instructions
+// make cheap is the lowering's to choose.
 //
 // Title state is at its homes where the block is entered, where it leaves, at barriers,
 // side exits and faults it raises itself, so the passes keep what those see. An access to
@@ -32,7 +33,9 @@ namespace bjit::magnum
 
     // Values an op already computes, used in place of the op that recomputes them: the low
     // bits of an extension, truncation or insert; an extension's operand where it is
-    // already that wide; and a select's operand where its condition is a constant. Integer
+    // already that wide; a select's operand where its condition is a constant; and the bits
+    // an extract takes, from where they came through extracts and inserts, and within such
+    // a packed word through ors, shifts and extensions, as SAHF reads FNSTSW's codes. Integer
     // ops of constants become the constants they compute, but for those a flag's
     // computation reads, whose idioms name them.
     void simplify(bil::Block& block);

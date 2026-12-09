@@ -118,11 +118,11 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 
 ### Magnum
 
-Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), rewrites translated code so that it runs faster on the host while keeping the title's semantics.
+Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the host without changing what the title sees, and does nothing else. It owns three things: bIL's passes, when blocks are optimized, and the rewrites of the direct translator's code. Choosing, ordering and encoding host instructions, and assigning their registers, is the lowering's, which starts from the block Magnum's passes leave. The name is a revolver's.
 
-Its first rewrite repairs store forwarding on the title's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the title does not have, and builds the load from them.
+Its passes optimize bIL, the intermediate language blocks are lifted to (see [docs/bil-proposal.md](docs/bil-proposal.md)), and know no host. They forward title state from where a block writes it to where it reads it and memory from where it is stored to where it is loaded, simplify what other ops already compute, and remove state nobody reads before it is written again and ops whose values are unused. On BLACK they remove 31% of the lifted ops. The interpreter and the lowerings run them.
 
-Magnum also optimizes bIL, the intermediate language blocks are lifted to (see [docs/bil-proposal.md](docs/bil-proposal.md)). Its passes forward title state from where a block writes it to where it reads it, and remove state nobody reads before it is written again and ops whose values are unused. Interpreted blocks run them, and on BLACK they remove 31% of the lifted ops. The lowerings will use them next.
+Its rewrite of the direct translator's code repairs store forwarding on the title's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the title does not have, and builds the load from them.
 
 | Mode | Behaviour |
 | --- | --- |
