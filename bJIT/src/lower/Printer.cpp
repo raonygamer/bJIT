@@ -50,8 +50,13 @@ namespace bjit::lower
             return std::format("s{}", operand.Slot);
         }
 
+        std::string printLabelOperand(const Operand& operand, const Host&)
+        {
+            return std::format("L{}", operand.Label);
+        }
+
         // In OperandKind's order.
-        constexpr std::array<std::string (*)(const Operand&, const Host&), 6> OperandTable = { &printNone, &printVirtual, &printHost, &printMemory, &printImmediate, &printSlot };
+        constexpr std::array<std::string (*)(const Operand&, const Host&), OperandKindCount> OperandTable = { &printNone, &printVirtual, &printHost, &printMemory, &printImmediate, &printSlot, &printLabelOperand };
 
         std::string printOperand(const Operand& operand, const Host& host)
         {
@@ -95,7 +100,12 @@ namespace bjit::lower
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)
         {
-            std::string text = instruction.Code < host.Instructions.size() ? std::format("{}.{}", host.Instructions[instruction.Code].Name, instruction.Width) : std::format("unknown{}.{}", instruction.Code, instruction.Width);
+            std::string text = instruction.Code < host.Instructions.size() ? std::string(host.Instructions[instruction.Code].Name) : std::format("unknown{}", instruction.Code);
+            // One of no bits, which has only labels, is its name alone.
+            if (instruction.Width != 0)
+            {
+                text += std::format(".{}", instruction.Width);
+            }
             for (std::uint32_t i = 0; i < instruction.OperandCount && i < MaxOperandCount; i++)
             {
                 text += i == 0 ? " " : ", ";

@@ -84,8 +84,13 @@ namespace bjit::lower
         Immediate,
         // A spill slot of the block's frame, by its number: where Placement has a virtual
         // register that is in no register of the host's.
-        Slot
+        Slot,
+        // A label of the block's, by its number: where a host instruction that jumps goes
+        // on. It is after the instruction.
+        Label
     };
+
+    constexpr std::size_t OperandKindCount = 7;
 
     // Whether an instruction reads its operand, writes it, or reads it and then writes it.
     // A memory operand's is of the memory, not of the register that addresses it, which is
@@ -156,31 +161,38 @@ namespace bjit::lower
         std::int64_t Immediate = 0;
         // Slot: its number.
         std::uint32_t Slot = 0;
+        // Label: its number.
+        std::uint32_t Label = 0;
     };
 
     constexpr Operand virtualOperand(std::uint32_t number, Access access) noexcept
     {
-        return { .Kind = OperandKind::Virtual, .Access = access, .Virtual = number, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = 0 };
+        return { .Kind = OperandKind::Virtual, .Access = access, .Virtual = number, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = 0, .Label = 0 };
     }
 
     constexpr Operand hostOperand(HostRegister host, Access access) noexcept
     {
-        return { .Kind = OperandKind::Host, .Access = access, .Virtual = 0, .Host = host, .Memory = {}, .Immediate = 0, .Slot = 0 };
+        return { .Kind = OperandKind::Host, .Access = access, .Virtual = 0, .Host = host, .Memory = {}, .Immediate = 0, .Slot = 0, .Label = 0 };
     }
 
     constexpr Operand memoryOperand(Memory memory, Access access) noexcept
     {
-        return { .Kind = OperandKind::Memory, .Access = access, .Virtual = 0, .Host = {}, .Memory = memory, .Immediate = 0, .Slot = 0 };
+        return { .Kind = OperandKind::Memory, .Access = access, .Virtual = 0, .Host = {}, .Memory = memory, .Immediate = 0, .Slot = 0, .Label = 0 };
     }
 
     constexpr Operand immediateOperand(std::int64_t value) noexcept
     {
-        return { .Kind = OperandKind::Immediate, .Access = Access::Read, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = value, .Slot = 0 };
+        return { .Kind = OperandKind::Immediate, .Access = Access::Read, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = value, .Slot = 0, .Label = 0 };
     }
 
     constexpr Operand slotOperand(std::uint32_t slot, Access access) noexcept
     {
-        return { .Kind = OperandKind::Slot, .Access = access, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = slot };
+        return { .Kind = OperandKind::Slot, .Access = access, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = slot, .Label = 0 };
+    }
+
+    constexpr Operand labelOperand(std::uint32_t label) noexcept
+    {
+        return { .Kind = OperandKind::Label, .Access = Access::Read, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = 0, .Label = label };
     }
 
     enum class InstructionKind : std::uint8_t
@@ -197,7 +209,8 @@ namespace bjit::lower
         Exit,
         // An instruction of the host's: Code is the host's code for it, by which the host
         // description tells its name and what it does with its operands, and Width the bits
-        // it works on.
+        // it works on, none where its operands are only labels. One with a label among
+        // its operands may go on there, and at the next instruction otherwise.
         Host,
         // A place in the block that instructions before it go to: Detail is its number
         // among the block's labels. The instruction before it falls into it, unless that

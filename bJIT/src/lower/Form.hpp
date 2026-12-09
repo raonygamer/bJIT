@@ -69,9 +69,13 @@ namespace bjit::lower
     // the handler ended the block. It costs more than any form a host has.
     extern const Form GenericForm;
 
-    // A jump's form on every host that links its blocks: guest state brought to where the
-    // boundary has it at a linked exit, then that exit, for the jump's target. A host
-    // takes it by having it in its table, at the jump's opcode.
+    // What a form that leaves the block for a guest address the dispatcher may link it to
+    // ends with, for the operation at index: guest state brought to where the boundary has
+    // it at a linked exit, then that exit.
+    void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to);
+
+    // A jump's form on every host that links its blocks: the linked exit for the jump's
+    // target. A host takes it by having it in its table, at the jump's opcode.
     bool matchesLinkedJump(const CoverSource& source, std::uint32_t index);
     void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target);
     inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesLinkedJump, .Expand = &expandLinkedJump };

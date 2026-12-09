@@ -26,14 +26,15 @@ or plain decisions with better ones.
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
-  a device's; `jump`, a linked exit. Every other operation has its generic form.
+  a device's; `jump`, a linked exit; `branch`, a test and a jump between two linked
+  exits; `exitif`, a linked exit jumped over. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
   operands in the host's temporaries while it runs.
-- A jump is a linked exit: the dispatcher links it to the next block's code, as it links
-  directly translated blocks. The other ways out of a block still leave through the
-  dispatcher. Hooked and watched instructions go through the direct translator's hook stub
+- A jump is a linked exit, and so are a branch's two ways and an exitif's: the dispatcher
+  links each to the next block's code, as it links directly translated blocks. The other
+  ways out of a block still leave through the dispatcher. Hooked and watched instructions go through the direct translator's hook stub
   and patch points, with the state at its homes around them.
 - A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
   translated directly takes only a rule's amd64 form: the two keep the x87's registers in
@@ -151,7 +152,7 @@ register's; what a handler leaves in the high half is nothing's value.
 
 **Host instructions** are named by the host's codes (`amd64/Instruction.hpp`). The host
 description says, for each, its name, how many operands it has, which it reads and writes,
-what each may be (a register, memory, an immediate), the bits of each where they are not
+what each may be (a register, memory, an immediate, a label), the bits of each where they are not
 the instruction's width, and what it does with the flags: leaves them, writes them, reads
 them. The stages that are not the host's own know an instruction by that alone.
 
@@ -168,11 +169,17 @@ at 32 bits, and the register holds it wrapped. The host reaches it by the guest'
 where addressing is based. A host instruction that accesses it may fault, and names its
 **landing**: a label after it, where the block goes on if it does.
 
-**Labels** are numbered, and bound once, after every instruction that names them. An exit
+**Labels** are numbered, and bound once, after every instruction that names them: a block
+has no way back, so one pass over it sees every way to a place before the place. An exit
 always taken ends the block or is followed by a label, which is reached only by what names
 it. The verifier follows that: at a label a register is written only if it is wherever the
 label is gone to from, so a landing cannot read what the access that faulted would have
 written, and the flags there are no instruction's.
+
+**Jumps** within a block are host instructions with a label as an operand, where the host
+description says the instruction takes one: `jz` and `jnz` on amd64, which read the flags.
+One goes on at its label or at the next instruction. It is of no width, and prints as its
+name and its label.
 
 **Placed**, a block names no virtual register: each operand is a host register, memory, an
 immediate or a spill slot. The plain Placement gives every virtual register a slot of its

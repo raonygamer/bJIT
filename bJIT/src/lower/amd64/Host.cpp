@@ -70,10 +70,11 @@ namespace bjit::lower::amd64
         constexpr FlagEffect Writes = FlagEffect::Writes;
         constexpr FlagEffect Reads = FlagEffect::Reads;
         constexpr FlagEffect ReadsAndWrites = FlagEffect::ReadsAndWrites;
-        // A register or memory; a register; an immediate.
+        // A register or memory; a register; an immediate; a label.
         constexpr OperandKinds Place = RegisterKind | MemoryKind;
         constexpr OperandKinds Reg = RegisterKind;
         constexpr OperandKinds Imm = ImmediateKind;
+        constexpr OperandKinds Target = LabelKind;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
@@ -109,6 +110,8 @@ namespace bjit::lower::amd64
             { "movsx64", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "movsxd", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
+            { "jz", 1, { R }, {}, Reads, { Target } },
+            { "jnz", 1, { R }, {}, Reads, { Target } },
         } };
 
         // Registers no edge has guest state in but as a home, which holds nothing between

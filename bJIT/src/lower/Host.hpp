@@ -41,12 +41,14 @@ namespace bjit::lower
     }
 
     // What an operand of a host instruction may be, a bit each: a register (virtual, or once
-    // placed, the host's), memory or an immediate. None of them, the default: any.
+    // placed, the host's), memory, an immediate or a label. None of them, the default: any
+    // but a label, which an operand is only where the instruction says so.
     using OperandKinds = std::uint8_t;
 
     constexpr OperandKinds RegisterKind = 1u << 0;
     constexpr OperandKinds MemoryKind = 1u << 1;
     constexpr OperandKinds ImmediateKind = 1u << 2;
+    constexpr OperandKinds LabelKind = 1u << 3;
     constexpr OperandKinds AnyKind = 0;
 
     // An instruction of the host's, as the stages that are not the host's own know it: its

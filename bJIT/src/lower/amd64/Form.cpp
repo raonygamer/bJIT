@@ -28,6 +28,8 @@ namespace bjit::lower::amd64
         constexpr std::uint8_t FullWidth = 64;
         // A byte's: what a flag's home is, and what a condition sets.
         constexpr std::uint8_t ByteWidth = 8;
+        // Of an instruction that has only labels.
+        constexpr std::uint8_t NoWidth = 0;
 
         // The bits an instruction computes a value of type in: a type narrower than 32
         // bits is computed in 32, and narrowed after where the instruction leaves bits
@@ -448,6 +450,42 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Or), width, { virtualOperand(result, Access::ReadWrite), virtualOperand(part, Access::Read) }, index);
         }
 
+        bool leavesLinked(const CoverSource&, std::uint32_t)
+        {
+            return true;
+        }
+
+        // Goes on at a new label where the i1 operand 0 is clear, and at the next
+        // instruction where it is set. The flags are the test's from here: the guest's are
+        // in the context, where the boundary has them within the block.
+        std::uint32_t jumpWhereClear(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t clear = target.Out.label();
+            const Operand condition = operandOf(source, index, 0, target);
+            target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
+            target.Out.host(codeOf(Code::JumpZero), NoWidth, { labelOperand(clear) }, index);
+            return clear;
+        }
+
+        // The linked exit for where the branch is taken, and after the label the jump
+        // goes to, the one for where it is not.
+        void expandBranch(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const std::uint32_t notTaken = jumpWhereClear(source, index, target);
+            exitLinked(source, index, target, static_cast<Address>(operation.Immediate));
+            target.Out.bind(notTaken);
+            exitLinked(source, index, target, operation.Auxiliary);
+        }
+
+        // The linked exit, jumped over where the condition is clear: the block goes on.
+        void expandExitIf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t stays = jumpWhereClear(source, index, target);
+            exitLinked(source, index, target, static_cast<Address>(source.Code.Operations[index].Immediate));
+            target.Out.bind(stays);
+        }
+
         constexpr Form ConstantFormTable[] = { { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant } };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
@@ -458,6 +496,8 @@ namespace bjit::lower::amd64
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
+        constexpr Form BranchFormTable[] = { { "test, jz, linked exits", FourInstructions, &leavesLinked, &expandBranch } };
+        constexpr Form ExitIfFormTable[] = { { "test, jz, linked exit", ThreeInstructions, &leavesLinked, &expandExitIf } };
         constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
         constexpr Form StoreFormTable[] = { { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore } };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
@@ -521,6 +561,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::GetState) = GetStateFormTable;
             at(bil::Opcode::SetState) = SetStateFormTable;
             at(bil::Opcode::Jump) = JumpFormTable;
+            at(bil::Opcode::Branch) = BranchFormTable;
+            at(bil::Opcode::ExitIf) = ExitIfFormTable;
             at(bil::Opcode::Load) = LoadFormTable;
             at(bil::Opcode::Store) = StoreFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;

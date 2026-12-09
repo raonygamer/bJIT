@@ -83,6 +83,10 @@ namespace bjit::lower
             {
                 return "a copy has an immediate";
             }
+            if (to.Kind == OperandKind::Label || from.Kind == OperandKind::Label)
+            {
+                return "a copy has a label";
+            }
             const auto addressed = [](const Operand& operand)
             {
                 return operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
@@ -194,7 +198,26 @@ namespace bjit::lower
 
         // What an operand of each kind is to a host instruction, in OperandKind's order: a
         // spill slot is nothing to one.
-        constexpr std::array<OperandKinds, 6> OperandKindTable = { 0, RegisterKind, RegisterKind, MemoryKind, ImmediateKind, 0 };
+        constexpr std::array<OperandKinds, OperandKindCount> OperandKindTable = { 0, RegisterKind, RegisterKind, MemoryKind, ImmediateKind, 0, LabelKind };
+
+        // The bits an instruction is of: those of its operands, none where it has only
+        // labels.
+        Problem checkWidth(const Instruction& instruction, const HostInstruction& known)
+        {
+            const auto isLabel = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Label;
+            };
+            if (std::all_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isLabel))
+            {
+                return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", known.Name, instruction.Width));
+            }
+            if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64)
+            {
+                return std::format("{} is of {} bits", known.Name, instruction.Width);
+            }
+            return std::nullopt;
+        }
 
         Problem checkHost(const Block& block, const Host& host, std::uint32_t index, const Progress& progress)
         {
@@ -208,9 +231,9 @@ namespace bjit::lower
             {
                 return std::format("{} has {} operands, not {}", known.Name, instruction.OperandCount, known.OperandCount);
             }
-            if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64)
+            if (Problem problem = checkWidth(instruction, known))
             {
-                return std::format("{} is of {} bits", known.Name, instruction.Width);
+                return problem;
             }
             if (readsFlags(known.Flags) && !progress.FlagsHeld)
             {
@@ -248,6 +271,23 @@ namespace bjit::lower
                 if (known.Kinds[i] != AnyKind && (known.Kinds[i] & OperandKindTable[static_cast<std::size_t>(operand.Kind)]) == 0)
                 {
                     return std::format("{}'s operand {} is of a kind the instruction does not take there", known.Name, i);
+                }
+                // A label is an operand only where the instruction says so, and is after
+                // what goes to it: a block has no way back.
+                if (operand.Kind == OperandKind::Label)
+                {
+                    if ((known.Kinds[i] & LabelKind) == 0)
+                    {
+                        return std::format("{}'s operand {} is a label, which the instruction does not go to", known.Name, i);
+                    }
+                    if (operand.Label >= block.LabelCount)
+                    {
+                        return std::format("L{} is not in the block", operand.Label);
+                    }
+                    if (progress.Bound[operand.Label])
+                    {
+                        return std::format("{} goes to L{}, which is before it", known.Name, operand.Label);
+                    }
                 }
                 if (operand.Kind == OperandKind::Memory && addressed)
                 {
@@ -321,7 +361,8 @@ namespace bjit::lower
             progress.FlagsHeld = false;
         }
 
-        // A faulting access goes to its landing with what was written before it.
+        // A faulting access goes to its landing with what was written before it, and so
+        // does an instruction that jumps to its label.
         void advanceHost(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -329,6 +370,13 @@ namespace bjit::lower
             if (instruction.Landing != NoLabel)
             {
                 meet(progress.Reaching[instruction.Landing], progress.Written);
+            }
+            for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+            {
+                if (instruction.Operands[i].Kind == OperandKind::Label)
+                {
+                    meet(progress.Reaching[instruction.Operands[i].Label], progress.Written);
+                }
             }
         }
 
@@ -361,7 +409,7 @@ namespace bjit::lower
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
-                if (operand.Kind == OperandKind::None || operand.Kind > OperandKind::Slot)
+                if (operand.Kind == OperandKind::None || operand.Kind > OperandKind::Label)
                 {
                     return std::format("operand {} is of no kind", i);
                 }

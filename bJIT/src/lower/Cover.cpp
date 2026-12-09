@@ -65,10 +65,15 @@ namespace bjit::lower
         return true;
     }
 
-    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to)
     {
         synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Linked, index);
-        target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
+        target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, to);
+    }
+
+    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        exitLinked(source, index, target, static_cast<Address>(source.Code.Operations[index].Immediate));
     }
 
     std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)

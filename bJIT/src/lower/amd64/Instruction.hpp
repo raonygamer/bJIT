@@ -61,6 +61,9 @@ namespace bjit::lower::amd64
         // Operand 0 becomes the low half of its product with operand 1: of 16 bits or
         // more.
         Multiply,
+        // Goes on at the label operand 0 where the flags say zero, and not zero.
+        JumpZero,
+        JumpNotZero,
         Count
     };
 

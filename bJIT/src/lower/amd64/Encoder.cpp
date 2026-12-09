@@ -89,7 +89,9 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMovsx,
             x86::Inst::kIdMovsx,
             x86::Inst::kIdMovsxd,
-            x86::Inst::kIdImul
+            x86::Inst::kIdImul,
+            x86::Inst::kIdJz,
+            x86::Inst::kIdJnz
         };
 
         // The general register number as width bits of it: 8, 16, 32 or 64.
@@ -128,6 +130,7 @@ namespace bjit::lower::amd64
                 {
                     m_Labels.push_back(assembler.new_label());
                 }
+                m_Named.assign(lowering.Code.LabelCount, false);
             }
 
             std::optional<Failure> run()
@@ -148,15 +151,18 @@ namespace bjit::lower::amd64
                 {
                     leave();
                 }
-                // The landings are bound by now: each access's, as its offset.
+                // The labels that instructions named are bound by now.
+                for (std::uint32_t label = 0; label < m_Labels.size(); label++)
+                {
+                    if (m_Named[label] && !m_Assembler.code()->is_label_bound(m_Labels[label]))
+                    {
+                        return Failure{ .Stage = "encoder", .Operation = NoOperation, .Form = {}, .Reason = std::format("L{} is not bound", label) };
+                    }
+                }
+                // Each access's landing, as its offset.
                 for (std::size_t i = 0; i < m_Out.Accesses.size(); i++)
                 {
-                    const Label& landing = m_Labels[m_Landings[i]];
-                    if (!m_Assembler.code()->is_label_bound(landing))
-                    {
-                        return Failure{ .Stage = "encoder", .Operation = NoOperation, .Form = {}, .Reason = std::format("L{} is not bound", m_Landings[i]) };
-                    }
-                    m_Out.Accesses[i].Landing = static_cast<std::uint32_t>(m_Assembler.code()->label_offset(landing) - m_Start);
+                    m_Out.Accesses[i].Landing = static_cast<std::uint32_t>(m_Assembler.code()->label_offset(m_Labels[m_Landings[i]]) - m_Start);
                 }
                 return std::nullopt;
             }
@@ -496,6 +502,10 @@ namespace bjit::lower::amd64
                 {
                     return "its register is not a general one";
                 }
+                if (width != 8 && width != 16 && width != 32 && width != 64)
+                {
+                    return std::format("its register is of {} bits", width);
+                }
                 out = general(operand.Host.Number, width);
                 return std::nullopt;
             }
@@ -530,10 +540,21 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            Problem encodeLabel(const Operand& operand, std::uint8_t, asmjit::Operand& out)
+            {
+                if (operand.Label >= m_Labels.size())
+                {
+                    return std::format("L{} is not in the block", operand.Label);
+                }
+                m_Named[operand.Label] = true;
+                out = m_Labels[operand.Label];
+                return std::nullopt;
+            }
+
             using OperandEncoder = Problem (Encoder::*)(const Operand&, std::uint8_t, asmjit::Operand&);
 
             // In OperandKind's order.
-            static constexpr std::array<OperandEncoder, 6> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::unplaced };
+            static constexpr std::array<OperandEncoder, OperandKindCount> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::unplaced, &Encoder::encodeLabel };
 
             Problem host(const Instruction& instruction)
             {
@@ -567,6 +588,7 @@ namespace bjit::lower::amd64
                     }
                     m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
                     m_Landings.push_back(instruction.Landing);
+                    m_Named[instruction.Landing] = true;
                 }
                 return std::nullopt;
             }
@@ -580,9 +602,11 @@ namespace bjit::lower::amd64
             Encoding& m_Out;
             std::size_t m_Start;
             Label m_Leave;
-            // The block's labels, by their numbers, and for each of the guarded accesses
-            // told so far, the number of its landing.
+            // The block's labels, by their numbers, whether an instruction encoded so far
+            // named each, and for each of the guarded accesses told so far, the number of
+            // its landing.
             std::vector<Label> m_Labels;
+            std::vector<bool> m_Named;
             std::vector<std::uint32_t> m_Landings;
             // Whether the instruction being encoded is the block's last.
             bool m_Last = false;

@@ -679,6 +679,107 @@ namespace bjit::tests
             }) == Lost);
         });
 
+        const TestCase s_VerifiesJumps("The lowering's verifier holds an instruction that jumps to a label after it, of its own kind", []
+        {
+            const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
+            const std::uint16_t test = amd64::codeOf(amd64::Code::Test);
+            const std::uint16_t jump = amd64::codeOf(amd64::Code::JumpZero);
+            // A zeroed register tested, what jumps makes of it and a label, the block's
+            // exit, and after it what landed makes of the label.
+            const auto violationWith = [&](const std::function<void(Builder&, std::uint32_t, std::uint32_t)>& jumps, const std::function<void(Builder&, std::uint32_t, std::uint32_t)>& landed)
+            {
+                return violationOf([&](Block&, Builder& builder)
+                {
+                    const std::uint32_t value = builder.add(bil::Type::I1);
+                    const std::uint32_t label = builder.label();
+                    builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+                    builder.host(test, 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) });
+                    jumps(builder, value, label);
+                    builder.call(Handled, std::nullopt, {}, NoOperation);
+                    builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                    landed(builder, value, label);
+                });
+            };
+            const auto jumpsThere = [&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.host(jump, 0, { labelOperand(label) });
+            };
+            const auto leaves = [](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.bind(label);
+                builder.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            };
+            BJIT_CHECK(violationWith(jumpsThere, leaves).empty());
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.host(jump, 32, { labelOperand(label) });
+            }, leaves) == "jz is of 32 bits, and has nothing of bits");
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t)
+            {
+                builder.host(jump, 0, { labelOperand(7) });
+            }, leaves) == "L7 is not in the block");
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t label)
+            {
+                builder.bind(label);
+                builder.host(test, 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) });
+                builder.host(jump, 0, { labelOperand(label) });
+            }, [](Builder&, std::uint32_t, std::uint32_t)
+            {
+            }) == "jz goes to L0, which is before it");
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t)
+            {
+                builder.host(jump, 32, { virtualOperand(value, Access::Read) });
+            }, leaves) == "jz's operand 0 is of a kind the instruction does not take there");
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t label)
+            {
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), labelOperand(label) });
+            }, leaves) == "mov's operand 1 is a label, which the instruction does not go to");
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.copy(hostOperand(EAX, Access::Write), labelOperand(label));
+            }, leaves) == "a copy has a label");
+            // The flags it reads are an instruction's.
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.marker({});
+                builder.host(jump, 0, { labelOperand(label) });
+            }, leaves) == "jz reads flags that no instruction of the host's left");
+            BJIT_CHECK(violationWith(jumpsThere, [](Builder&, std::uint32_t, std::uint32_t)
+            {
+            }) == "L0 is named and not bound");
+            // At its label, a register is written only if it was where the jump is.
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                jumpsThere(builder, 0, label);
+                const std::uint32_t later = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(later, Access::Write), immediateOperand(4) });
+            }, [&](Builder& builder, std::uint32_t, std::uint32_t label)
+            {
+                builder.bind(label);
+                builder.call(Handled, std::nullopt, std::array{ std::uint32_t{ 1 } }, NoOperation);
+                builder.exit(ExitCode::Recorded, ExitCondition::Always);
+            }) == "v1 is read before it is written");
+            // It prints as its name and its label.
+            Block block;
+            Builder builder(block);
+            const std::uint32_t value = builder.add(bil::Type::I1);
+            const std::uint32_t label = builder.label();
+            builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+            builder.host(test, 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) });
+            jumpsThere(builder, value, label);
+            builder.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            leaves(builder, value, label);
+            BJIT_CHECK(verify(block, amd64::host()));
+            constexpr std::string_view expected =
+                "  mov.32 v0, 0x0\n"
+                "  test.32 v0, v0\n"
+                "  jz L0\n"
+                "  exit linked 0x00012000\n"
+                "L0:\n"
+                "  exit linked 0x00012000\n";
+            BJIT_CHECK(print(block, amd64::host()) == expected);
+        });
+
         // How a block ends where it jumps to target: the homes loaded from the context, in
         // the reverse of their order, the flags last, then the linked exit.
         std::string linkedExit(Address target)
@@ -1473,6 +1574,101 @@ namespace bjit::tests
             b.store(address, b.getState(lift::slots::EAX), bil::Ordering::Device);
             b.jump(0x12000);
             BJIT_CHECK(both.agree(device, start, amd64::forms(), AllFormed + 1));
+        });
+
+        // edx = 1, then a branch on ZF: to 0x12000 where it is set, to 0x11002 otherwise.
+        bil::Block branchingBlock()
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
+            b.branch(b.getState(lift::slots::ZF), 0x12000, 0x11002);
+            return block;
+        }
+
+        // edx = 1, an exit to 0x12000 where ZF is set, then edx = 2 and a jump to 0x13000.
+        bil::Block leavingBlock()
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
+            b.exitIf(b.getState(lift::slots::ZF), 0x12000);
+            b.setSource(0x11002);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
+            b.jump(0x13000);
+            return block;
+        }
+
+        const TestCase s_CoversBranches("A branch's form and an exitif's jump over a linked exit where the condition is clear", []
+        {
+            const Host& host = amd64::host();
+            const auto textOf = [&](const bil::Block& block) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+                const auto covered = cover(source, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.LabelCount == 1);
+                // Through the stages, the block holds placed too.
+                Log log;
+                const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
+                BJIT_CHECK(lowered && verify(lowered->Code, host, true));
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            // The condition's register is the last the block made before the test.
+            const std::string branching = textOf(branchingBlock());
+            const std::size_t tested = branching.find("  test.32 v");
+            BJIT_CHECK(tested != std::string::npos);
+            if (tested != std::string::npos)
+            {
+                const std::string_view rest = std::string_view(branching).substr(branching.find('\n', tested) + 1);
+                BJIT_CHECK(rest == "  jz L0\n" + linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002));
+            }
+            const std::string leaving = textOf(leavingBlock());
+            BJIT_CHECK(leaving.find("  jz L0\n" + linkedExit(0x12000) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(leaving.ends_with(linkedExit(0x13000)));
+        });
+
+        const TestCase s_BranchFormsAgree("amd64's branch and exitif forms leave the block where the interpreter does, with what it had done by then", []
+        {
+            BothWays both;
+            const ThreadContext clear = startingState();
+            ThreadContext set = clear;
+            set.EFLAGS |= 0x40;
+            std::uint32_t ways = 0;
+            for (const bil::Block& block : { branchingBlock(), leavingBlock() })
+            {
+                BJIT_CHECK(bil::verify(block));
+                for (const ThreadContext& start : { clear, set })
+                {
+                    BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
+                    // The same block by the generic form alone is what both stand on.
+                    BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
+                    // Where it left, and what it had done, are the way's own: the
+                    // interpreter's, which the lowered code agreed with.
+                    const auto prepared = bil::Interpreter::prepare(block);
+                    BJIT_CHECK(prepared);
+                    if (prepared)
+                    {
+                        bil::Interpreter interpreter;
+                        ThreadContext context = start;
+                        const bil::BlockExit exit = interpreter.run(*prepared, &context);
+                        const bool zero = (start.EFLAGS & 0x40) != 0;
+                        const bool branches = block.Operations.back().Code == bil::Opcode::Branch;
+                        const Address otherwise = branches ? 0x11002 : 0x13000;
+                        BJIT_CHECK(exit.Kind == bil::ExitKind::Jump && exit.Target == (zero ? 0x12000 : otherwise));
+                        BJIT_CHECK(context.GPR[lift::slots::EDX] == (zero || branches ? 1u : 2u));
+                        ways++;
+                    }
+                }
+            }
+            BJIT_CHECK(ways == 4);
         });
 
         const TestCase s_Records("An exit as recorded leaves the dispatcher where the guest goes on, or why it stops", []
