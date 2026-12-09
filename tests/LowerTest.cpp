@@ -1175,6 +1175,53 @@ namespace bjit::tests
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed + 1));
         });
 
+        const TestCase s_LaneFormsAgree("amd64's forms of an XMM register and of its f32 lanes leave what the interpreter leaves", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            for (std::size_t byte = 0; byte < 32; byte++)
+            {
+                start.XMM[byte / 16][byte % 16] = static_cast<std::uint8_t>(0x11 * byte + 7);
+            }
+            // Each lane of XMM0 as XMM1's lowest, the rest of XMM1 kept; XMM0 as XMM2.
+            const auto blockOf = [](std::uint64_t lane)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                const bil::Value single = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, lane);
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+                b.setState(lift::slots::XMM + 2, whole);
+                b.jump(0x12000);
+                return block;
+            };
+            std::uint32_t failures = 0;
+            for (std::uint64_t lane = 0; lane < 4; lane++)
+            {
+                const bil::Block block = blockOf(lane);
+                failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+            }
+            BJIT_CHECK(failures == 0);
+            // A lane that is not the lowest is brought there; the lowest is the register.
+            const Host& host = amd64::host();
+            const auto textOf = [&](const bil::Block& block) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const std::string third = textOf(blockOf(2));
+            BJIT_CHECK(third.find("  pshufd.128 ") != std::string::npos && third.find(", 0x2\n") != std::string::npos && third.find("  movss.128 ") != std::string::npos);
+            BJIT_CHECK(textOf(blockOf(0)).find("pshufd") == std::string::npos);
+        });
+
         // The value of type the guest's ECX is, cut or widened to it: no constant.
         bil::Value countIn(bil::Builder& b, bil::Type type)
         {

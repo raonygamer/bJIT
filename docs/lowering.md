@@ -73,7 +73,12 @@ or plain decisions with better ones.
   `xor`, `not` and `neg`; shifts and rotates by a constant, and shifts by a count in a
   register where the processor shifts so with the flags left (BMI2's `shlx`, `shrx` and
   `sarx`: a narrow type's count cut to its bits first, as bIL counts; a rotate by such a
-  count, and every such shift on another processor, is the handler's); `zext`, `sext` and `trunc`;
+  count, and every such shift on another processor, is the handler's); `getstate` and
+  `setstate` of an XMM register, a copy of its 16 bytes; `extractlane` of an f32 lane, the
+  register itself for the lowest and `pshufd` for another, and `insertlane` of the lowest,
+  `movss` between registers (4a-1: an f32 is a vector register's low 32 bits, whatever the
+  rest holds, and a host instruction says the class of register each operand is, which
+  the Verifier holds it to); `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two
@@ -767,8 +772,11 @@ translator, warm-up included, and the time to Press Start.
 | 2e | lazy transitions: guest state brought only where needed; the flags in the context at a block's edges, with no `pushfq` and `popfq` |
 | 2f | flags: parity by the processor's count of bits, a byte's bits written at once |
 | 2d-3 | hooks through the execution stubs' hook stub, shared with the direct translator; no stub or layout of the lowering's own, see Host calls and hooks |
-| 3 | richer integer forms, costs |
-| 4a | SSE forms, FloatControl for MXCSR |
+| 3 | richer integer forms, costs: immediates, an instruction's flags read by what they are a condition of, shifts by a register's count |
+| 4a-1 | XMM registers and their f32 lanes: vector registers as host instructions' operands |
+| 4a-2 | f32 arithmetic by the host's, with the guest's MXCSR in the host's where the operation rounds in it |
+| 4a-3 | conversions and comparisons; loads and stores of floats and vectors |
+| 4a-4 | XMM registers resident within a block; packed forms |
 | 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
 | 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
@@ -776,3 +784,13 @@ translator, warm-up included, and the time to Press Start.
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |
 
 One stage or decision per step, each through every gate.
+
+What step 3 left to later ones, and why. Division and remainder need RAX and RDX, the
+homes of the guest's EAX and EDX, vacated around the host's `div`, and a test for what
+faults: a form of step 6, where BLACK's census says how often it runs. The sign and parity
+flags as conditions of the instruction's own flags save nothing while the operations they
+replace are still made, a parity's count of bits among them; they come with dead code
+elimination in step 7. Address arithmetic folded into a memory operand needs a second
+address register in every stage that names one, and a store needs its address in a register
+for the marks either way; measured against what a block spends writing the flags to the
+context at its end, it is tuning, step 7's too.

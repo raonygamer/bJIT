@@ -230,7 +230,7 @@ namespace bjit::lower
             {
                 return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", name, instruction.Width));
             }
-            if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64)
+            if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64 && instruction.Width != 128)
             {
                 return std::format("{} is of {} bits", name, instruction.Width);
             }
@@ -378,6 +378,17 @@ namespace bjit::lower
                 addressed = addressed || operand.Kind == OperandKind::Memory;
                 // An operand read too has the rest of its register as it was.
                 const bool isRegister = operand.Kind == OperandKind::Virtual || operand.Kind == OperandKind::Host;
+                // A register is of the class the instruction takes there.
+                if (isRegister)
+                {
+                    const bool exists = operand.Kind == OperandKind::Host || operand.Virtual < block.Registers.size();
+                    const RegisterClass held = operand.Kind == OperandKind::Host ? operand.Host.Class : exists ? block.Registers[operand.Virtual].Class
+                                                                                                               : known.Classes[i];
+                    if (held != known.Classes[i])
+                    {
+                        return std::format("{}'s operand {} is a register of a class the instruction does not take there", name, i);
+                    }
+                }
                 if (isRegister && operand.Access == Access::Write && known.widthOf(i, instruction.Width) < NarrowestRegisterWrite)
                 {
                     return std::format("{} writes {} bits of a register, and leaves the rest", name, known.widthOf(i, instruction.Width));

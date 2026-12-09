@@ -236,6 +236,74 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(home, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // Whether the operation's slot is a v128: an XMM register.
+        bool accessesVector(const CoverSource& source, std::uint32_t index)
+        {
+            return slotOf(source, index).DataType == bil::Type::V128;
+        }
+
+        // A copy from the register the slot is in, or from its home's 16 bytes.
+        void expandGetStateVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            const std::uint32_t result = define(source, index, target);
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target, false, index))
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), hostOperand(*resident, Access::Read), index);
+                return;
+            }
+            target.Out.copy(virtualOperand(result, Access::Write), memoryOperand(homeOf(source, slot, target, false, index), Access::Read), index);
+        }
+
+        // A copy to the register the slot is in, or to its home's 16 bytes.
+        void expandSetStateVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target, true, index))
+            {
+                target.Out.copy(hostOperand(*resident, Access::Write), operandOf(source, index, 0, target), index);
+                return;
+            }
+            target.Out.copy(memoryOperand(homeOf(source, slot, target, true, index), Access::Write), operandOf(source, index, 0, target), index);
+        }
+
+        // The bits a vector instruction's registers are.
+        constexpr std::uint8_t VectorWidth = 128;
+
+        // Whether the operation is of a v128's f32 lanes. An f32 is in a vector register's
+        // low 32 bits, whatever the rest of the register holds.
+        bool takesSingleLane(const CoverSource& source, std::uint32_t index)
+        {
+            return static_cast<bil::LaneFormat>(source.Code.Operations[index].Auxiliary) == bil::LaneFormat::F32x4;
+        }
+
+        // The lowest lane is the vector's register, copied; another is brought there by
+        // pshufd, which has the lane the immediate's low two bits pick lowest.
+        void expandExtractSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto lane = static_cast<std::int64_t>(source.Code.Operations[index].Immediate);
+            const std::uint32_t result = define(source, index, target);
+            if (lane == 0)
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+                return;
+            }
+            target.Out.host(codeOf(Code::ShuffleDoublewords), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), immediateOperand(lane) }, index);
+        }
+
+        // Whether it replaces the lowest f32 lane: movss between registers keeps the rest.
+        bool insertsLowSingle(const CoverSource& source, std::uint32_t index)
+        {
+            return takesSingleLane(source, index) && source.Code.Operations[index].Immediate == 0;
+        }
+
+        void expandInsertLowSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::MoveLowSingle), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+        }
+
         // Whether the operation is an integer's access to the guest's memory, ordered as
         // amd64 orders every access of its own: a device's order needs more.
         bool accessesGuestInteger(const CoverSource& source, std::uint32_t index)
@@ -888,11 +956,15 @@ namespace bjit::lower::amd64
         constexpr Form ConstantFormTable[] = { { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant } };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
-            { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit }
+            { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
+            { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector }
         };
+        constexpr Form ExtractLaneFormTable[] = { { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle } };
+        constexpr Form InsertLaneFormTable[] = { { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle } };
         constexpr Form SetStateFormTable[] = {
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
-            { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
+            { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
+            { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector }
         };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
@@ -992,6 +1064,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Store) = StoreFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;
             at(bil::Opcode::Insert) = InsertFormTable;
+            at(bil::Opcode::ExtractLane) = ExtractLaneFormTable;
+            at(bil::Opcode::InsertLane) = InsertLaneFormTable;
             at(bil::Opcode::Add) = AddFormTable;
             at(bil::Opcode::Sub) = SubFormTable;
             at(bil::Opcode::And) = AndFormTable;

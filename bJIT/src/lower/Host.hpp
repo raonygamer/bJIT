@@ -73,6 +73,9 @@ namespace bjit::lower
         // Whether it reads the flags by one of the host's conditions, the instruction's
         // FlagCondition, whose name its own ends with.
         bool Conditional = false;
+        // The class of the register each operand is, where it is one: general, but where
+        // the instruction says otherwise.
+        std::array<RegisterClass, MaxOperandCount> Classes{};
 
         constexpr std::uint8_t widthOf(std::uint32_t operand, std::uint8_t width) const noexcept
         {

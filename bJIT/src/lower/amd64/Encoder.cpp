@@ -92,6 +92,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdShlx,
             x86::Inst::kIdShrx,
             x86::Inst::kIdSarx,
+            x86::Inst::kIdMovss,
+            x86::Inst::kIdPshufd,
             x86::Inst::kIdNone
         };
 
@@ -643,9 +645,15 @@ namespace bjit::lower::amd64
 
             Problem encodeRegister(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
             {
+                // A vector register is its 128 bits, whatever of them the instruction is of.
+                if (operand.Host.Class == RegisterClass::Vector)
+                {
+                    out = x86::xmm(operand.Host.Number);
+                    return std::nullopt;
+                }
                 if (operand.Host.Class != RegisterClass::General)
                 {
-                    return "its register is not a general one";
+                    return "its register is neither a general one nor a vector";
                 }
                 if (width != 8 && width != 16 && width != 32 && width != 64)
                 {

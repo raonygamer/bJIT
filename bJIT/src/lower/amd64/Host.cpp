@@ -79,6 +79,7 @@ namespace bjit::lower::amd64
         constexpr OperandKinds Reg = RegisterKind;
         constexpr OperandKinds Imm = ImmediateKind;
         constexpr OperandKinds Target = LabelKind;
+        constexpr RegisterClass Vector = RegisterClass::Vector;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
@@ -112,6 +113,8 @@ namespace bjit::lower::amd64
             { "shlx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "shrx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "sarx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
+            { "movss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "pshufd", 3, { W, R, R }, { 0, 0, 8 }, Leaves, { Reg, Place, Imm }, false, { Vector, Vector } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

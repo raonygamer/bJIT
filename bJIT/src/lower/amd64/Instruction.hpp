@@ -63,6 +63,12 @@ namespace bjit::lower::amd64
         ShiftLeftBy,
         ShiftRightBy,
         ShiftRightArithmeticBy,
+        // Of vector registers, their Width 128. Operand 0's low 32 bits become operand
+        // 1's, the rest of it staying.
+        MoveLowSingle,
+        // Operand 0's four 32-bit lanes become those of operand 1 that the immediate
+        // operand 2 picks, two bits a lane from the lowest.
+        ShuffleDoublewords,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
