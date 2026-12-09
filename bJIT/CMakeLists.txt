@@ -17,7 +17,6 @@ set(BJIT_SOURCES
     src/Recompiler.cpp
     src/bil/Builder.cpp
     src/bil/Estimate.cpp
-    src/bil/FlagIdiom.cpp
     src/bil/Float80.cpp
     src/bil/FloatUnit.cpp
     src/bil/Interpreter.cpp
@@ -42,9 +41,6 @@ set(BJIT_SOURCES
     src/lift/i386/RuleLifting.cpp
     src/lift/i386/Shift.cpp
     src/lift/i386/String.cpp
-    src/lift/i386/WideIdiom.cpp
-    src/lift/i386/StringIdiom.cpp
-    src/lift/i386/X87Idiom.cpp
     src/lift/i386/GuestLayout.cpp
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
@@ -53,7 +49,6 @@ set(BJIT_SOURCES
     src/magnum/DeadOperationElimination.cpp
     src/magnum/DeadStateElimination.cpp
     src/magnum/EntryCounterTable.cpp
-    src/magnum/InstructionIsolation.cpp
     src/magnum/Magnum.cpp
     src/magnum/MemoryForwarding.cpp
     src/magnum/Optimizer.cpp
@@ -92,7 +87,7 @@ else()
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/BlockEmitter.cpp src/lower/amd64/BlockSelector.cpp src/execute/amd64/FloatState.cpp src/lower/amd64/InstructionLowering.cpp src/lower/amd64/Selector.cpp)
+    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.

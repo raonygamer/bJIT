@@ -271,7 +271,7 @@ namespace bjit::benchmarks
 
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
-// --based for based guest addressing, --lowered for every instruction lowered from bIL,
+// --based for based guest addressing, --lowered for every block lowered from bIL,
 // --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
 // against the interpreter and log where they differ, --dump-translation FOLDER to write each
 // translation's guest code, bIL and host code there.
@@ -353,6 +353,12 @@ int main(int argc, char** argv)
             return 1;
         }
         index++;
+    }
+    // Nothing lowers yet, see docs/lowering.md: no guest would run.
+    if (bjit::executionMode() == bjit::ExecutionMode::Lowered)
+    {
+        std::println(stderr, "--lowered: no lowering yet");
+        return 1;
     }
     return bjit::benchmarks::runAll(options);
 }

@@ -13,9 +13,12 @@
 # Every mode runs twice. A test whose checksum differs between its own two runs (RDTSC's,
 # for one) is unstable there: it is listed and left out of that mode's comparisons.
 #
+# A run that exits nonzero, or does not end within RUN_TIMEOUT seconds (default 600), fails
+# its mode, whatever it printed: a mode that ran nothing agrees with nothing.
+#
 # Usage: tools/check-modes.sh [build dir]   (default out/build/linux-debug)
 # Prints each mode's counts, every failure and every checksum that differs; exits nonzero
-# if any test fails or any checksum differs.
+# if any run or test fails or any checksum differs.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 build=${1:-out/build/linux-debug}
@@ -41,17 +44,19 @@ sums() {
 }
 
 for mode in "${order[@]}"; do
+    codes=()
     for run in 1 2; do
         # shellcheck disable=SC2086
-        "$tests" --checksums ${modes[$mode]} > "$work/$mode.$run.out" 2> "$work/$mode.$run.err"
+        timeout "${RUN_TIMEOUT:-600}" "$tests" --checksums ${modes[$mode]} > "$work/$mode.$run.out" 2> "$work/$mode.$run.err"
+        codes[run]=$?
     done
     out="$work/$mode.1.out"
     printf '%-12s pass %3d  skip %3d  fail %3d\n' "$mode" \
         "$(grep -c '^pass ' "$out")" "$(grep -c '^skip ' "$out")" "$(grep -c '^FAIL ' "$out")"
     for run in 1 2; do
-        if grep -q '^FAIL ' "$work/$mode.$run.out"; then
+        if [[ ${codes[run]} != 0 ]]; then
             status=1
-            echo "    run $run:"
+            echo "    run $run: exit code ${codes[run]}"
             grep '^FAIL ' "$work/$mode.$run.out" | sed 's/^/    /'
             grep -vE '^$' "$work/$mode.$run.err" | head -20 | sed 's/^/    | /'
         fi

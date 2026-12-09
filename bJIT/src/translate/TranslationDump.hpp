@@ -31,13 +31,11 @@ namespace bjit
         std::array<std::uint8_t, 15> Bytes{};
     };
 
-    // bIL a block's instructions were lowered from, as lifted and after Magnum's passes, and
-    // the instructions among them that got the generic lowering.
+    // bIL a block's instructions were lifted to, as lifted and after Magnum's passes.
     struct DumpedSegment
     {
         bil::Block Lifted;
         bil::Block Optimized;
-        std::vector<Address> GenericLowering;
     };
 
     // What one translation was made of: the guest's instructions, the bIL, and the host code

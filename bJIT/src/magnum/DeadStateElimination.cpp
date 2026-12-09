@@ -35,11 +35,11 @@ namespace bjit::magnum
             return bil::indexOf(block, index, array.Length);
         }
 
-        // The operations where every slot is seen at its home: side exits, faults raised and the
-        // ways out of the block. A barrier sees those it names.
+        // The operations where every slot is seen at its home: barriers, side exits, faults
+        // raised and the ways out of the block.
         bool seesAllState(Opcode code)
         {
-            return code == Opcode::ExitIf || code == Opcode::FaultIf || bil::info(code).Terminator;
+            return code == Opcode::Barrier || code == Opcode::ExitIf || code == Opcode::FaultIf || bil::info(code).Terminator;
         }
     }
 
@@ -115,20 +115,6 @@ namespace bjit::magnum
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
                 std::fill_n(read.begin() + array->First, array->Length, true);
                 uncover(array->First);
-            }
-            else if (operation.Code == Opcode::Barrier)
-            {
-                for (std::uint32_t named = 0; named < slotCount; named++)
-                {
-                    if (bil::namesSlot(operation, named))
-                    {
-                        read[named] = true;
-                        if (const bil::SlotArray* array = block.Layout->arrayOf(named))
-                        {
-                            uncover(array->First);
-                        }
-                    }
-                }
             }
             else if (seesAllState(operation.Code))
             {

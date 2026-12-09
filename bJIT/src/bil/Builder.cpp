@@ -126,7 +126,7 @@ namespace bjit::bil
 
     void Builder::barrier()
     {
-        append({ .Code = Opcode::Barrier, .Immediate = AllSlots });
+        append({ .Code = Opcode::Barrier });
     }
 
     void Builder::faultIf(Value condition, FaultKind kind)

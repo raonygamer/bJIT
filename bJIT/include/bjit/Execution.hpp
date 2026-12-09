@@ -46,9 +46,9 @@ namespace bjit
         Arithmetic
     };
 
-    // How guest code runs. Translated: as host code, block by block. Lowered: translated,
-    // with every instruction the lifter takes lifted to bIL and lowered rather than
-    // re-encoded, and Magnum planning nothing; amd64's only, Translated elsewhere.
+    // How guest code runs. Translated: as host code, block by block. Lowered: as host code
+    // lowered from each block's bIL, see docs/lowering.md; not built yet, so a guest set to
+    // run in it does not run, and its run fails with ErrorCode::Unsupported.
     // Interpreted: lifted to bIL and interpreted block by block, many times slower, for
     // checking the lifter against whole games. Interpreted code is no translation: watched
     // instructions get no patch points, and translation rules are not asked.

@@ -190,7 +190,7 @@ namespace bjit
         std::size_t size = sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
         for (const DumpedSegment& segment : block.Segments)
         {
-            size += (segment.Lifted.Operations.size() + segment.Optimized.Operations.size()) * sizeof(bil::Operation) + segment.GenericLowering.size() * sizeof(Address);
+            size += (segment.Lifted.Operations.size() + segment.Optimized.Operations.size()) * sizeof(bil::Operation);
         }
         return size;
     }
@@ -270,14 +270,6 @@ namespace bjit
         std::error_code error;
         std::filesystem::create_directories(path, error);
 
-        const auto generic = [&](Address address)
-        {
-            return std::ranges::any_of(block.Segments, [&](const DumpedSegment& segment)
-            {
-                return std::ranges::find(segment.GenericLowering, address) != segment.GenericLowering.end();
-            });
-        };
-
         // The guest's instructions.
         Lines source{ .Name = SourceFile, .Text = {}, .At = {} };
         ZydisDecoder decoder;
@@ -294,7 +286,7 @@ namespace bjit
                 ZydisFormatterFormatInstruction(&formatter, &decoded, operands, decoded.operand_count_visible, text, sizeof(text), instruction.Address, nullptr);
             }
             source.mark(instruction.Address);
-            source.Text.push_back(std::format("0x{:08X}  {} {}{}", instruction.Address, hex(std::span(instruction.Bytes).first(instruction.Length), 8), text, generic(instruction.Address) ? "  ; generic lowering" : ""));
+            source.Text.push_back(std::format("0x{:08X}  {} {}", instruction.Address, hex(std::span(instruction.Bytes).first(instruction.Length), 8), text));
         }
 
         // The bIL, before and after Magnum's passes.

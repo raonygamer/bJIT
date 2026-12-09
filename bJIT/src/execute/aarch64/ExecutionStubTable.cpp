@@ -247,7 +247,7 @@ namespace bjit
         return stubs;
     }
 
-    std::array<ExecutionStubTable::Part, 7> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -262,7 +262,6 @@ namespace bjit
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
             part("bjit_call_stub", m_Call, m_End),
-            part("bjit_helper_stub", m_End, m_End),
         };
     }
 }

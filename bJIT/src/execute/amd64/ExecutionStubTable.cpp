@@ -1,14 +1,11 @@
 #include "execute/ExecutionStubTable.hpp"
 
-#include "execute/amd64/FloatState.hpp"
 #include "execute/amd64/HostCall.hpp"
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/amd64/WriteMarks.hpp"
-
-#include <bjit/Execution.hpp>
 
 #include <asmjit/x86.h>
 
@@ -20,9 +17,7 @@
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
-// is RFLAGS. Translated and lowered code keep the guest's x87 in the host's (see
-// amd64/FloatState.hpp): lowered code's goes into the context where host code may read it,
-// and back.
+// is RFLAGS. Translated code keeps the guest's x87 in the host's.
 namespace bjit
 {
     namespace
@@ -36,10 +31,8 @@ namespace bjit
             return x86::ptr(s_Context, static_cast<std::int32_t>(offset), size);
         }
 
-        // Both host ABIs' callee-saved general purpose registers, and the caller-saved
-        // ones of either.
+        // Both host ABIs' callee-saved general purpose registers.
         const x86::Gp s_CalleeSaved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
-        const x86::Gp s_CallerSaved[] = { x86::rax, x86::rcx, x86::rdx, x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
         // Windows also preserves XMM6-15; the guest can only touch XMM0-7.
         constexpr std::uint32_t s_SavedXMMCount = 10;
         // After 8 pushes the stack is 8 bytes off alignment.
@@ -95,7 +88,6 @@ namespace bjit
         EncodingErrors errors;
         code.set_error_handler(&errors);
         x86::Assembler a(&code);
-        const bool lowered = executionMode() == ExecutionMode::Lowered;
         Label exit = a.new_label();
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
@@ -121,10 +113,6 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-        if (lowered)
-        {
-            amd64::loadX87(a);
-        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -155,10 +143,6 @@ namespace bjit
         }
         a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
-        if (lowered)
-        {
-            amd64::storeX87(a);
-        }
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         // The host's state as enter left it, with RSP at HostRSP and the host's MXCSR.
@@ -214,11 +198,7 @@ namespace bjit
             }
             a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
-            if (anywhere && lowered)
-            {
-                amd64::storeX87(a);
-            }
-            else if (anywhere)
+            if (anywhere)
             {
                 a.sub(x86::rsp, s_FloatingStateSize);
                 a.fxsave64(x86::ptr(x86::rsp));
@@ -229,7 +209,7 @@ namespace bjit
             a.mov(amd64::hostArgument(0), s_Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
             amd64::callHost(a, x86::rax);
-            if (anywhere && !lowered)
+            if (anywhere)
             {
                 a.fxrstor64(x86::ptr(x86::rsp));
             }
@@ -237,10 +217,6 @@ namespace bjit
             a.jnz(leave);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-            if (anywhere && lowered)
-            {
-                amd64::loadX87(a);
-            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -277,44 +253,6 @@ namespace bjit
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 
-        // helper: calls the function in R11 with the context and R14, below the caller's
-        // frames, 16-byte aligned, after dropping return frames past StackLimit as the hook
-        // stub does, keeping the return address. The host ABIs' caller-saved registers and
-        // the floating state, which FXSAVE keeps, are the guest's and come back as they
-        // were; the flags and R13 are the caller's to keep, as lowered code keeps them.
-        Label helper = a.new_label();
-        a.bind(helper);
-        a.pop(x86::r13);
-        Label helperWithin = a.new_label();
-        a.cmp(x86::rsp, field(offsetof(ThreadContext, StackLimit), 8));
-        a.jae(helperWithin);
-        a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
-        a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
-        a.bind(helperWithin);
-        a.push(x86::r13);
-        for (const x86::Gp& reg : s_CallerSaved)
-        {
-            a.push(reg);
-        }
-        a.mov(x86::r13, x86::rsp);
-        a.and_(x86::rsp, -16);
-        a.sub(x86::rsp, s_FloatingStateSize);
-        a.fxsave64(x86::ptr(x86::rsp));
-        a.fninit();
-        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
-        a.cld();
-        a.mov(amd64::hostArgument(1), x86::r14);
-        a.mov(amd64::hostArgument(0), s_Context);
-        amd64::callHost(a, x86::r11);
-        a.fxrstor64(x86::ptr(x86::rsp));
-        a.mov(x86::rsp, x86::r13);
-        for (auto reg = std::rbegin(s_CallerSaved); reg != std::rend(s_CallerSaved); ++reg)
-        {
-            a.pop(*reg);
-        }
-        a.ret();
-
         void* base = nullptr;
         if (errors.Failed)
         {
@@ -331,12 +269,11 @@ namespace bjit
         stubs.m_Sentinel = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(sentinel);
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
-        stubs.m_Helper = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(helper);
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
 
-    std::array<ExecutionStubTable::Part, 7> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -350,8 +287,7 @@ namespace bjit
             part("bjit_indirect_miss", m_Miss, m_Sentinel),
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
-            part("bjit_call_stub", m_Call, m_Helper),
-            part("bjit_helper_stub", m_Helper, m_End),
+            part("bjit_call_stub", m_Call, m_End),
         };
     }
 }

@@ -100,10 +100,6 @@ namespace bjit
             return HostFeatures::Optimizes;
         }
 
-        // Whether every instruction is lifted to bIL and lowered wherever the lowering takes
-        // it, rather than re-encoded, and Magnum plans nothing: ExecutionMode::Lowered.
-        static bool loweringForced() noexcept;
-
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept
         {

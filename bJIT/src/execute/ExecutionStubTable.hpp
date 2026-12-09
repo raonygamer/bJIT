@@ -75,16 +75,6 @@ namespace bjit
             return m_Call;
         }
 
-        // Where lowered code calls a host function, with the guest's registers and floating
-        // state live and its flags kept elsewhere: R11 holds the function and R14 its
-        // argument, which it is called with after the context. It keeps the guest's
-        // registers and floating state, not the flags or R13, and returns to the caller.
-        // amd64's only, null elsewhere; see lower/amd64/InstructionLowering.hpp.
-        void* helperAddress() const noexcept
-        {
-            return m_Helper;
-        }
-
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -94,8 +84,7 @@ namespace bjit
         };
 
         // The stubs' code, by part.
-        // Parts a host has no stub for are empty.
-        std::array<Part, 7> parts() const noexcept;
+        std::array<Part, 6> parts() const noexcept;
 
     private:
         EnterFunction m_Enter = nullptr;
@@ -103,7 +92,6 @@ namespace bjit
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
         void* m_Call = nullptr;
-        void* m_Helper = nullptr;
         void* m_Sentinel = nullptr;
         // Where the stubs' code ends.
         void* m_End = nullptr;

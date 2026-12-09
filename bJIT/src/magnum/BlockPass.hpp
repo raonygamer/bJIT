@@ -2,11 +2,6 @@
 
 #include "bil/Block.hpp"
 
-#include <bjit/Memory.hpp>
-
-#include <cstdint>
-#include <span>
-
 // Magnum's passes on bIL: each takes a lifted block and leaves an equivalent one, for every
 // host's lowering and the interpreter alike. They know no host: what a host's instructions
 // make cheap is the lowering's to choose.
@@ -22,7 +17,7 @@ namespace bjit::magnum
     // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
     // A getstateat after a setstateat or getstateat of its array at an index of the same
     // form, as bil::indexOf gives it, is that value, up to a write the index may name: one
-    // of another base, a setstate of a slot of the array, a barrier naming one, or a call.
+    // of another base, a setstate of a slot of the array, a barrier, or a call.
     void forwardState(bil::Block& block);
 
     // A load of what the block stored at its address, or of the same size and type, a
@@ -54,13 +49,6 @@ namespace bjit::magnum
     // Removes operations whose value is unused and that do nothing else, and numbers the rest
     // again in order.
     void eliminateDeadOperations(bil::Block& block);
-
-    // Puts a barrier before and after the operations of each guest instruction at the addresses in
-    // isolated, so that no pass forwards anything into them or out of them: those a
-    // lowering runs as they are, rather than from their operations. The one before names the
-    // slots the instruction reads, the one after those it reads or writes, and both every
-    // slot where it may leave the block partway.
-    void isolateInstructions(bil::Block& block, std::span<const Address> isolated);
 
     // The passes every lifted block runs, in order.
     void optimize(bil::Block& block);

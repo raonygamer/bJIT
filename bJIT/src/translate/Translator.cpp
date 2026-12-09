@@ -61,11 +61,6 @@ namespace bjit
         }
     }
 
-    bool Translator::loweringForced() noexcept
-    {
-        return executionMode() == ExecutionMode::Lowered;
-    }
-
     Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
@@ -289,7 +284,7 @@ namespace bjit
         if (dumping())
         {
             std::vector<DumpedSegment> segments;
-            segments.push_back({ .Lifted = std::move(*unoptimized), .Optimized = std::move(block), .GenericLowering = {} });
+            segments.push_back({ .Lifted = std::move(*unoptimized), .Optimized = std::move(block) });
             dump(lifted, std::span(decoded).first(count), std::move(segments), 0, 0, false);
         }
         return lifted;

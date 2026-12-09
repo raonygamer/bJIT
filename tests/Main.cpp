@@ -1,7 +1,5 @@
 #include "Check.hpp"
 
-#include "translate/Translator.hpp"
-
 #include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/Memory.hpp>
@@ -124,7 +122,7 @@ namespace bjit::tests
 
 // --based runs every test with based guest addressing, --magnum with blocks optimized as
 // they are translated, --interpreted with guest code interpreted, --lowered with every
-// instruction lowered from bIL where the host's translator can, and --coherence, with
+// block lowered from bIL, and --coherence, with
 // --lowered, with lowered blocks checked against the interpreter: a test whose blocks differ
 // from it fails, and --capture=<folder> captures those blocks there. --checksums prints each
 // test's checksum of what its guest runs left.
@@ -178,14 +176,20 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    // Nothing lowers yet, see docs/lowering.md: no guest would run.
+    if (bjit::executionMode() == bjit::ExecutionMode::Lowered)
+    {
+        std::println(stderr, "--lowered: no lowering yet");
+        return 1;
+    }
     for (const auto& test : bjit::tests::registry())
     {
         if (!only.empty() && std::string_view(test.Name).find(only) == std::string_view::npos)
         {
             continue;
         }
-        const bool interpreted = bjit::executionMode() == bjit::ExecutionMode::Interpreted;
-        if ((test.TranslationOnly && interpreted) || (test.ReencodingOnly && bjit::Translator::loweringForced()))
+        const bjit::ExecutionMode mode = bjit::executionMode();
+        if ((test.TranslationOnly && mode == bjit::ExecutionMode::Interpreted) || (test.ReencodingOnly && mode == bjit::ExecutionMode::Lowered))
         {
             std::println("skip {}", test.Name);
             continue;

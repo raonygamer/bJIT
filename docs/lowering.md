@@ -4,6 +4,19 @@ How bJIT turns a bIL block into host code: its rule, its parts, the data they ex
 it is checked, and the order it is built in. It replaces the block selector, whose patterns
 each decided, emitted and changed shared state at once and broke one another.
 
+## Status
+
+Step 0 of the order below is done, and nothing of the first lowering is left: the block
+selector, the lowering of one instruction at a time under it, and what only they used (the
+lifter's string, x87 and wide-arithmetic matchers, the flag matcher, barriers naming slots,
+the stubs' helper and x87 conversion, the context's value cells). Step 1 starts from the
+direct translator and the interpreter alone. Until it is in:
+
+- `ExecutionMode::Lowered` does not run: a guest's run fails with `ErrorCode::Unsupported`,
+  and the tests' `--lowered` and `--coherence` refuse to start, which fails the gate;
+- a translation rule that has only bIL is not applied to translated code on amd64, so
+  RuleTest's three tests of such rules fail in the translated modes.
+
 ## The rule
 
 Correctness is mandatory; optimization is incremental.
@@ -38,8 +51,9 @@ host instructions, ordering them, assigning registers and the x87 stack, and enc
 
 ## When it runs
 
-Tier 0: every block is lowered when it is first translated, as `--lowered` does. No tiering
-yet: hot-block tiers in the background come later, measured against this.
+Tier 0: every block is lowered when it is first translated, in `ExecutionMode::Lowered`
+(`--lowered`). No tiering yet: hot-block tiers in the background come later, measured
+against this.
 
 ## Layout
 
@@ -169,10 +183,11 @@ Every phase step passes, before it is pushed:
    they stay on the machine that captured them, outside the repository.
 5. **BLACK's headless boot** to its Press Start page.
 
-The block selector, measured so on 2026-12-09, fails coherence in 7 tests (72 differing x87
-block runs among them) and differs from the interpreter's checksums in 3; BLACK's boot to
-Press Start gave 138 coherence reports: flags a host MUL changed where bIL keeps them, x87
-results under the wrong precision control, SSE denormals flushed by the host's MXCSR.
+The block selector, measured so on 2026-12-09 before it was removed, failed coherence in 7
+tests (72 differing x87 block runs among them) and differed from the interpreter's checksums
+in 3; BLACK's boot to Press Start gave 138 coherence reports: flags a host MUL changed where
+bIL keeps them, x87 results under the wrong precision control, SSE denormals flushed by the
+host's MXCSR. Those blocks are the corpus.
 
 Speed is measured on release builds of everything: the benchmarks against the direct
 translator, warm-up included, and the time to Press Start.
@@ -181,8 +196,8 @@ translator, warm-up included, and the time to Press Start.
 
 | Step | Adds |
 |---|---|
-| 0 | renames, gate tooling, this document |
-| 1 | the skeleton: every stage's plain version, every operation by its generic form; the block selector removed |
+| 0 | renames, gate tooling, this document; the block selector removed |
+| 1 | the skeleton: every stage's plain version, every operation by its generic form; rules' bIL applied again |
 | 2a | integer, memory and control forms, with Settle |
 | 2b | Dependence and Schedule |
 | 2c | Boundary's home registers |

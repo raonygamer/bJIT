@@ -192,6 +192,12 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
+        const ExecutionMode mode = executionMode();
+        // Nothing lowers yet: see docs/lowering.md.
+        if (mode == ExecutionMode::Lowered)
+        {
+            return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering yet");
+        }
         auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
         {
@@ -214,7 +220,6 @@ namespace bjit
         {
             BlockTranslator->dumpTo(Dump);
         }
-        const ExecutionMode mode = executionMode();
         if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground && mode == ExecutionMode::Translated)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);

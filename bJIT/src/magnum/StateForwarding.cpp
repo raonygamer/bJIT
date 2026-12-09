@@ -152,25 +152,10 @@ namespace bjit::magnum
                     indexed.push_back({ .Array = array.First, .At = *form, .Value = operation.Operands[1] });
                 }
             }
-            else if (operation.Code == Opcode::Barrier)
+            else if (operation.Code == Opcode::Barrier || operation.Code == Opcode::Call || operation.Code == Opcode::CallIndirect)
             {
-                // A hook may read or change anything it names, as may an instruction run as
-                // it is.
-                for (std::uint32_t named = 0; named < slotCount; named++)
-                {
-                    if (bil::namesSlot(operation, named))
-                    {
-                        known[named] = Unknown;
-                        if (const bil::SlotArray* array = block.Layout->arrayOf(named))
-                        {
-                            forgetIndexed(array->First);
-                        }
-                    }
-                }
-            }
-            else if (operation.Code == Opcode::Call || operation.Code == Opcode::CallIndirect)
-            {
-                // A call's return comes back to another block.
+                // A hook may read or change anything, and a call's return comes back to
+                // another block.
                 forget(0, slotCount);
                 indexed.clear();
             }

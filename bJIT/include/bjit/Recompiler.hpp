@@ -227,9 +227,11 @@ namespace bjit
         // execution stubs. Fails with FileNotWritable where path cannot be written.
         BJIT_API Result<void> setCodeMap(const std::filesystem::path& path);
 
-        // Writes each block translated from now on to folder, made if missing: its guest
-        // instructions in i386.asm, the bIL lowered in bil.txt and its host code in amd64.asm
-        // or aarch64.asm, each instruction naming its lines in the other two as file:line.
+        // Writes each block translated from now on to folder, made if missing, in a folder of
+        // its own named after its entry: its guest instructions in source.asm, its bIL before
+        // and after Magnum's passes in lifted.bil and optimized.bil where it was lifted, and
+        // its host code in target.asm, each instruction naming its lines in the others as
+        // file:line.
         // Written on a thread of its own, which the translations never wait for; past a
         // backlog, blocks are left out and counted there. Once only; fails with
         // FileNotWritable where folder cannot be written.

@@ -37,15 +37,6 @@ namespace bjit::bil
         Address Source = 0;
     };
 
-    // Every slot, as a barrier's Immediate names them.
-    constexpr std::uint64_t AllSlots = ~std::uint64_t{ 0 };
-
-    // Whether barrier names slot.
-    constexpr bool namesSlot(const Operation& barrier, std::uint32_t slot) noexcept
-    {
-        return slot >= 64 || ((barrier.Immediate >> slot) & 1) != 0;
-    }
-
     // One block of guest code in bIL: its operations in order, every value defined before it is
     // used, and a terminator last. Builder writes it, and Verifier checks it.
     struct Block

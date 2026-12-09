@@ -334,7 +334,6 @@ namespace bjit
             context.ExitStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.exitAddress());
             context.HookStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.hookAddress());
             context.CallStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.callAddress());
-            context.HelperStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.helperAddress());
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
             m_Environment.Stubs.enter(context);

@@ -439,26 +439,4 @@ namespace bjit::lift
         }
         return emitter.ended() ? Outcome::EndBlock : Outcome::Continue;
     }
-
-    bool Lifter::liftRun(std::span<const DecodedInstruction> instructions, const RuleRun& run)
-    {
-        const DecodedInstruction& first = instructions[run.Index];
-        m_Block.Start = first.Address;
-        m_Builder.setSource(first.Address);
-        if (first.barrier())
-        {
-            b().barrier();
-        }
-        const std::optional<Outcome> outcome = liftRule(instructions, run);
-        if (!outcome)
-        {
-            m_Block.Operations.clear();
-            return false;
-        }
-        if (*outcome == Outcome::Continue)
-        {
-            b().jump(instructions[run.Index + run.Count - 1].next());
-        }
-        return true;
-    }
 }

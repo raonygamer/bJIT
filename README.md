@@ -94,7 +94,7 @@ A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of guest inst
 
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
 - Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits.
-- Or its `translateIR` emits them as bIL, typed values the same on every host: operations, the guest's registers, the x87 stack, the instructions' memory operands and the block's exits. bIL is used wherever bJIT lifts guest code, interpreted and in lowered blocks, and on x86-64 where `translate` declines. bIL of the wrong types is not used, and the instructions are translated as they are.
+- Or its `translateIR` emits them as bIL, typed values the same on every host: operations, the guest's registers, the x87 stack, the instructions' memory operands and the block's exits. bIL is used wherever bJIT lifts guest code: interpreted now, and in lowered blocks once the lowering is built. Translated code takes only `translate`'s. bIL of the wrong types is not used, and the instructions are translated as they are.
 - Rules are added and removed at any time with `addTranslationRule` and `removeTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.
@@ -113,6 +113,8 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 ### Interpreting
 
 `setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift guest code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole games before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a guest access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and only translation rules' bIL applies to them.
+
+`ExecutionMode::Lowered` is to run host code lowered from each block's bIL, as [docs/lowering.md](docs/lowering.md) describes. The first lowering was removed and the one that replaces it is not built yet: a guest set to run lowered does not run, and its run fails with `ErrorCode::Unsupported`.
 
 `setCoherenceReference(CoherenceReference::Interpreted)` checks lowered blocks against the interpreter as the guest runs. Before a block's first runs, the interpreter runs it on a copy of the thread's state, its stores journaled and undone; after it, each slot of guest state and each byte stored that differs is logged (`LogCategory::Coherence`) and made the interpreter's, so the guest runs on as the interpreter would have it. A block is linked once it has been checked, and runs on unchecked. While checking, indirect jumps and returns leave through the dispatcher, so that a block is checked where it ends. Blocks with a hooked instruction are not checked, nor what bIL does not keep: MXCSR's exception flags and the contents of x87 registers both states tag empty. It finds where the lowering differs from the lifter's meaning on whole games.
 
@@ -190,8 +192,8 @@ bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and b
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe> [--dump-translation FOLDER]`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted`, `--lowered` and `--coherence` rerun them with based addressing, with Magnum, interpreted, with every instruction lowered from bIL, and with lowered blocks checked against the interpreter, skipping those that check what that mode does not emit |
-| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of guest code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--coherence` (lowered blocks checked against the interpreter, logged to stderr), `--functions`, `--seed`, `--scale`, `--dump-translation FOLDER`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted`, `--lowered` and `--coherence` rerun them with based addressing, with Magnum, interpreted, with every block lowered from bIL, and with lowered blocks checked against the interpreter, skipping those that check what that mode does not emit. Until the lowering is built, `--lowered` runs nothing and fails |
+| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of guest code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--coherence` (lowered blocks checked against the interpreter, logged to stderr; both fail until the lowering is built), `--functions`, `--seed`, `--scale`, `--dump-translation FOLDER`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 

@@ -63,11 +63,6 @@ namespace bjit::lift
         // thread there.
         void undecodable(Address address);
 
-        // A block of the run's instructions, from instructions[run.Index], as their rule's
-        // bIL alone, which jumps on after them where the rule does not end it. False, having
-        // lifted nothing, where the rule has no valid bIL form.
-        bool liftRun(std::span<const DecodedInstruction> instructions, const RuleRun& run);
-
     private:
         friend class RuleLifting;
 
