@@ -32,6 +32,9 @@ or plain decisions with better ones.
   only where something needs it on the other side, and the host's control values are
   loaded only for a handler that may compute by them;
   `LoweringOptimization::Transitions` switches that off (`--without=transitions`).
+- The guest's flags are in the context at a lowered block's edges, with no `pushfq` and
+  `popfq` (2e), and the flags an instruction writes are written a byte at once (2f);
+  `LoweringOptimization::Writes` switches the latter off (`--without=writes`).
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
@@ -421,10 +424,26 @@ to fall back to that would be simpler.
 
 What it leaves is the cost of each flag a guest instruction writes: bIL has one
 `setstate` a flag, each an `and` and an `or` on the context's byte, and the parity flag a
-count of bits by a handler. Most are never read: the next arithmetic instruction writes
-them again. Step 2f takes those: a flag's write that another write follows before
-anything may read it is not made, and what is left is made from the host's flags where
-the instruction that computed it left them.
+count of bits. Step 2f takes those in parts.
+
+The count of bits has a form where the processor has one (`popcnt`), so parity is no
+call.
+
+The bits of one byte are written at once (`LoweringOptimization::Writes`). A form that
+writes an i1 slot gives Cover the bit and its value (`deferBit`) and writes nothing;
+Cover has the byte's deferred bits written together (`writeDeferred`, by the host's
+`WriteBits`: the values gathered in one register, then an `and` and an `or` on the
+byte) before anything that may see them: a form that reads or writes those bytes of the
+context (`contextPart`), a generic form's handler, an access to the guest's memory, which
+may fault, what may leave the block, and an instruction a hook or a watch may see. So no
+landing and no way out of a block ever has a bit deferred, and a bit written twice with
+nothing between is written once, with the later value. A bit of a part of guest state
+that has a home is never deferred. Without the switch each form writes its bit where it
+is, the plain version.
+
+What is left after that is a flag written at a block's end that the next block writes
+again before anything reads it. Leaving such a write out needs what follows the block,
+and changes what a hook placed there would read: a decision of its own.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
 form that leaves so has the homes loaded first (`bring`), then the
@@ -616,9 +635,10 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
    script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
-   `plain-demand`, `plain-schedule`, `plain-homes`, `plain-registers` and
-   `plain-transitions` `--without=flags`, `--without=demand`, `--without=schedule`,
-   `--without=homes`, `--without=registers` and `--without=transitions`, with coherence.
+   `plain-demand`, `plain-schedule`, `plain-homes`, `plain-registers`,
+   `plain-transitions` and `plain-writes` `--without=flags`, `--without=demand`,
+   `--without=schedule`, `--without=homes`, `--without=registers`,
+   `--without=transitions` and `--without=writes`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

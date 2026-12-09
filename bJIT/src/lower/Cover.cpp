@@ -149,22 +149,96 @@ namespace bjit::lower
         return std::nullopt;
     }
 
-    void contextPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation)
+    bool deferBit(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint8_t bit, std::uint32_t value)
     {
-        const Host& host = source.Target;
-        for (std::size_t part = 0; part < host.Homes.size(); part++)
+        if (!target.Defers)
         {
-            const Home& home = host.Homes[part];
-            if (home.Offset >= offset + size || offset >= home.Offset + home.Size)
+            return false;
+        }
+        // Not a bit of a part with a home, which a form may read where the home is.
+        for (const Home& home : source.Target.Homes)
+        {
+            if (offset >= home.Offset && offset - home.Offset < home.Size)
             {
-                continue;
-            }
-            bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, operation);
-            if (written)
-            {
-                target.Held.Home[part] = false;
+                return false;
             }
         }
+        // A bit written twice with nothing between that may see it: the later value.
+        for (StateBit& deferred : target.Deferred)
+        {
+            if (deferred.Offset == offset && deferred.Bit == bit)
+            {
+                deferred.Value = value;
+                return true;
+            }
+        }
+        target.Deferred.push_back({ .Offset = offset, .Bit = bit, .Value = value });
+        return true;
+    }
+
+    namespace
+    {
+        // The parts of guest state with homes that have any of the size bytes at offset
+        // are in the context; where those bytes are written, their homes are stale.
+        void storeParts(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation)
+        {
+            const Host& host = source.Target;
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                const Home& home = host.Homes[part];
+                if (home.Offset >= offset + size || offset >= home.Offset + home.Size)
+                {
+                    continue;
+                }
+                bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, operation);
+                if (written)
+                {
+                    target.Held.Home[part] = false;
+                }
+            }
+        }
+    }
+
+    void writeDeferred(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, std::uint32_t operation)
+    {
+        // A byte at a time, in the order its first bit was deferred.
+        std::vector<StateBit> of;
+        while (true)
+        {
+            const auto first = std::ranges::find_if(target.Deferred, [&](const StateBit& bit)
+            {
+                return bit.Offset >= offset && bit.Offset - offset < size;
+            });
+            if (first == target.Deferred.end())
+            {
+                return;
+            }
+            const std::uint32_t byte = first->Offset;
+            of.clear();
+            std::erase_if(target.Deferred, [&](const StateBit& bit)
+            {
+                if (bit.Offset != byte)
+                {
+                    return false;
+                }
+                of.push_back(bit);
+                return true;
+            });
+            storeParts(source, target, byte, 1, true, operation);
+            source.Target.WriteBits(target.Out, byte, of, operation);
+        }
+    }
+
+    void writeDeferred(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
+    {
+        writeDeferred(source, target, 0, UINT32_MAX, operation);
+    }
+
+    void contextPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation)
+    {
+        // What the bytes were to hold, they hold before they are read or written over.
+        writeDeferred(source, target, offset, size, operation);
+        storeParts(source, target, offset, size, written, operation);
     }
 
     void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to)
@@ -213,7 +287,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded)
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred)
     {
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
@@ -238,7 +312,8 @@ namespace bjit::lower
         const Demand wanted = demand(source, chosen, !demanded);
         std::vector<Landing> landings;
         Residence held = entered(boundary);
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held };
+        std::vector<StateBit> deferring;
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred };
         const Host& host = source.Target;
         settle(out, host, boundary, held);
         std::size_t marked = 0;
@@ -251,6 +326,7 @@ namespace bjit::lower
                 const bool seen = marker.Hooked || marker.Watched;
                 if (seen)
                 {
+                    writeDeferred(source, target, NoOperation);
                     bring(out, host, boundary, held, boundary.Seen);
                 }
                 out.marker(marker);
@@ -266,13 +342,27 @@ namespace bjit::lower
         for (std::uint32_t index = 0; index < count; index++)
         {
             // Before the terminator, every instruction left: nothing follows it.
-            mark(index + 1 == count ? UINT32_MAX : source.Code.Operations[index].Source);
             const Form* form = chosen[index];
+            // What may see the context or leave the block finds every deferred bit
+            // written: a handler, an access to the guest's memory, which may fault, and
+            // what may leave. A form that reads or writes the context's bytes has the
+            // bits of those written, by contextPart; any other only computes.
+            const bil::Effects effects = bil::effects(source.Code.Operations[index].Code);
+            if (form == &GenericForm || bil::has(effects, bil::Effect::Leaves) || bil::has(effects, bil::Effect::AccessesMemory))
+            {
+                writeDeferred(source, target, index);
+            }
+            // Before the terminator, every instruction left: nothing follows it.
+            mark(index + 1 == count ? UINT32_MAX : source.Code.Operations[index].Source);
             form->Expand(source, index, target);
             if (form == &GenericForm)
             {
                 covered.GenericForms++;
             }
+        }
+        if (!deferring.empty())
+        {
+            return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} bits of guest state deferred past the block's end", deferring.size()) });
         }
         // Where the forms' accesses to the guest's memory go on if they fault, after the
         // terminator: the state is brought to the context there, from where it is at the

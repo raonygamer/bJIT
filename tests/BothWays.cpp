@@ -143,6 +143,11 @@ namespace bjit::tests
         {
             return "without transitions: " + *plain;
         }
+        constexpr LoweringOptimizations PlainWrites = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Writes);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainWrites))
+        {
+            return "without writes: " + *plain;
+        }
         return std::nullopt;
     }
 

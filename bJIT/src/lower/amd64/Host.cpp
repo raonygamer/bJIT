@@ -129,6 +129,40 @@ namespace bjit::lower::amd64
             out.host(codeOf(Code::Test), 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) }, operation);
         }
 
+        // The values gathered in one register, each shifted to its bit, then the byte's
+        // bits cleared by an and and set by an or: two instructions on the byte, however
+        // many bits.
+        void writeBits(Builder& out, std::uint32_t offset, std::span<const StateBit> bits, std::uint32_t operation)
+        {
+            const Memory byte = hostMemory(Context, static_cast<std::int32_t>(offset), 1);
+            std::uint32_t gathered = NoRegister;
+            std::int64_t others = 0xFF;
+            for (const StateBit& bit : bits)
+            {
+                const std::uint32_t placed = out.add(bil::Type::I8);
+                out.copy(virtualOperand(placed, Access::Write), virtualOperand(bit.Value, Access::Read), operation);
+                if (bit.Bit != 0)
+                {
+                    out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(bit.Bit) }, operation);
+                }
+                if (gathered == NoRegister)
+                {
+                    gathered = placed;
+                }
+                else
+                {
+                    out.host(codeOf(Code::Or), 32, { virtualOperand(gathered, Access::ReadWrite), virtualOperand(placed, Access::Read) }, operation);
+                }
+                others &= ~(std::int64_t{ 1 } << bit.Bit);
+            }
+            if (gathered == NoRegister)
+            {
+                return;
+            }
+            out.host(codeOf(Code::And), 8, { memoryOperand(byte, Access::ReadWrite), immediateOperand(others) }, operation);
+            out.host(codeOf(Code::Or), 8, { memoryOperand(byte, Access::ReadWrite), virtualOperand(gathered, Access::Read) }, operation);
+        }
+
         std::uint8_t opposite(std::uint8_t condition)
         {
             return conditionOf(oppositeOf(static_cast<Condition>(condition)));
@@ -161,6 +195,7 @@ namespace bjit::lower::amd64
             .MakeValue = &makeValue,
             .TestValue = &testValue,
             .ValueSet = conditionOf(Condition::NotEqual),
+            .WriteBits = &writeBits,
             .Opposite = &opposite,
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,

@@ -24,6 +24,8 @@ namespace bjit::lower
     // operation of its instruction or of a later one, with the state where a hook or a
     // watch sees it around one that is hooked or watched. Where demanded, a value its form
     // leaves in the host's flags has a register only where a form reads it from one;
-    // else every value has its register, the plain version.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true);
+    // else every value has its register, the plain version. Where deferred, the bits of
+    // one byte of the context that forms write with nothing between that may see them
+    // are written at once, see deferBit; else each where its form is, the plain version.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false);
 }

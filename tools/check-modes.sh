@@ -10,9 +10,10 @@
 #                                  accesses to guest memory go by; agrees with interpreted too.
 #   generic, generic + coherence   lowered with one of the lowering's optimizations off
 #   plain-flags, plain-demand,     (--without), forms, flags, demand, schedule, homes,
-#   plain-schedule, plain-homes,   registers and transitions, all but the first with
-#   plain-registers,               coherence: what the lowered modes stand on, which must
-#   plain-transitions              agree with interpreted as they do.
+#   plain-schedule, plain-homes,   registers, transitions and writes, all but the first
+#   plain-registers,               with coherence: what the lowered modes stand on, which
+#   plain-transitions,             must agree with interpreted as they do.
+#   plain-writes
 #
 # The directly translated modes are not compared with interpreted: they leave the flags the
 # i386 leaves undefined as the host's instructions do, where bIL defines them.
@@ -51,8 +52,9 @@ declare -A modes=(
     [plain-homes]="--lowered --without=homes --coherence"
     [plain-registers]="--lowered --without=registers --coherence"
     [plain-transitions]="--lowered --without=transitions --coherence"
+    [plain-writes]="--lowered --without=writes --coherence"
 )
-order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence plain-flags plain-demand plain-schedule plain-homes plain-registers plain-transitions)
+order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence plain-flags plain-demand plain-schedule plain-homes plain-registers plain-transitions plain-writes)
 status=0
 
 sums() {
@@ -116,6 +118,7 @@ compare plain-schedule interpreted
 compare plain-homes interpreted
 compare plain-registers interpreted
 compare plain-transitions interpreted
+compare plain-writes interpreted
 
 [[ $status == 0 ]] && echo "all modes agree"
 exit $status

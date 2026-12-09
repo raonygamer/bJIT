@@ -57,7 +57,23 @@ namespace bjit::lower
         const Boundary& Edge;
         // Where guest state is at the place the next instruction goes.
         Residence& Held;
+        // The bits of the context's bytes that forms have written and the block has not
+        // yet: each holds its value from where writeDeferred has them written. Empty
+        // where nothing is deferred, Defers.
+        std::vector<StateBit>& Deferred;
+        bool Defers = false;
     };
+
+    // Has the bit of the context's byte at offset hold the i1 in value, from where the
+    // block next has that byte read, leaves or runs what may see it: with the byte's
+    // other bits written so, in one write. False where nothing is deferred, or the byte is
+    // of a part of guest state that has a home: the form writes the bit itself.
+    bool deferBit(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint8_t bit, std::uint32_t value);
+
+    // The deferred bits of the size bytes at offset in the context, written; and every
+    // deferred bit.
+    void writeDeferred(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, std::uint32_t operation);
+    void writeDeferred(const CoverSource& source, CoverTarget& target, std::uint32_t operation);
 
     // The label a form's access to the guest's memory names, where the block goes on if
     // the access faults: Cover has the block leave there, with guest state brought to the

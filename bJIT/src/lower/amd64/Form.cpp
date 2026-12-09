@@ -332,6 +332,11 @@ namespace bjit::lower::amd64
         void expandSetStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
+            // With the byte's other bits, where the contract has them written at once.
+            if (deferBit(source, target, slot.Home.Offset, static_cast<std::uint8_t>(slot.Home.Bit), target.RegisterOf[source.Code.Operations[index].Operands[0]]))
+            {
+                return;
+            }
             const Memory home = homeOf(source, slot, target, true, index);
             const std::int64_t others = 0xFF & ~(1 << slot.Home.Bit);
             target.Out.host(codeOf(Code::And), ByteWidth, { memoryOperand(home, Access::ReadWrite), immediateOperand(others) }, index);

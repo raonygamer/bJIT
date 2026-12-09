@@ -80,6 +80,15 @@ namespace bjit::lower
         }
     };
 
+    // A bit of a byte of the thread's context that is to become a value: the i1 in the
+    // general register Value, at Bit of the byte.
+    struct StateBit
+    {
+        std::uint32_t Offset = 0;
+        std::uint8_t Bit = 0;
+        std::uint32_t Value = NoRegister;
+    };
+
     // The fewest bits an instruction writes a general register with: a narrower write
     // would leave the register's other bits, which a virtual register holds as zero.
     constexpr std::uint8_t NarrowestRegisterWrite = 32;
@@ -104,6 +113,10 @@ namespace bjit::lower
         // zero.
         void (*TestValue)(Builder& out, std::uint32_t value, std::uint32_t operation) = nullptr;
         std::uint8_t ValueSet = 0;
+        // How bits of one byte of the context are written at once: appends the
+        // instructions after which each of bits, all of the byte at offset, holds its
+        // value, and the byte's other bits what they held.
+        void (*WriteBits)(Builder& out, std::uint32_t offset, std::span<const StateBit> bits, std::uint32_t operation) = nullptr;
         // The condition the flags say exactly where they do not say condition.
         std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
         // For each register class, the registers an instruction's operands are in while it

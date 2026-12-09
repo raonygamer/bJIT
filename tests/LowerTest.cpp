@@ -1317,6 +1317,65 @@ namespace bjit::tests
             BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
         });
 
+        // How many of the block's instructions of the host's code write the context's byte
+        // at offset.
+        std::size_t writesOf(const Block& block, std::uint16_t code, std::uint32_t offset)
+        {
+            return static_cast<std::size_t>(std::ranges::count_if(block.Instructions, [&](const Instruction& instruction)
+            {
+                return instruction.Kind == InstructionKind::Host && instruction.Code == code && instruction.Operands[0].Kind == OperandKind::Memory && instruction.Operands[0].Memory.Displacement == static_cast<std::int32_t>(offset);
+            }));
+        }
+
+        const TestCase s_DefersBits("Cover writes the bits of one byte of the context at once where nothing between may see them, and before what reads the byte", []
+        {
+            const Host& host = amd64::host();
+            const Boundary edge = boundary(host, true, true);
+            constexpr std::uint16_t And = amd64::codeOf(amd64::Code::And);
+            constexpr std::uint16_t Or = amd64::codeOf(amd64::Code::Or);
+            constexpr std::uint32_t LowFlags = offsetof(ThreadContext, EFLAGS);
+            const auto covering = [&](const std::function<void(bil::Builder&)>& build, bool deferred) -> std::optional<Block>
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                build(b);
+                b.jump(0x12000);
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return std::nullopt;
+                }
+                auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, edge, amd64::forms(), true, deferred);
+                BJIT_CHECK(covered && verify(covered->Code, host));
+                return covered ? std::optional(std::move(covered->Code)) : std::nullopt;
+            };
+            // CF, ZF and SF, all of the flags' low byte: one and and one or on it, and
+            // three of each written bit by bit.
+            const auto three = [](bil::Builder& b)
+            {
+                const bil::Value bit = b.constant(bil::Type::I1, 1);
+                b.setState(lift::slots::CF, bit);
+                b.setState(lift::slots::ZF, bit);
+                b.setState(lift::slots::SF, bit);
+            };
+            const auto together = covering(three, true);
+            const auto apart = covering(three, false);
+            BJIT_CHECK(together && writesOf(*together, And, LowFlags) == 1 && writesOf(*together, Or, LowFlags) == 1);
+            BJIT_CHECK(apart && writesOf(*apart, And, LowFlags) == 3 && writesOf(*apart, Or, LowFlags) == 3);
+            // A read of the byte between two of them has the first written before it,
+            // and a bit written twice with nothing between is written once.
+            const auto read = covering([](bil::Builder& b)
+            {
+                const bil::Value bit = b.constant(bil::Type::I1, 1);
+                b.setState(lift::slots::CF, bit);
+                b.setState(lift::slots::CF, b.constant(bil::Type::I1, 0));
+                b.setState(lift::slots::SF, b.getState(lift::slots::ZF));
+            }, true);
+            BJIT_CHECK(read && writesOf(*read, And, LowFlags) == 2 && writesOf(*read, Or, LowFlags) == 2);
+        });
+
         // eax = [esi], then a jump.
         bil::Block loadingBlock()
         {
@@ -1666,7 +1725,7 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
             // and the lowered block's with every optimization and with each of six plain.
-            BJIT_CHECK(changed == cases * 8 && marked == cases * 8);
+            BJIT_CHECK(changed == cases * 9 && marked == cases * 9);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);

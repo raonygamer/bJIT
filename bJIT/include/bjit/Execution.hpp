@@ -134,11 +134,15 @@ namespace bjit
         // only for a call that computes by them. Without it, every part is brought to
         // where the block has it as soon as it is elsewhere.
         Transitions = 1u << 6,
+        // The bits of one byte of guest state that a block writes with nothing between
+        // that may see them, the flags above all, written at once. Without it, each bit
+        // is written where its operation is.
+        Writes = 1u << 7,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7F;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFF;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.
