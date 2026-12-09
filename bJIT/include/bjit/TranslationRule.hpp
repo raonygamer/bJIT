@@ -297,7 +297,7 @@ namespace bjit
         virtual std::uint32_t match(const TranslationContext& context) const = 0;
 
         // Emits the translation of the count instructions match took, from the emitter's,
-        // as x86-64 code. Where the last ends the block, the translation ends it, through
+        // as amd64 code. Where the last ends the block, the translation ends it, through
         // jumpTo or returnFromFunction; elsewhere the block goes on after them, unless it
         // ends it. Returns false, having emitted nothing, where it has no such translation
         // here, for translateIR's to be used; the default.

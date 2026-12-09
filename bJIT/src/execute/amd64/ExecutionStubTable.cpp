@@ -13,7 +13,7 @@
 #include <format>
 #include <iterator>
 
-// The x86-64 stubs. enter jumps to Target with R15 holding the context, R9 the guest's ESP
+// The amd64 stubs. enter jumps to Target with R15 holding the context, R9 the guest's ESP
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS

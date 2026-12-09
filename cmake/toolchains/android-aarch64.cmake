@@ -1,4 +1,4 @@
-# Cross-compiles for Android on AArch64 with the NDK, which ANDROID_NDK_HOME or
+# Cross-compiles for Android on aarch64 with the NDK, which ANDROID_NDK_HOME or
 # ANDROID_NDK_ROOT names: Clang, Bionic and the shared libc++, which bJIT, its embedder and
 # their libraries then share. ANDROID_PLATFORM may raise the API level.
 

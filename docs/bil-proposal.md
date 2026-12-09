@@ -4,13 +4,13 @@ Status: accepted; steps 1 and 2 of the migration are built, in `bJIT/src/bil/` a
 
 ## Why
 
-The A64 backend translates one decoded i386 instruction at a time, straight into A64 (`bJIT/src/translate/aarch64/`). It reached its goal: BLACK plays on the phone. Its limits are structural, not a matter of tuning:
+The aarch64 backend translates one decoded i386 instruction at a time, straight into aarch64 (`bJIT/src/translate/aarch64/`). It reached its goal: BLACK plays on the phone. Its limits are structural, not a matter of tuning:
 
 - **Every instruction stands alone.** The x87 stack lives in the context, so each FPU instruction loads and stores memory. Flags are computed per instruction, with only a liveness mask to skip some. Addresses are recomputed per access.
 - **Ordering is paid per access.** Every load or store not through ESP or EBP carries a `DMB`, because nothing knows which accesses can be relaxed.
-- **Rules are x86 code.** `TranslationRule` hands rules an x86 AsmJit assembler. bFoundry's two rules (`FloatToInteger`, `SineCosine`) therefore don't exist on A64, and every future rule would need a twin per architecture.
+- **Rules are x86 code.** `TranslationRule` hands rules an x86 AsmJit assembler. bFoundry's two rules (`FloatToInteger`, `SineCosine`) therefore don't exist on aarch64, and every future rule would need a twin per architecture.
 - **Magnum is x86 only.** Stack forwarding and the mark merging in `MarkPlan` are built around x86 re-encoding.
-- **Testing needs the phone.** The A64 code can only be checked on ARM hardware or under QEMU.
+- **Testing needs the phone.** The aarch64 code can only be checked on ARM hardware or under QEMU.
 
 An IR between decoding and emission addresses all five.
 
@@ -89,10 +89,10 @@ A store's write mark is an attribute, not separate code, so a pass can merge mar
 
 ## Front end
 
-There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `Vector.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from A64 instructions to IR operations. The behaviours found along the way carry over as IR rules:
+There's one translation function per instruction group (`Arithmetic.cpp`, `Shift.cpp`, `String.cpp`, `X87.cpp`, `Vector.cpp`, `Control.cpp`), each turning a `DecodedInstruction` into IR. The semantics are those already written and tested in `aarch64/BlockBuilder*.cpp` and `amd64/Translator.cpp`, moved from aarch64 instructions to IR operations. The behaviours found along the way carry over as IR rules:
 
 - x87 precision control: the control word is the environment of the operations that round, which round once to its precision, keeping f80's exponent range.
-- Parity across blocks, CF inverted after subtraction (an A64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
+- Parity across blocks, CF inverted after subtraction (an aarch64 lowering detail, no longer the front end's concern), and the `FNSTSW`/`TEST` idioms.
 
 ## Passes
 
@@ -136,7 +136,7 @@ The 8 Elite has all of these. Phones and boards without them still run, slower.
 
 ### 32-bit hosts: i386 and aarch32
 
-For 32-bit x86 and ARM processes. On i386 most instructions lower to themselves, as on amd64; aarch32 lowers as aarch64 does, with A32/T32's narrower registers and NEON. Both have fewer registers than the guest's state wants, so guest registers live in the context and the back end allocates over the host's, as the aarch64 back end does for temporaries.
+For 32-bit x86 and ARM processes. On i386 most instructions lower to themselves, as on amd64; aarch32 lowers as aarch64 does, with aarch32/T32's narrower registers and NEON. Both have fewer registers than the guest's state wants, so guest registers live in the context and the back end allocates over the host's, as the aarch64 back end does for temporaries.
 
 **The address space.** The guest expects fixed addresses in the low 4 GB: the XBE at 0x10000, its allocations, and physical memory seen at 0x80000000 and up. In a 32-bit process the host's libraries, stacks and drivers live in that same 4 GB, and a base can't move the guest aside, because a 32-bit address plus a base wraps. So on 32-bit hosts, memory operations translate the guest's address into the host's: the guest's regions are mapped where the host has room, and each `load`, `store`, `atomicrmw` and `cmpxchg` lowers through a region lookup.
 

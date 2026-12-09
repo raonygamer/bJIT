@@ -18,14 +18,14 @@
 #include <string>
 #include <vector>
 
-// The A64 translation of a block: see aarch64/BlockBuilder.hpp.
+// The aarch64 translation of a block: see aarch64/BlockBuilder.hpp.
 namespace bjit
 {
     namespace
     {
         using namespace asmjit;
-        using namespace a64regs;
-        using namespace a64translation;
+        using namespace aarch64regs;
+        using namespace aarch64translation;
 
         // The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<DecodedInstruction> s_Decoded;
@@ -67,7 +67,7 @@ namespace bjit
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         const BlockEnd end = decode(entry, decoded);
         const std::vector<ZydisAccessedFlagsMask> live = flagsLiveAfter(decoded);
-        // Translation rules are x86-64 code; this host translates without them.
+        // Translation rules are amd64 code; this host translates without them.
         static_cast<void>(m_Rules);
 
         CodeHolder code;

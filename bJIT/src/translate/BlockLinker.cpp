@@ -180,7 +180,7 @@ namespace bjit
         auto* writable = static_cast<std::uint8_t*>(span.rw()) + (code - reinterpret_cast<std::uintptr_t>(span.rx()));
         std::atomic_ref(*reinterpret_cast<Value*>(writable)).store(value, std::memory_order_release);
 #if defined(__aarch64__) || defined(_M_ARM64)
-        // A64's instruction cache does not follow stores: the executable view is cleaned
+        // aarch64's instruction cache does not follow stores: the executable view is cleaned
         // and invalidated, which a single-instruction change needs no more of.
         auto* executable = reinterpret_cast<char*>(code);
         __builtin___clear_cache(executable, executable + sizeof(value));

@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <cstring>
 
-// BlockLinker's links on A64, near and out of a B's 128 MB reach, on a jump laid out as
+// BlockLinker's links on aarch64, near and out of a B's 128 MB reach, on a jump laid out as
 // BlockBuilder::linkableJump lays it out.
 namespace bjit::tests
 {
@@ -50,7 +50,7 @@ namespace bjit::tests
             return nullptr;
         }
 
-        const TestCase s_FarLinks("A64 links reach blocks out of a B's reach through the jump's far form", []
+        const TestCase s_FarLinks("aarch64 links reach blocks out of a B's reach through the jump's far form", []
         {
             using namespace asmjit;
             JitRuntime runtime;

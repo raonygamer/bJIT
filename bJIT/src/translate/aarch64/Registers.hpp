@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-// Where A64 translated code keeps the guest's state, which aarch64/Translator.cpp and
+// Where aarch64 translated code keeps the guest's state, which aarch64/Translator.cpp and
 // aarch64/ExecutionStubTable.cpp share.
 //
 // The guest's EAX to EDI, ESP among them, are in W19 to W26, in i386 encoding order, the
@@ -23,7 +23,7 @@
 // SP is the host's, and holds a return frame of 16 bytes for each guest call, its LR at the
 // frame's start: see ExecutionStubTable. X0 to X11, X13, X16 and X17 are scratch; X18 is the
 // platform's and never touched; X29 and X30 belong to the host's frame and return.
-namespace bjit::a64regs
+namespace bjit::aarch64regs
 {
     using asmjit::a64::Gp;
 

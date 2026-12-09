@@ -26,7 +26,7 @@ namespace bjit
 
         // The registers of the interrupted code that the handler reads and changes, and
         // where the stack pointer goes to drop the return frames: right above the
-        // sentinel's, which is 8 bytes on x86-64 and 16 on A64. See ExecutionStubTable.
+        // sentinel's, which is 8 bytes on amd64 and 16 on aarch64. See ExecutionStubTable.
 #if defined(__aarch64__)
         constexpr std::uintptr_t SentinelFrame = 16;
 

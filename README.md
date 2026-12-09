@@ -9,7 +9,7 @@ A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK
 
 ## Target
 
-bJIT translates the guest's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz.
+bJIT translates the guest's i386 code at run time into amd64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz.
 
 ### Memory
 
@@ -148,16 +148,16 @@ Without a kernel, `run()` starts the entry point with a minimal stack and contro
 
 The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 
-## AArch64
+## aarch64
 
-bJIT also translates to AArch64, on Linux and Android, one guest instruction at a time and without an intermediate form. It covers i386 code with x87, MMX and SSE.
+bJIT also translates to aarch64, on Linux and Android, one guest instruction at a time and without an intermediate form. It covers i386 code with x87, MMX and SSE.
 
 > [!NOTE]
 > BLACK runs on it in bRunner's Android build, at about 120 frames a second on a Snapdragon 8 Elite phone. The translation is a first one, though: direct, unoptimized, and to be replaced by one through an intermediate form.
 
 ### Tested on
 
-bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and based:
+bJIT's own tests pass on aarch64, with guest addressing at fixed addresses and based:
 
 - on 4 KB pages, on Android;
 - on 16 KB pages, on Debian's 16 KB kernel under QEMU, which runs bJIT's code patches correctly only on single-threaded TCG (`-accel tcg,thread=single`).
@@ -166,10 +166,10 @@ bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and b
 
 - **Registers.** The guest's registers stay in host registers.
 - **Memory.** It is addressed through a base register, with every address zero-extended from 32 bits.
-- **Flags.** The carry stays in the processor's own flag, inverted after a subtraction where A64 leaves it so, and the parity in a register. Only the flags read afterwards are computed.
+- **Flags.** The carry stays in the processor's own flag, inverted after a subtraction where aarch64 leaves it so, and the parity in a register. Only the flags read afterwards are computed.
 - **Ordering.** Guest stores and loads that do not go through ESP or EBP are ordered with barriers, as the i386 orders them.
 - **Locked instructions** use the processor's atomics (LSE) where it has them, and exclusive loads and stores where it does not.
-- **Control flow.** Calls, returns, indirect branches, block linking, hooks, watches and write marks work as on x86-64; a patch point is a 4-byte NOP.
+- **Control flow.** Calls, returns, indirect branches, block linking, hooks, watches and write marks work as on amd64; a patch point is a 4-byte NOP.
 - **Code placement.** Translated code goes near bJIT's own where there is room, and anywhere above the guest's 4 GB where there is not, as in an Android app's process. Blocks then reach the stubs through the thread's context, and a link to a block beyond a B's 128 MB goes through a load of its address and a BR beside the jump.
 - **Android.** bJIT also runs in an app's own process.
 
@@ -177,14 +177,14 @@ bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and b
 
 - XMM registers stay in host vector registers, as do MMX ones.
 - The x87 registers are held in the context as doubles. Arithmetic and square roots round to the control word's precision: 24 bits as Direct3D sets it, or FP64's 53 bits for double and extended, keeping the x87's exponent range. The rounding control applies where the x87 gives integers.
-- What A64 has no instruction for, such as FSIN and FPATAN, and the 80-bit formats, run as host functions.
+- What aarch64 has no instruction for, such as FSIN and FPATAN, and the 80-bit formats, run as host functions.
 - MXCSR's rounding and flush to zero set the processor's.
 - MINSS and the others take NaN, and conversions that do not fit give the integer indefinite, as the i386 does. RCPSS and RSQRTSS compute exactly what the i386 estimates.
 
 ### Not yet
 
 - Not translated: ENTER and CPUID, instructions that read the auxiliary carry, SSE2 and later, and locked accesses not aligned to their size, which fault.
-- Magnum is x86-64 only. AArch64's direct translator does not apply translation rules, in either form, yet.
+- Magnum is amd64 only. aarch64's direct translator does not apply translation rules, in either form, yet.
 
 ## Layout
 
@@ -216,8 +216,8 @@ ctest --preset linux-release
 | `windows-debug`, `windows-release` | Windows | Ninja, x64 developer prompt |
 | `windows-vs` | Windows | Visual Studio 2022 |
 | `windows-cross` | Linux | clang-cl, lld-link, LLVM tools, `XWIN_ROOT` set to an `xwin splat` output |
-| `linux-a64-debug` | Linux on AArch64, built on x86-64 | Ninja, `aarch64-linux-gnu-gcc` 14 or newer with its glibc |
-| `android-a64-debug` | Android on AArch64 (API 31 or newer), built on x86-64 | Ninja, the Android NDK, `ANDROID_NDK_HOME` set to it |
+| `linux-aarch64-debug` | Linux on aarch64, built on amd64 | Ninja, `aarch64-linux-gnu-gcc` 14 or newer with its glibc |
+| `android-aarch64-debug` | Android on aarch64 (API 31 or newer), built on amd64 | Ninja, the Android NDK, `ANDROID_NDK_HOME` set to it |
 
 ### Tests on Android
 
@@ -227,9 +227,9 @@ Android builds link the NDK's `libc++_shared.so`, so that bJIT and the program t
 2. Push them to `/data/local/tmp`.
 3. Run the tests there through `adb shell`, with `LD_LIBRARY_PATH=.`.
 
-### Tests on AArch64 Linux without glibc
+### Tests on aarch64 Linux without glibc
 
-On an AArch64 machine with no glibc of its own, the Linux build's tests run from its `bin` folder, with the cross toolchain's `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libstdc++.so.6` and `libgcc_s.so.1` copied into a `lib` folder beside it:
+On an aarch64 machine with no glibc of its own, the Linux build's tests run from its `bin` folder, with the cross toolchain's `ld-linux-aarch64.so.1`, `libc.so.6`, `libm.so.6`, `libstdc++.so.6` and `libgcc_s.so.1` copied into a `lib` folder beside it:
 
 ```sh
 ./lib/ld-linux-aarch64.so.1 --library-path ./lib ./bJITTests
@@ -242,7 +242,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-- The parent project must target x86-64 or AArch64 and build position-independent executables, so that nothing of its own loads below 4 GB, where guests run at their own addresses.
+- The parent project must target amd64 or aarch64 and build position-independent executables, so that nothing of its own loads below 4 GB, where guests run at their own addresses.
 - When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing

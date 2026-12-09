@@ -6,21 +6,21 @@ namespace bjit
     // without: the processor bJIT runs on, detected once, and the same on every core.
     struct HostFeatures
     {
-        // Whether Magnum's rewrites apply to this host's translations: x86-64's only.
+        // Whether Magnum's rewrites apply to this host's translations: amd64's only.
 #if defined(__aarch64__) || defined(_M_ARM64)
         static constexpr bool Optimizes = false;
 #else
         static constexpr bool Optimizes = true;
 #endif
 
-        // x86-64: BMI2, whose SHRX and RORX shift without changing the flags.
+        // amd64: BMI2, whose SHRX and RORX shift without changing the flags.
         bool BMI2 = false;
-        // x86-64: SSE3's FISTTP, which stores an x87 value truncated, whatever the control
+        // amd64: SSE3's FISTTP, which stores an x87 value truncated, whatever the control
         // word's rounding.
         bool SSE3 = false;
-        // A64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
+        // aarch64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
         bool FlagM = false;
-        // A64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.
+        // aarch64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.
         bool LSE = false;
 
         static HostFeatures detect() noexcept;

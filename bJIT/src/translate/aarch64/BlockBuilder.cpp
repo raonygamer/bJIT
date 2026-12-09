@@ -11,9 +11,9 @@
 #include <span>
 #include <vector>
 
-namespace bjit::a64translation
+namespace bjit::aarch64translation
 {
-    using namespace a64regs;
+    using namespace aarch64regs;
 
     a64::Mem contextField(std::size_t offset)
     {
@@ -831,7 +831,7 @@ namespace bjit::a64translation
             narrowCarry(operation, width, out, lhs, rhs);
             return;
         }
-        // Narrow operations set the flags in the top bits, where A64 sets them for the
+        // Narrow operations set the flags in the top bits, where aarch64 sets them for the
         // width it has.
         const std::uint32_t shift = narrow ? 32 - width : 0;
         const Gp left = narrow ? a64::w9 : lhs;

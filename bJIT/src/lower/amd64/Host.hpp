@@ -2,7 +2,7 @@
 
 #include "lower/Host.hpp"
 
-// x86-64 as the lowering's host. A general register's number is its encoding's, a vector
+// amd64 as the lowering's host. A general register's number is its encoding's, a vector
 // register's its XMM number; the flags, MXCSR and the x87 control word are each their
 // class's register 0.
 namespace bjit::lower::amd64

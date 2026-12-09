@@ -44,12 +44,12 @@ namespace bjit
         // Translated code is the host's, so it may live anywhere except where the guest
         // expects its own memory: everything below 4 GB is the guest's. Within that constraint
         // it is placed around bJIT's helpers, in a range shorter than a direct branch reaches
-        // (rel32's 2 GB on x86-64, B's 128 MB on A64), so that blocks reach each other and the
+        // (rel32's 2 GB on amd64, B's 128 MB on aarch64), so that blocks reach each other and the
         // execution stubs with direct branches. In a process that loads bJIT below 4 GB the
         // range is kept above it, and calls to the helpers go through absolute addresses.
         //
-        // On x86-64 the range is strict: BlockLinker links blocks only with rel32 jumps. On
-        // A64 it is only preferred, since 128 MB around bJIT may be taken, as it is in an
+        // On amd64 the range is strict: BlockLinker links blocks only with rel32 jumps. On
+        // aarch64 it is only preferred, since 128 MB around bJIT may be taken, as it is in an
         // Android app's process: code goes elsewhere once it is, where the system places
         // mappings, above the guest's 4 GB. Blocks reach the stubs through the context, and
         // BlockLinker links blocks out of a B's reach through the jump's far form.

@@ -14,7 +14,7 @@
 
 // i386 instructions and the flags they leave, case by case: each runs as a program of its
 // own, from registers it sets, and the registers and flags it ends with are compared with
-// what an i386 leaves. On x86-64 hosts the instructions run as they are, on others as the
+// what an i386 leaves. On amd64 hosts the instructions run as they are, on others as the
 // translation implements them.
 namespace bjit::tests
 {

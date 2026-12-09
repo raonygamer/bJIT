@@ -26,7 +26,7 @@ namespace bjit
         // The arena and its guards.
         static constexpr std::uint64_t Span = GuardBelow + GuestSize + GuardAbove;
         // How far from bJIT's own code translated code is placed, within reach of its direct
-        // branches: rel32's on x86-64, B's 128 MB on A64. The arena is placed beyond.
+        // branches: rel32's on amd64, B's 128 MB on aarch64. The arena is placed beyond.
 #if defined(__aarch64__) || defined(_M_ARM64)
         static constexpr std::uint64_t CodeReach = 0x7800000;
 #else

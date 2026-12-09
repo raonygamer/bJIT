@@ -168,7 +168,7 @@ namespace bjit::tests
         });
 
 #if defined(__x86_64__) || defined(_M_X64)
-        // x87 is translated on x86-64 hosts only.
+        // x87 is translated on amd64 hosts only.
         const TestCase s_FloatingState("The x87 stack the hooked instruction sees survives its hooks", []
         {
             constexpr std::uint8_t main[] = {

@@ -31,7 +31,7 @@
 #include <span>
 #include <vector>
 
-// The x86-64 translation. Translated code keeps the guest's registers in the host's 32-bit
+// The amd64 translation. Translated code keeps the guest's registers in the host's 32-bit
 // registers, but for ESP, which is in R9. 32-bit operations zero-extend, and stack
 // operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
 // the pages they write with, see amd64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
@@ -271,7 +271,7 @@ namespace bjit
                 return m_Based;
             }
 
-            // The rule's x86-64 translation of count instructions of block from index, which
+            // The rule's amd64 translation of count instructions of block from index, which
             // ends the block where the rule did, or where the last instruction does and the
             // rule did not; none, having emitted nothing, where the rule has none.
             std::optional<Outcome> ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
@@ -1934,7 +1934,7 @@ namespace bjit
             begin(instruction.Address, instruction.Watched, hookedNext);
             if (ruling != rulings.end() && ruling->Index == index)
             {
-                // The rule's x86-64 translation, or else its instructions as they are.
+                // The rule's amd64 translation, or else its instructions as they are.
                 const RuleContext context(decoded, index, m_Based, *this);
                 const std::uint32_t count = ruling->Count;
                 const std::optional<Outcome> outcome = builder.ruled(*ruling->Rule, context, decoded, index, count);

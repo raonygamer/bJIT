@@ -9,9 +9,9 @@
 // SSE and MMX: XMM registers in V16 to V23, MMX ones in V24 to V31, V0 to V7 scratch. None
 // of it touches NZCV but the instructions that write EFLAGS, as the guest's flags may be live
 // across the rest.
-namespace bjit::a64translation
+namespace bjit::aarch64translation
 {
-    using namespace a64regs;
+    using namespace aarch64regs;
     using a64::Vec;
 
     namespace
@@ -115,7 +115,7 @@ namespace bjit::a64translation
         {
             return;
         }
-        // A64 leaves NZCV 0011 unordered, 1000 less, 0110 equal and 0010 greater; the i386
+        // aarch64 leaves NZCV 0011 unordered, 1000 less, 0110 equal and 0010 greater; the i386
         // ZF, PF and CF 111, 001, 100 and 000, and OF and SF clear.
         m_Assembler.fcmp(lhs, rhs);
         m_Assembler.cset(a64::w0, condition(CondCode::kLT));
@@ -131,7 +131,7 @@ namespace bjit::a64translation
 
     void BlockBuilder::integerIndefinite(const Gp& result, const Vec& value, std::uint32_t width)
     {
-        // A64 converts NaN to zero and saturates; the i386 gives its integer indefinite, the
+        // aarch64 converts NaN to zero and saturates; the i386 gives its integer indefinite, the
         // width's lowest value, for both. Without touching NZCV.
         Label bad = m_Assembler.new_label();
         Label done = m_Assembler.new_label();

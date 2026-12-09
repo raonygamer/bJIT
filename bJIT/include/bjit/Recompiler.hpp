@@ -23,8 +23,8 @@ namespace bjit
 {
     BJIT_API std::string_view version() noexcept;
 
-    // The size of the no-op that starts each translation of a watched instruction: x86-64's
-    // five-byte NOP, or A64's NOP.
+    // The size of the no-op that starts each translation of a watched instruction: amd64's
+    // five-byte NOP, or aarch64's NOP.
 #if defined(__aarch64__) || defined(_M_ARM64)
     inline constexpr std::size_t PatchPointSize = 4;
 #else
@@ -162,7 +162,7 @@ namespace bjit
         // and MXCSR and the x87 control word are the guest's. A hook may read and change the
         // guest's registers and memory, and must leave every other register as it found it,
         // R15 above all; RSP must stay below 4 GB. The host's FS is the host's own. On an
-        // AArch64 host, the state is where its translated code keeps it instead: EAX to EDI in
+        // aarch64 host, the state is where its translated code keeps it instead: EAX to EDI in
         // W19 to W26, the context in X27, the guest's base in X28, and the flags in NZCV, CF
         // as C, with PF in W12's parity; a hook keeps every other register but the scratch
         // ones X0 to X11, X13, X16 and X17.

@@ -4,10 +4,10 @@
 
 #include <asmjit/a64.h>
 
-// Between the guest's flags as A64 translated code keeps them, NZCV and the parity register
+// Between the guest's flags as aarch64 translated code keeps them, NZCV and the parity register
 // (aarch64/Registers.hpp), and the i386's EFLAGS, as the context and PUSHFD hold them; and
 // between MXCSR and FPCR.
-namespace bjit::a64regs
+namespace bjit::aarch64regs
 {
     inline const asmjit::Imm NZCV = asmjit::Imm(asmjit::a64::Predicate::SysReg::kNZCV);
 
@@ -57,8 +57,8 @@ namespace bjit::a64regs
 
     inline const asmjit::Imm FPCR = asmjit::Imm(asmjit::a64::Predicate::SysReg::kFPCR);
 
-    // FPCR as MXCSR says: its rounding control, whose up and down are A64's the other way
-    // round, and flush to zero where FTZ or DAZ are set, A64's FZ doing both. Uses first and
+    // FPCR as MXCSR says: its rounding control, whose up and down are aarch64's the other way
+    // round, and flush to zero where FTZ or DAZ are set, aarch64's FZ doing both. Uses first and
     // second; leaves NZCV as it is.
     inline void loadFPCR(asmjit::a64::Assembler& a, const Gp& mxcsr, const Gp& first, const Gp& second)
     {

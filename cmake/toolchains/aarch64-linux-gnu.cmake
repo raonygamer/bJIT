@@ -1,4 +1,4 @@
-# Cross-compiles for Linux on AArch64 with the GNU toolchain for aarch64-linux-gnu: GCC,
+# Cross-compiles for Linux on aarch64 with the GNU toolchain for aarch64-linux-gnu: GCC,
 # glibc and libstdc++ as distributions package them (Arch's aarch64-linux-gnu-gcc, Debian's
 # g++-aarch64-linux-gnu).
 set(CMAKE_SYSTEM_NAME Linux)

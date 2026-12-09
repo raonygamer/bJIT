@@ -13,7 +13,7 @@
 #include <cstddef>
 #include <format>
 
-// The A64 stubs. enter jumps to Target with the guest's state where aarch64/Registers.hpp says;
+// The aarch64 stubs. enter jumps to Target with the guest's state where aarch64/Registers.hpp says;
 // a return frame is 16 bytes, the host code a return lands in at its start, and a return
 // lands there with the guest address it returned to in W15. The context's EFLAGS is the
 // i386's, which enter and exit convert from and to NZCV and the parity register.
@@ -22,7 +22,7 @@ namespace bjit
     namespace
     {
         using namespace asmjit;
-        using namespace a64regs;
+        using namespace aarch64regs;
 
         a64::Mem field(std::size_t offset)
         {
@@ -113,7 +113,7 @@ namespace bjit
         }
 
         // Goes on at the guest address in W15 through the indirect branch table, as
-        // the A64 translation's indirect exits do.
+        // the aarch64 translation's indirect exits do.
         void lookUp(a64::Assembler& a)
         {
             a.ldr(a64::x16, field(offsetof(ThreadContext, IndirectTable)));

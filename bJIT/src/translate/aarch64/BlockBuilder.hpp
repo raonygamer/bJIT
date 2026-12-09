@@ -20,33 +20,33 @@
 #include <span>
 #include <vector>
 
-// The A64 translation, one guest instruction at a time, with the guest's state where
+// The aarch64 translation, one guest instruction at a time, with the guest's state where
 // aarch64/Registers.hpp keeps it. Every guest access is [X28, Wn, UXTW], Wn the guest's 32-bit
 // address, so identity and based addressing translate alike.
 //
 // NZCV holds the guest's CF as C, or, right after a subtraction, as its inverse, which is
-// what A64's subtractions leave: the translation tracks which, and puts CF back as C before
+// what aarch64's subtractions leave: the translation tracks which, and puts CF back as C before
 // anything outside the instruction's own code may read it. Flags that no later instruction
 // of the block reads before writing are not computed; at the block's end they all may be.
 // AF is not kept, so the instructions that read it are not translated.
 //
-// x86 orders every load and store but a store before a later load, A64 does not: accesses
+// x86 orders every load and store but a store before a later load, aarch64 does not: accesses
 // through other bases than ESP and EBP, which hold the guest's own frames, are ordered with
 // barriers, as load-acquire and store-release would need aligned addresses, and locked
-// instructions are A64 atomics, which do too. Stores through other bases than ESP mark the
-// pages they write in GuestWrites' map, after the store and with a release, as on x86-64.
-namespace bjit::a64translation
+// instructions are aarch64 atomics, which do too. Stores through other bases than ESP mark the
+// pages they write in GuestWrites' map, after the store and with a release, as on amd64.
+namespace bjit::aarch64translation
 {
     namespace a64 = asmjit::a64;
     using a64::CondCode;
     using a64::Gp;
     using asmjit::Imm;
     using asmjit::Label;
-    using namespace a64regs;
+    using namespace aarch64regs;
 
     constexpr std::uint32_t StackIndex = ESP;
     constexpr std::uint32_t FrameIndex = 5;
-    // A64's NOP, which a hook's branch replaces whole.
+    // aarch64's NOP, which a hook's branch replaces whole.
     constexpr std::uint32_t Nop = 0xD503201F;
     // No guest code lies at the address a retired return check accepts.
     constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
@@ -236,7 +236,7 @@ namespace bjit::a64translation
         // Makes C the guest's CF, or its inverse.
         void setCarry(bool inverted);
 
-        // The A64 condition for the i386 condition code in an instruction's low opcode
+        // The aarch64 condition for the i386 condition code in an instruction's low opcode
         // bits, but for the parity ones, which have none.
         CondCode conditionOf(std::uint32_t code);
 

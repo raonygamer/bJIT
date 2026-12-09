@@ -14,14 +14,14 @@
 // its status word's C0 to C3 the context's FPUStatus. The control word's precision control is
 // not followed, everything being computed in double precision; its rounding control is, where
 // it gives integers, by FRNDINT and FIST. Exceptions are masked. Tags are not kept: no
-// register is ever empty. What A64 has no instruction for, and the 80-bit formats, are host
+// register is ever empty. What aarch64 has no instruction for, and the 80-bit formats, are host
 // functions on the context.
 //
 // Nothing here touches NZCV but FCOMI and the others that write EFLAGS, as the guest's flags
 // may be live across the rest.
-namespace bjit::a64translation
+namespace bjit::aarch64translation
 {
-    using namespace a64regs;
+    using namespace aarch64regs;
     using a64::Vec;
 
     namespace

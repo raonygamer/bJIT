@@ -17,7 +17,7 @@
 
 // SSE, MMX and x87 instructions, case by case: each runs as a program of its own, which reads
 // its inputs through ESI and writes its results through EDI, and the results are compared
-// with what an i386 leaves. On x86-64 hosts the instructions run as they are, on others as
+// with what an i386 leaves. On amd64 hosts the instructions run as they are, on others as
 // the translation implements them, the x87 one in double precision, as the guest's control
 // word, double precision, asks.
 namespace bjit::tests

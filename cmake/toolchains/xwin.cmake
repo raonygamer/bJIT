@@ -1,4 +1,4 @@
-# Linux -> Windows x64 using LLVM and an xwin splat (no Wine required to build).
+# Linux -> Windows amd64 using LLVM and an xwin splat (no Wine required to build).
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR AMD64)
 set(CMAKE_SYSTEM_VERSION 10.0)

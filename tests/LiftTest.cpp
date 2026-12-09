@@ -26,7 +26,7 @@
 #include <vector>
 
 // The i386 lifter, against the host: each case runs natively, as the translation runs it
-// on x86-64, and lifted and interpreted, from the same registers, flags and memory; what
+// on amd64, and lifted and interpreted, from the same registers, flags and memory; what
 // they leave in the general registers, the flags the case defines and the memory around
 // its buffer must match.
 namespace bjit::tests
