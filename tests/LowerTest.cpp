@@ -2095,6 +2095,14 @@ namespace bjit::tests
             // an immediate where it may be.
             const std::string shared = textOf(blockOf(true), true);
             BJIT_CHECK(has(shared, "  mov.32 v0, 0x4\n") && has(shared, "  add.32 v2, 0x4\n"));
+            // A shift's constant count is the shift's own, with no register either.
+            bil::Block shifted{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder shifting(shifted);
+            shifting.setSource(0x11000);
+            shifting.setState(lift::slots::ECX, shifting.binary(bil::Opcode::ShiftLeft, shifting.getState(lift::slots::EAX), shifting.constant(bil::Type::I32, 3)));
+            shifting.jump(0x12000);
+            const std::string count = textOf(shifted, true);
+            BJIT_CHECK(has(count, "  shl.32 v") && has(count, ", 0x3\n") && count.find(", 0x3\n") == count.rfind(", 0x3\n"));
 
             // A borrow and an overflow with none carried in are a cmp's and an add's
             // flags; with one, the bt and the instruction that takes it in.

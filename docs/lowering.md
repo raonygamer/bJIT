@@ -52,7 +52,7 @@ or plain decisions with better ones.
   takes so (`Form::ImmediatesRead`), by the constant and the width it computes in: any
   constant of up to 32 bits, and of 64 one that is its low 32 sign-extended. Demand has a
   constant in a register only where a form reads it from one, so one that every user
-  takes as an immediate has no instruction of its own.
+  takes as an immediate has no instruction of its own. A shift's constant count is one.
   `LoweringOptimization::Immediates` switches that off (`--without=immediates`), which
   leaves every constant loaded into a register.
 - An instruction's flags are read by every operation they are a condition of (3). The

@@ -690,6 +690,13 @@ namespace bjit::lower::amd64
             return computes<bil::IntegerTypeMask>(source, index) && knownOperand(source, index, 1).has_value();
         }
 
+        // The count, a constant the shift holds: the form reads no register for one, known
+        // through a zero extension or not.
+        std::uint8_t shiftImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[1]].Code == bil::Opcode::Const ? SecondImmediate : std::uint8_t{ 0 };
+        }
+
         // By Instruction, in the type's own bits, by the count modulo them, as bIL counts:
         // the host's instruction would take a count past them modulo its own 32 or 64.
         template <Code Instruction>
@@ -935,19 +942,19 @@ namespace bjit::lower::amd64
         // By a count the block does not have known, where the processor shifts by a
         // register's: the rotates have no such instruction, and are the handler's.
         constexpr Form ShiftLeftFormTable[] = {
-            { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> },
+            { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
             { "shlx", FourInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftLeftBy, false, true> }
         };
         constexpr Form ShiftRightFormTable[] = {
-            { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight> },
+            { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
             { "shrx", ThreeInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightBy, false, false> }
         };
         constexpr Form ShiftRightArithmeticFormTable[] = {
-            { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic> },
+            { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
             { "sarx", FiveInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightArithmeticBy, true, true> }
         };
-        constexpr Form RotateLeftFormTable[] = { { "rol by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateLeft> } };
-        constexpr Form RotateRightFormTable[] = { { "ror by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateRight> } };
+        constexpr Form RotateLeftFormTable[] = { { "rol by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateLeft>, NoConditionRead, ConditionLeft::None, &shiftImmediates } };
+        constexpr Form RotateRightFormTable[] = { { "ror by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateRight>, NoConditionRead, ConditionLeft::None, &shiftImmediates } };
         // The types computed in 32 bits that a narrower one extends to.
         constexpr bil::TypeMask HalfTypeMask = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32);
         constexpr Form SignExtendFormTable[] = {
