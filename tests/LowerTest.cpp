@@ -1013,7 +1013,8 @@ namespace bjit::tests
             BothWays both;
             const ThreadContext start = startingState();
             constexpr std::array<bil::Opcode, 6> BinaryTable = { bil::Opcode::Add, bil::Opcode::Sub, bil::Opcode::Mul, bil::Opcode::And, bil::Opcode::Or, bil::Opcode::Xor };
-            constexpr std::array<bil::Opcode, 2> UnaryTable = { bil::Opcode::Neg, bil::Opcode::Not };
+            // popcount's is of processors that count set bits: every amd64 one bJIT is run on.
+            constexpr std::array<bil::Opcode, 3> UnaryTable = { bil::Opcode::Neg, bil::Opcode::Not, bil::Opcode::PopCount };
             std::uint32_t failures = 0;
             for (const bil::Type type : IntegerTable)
             {

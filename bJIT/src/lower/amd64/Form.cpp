@@ -2,6 +2,7 @@
 
 #include "lower/amd64/Instruction.hpp"
 #include "memory/WriteWatch.hpp"
+#include "translate/HostFeatures.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -272,6 +273,22 @@ namespace bjit::lower::amd64
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite) }, index);
             narrow(target.Out, result, type, index);
+        }
+
+        // Whether the processor counts set bits, of an integer: without, the handler does.
+        bool countsSet(const CoverSource& source, std::uint32_t index)
+        {
+            static const bool Counts = HostFeatures::detect().POPCNT;
+            return Counts && computes<bil::IntegerTypeMask>(source, index);
+        }
+
+        // popcnt, of the 32 bits or the 64 the value is held in, zero above its own. The
+        // count fits the value's type.
+        void expandCountSet(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::CountSet), computedWidth(type), { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
         // An i1's complement: its one bit, flipped. Of a value the flags are in, it is in
@@ -650,6 +667,7 @@ namespace bjit::lower::amd64
         constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect, ConditionRead, ConditionLeft::None } };
         // imul has no form of 8 bits: the product's low half is the same computed in more.
         constexpr Form MulFormTable[] = { { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true> } };
+        constexpr Form PopCountFormTable[] = { { "popcnt", OneInstruction, &countsSet, &expandCountSet } };
         constexpr Form ShiftLeftFormTable[] = { { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> } };
         constexpr Form ShiftRightFormTable[] = { { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight> } };
         constexpr Form ShiftRightArithmeticFormTable[] = { { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic> } };
@@ -709,6 +727,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::LessEqualSigned) = LessEqualSignedFormTable;
             at(bil::Opcode::Select) = SelectFormTable;
             at(bil::Opcode::Mul) = MulFormTable;
+            at(bil::Opcode::PopCount) = PopCountFormTable;
             at(bil::Opcode::ShiftLeft) = ShiftLeftFormTable;
             at(bil::Opcode::ShiftRight) = ShiftRightFormTable;
             at(bil::Opcode::ShiftRightArithmetic) = ShiftRightArithmeticFormTable;

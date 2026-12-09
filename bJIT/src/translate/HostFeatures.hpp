@@ -24,6 +24,8 @@ namespace bjit
         // amd64: SSE3's FISTTP, which stores an x87 value truncated, whatever the control
         // word's rounding.
         bool SSE3 = false;
+        // amd64: POPCNT, which counts a value's set bits.
+        bool POPCNT = false;
         // aarch64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
         bool FlagM = false;
         // aarch64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.

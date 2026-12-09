@@ -88,6 +88,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMovsx,
             x86::Inst::kIdMovsxd,
             x86::Inst::kIdImul,
+            x86::Inst::kIdPopcnt,
             x86::Inst::kIdNone
         };
 

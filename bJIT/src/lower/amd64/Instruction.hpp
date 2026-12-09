@@ -54,6 +54,9 @@ namespace bjit::lower::amd64
         // Operand 0 becomes the low half of its product with operand 1: of 16 bits or
         // more.
         Multiply,
+        // Operand 0 becomes how many of operand 1's bits are set: of 32 bits or 64. Only
+        // where the processor has it, HostFeatures::POPCNT.
+        CountSet,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

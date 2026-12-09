@@ -108,6 +108,7 @@ namespace bjit::lower::amd64
             { "movsx64", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "movsxd", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
+            { "popcnt", 2, { W, R }, {}, Writes, { Reg, Place } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 
