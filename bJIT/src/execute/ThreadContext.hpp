@@ -11,7 +11,7 @@ namespace bjit
     enum class ServiceRequest : std::uint32_t
     {
         None,
-        // RDTSC: EDX:EAX becomes the title's time-stamp counter.
+        // RDTSC: EDX:EAX becomes the guest's time-stamp counter.
         ReadTimeStampCounter
     };
 
@@ -22,7 +22,7 @@ namespace bjit
     // How many values a selected block's registers may spill: see BlockSpill.
     inline constexpr std::size_t BlockSpillCount = 256;
 
-    // The state of one title thread while it is not running translated code. Translated code
+    // The state of one guest thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on x86-64
     // and X27 on A64, so its layout is part of their ABI. EFLAGS is in the i386's form also
     // on A64, whose stubs convert it from and to their own.
@@ -54,7 +54,7 @@ namespace bjit
         std::uint64_t ExitStub;
         std::uint64_t HookStub;
         std::uint64_t CallStub;
-        // The title's FS base: this thread's KPCR.
+        // The guest's FS base: this thread's KPCR.
         Address KPCR;
         StopReason Stop;
         Address FaultAddress;
@@ -76,7 +76,7 @@ namespace bjit
         // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
         // FPR[(FPUTop + i) % 8].
         alignas(16) std::uint8_t FPR[8][16];
-        // A64's only, whose translated code keeps the title's MMX and x87 state apart from
+        // A64's only, whose translated code keeps the guest's MMX and x87 state apart from
         // the host's. MM0 to MM7.
         std::uint64_t MM[8];
         // A64's direct translation only: the x87 registers as doubles, ST(i) being
@@ -89,10 +89,10 @@ namespace bjit
         // abridged tag byte has them.
         std::uint8_t FPUTags;
         std::uint8_t Reserved;
-        // The host's FPCR while translated code runs with the title's, which follows MXCSR.
+        // The host's FPCR while translated code runs with the guest's, which follows MXCSR.
         std::uint64_t HostFPCR;
         // amd64's lowered code: see lower/amd64/InstructionLowering.hpp. The helper stub it
-        // runs host functions through; the title's flags while the instruction being run
+        // runs host functions through; the guest's flags while the instruction being run
         // computes with the host's; its floating state as FXSAVE writes it, where it reads or
         // writes any, with the x87 registers in FPR where it reads or writes those or TOP;
         // and its ops' values, as bil::Cell.

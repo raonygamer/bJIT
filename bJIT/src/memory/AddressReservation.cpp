@@ -50,7 +50,7 @@ namespace bjit
     Result<void> AddressReservation::commit(Address address, std::size_t size)
     {
         const std::size_t offset = address - m_Base;
-        if (size == 0 || offset % CommitMap::TitlePageSize != 0 || size % CommitMap::TitlePageSize != 0 || offset + size > m_Size)
+        if (size == 0 || offset % CommitMap::GuestPageSize != 0 || size % CommitMap::GuestPageSize != 0 || offset + size > m_Size)
         {
             return fail(ErrorCode::InvalidArgument, std::format("cannot commit {:#x}+{:#x} in {:#x}+{:#x}", address, size, m_Base, m_Size));
         }
@@ -68,7 +68,7 @@ namespace bjit
     void AddressReservation::decommit(Address address, std::size_t size)
     {
         const std::size_t offset = address - m_Base;
-        if (size == 0 || offset % CommitMap::TitlePageSize != 0 || size % CommitMap::TitlePageSize != 0 || offset + size > m_Size)
+        if (size == 0 || offset % CommitMap::GuestPageSize != 0 || size % CommitMap::GuestPageSize != 0 || offset + size > m_Size)
         {
             return;
         }
@@ -77,7 +77,7 @@ namespace bjit
         {
             decommitHostPages(m_Base + Address(pages.Offset), pages.Size);
         }
-        // Title pages that share a host page with committed ones; a mirror shares the memory.
+        // Guest pages that share a host page with committed ones; a mirror shares the memory.
         for (const CommitMap::Range& pages : decommit.Cleared)
         {
             std::memset(toPointer<void>(m_Base + Address(pages.Offset)), 0, pages.Size);

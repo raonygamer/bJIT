@@ -21,9 +21,9 @@ namespace bjit
         std::uint32_t ArgumentCount;
     };
 
-    // The host functions at one title address, the first bound and the hooks over it in the
+    // The host functions at one guest address, the first bound and the hooks over it in the
     // order they were added. The last runs when control reaches the address; each calls the
-    // one before it as its original, and the first the title's own code.
+    // one before it as its original, and the first the guest's own code.
     struct BindingChain
     {
         struct Layer
@@ -39,7 +39,7 @@ namespace bjit
         std::vector<Layer> Layers;
     };
 
-    // The title addresses that call host functions instead of title code.
+    // The guest addresses that call host functions instead of guest code.
     //
     // Thread-safe; find takes no lock. Chains and bindings are never freed, also once
     // replaced, so that a thread still in a call, or holding a chain from find, is safe; but

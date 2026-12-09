@@ -44,11 +44,11 @@ namespace bjit
 
         LONG CALLBACK handleException(EXCEPTION_POINTERS* exception)
         {
-            // Return frames left by title code that did not return ran out of host stack:
+            // Return frames left by guest code that did not return ran out of host stack:
             // they are dropped, down to the sentinel, and the write is made again. See
             // ExecutionStubTable. The stack's guard page is not set again, so a thread recovers
             // from this once.
-            if (s_Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && s_Cache->titleAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
+            if (s_Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && s_Cache->guestAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
             {
                 CONTEXT* registers = exception->ContextRecord;
                 registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
@@ -60,18 +60,18 @@ namespace bjit
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             CONTEXT* registers = exception->ContextRecord;
-            const auto address = s_Cache->titleAddressAt(static_cast<std::uintptr_t>(registers->Rip));
+            const auto address = s_Cache->guestAddressAt(static_cast<std::uintptr_t>(registers->Rip));
             if (!address)
             {
-                // The interpreter's access to title memory: back to where it was armed.
+                // The interpreter's access to guest memory: back to where it was armed.
                 // longjmp unwinds out of the exception's dispatch as an __except does.
                 FaultRecovery* recovery = FaultRecovery::current();
                 const EXCEPTION_RECORD& record = *exception->ExceptionRecord;
-                if (recovery && recovery->Armed && kind == FaultKind::AccessViolation && record.NumberParameters >= 2 && record.ExceptionInformation[1] - TitleSpace::base() <= UINT32_MAX)
+                if (recovery && recovery->Armed && kind == FaultKind::AccessViolation && record.NumberParameters >= 2 && record.ExceptionInformation[1] - GuestSpace::base() <= UINT32_MAX)
                 {
                     recovery->Armed = false;
                     recovery->Kind = kind;
-                    recovery->FaultAddress = static_cast<Address>(record.ExceptionInformation[1] - TitleSpace::base());
+                    recovery->FaultAddress = static_cast<Address>(record.ExceptionInformation[1] - GuestSpace::base());
                     std::longjmp(recovery->Point, 1);
                 }
                 return EXCEPTION_CONTINUE_SEARCH;

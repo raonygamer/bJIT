@@ -1,5 +1,5 @@
 #include "memory/AddressReservation.hpp"
-#include "memory/TitleArena.hpp"
+#include "memory/GuestArena.hpp"
 
 #include <cstring>
 #include <format>
@@ -31,7 +31,7 @@ namespace bjit
         }
 
         // The placeholder functions based addressing needs, from Windows 10 1803 on: looked up
-        // rather than linked, so that an older system still runs titles at identity addresses.
+        // rather than linked, so that an older system still runs guests at identity addresses.
         struct Placeholders
         {
             using VirtualAlloc2Function = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void*, ULONG);
@@ -73,7 +73,7 @@ namespace bjit
         // addressing.
         void* mapView(HANDLE section, Address base, std::size_t size) noexcept
         {
-            if (TitleArena::based())
+            if (GuestArena::based())
             {
                 return placeholders().mapViewOfFile3(section, GetCurrentProcess(), toPointer<void>(base), 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
             }
@@ -83,7 +83,7 @@ namespace bjit
         // Unmaps a view, leaving the arena's placeholder in its place with based addressing.
         void unmapView(Address base) noexcept
         {
-            if (TitleArena::based())
+            if (GuestArena::based())
             {
                 placeholders().unmapViewOfFile2(GetCurrentProcess(), toPointer<void>(base), MEM_PRESERVE_PLACEHOLDER);
             }
@@ -94,12 +94,12 @@ namespace bjit
         }
     }
 
-    Result<std::uintptr_t> TitleArena::reserveArena(std::uintptr_t preferred)
+    Result<std::uintptr_t> GuestArena::reserveArena(std::uintptr_t preferred)
     {
         const Placeholders& functions = placeholders();
         if (!functions.available())
         {
-            return fail(ErrorCode::Unsupported, "based title addressing needs Windows 10 version 1803 or later");
+            return fail(ErrorCode::Unsupported, "based guest addressing needs Windows 10 version 1803 or later");
         }
         if (functions.virtualAlloc2(GetCurrentProcess(), reinterpret_cast<void*>(preferred - GuardBelow), Span, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0))
         {
@@ -108,14 +108,14 @@ namespace bjit
         // Enough to align the arena and its guards within, as one placeholder; the parts
         // outside them are split off and released.
         const std::uint64_t span = Span;
-        const std::uint64_t reserved = span + TitleSize;
+        const std::uint64_t reserved = span + GuestSize;
         void* raw = functions.virtualAlloc2(GetCurrentProcess(), nullptr, reserved, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
         if (!raw)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for title memory: error {}", reserved, GetLastError()));
+            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: error {}", reserved, GetLastError()));
         }
         const auto start = reinterpret_cast<std::uintptr_t>(raw);
-        const std::uintptr_t base = (start + GuardBelow + TitleSize - 1) & ~(TitleSize - 1);
+        const std::uintptr_t base = (start + GuardBelow + GuestSize - 1) & ~(GuestSize - 1);
         const std::uintptr_t first = base - GuardBelow;
         const std::uintptr_t last = first + span;
         if (first > start)
@@ -131,14 +131,14 @@ namespace bjit
         return base;
     }
 
-    Result<void> TitleArena::carve(std::uintptr_t start, std::uint64_t size)
+    Result<void> GuestArena::carve(std::uintptr_t start, std::uint64_t size)
     {
         // Splits the range off as its own placeholder. Where it is one already, the split
         // fails and is not needed.
         MEMORY_BASIC_INFORMATION region;
         if (VirtualQuery(reinterpret_cast<void*>(start), &region, sizeof(region)) != sizeof(region))
         {
-            return fail(ErrorCode::AddressInUse, std::format("cannot query title memory at {:#x}: error {}", start, GetLastError()));
+            return fail(ErrorCode::AddressInUse, std::format("cannot query guest memory at {:#x}: error {}", start, GetLastError()));
         }
         const auto regionStart = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
         if (regionStart == start && region.RegionSize == size)
@@ -147,18 +147,18 @@ namespace bjit
         }
         if (!VirtualFree(reinterpret_cast<void*>(start), size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER))
         {
-            return fail(ErrorCode::AddressInUse, std::format("cannot split title memory at {:#x}+{:#x}: error {}", start, size, GetLastError()));
+            return fail(ErrorCode::AddressInUse, std::format("cannot split guest memory at {:#x}+{:#x}: error {}", start, size, GetLastError()));
         }
         return {};
     }
 
-    void TitleArena::restore(std::uintptr_t start, std::uint64_t size) noexcept
+    void GuestArena::restore(std::uintptr_t start, std::uint64_t size) noexcept
     {
         // Fails where the range is a single placeholder already, which is what it is for.
         VirtualFree(reinterpret_cast<void*>(start), size, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
     }
 
-    bool TitleArena::identityFree(Address base, std::size_t size) noexcept
+    bool GuestArena::identityFree(Address base, std::size_t size) noexcept
     {
         std::uintptr_t address = base;
         const std::uintptr_t end = address + size;
@@ -180,12 +180,12 @@ namespace bjit
         {
             return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not aligned to the allocation granularity", base, size));
         }
-        if (auto claimed = TitleArena::claim(base, size); !claimed)
+        if (auto claimed = GuestArena::claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
         void* requested = toPointer<void>(base);
-        void* mapped = TitleArena::based() ? placeholders().virtualAlloc2(GetCurrentProcess(), requested, size, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0) : VirtualAlloc(requested, size, MEM_RESERVE, PAGE_NOACCESS);
+        void* mapped = GuestArena::based() ? placeholders().virtualAlloc2(GetCurrentProcess(), requested, size, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0) : VirtualAlloc(requested, size, MEM_RESERVE, PAGE_NOACCESS);
         if (mapped != requested)
         {
             const DWORD error = GetLastError();
@@ -193,7 +193,7 @@ namespace bjit
             {
                 VirtualFree(mapped, 0, MEM_RELEASE);
             }
-            TitleArena::unclaim(base);
+            GuestArena::unclaim(base);
             return fail(errorCode(error), std::format("cannot reserve {:#x}+{:#x}: error {}", base, size, error));
         }
         return AddressReservation(base, size);
@@ -205,19 +205,19 @@ namespace bjit
         {
             return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
-        if (auto claimed = TitleArena::claim(base, size); !claimed)
+        if (auto claimed = GuestArena::claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        if (auto claimed = TitleArena::claim(mirror, size); !claimed)
+        if (auto claimed = GuestArena::claim(mirror, size); !claimed)
         {
-            TitleArena::unclaim(base);
+            GuestArena::unclaim(base);
             return std::unexpected(std::move(claimed.error()));
         }
         const auto unclaim = [&]
         {
-            TitleArena::unclaim(base);
-            TitleArena::unclaim(mirror);
+            GuestArena::unclaim(base);
+            GuestArena::unclaim(mirror);
         };
         // A pagefile-backed section whose pages are committed as they are used.
         const auto total = static_cast<std::uint64_t>(size);
@@ -296,9 +296,9 @@ namespace bjit
             {
                 unmapView(m_Base);
                 unmapView(m_Mirror);
-                TitleArena::unclaim(m_Mirror);
+                GuestArena::unclaim(m_Mirror);
             }
-            else if (TitleArena::based())
+            else if (GuestArena::based())
             {
                 VirtualFree(toPointer<void>(m_Base), m_Size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
             }
@@ -306,7 +306,7 @@ namespace bjit
             {
                 VirtualFree(toPointer<void>(m_Base), 0, MEM_RELEASE);
             }
-            TitleArena::unclaim(m_Base);
+            GuestArena::unclaim(m_Base);
             m_Size = 0;
         }
         if (m_Backing != NoBacking)

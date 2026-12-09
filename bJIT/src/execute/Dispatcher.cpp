@@ -45,7 +45,7 @@ namespace bjit
         constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
         constexpr std::size_t ESP = static_cast<std::size_t>(Register::ESP);
 
-        // What a nested loop changes in the context besides the title's state: kept so that
+        // What a nested loop changes in the context besides the guest's state: kept so that
         // the stub that ran the host code making the call, inside translated code, goes on
         // as it was. HostRSP is the frame of the enter stub that the stub leaves through,
         // also when the call does not return; ReturnStack, where its return frames are.
@@ -94,11 +94,11 @@ namespace bjit
             std::uint64_t HookResume;
         };
 
-        // The title's state at a host call to title code, which the call gives back but for
+        // The guest's state at a host call to guest code, which the call gives back but for
         // EAX and EDX, which hold its result.
-        struct TitleState
+        struct GuestState
         {
-            explicit TitleState(const ThreadContext& context) :
+            explicit GuestState(const ThreadContext& context) :
                 EIP(context.EIP),
                 EFLAGS(context.EFLAGS),
                 MXCSR(context.MXCSR),
@@ -164,7 +164,7 @@ namespace bjit
         return s_Active;
     }
 
-    TitleCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         ThreadContext& context = *m_Context;
         const std::uint32_t eax = context.GPR[s_EAX];
@@ -180,8 +180,8 @@ namespace bjit
                 context.GPR[static_cast<std::size_t>(value.Register)] = value.Value;
             }
         }
-        const TitleCallResult result = call(function, stack);
-        if (result.Status == TitleCallStatus::Returned)
+        const GuestCallResult result = call(function, stack);
+        if (result.Status == GuestCallStatus::Returned)
         {
             std::copy(std::begin(kept), std::end(kept), context.GPR);
             context.GPR[s_EAX] = eax;
@@ -190,14 +190,14 @@ namespace bjit
         return result;
     }
 
-    TitleCallResult Dispatcher::callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Dispatcher::callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         m_Context = &context;
         context.Owner = this;
         m_Stop.reset();
         m_Escaped = false;
         const ActiveDispatcher active(*this);
-        const TitleCallResult result = call(function, stack, registers);
+        const GuestCallResult result = call(function, stack, registers);
         m_Escaped = false;
         return result;
     }
@@ -217,7 +217,7 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
-        // Interpreted, a fault in title memory comes back here, from any block this loop
+        // Interpreted, a fault in guest memory comes back here, from any block this loop
         // runs; a nested loop's own come back to it.
         const bool interpreted = m_Environment.Mode == ExecutionMode::Interpreted;
         FaultRecovery recovery;
@@ -393,7 +393,7 @@ namespace bjit
         }
         if (m_Escaped)
         {
-            // The title left the call by unwinding; it continues where it went.
+            // The guest left the call by unwinding; it continues where it went.
             m_Escaped = false;
             return leave();
         }
@@ -443,15 +443,15 @@ namespace bjit
         }
     }
 
-    TitleCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> arguments)
     {
         ThreadContext& context = *m_Context;
         if (m_Stop)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
         const HostState host(context);
-        const TitleState title(context);
+        const GuestState guest(context);
         const std::uint32_t savedEFLAGS = context.EFLAGS;
 
         const Address escapeESP = context.GPR[ESP];
@@ -465,7 +465,7 @@ namespace bjit
         store(stackPointer, NestedReturnAddress);
         context.GPR[ESP] = stackPointer;
         context.EIP = function;
-        // Title functions expect the direction flag clear.
+        // Guest functions expect the direction flag clear.
         context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
 
         const LoopEnd end = loop(escapeESP);
@@ -473,25 +473,25 @@ namespace bjit
         switch (end)
         {
         case LoopEnd::Returned: {
-            const TitleCallResult result{ TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
-            title.restore(context);
+            const GuestCallResult result{ GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            guest.restore(context);
             return result;
         }
         case LoopEnd::Escaped:
             m_Escaped = true;
-            return { TitleCallStatus::Escaped, 0, 0 };
+            return { GuestCallStatus::Escaped, 0, 0 };
         case LoopEnd::Stopped:
             break;
         }
-        return { TitleCallStatus::Stopped, 0, 0 };
+        return { GuestCallStatus::Stopped, 0, 0 };
     }
 
-    TitleCallResult Dispatcher::callOriginal(CallFrame& frame)
+    GuestCallResult Dispatcher::callOriginal(CallFrame& frame)
     {
         ThreadContext& context = *m_Context;
         if (m_Stop || frame.chain() == nullptr)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
         const auto& chain = *static_cast<const BindingChain*>(frame.chain());
         if (frame.layer() > 0)
@@ -503,16 +503,16 @@ namespace bjit
             binding.Function(inner);
             if (m_Stop)
             {
-                return { TitleCallStatus::Stopped, 0, 0 };
+                return { GuestCallStatus::Stopped, 0, 0 };
             }
             if (m_Escaped)
             {
-                return { TitleCallStatus::Escaped, 0, 0 };
+                return { GuestCallStatus::Escaped, 0, 0 };
             }
-            return { TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            return { GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
         }
 
-        // The title's own code, on the caller's stack: only the return address changes, to
+        // The guest's own code, on the caller's stack: only the return address changes, to
         // come back here, and is put back afterwards.
         const Address stackPointer = context.GPR[ESP];
         const Address returnAddress = load<Address>(stackPointer);
@@ -529,14 +529,14 @@ namespace bjit
             store(stackPointer, returnAddress);
             context.GPR[ESP] = stackPointer;
             context.EIP = savedEIP;
-            return { TitleCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            return { GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
         case LoopEnd::Escaped:
             m_Escaped = true;
-            return { TitleCallStatus::Escaped, 0, 0 };
+            return { GuestCallStatus::Escaped, 0, 0 };
         case LoopEnd::Stopped:
             break;
         }
-        return { TitleCallStatus::Stopped, 0, 0 };
+        return { GuestCallStatus::Stopped, 0, 0 };
     }
 
     std::uint32_t Dispatcher::runHooks(ThreadContext* context)
@@ -566,7 +566,7 @@ namespace bjit
             (*entry.Hook)(state);
             if (state.ended())
             {
-                // The title went elsewhere, or the thread stopped: the loop goes on from
+                // The guest went elsewhere, or the thread stopped: the loop goes on from
                 // there.
                 m_Escaped = false;
                 return leave();

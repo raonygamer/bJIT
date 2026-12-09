@@ -13,9 +13,9 @@
 namespace bjit
 {
     // Places an XBE image at its base address, as the Xbox kernel does: the headers and
-    // preloaded sections are mapped at once, other sections when the title loads them.
+    // preloaded sections are mapped at once, other sections when the guest loads them.
     // Sections can share their first and last pages, so pages are reference counted, as
-    // title pages: the reservation keeps the host's committed while any of theirs is.
+    // guest pages: the reservation keeps the host's committed while any of theirs is.
     //
     // Loading and unloading must be serialized by the owner. Reading which sections are
     // loaded is safe at any time: translation does so on every instruction without locking.
@@ -31,7 +31,7 @@ namespace bjit
         // How many bytes from address on belong to loaded sections; 0 when it is not loaded.
         std::size_t readableBytes(Address address) const noexcept;
         // Whether address is a slot of the kernel thunk table, which holds what the import
-        // is bound to once the title is loaded.
+        // is bound to once the guest is loaded.
         bool isKernelImportSlot(Address address) const noexcept;
 
         bool isSectionLoaded(std::size_t index) const noexcept
@@ -40,8 +40,8 @@ namespace bjit
         }
 
     private:
-        // The title's pages, which the reservation maps onto the host's.
-        static constexpr std::uint32_t PageSize = CommitMap::TitlePageSize;
+        // The guest's pages, which the reservation maps onto the host's.
+        static constexpr std::uint32_t PageSize = CommitMap::GuestPageSize;
 
         ImageMapping(const XBEImage& image, AddressReservation reservation);
 

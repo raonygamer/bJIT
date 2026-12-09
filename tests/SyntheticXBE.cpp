@@ -53,8 +53,8 @@ namespace bjit::tests
 
         put32(file, certificate, 0x1D0);
         put32(file, certificate + 8, TitleID);
-        const std::u16string_view title = u"Synthetic";
-        std::memcpy(file.data() + certificate + 0x0C, title.data(), title.size() * sizeof(char16_t));
+        const std::u16string_view guest = u"Synthetic";
+        std::memcpy(file.data() + certificate + 0x0C, guest.data(), guest.size() * sizeof(char16_t));
 
         struct Section
         {

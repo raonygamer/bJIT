@@ -7,7 +7,7 @@
 
 namespace bjit::bil
 {
-    // A block as text, for logs and code maps: a line per op, each title instruction's
+    // A block as text, for logs and code maps: a line per op, each guest instruction's
     // ops after a line with its address, slots by number and by the layout's name:
     //
     //   ; 0x00011000

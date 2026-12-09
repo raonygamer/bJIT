@@ -13,8 +13,8 @@
 #include <optional>
 #include <span>
 
-// The i386 lifter: title instructions into bIL, over the slots of TitleLayout. Every read
-// of title state is a getstate and every write a setstate, as the instruction does them;
+// The i386 lifter: guest instructions into bIL, over the slots of GuestLayout. Every read
+// of guest state is a getstate and every write a setstate, as the instruction does them;
 // keeping values in between is for bIL's passes, not the lifter.
 //
 // Flags are computed as the i386 defines them: CF, PF, AF, ZF, SF and OF each to its slot
@@ -45,7 +45,7 @@ namespace bjit::lift
     class Lifter
     {
     public:
-        // block's Layout must be titleLayout().
+        // block's Layout must be guestLayout().
         explicit Lifter(bil::Block& block) noexcept :
             m_Block(block),
             m_Builder(block)
@@ -117,7 +117,7 @@ namespace bjit::lift
             return (instruction().attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
         }
 
-        // Whether the visible operands are the title's general registers, immediates and
+        // Whether the visible operands are the guest's general registers, immediates and
         // memory through them, flat or FS-relative.
         bool operandsSupported() const;
 
@@ -144,7 +144,7 @@ namespace bjit::lift
         void setFlag(std::uint32_t slot, bool value);
 
         // Operands.
-        // A memory operand's title address: flat, or past the KPCR where FS-relative.
+        // A memory operand's guest address: flat, or past the KPCR where FS-relative.
         bil::Value address(const ZydisDecodedOperand& operand);
         static bil::Ordering ordering(const ZydisDecodedOperand& operand);
         Place place(const ZydisDecodedOperand& operand);

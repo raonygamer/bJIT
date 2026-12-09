@@ -1,5 +1,5 @@
 #include "memory/AddressReservation.hpp"
-#include "memory/TitleArena.hpp"
+#include "memory/GuestArena.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -20,7 +20,7 @@ namespace bjit
         // With based addressing the range is claimed, and the mapping replaces the arena's.
         Result<void> mapAt(Address base, std::size_t size, int flags, int file)
         {
-            if (TitleArena::based())
+            if (GuestArena::based())
             {
                 flags |= MAP_FIXED;
             }
@@ -49,7 +49,7 @@ namespace bjit
         // An anonymous memory object of size bytes, which reads as zeros until written.
         int createMemoryObject(std::size_t size)
         {
-            const int file = memfd_create("bjit-title-memory", MFD_CLOEXEC);
+            const int file = memfd_create("bjit-guest-memory", MFD_CLOEXEC);
             if (file >= 0 && ftruncate(file, static_cast<off_t>(size)) != 0)
             {
                 close(file);
@@ -61,7 +61,7 @@ namespace bjit
         // Gives a range back: to the arena with based addressing, else to the system.
         void unmapAt(Address base, std::size_t size) noexcept
         {
-            if (TitleArena::based())
+            if (GuestArena::based())
             {
                 mmap(toPointer<void>(base), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
             }
@@ -72,7 +72,7 @@ namespace bjit
         }
     }
 
-    Result<std::uintptr_t> TitleArena::reserveArena(std::uintptr_t preferred)
+    Result<std::uintptr_t> GuestArena::reserveArena(std::uintptr_t preferred)
     {
         constexpr int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
         void* wanted = reinterpret_cast<void*>(preferred - GuardBelow);
@@ -85,14 +85,14 @@ namespace bjit
             munmap(placed, Span);
         }
         // Enough to align the arena and its guards within.
-        const std::uint64_t mapped = Span + TitleSize;
+        const std::uint64_t mapped = Span + GuestSize;
         void* raw = mmap(nullptr, mapped, PROT_NONE, flags, -1, 0);
         if (raw == MAP_FAILED)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for title memory: {}", mapped, std::strerror(errno)));
+            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: {}", mapped, std::strerror(errno)));
         }
         const auto start = reinterpret_cast<std::uintptr_t>(raw);
-        const std::uintptr_t base = (start + GuardBelow + TitleSize - 1) & ~(TitleSize - 1);
+        const std::uintptr_t base = (start + GuardBelow + GuestSize - 1) & ~(GuestSize - 1);
         const std::uintptr_t first = base - GuardBelow;
         const std::uintptr_t last = first + Span;
         if (first > start)
@@ -106,17 +106,17 @@ namespace bjit
         return base;
     }
 
-    Result<void> TitleArena::carve(std::uintptr_t, std::uint64_t)
+    Result<void> GuestArena::carve(std::uintptr_t, std::uint64_t)
     {
         // A reservation's mappings replace the arena's in place.
         return {};
     }
 
-    void TitleArena::restore(std::uintptr_t, std::uint64_t) noexcept
+    void GuestArena::restore(std::uintptr_t, std::uint64_t) noexcept
     {
     }
 
-    bool TitleArena::identityFree(Address base, std::size_t size) noexcept
+    bool GuestArena::identityFree(Address base, std::size_t size) noexcept
     {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
 #ifdef MAP_FIXED_NOREPLACE
@@ -138,13 +138,13 @@ namespace bjit
         {
             return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not page aligned", base, size));
         }
-        if (auto claimed = TitleArena::claim(base, size); !claimed)
+        if (auto claimed = GuestArena::claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
         if (auto mapped = mapAt(base, size, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1); !mapped)
         {
-            TitleArena::unclaim(base);
+            GuestArena::unclaim(base);
             return std::unexpected(std::move(mapped.error()));
         }
         return AddressReservation(base, size);
@@ -156,19 +156,19 @@ namespace bjit
         {
             return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
-        if (auto claimed = TitleArena::claim(base, size); !claimed)
+        if (auto claimed = GuestArena::claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        if (auto claimed = TitleArena::claim(mirror, size); !claimed)
+        if (auto claimed = GuestArena::claim(mirror, size); !claimed)
         {
-            TitleArena::unclaim(base);
+            GuestArena::unclaim(base);
             return std::unexpected(std::move(claimed.error()));
         }
         const auto unclaim = [&]
         {
-            TitleArena::unclaim(base);
-            TitleArena::unclaim(mirror);
+            GuestArena::unclaim(base);
+            GuestArena::unclaim(mirror);
         };
         const int file = createMemoryObject(size);
         if (file < 0)
@@ -242,11 +242,11 @@ namespace bjit
         if (m_Size != 0)
         {
             unmapAt(m_Base, m_Size);
-            TitleArena::unclaim(m_Base);
+            GuestArena::unclaim(m_Base);
             if (m_Mirror)
             {
                 unmapAt(m_Mirror, m_Size);
-                TitleArena::unclaim(m_Mirror);
+                GuestArena::unclaim(m_Mirror);
             }
             m_Size = 0;
         }

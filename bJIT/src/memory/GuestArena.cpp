@@ -1,4 +1,4 @@
-#include "memory/TitleArena.hpp"
+#include "memory/GuestArena.hpp"
 
 #include <atomic>
 #include <format>
@@ -8,14 +8,14 @@
 
 namespace bjit
 {
-    std::uintptr_t TitleSpace::s_Base = 0;
+    std::uintptr_t GuestSpace::s_Base = 0;
 
     namespace
     {
         std::mutex s_Mutex;
-        // Guarded by s_Mutex; read without it once decided, which happens before any title
+        // Guarded by s_Mutex; read without it once decided, which happens before any guest
         // code runs.
-        std::atomic<TitleAddressing> s_Addressing = TitleAddressing::Automatic;
+        std::atomic<GuestAddressing> s_Addressing = GuestAddressing::Automatic;
         // With based addressing, the claimed ranges by their start; otherwise unused.
         std::map<Address, std::uint64_t> s_Claims;
         std::size_t s_ClaimCount = 0;
@@ -26,46 +26,46 @@ namespace bjit
         // code around it, or above where that leaves too little room.
         std::uintptr_t preferredArena() noexcept
         {
-            constexpr std::uint64_t alignment = TitleArena::TitleSize;
+            constexpr std::uint64_t alignment = GuestArena::GuestSize;
             const auto anchor = reinterpret_cast<std::uintptr_t>(&preferredArena);
-            const std::uint64_t needed = TitleArena::CodeReach + TitleArena::GuardAbove + TitleArena::TitleSize;
+            const std::uint64_t needed = GuestArena::CodeReach + GuestArena::GuardAbove + GuestArena::GuestSize;
             if (anchor > needed + alignment)
             {
                 return (anchor - needed) & ~(alignment - 1);
             }
-            return (anchor + TitleArena::CodeReach + TitleArena::GuardBelow + alignment - 1) & ~(alignment - 1);
+            return (anchor + GuestArena::CodeReach + GuestArena::GuardBelow + alignment - 1) & ~(alignment - 1);
         }
     }
 
-    Result<void> setTitleAddressing(TitleAddressing addressing)
+    Result<void> setGuestAddressing(GuestAddressing addressing)
     {
-        return TitleArena::set(addressing);
+        return GuestArena::set(addressing);
     }
 
-    TitleAddressing titleAddressing() noexcept
+    GuestAddressing guestAddressing() noexcept
     {
-        return TitleArena::addressing();
+        return GuestArena::addressing();
     }
 
-    Result<void> TitleArena::set(TitleAddressing addressing)
+    Result<void> GuestArena::set(GuestAddressing addressing)
     {
         std::scoped_lock lock(s_Mutex);
         if (s_ClaimCount != 0)
         {
-            return fail(ErrorCode::AlreadyLoaded, "title memory is already reserved");
+            return fail(ErrorCode::AlreadyLoaded, "guest memory is already reserved");
         }
-        if (addressing == TitleAddressing::Automatic)
+        if (addressing == GuestAddressing::Automatic)
         {
-            TitleSpace::s_Base = 0;
-            s_Addressing = TitleAddressing::Automatic;
+            GuestSpace::s_Base = 0;
+            s_Addressing = GuestAddressing::Automatic;
             return {};
         }
         return establish(addressing);
     }
 
-    Result<void> TitleArena::establish(TitleAddressing addressing)
+    Result<void> GuestArena::establish(GuestAddressing addressing)
     {
-        if (addressing == TitleAddressing::Based && s_Arena == 0)
+        if (addressing == GuestAddressing::Based && s_Arena == 0)
         {
             auto arena = reserveArena(preferredArena());
             if (!arena)
@@ -74,42 +74,42 @@ namespace bjit
             }
             s_Arena = *arena;
         }
-        TitleSpace::s_Base = addressing == TitleAddressing::Based ? s_Arena : 0;
+        GuestSpace::s_Base = addressing == GuestAddressing::Based ? s_Arena : 0;
         s_Addressing = addressing;
         return {};
     }
 
-    TitleAddressing TitleArena::addressing() noexcept
+    GuestAddressing GuestArena::addressing() noexcept
     {
         return s_Addressing.load(std::memory_order_acquire);
     }
 
-    bool TitleArena::based() noexcept
+    bool GuestArena::based() noexcept
     {
-        return addressing() == TitleAddressing::Based;
+        return addressing() == GuestAddressing::Based;
     }
 
-    Result<void> TitleArena::decide(Address base, std::size_t size)
+    Result<void> GuestArena::decide(Address base, std::size_t size)
     {
         std::scoped_lock lock(s_Mutex);
-        if (s_Addressing != TitleAddressing::Automatic)
+        if (s_Addressing != GuestAddressing::Automatic)
         {
             return {};
         }
-        return establish(identityFree(base, size) ? TitleAddressing::Identity : TitleAddressing::Based);
+        return establish(identityFree(base, size) ? GuestAddressing::Identity : GuestAddressing::Based);
     }
 
-    Result<void> TitleArena::claim(Address base, std::size_t size)
+    Result<void> GuestArena::claim(Address base, std::size_t size)
     {
         std::scoped_lock lock(s_Mutex);
-        if (s_Addressing == TitleAddressing::Automatic)
+        if (s_Addressing == GuestAddressing::Automatic)
         {
-            if (auto established = establish(TitleAddressing::Identity); !established)
+            if (auto established = establish(GuestAddressing::Identity); !established)
             {
                 return established;
             }
         }
-        if (s_Addressing == TitleAddressing::Based)
+        if (s_Addressing == GuestAddressing::Based)
         {
             const std::uint64_t end = std::uint64_t(base) + size;
             auto next = s_Claims.lower_bound(base);
@@ -129,7 +129,7 @@ namespace bjit
         return {};
     }
 
-    void TitleArena::unclaim(Address base) noexcept
+    void GuestArena::unclaim(Address base) noexcept
     {
         std::scoped_lock lock(s_Mutex);
         s_ClaimCount--;
@@ -141,7 +141,7 @@ namespace bjit
         // The unclaimed range the released one joins, guards included.
         auto next = s_Claims.erase(claim);
         const std::uintptr_t start = next == s_Claims.begin() ? s_Arena - GuardBelow : s_Arena + std::prev(next)->first + std::prev(next)->second;
-        const std::uintptr_t end = next == s_Claims.end() ? s_Arena + TitleSize + GuardAbove : s_Arena + next->first;
+        const std::uintptr_t end = next == s_Claims.end() ? s_Arena + GuestSize + GuardAbove : s_Arena + next->first;
         restore(start, end - start);
     }
 }

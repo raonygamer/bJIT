@@ -18,7 +18,7 @@ namespace bjit::bil
         {
         }
 
-        // The title instruction the ops appended next are lifted from.
+        // The guest instruction the ops appended next are lifted from.
         void setSource(Address source) noexcept
         {
             m_Source = source;

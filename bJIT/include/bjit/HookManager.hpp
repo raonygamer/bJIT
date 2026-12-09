@@ -22,7 +22,7 @@ namespace bjit
     {
     };
 
-    // One of the title's SSE registers, in the lanes it may be read as.
+    // One of the guest's SSE registers, in the lanes it may be read as.
     union XMMRegister
     {
         std::uint8_t U8[16];
@@ -34,15 +34,15 @@ namespace bjit
 
     static_assert(sizeof(XMMRegister) == 16);
 
-    // The title's state at a hooked instruction, before the instruction runs: its registers,
-    // which the hook may change, and where the thread goes on. The thread is the title's, and
-    // its memory is at the title's addresses.
+    // The guest's state at a hooked instruction, before the instruction runs: its registers,
+    // which the hook may change, and where the thread goes on. The thread is the guest's, and
+    // its memory is at the guest's addresses.
     class InstructionContext
     {
     public:
         // The storage is the thread's: eight registers in i386 encoding order, EFLAGS and
         // XMM0 to XMM7.
-        BJIT_API InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, TitleCaller* caller) noexcept;
+        BJIT_API InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept;
 
         // The hooked instruction, and the one after it.
         Address address() const noexcept
@@ -95,11 +95,11 @@ namespace bjit
             return m_ContinueAt;
         }
 
-        // Calls the title function at function, as CallFrame::call does; the hooked
+        // Calls the guest function at function, as CallFrame::call does; the hooked
         // instruction's registers are restored afterwards, except EAX and EDX.
-        BJIT_API TitleCallResult call(Address function, std::span<const std::uint32_t> arguments);
+        BJIT_API GuestCallResult call(Address function, std::span<const std::uint32_t> arguments);
 
-        // Whether a title call escaped or stopped: the thread then goes where the title went,
+        // Whether a guest call escaped or stopped: the thread then goes where the guest went,
         // and the context no longer describes the hooked instruction.
         bool ended() const noexcept
         {
@@ -113,32 +113,32 @@ namespace bjit
         std::uint32_t& m_Flags;
         std::span<XMMRegister, 8> m_XMM;
         ThreadID m_Thread;
-        TitleCaller* m_Caller;
+        GuestCaller* m_Caller;
         std::optional<Address> m_ContinueAt;
         bool m_Ended = false;
     };
 
-    // Runs on the title's thread whenever it reaches the hooked instruction.
+    // Runs on the guest's thread whenever it reaches the hooked instruction.
     using InstructionHook = MoveOnlyFunction<void(InstructionContext&) const>;
 
-    // The title's code changed by host code: hooks on its functions and instructions. Each
+    // The guest's code changed by host code: hooks on its functions and instructions. Each
     // takes effect for translations made from then on, and drops those made before, so
     // that threads see it at their next entry; a thread already in a block runs it out.
-    // Thread-safe; hooks may be added and removed while the title runs, also from hooks.
+    // Thread-safe; hooks may be added and removed while the guest runs, also from hooks.
     // Owned by the Recompiler: see Recompiler::hookManager.
     class HookManager
     {
     public:
-        // Runs hook whenever a title thread reaches the instruction at address, before it
+        // Runs hook whenever a guest thread reaches the instruction at address, before it
         // runs. Hooks on one instruction run in the order they were added.
         BJIT_API HookID hookInstruction(Address address, InstructionHook hook);
 
-        // Calls function instead of the title function at address. The function may run what
+        // Calls function instead of the guest function at address. The function may run what
         // it replaces with CallFrame::callOriginal: the hook added before it at address, or
-        // the title's code. argumentCount and convention are as Recompiler::bindFunction's.
+        // the guest's code. argumentCount and convention are as Recompiler::bindFunction's.
         BJIT_API HookID hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
 
-        // Calls after once the title function at address has returned, with the frame of its
+        // Calls after once the guest function at address has returned, with the frame of its
         // call: the result in EAX and EDX, which it may change, and the arguments in place.
         BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
 
@@ -149,7 +149,7 @@ namespace bjit
         // Waits until every thread that was in a hook as it was called has left it, the
         // calling thread's own hooks aside: after removing hooks, before their code goes, as
         // a library unloaded. A thread counts until it leaves its outermost hook, whichever
-        // hooks it is in, so a hook around a long-running title function holds the wait.
+        // hooks it is in, so a hook around a long-running guest function holds the wait.
         //
         // Then the functions of the hooks removed before the call are destroyed, with what
         // they hold, unless the calling thread is itself in a hook, which may be one of them:
@@ -176,14 +176,14 @@ namespace bjit
         Parts& m_Parts;
     };
 
-    // A translation of the title's code: the block that starts at an address.
+    // A translation of the guest's code: the block that starts at an address.
     struct Translation
     {
         Address Entry;
         // The block's host code, where the dispatcher enters it, and its size.
         const void* Code;
         std::size_t Size;
-        // The title instructions it holds.
+        // The guest instructions it holds.
         std::uint32_t Instructions;
     };
 }

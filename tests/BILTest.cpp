@@ -361,7 +361,7 @@ namespace bjit::tests
             BJIT_CHECK(exit.Kind == ExitKind::Return && exit.Target == 0x5000);
         });
 
-        const TestCase s_Memory("bIL's loads, stores and atomics reach title memory", []
+        const TestCase s_Memory("bIL's loads, stores and atomics reach guest memory", []
         {
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));

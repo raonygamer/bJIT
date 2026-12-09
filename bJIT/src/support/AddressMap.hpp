@@ -13,7 +13,7 @@
 
 namespace bjit
 {
-    // Finds values by title address without locking, for lookups on every dispatch.
+    // Finds values by guest address without locking, for lookups on every dispatch.
     //
     // Readers take no lock. Writers serialize on the map's mutex. The map does not own its
     // values: whoever inserts one keeps it alive for as long as a reader may still hold it,

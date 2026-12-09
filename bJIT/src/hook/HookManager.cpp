@@ -73,7 +73,7 @@ namespace bjit
         if (const std::optional<Address> address = m_Parts.Bindings.unhook(id))
         {
             // Where nothing is left there, the translation of the address must be the
-            // title's code again; the call runs whatever is left otherwise.
+            // guest's code again; the call runs whatever is left otherwise.
             if (!m_Parts.Bindings.contains(*address))
             {
                 retranslate(m_Parts, *address, "last function hook removed");

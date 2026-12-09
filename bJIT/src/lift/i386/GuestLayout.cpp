@@ -1,4 +1,4 @@
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include "execute/ThreadContext.hpp"
 
@@ -59,7 +59,7 @@ namespace bjit::lift
         }
     }
 
-    const bil::StateLayout& titleLayout()
+    const bil::StateLayout& guestLayout()
     {
         static const bil::StateLayout s_Layout = build();
         return s_Layout;

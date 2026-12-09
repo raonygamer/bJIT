@@ -24,10 +24,10 @@
 
 namespace bjit
 {
-    // Title calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
+    // Guest calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
     constexpr Address NestedReturnAddress = 0xFFFFFFF4;
 
-    // What a dispatcher runs title code with. Shared by all title threads.
+    // What a dispatcher runs guest code with. Shared by all guest threads.
     struct ExecutionEnvironment
     {
         const Translator& BlockTranslator;
@@ -43,7 +43,7 @@ namespace bjit
         HookActivity& Hooks;
         // Magnum's optimizer, where blocks are optimized in the background.
         magnum::Optimizer* Optimizer;
-        // When the title's time-stamp counter was zero, for all its threads.
+        // When the guest's time-stamp counter was zero, for all its threads.
         std::chrono::steady_clock::time_point TimeStampEpoch;
         // Whether blocks are translated or interpreted.
         ExecutionMode Mode;
@@ -51,22 +51,22 @@ namespace bjit
         CoherenceReference Coherence;
     };
 
-    // Runs one title thread: finds or translates the block at its EIP and enters it, and
+    // Runs one guest thread: finds or translates the block at its EIP and enters it, and
     // repeats until the thread stops. Interpreted, it finds or lifts the block and
-    // interprets it, and calls what is bound and runs hooks itself, before the block. Host functions bound to title addresses and hooks on
+    // interprets it, and calls what is bound and runs hooks itself, before the block. Host functions bound to guest addresses and hooks on
     // instructions run from translated code, through ExecutionStubTable's call and hook stubs,
-    // and may call title code in turn, which runs a nested loop on the same thread.
+    // and may call guest code in turn, which runs a nested loop on the same thread.
     //
     // Translated code comes back only when it reaches something not linked yet: each time
     // it does, the dispatcher links the exit it took to the block it found and remembers
     // that block for indirect branches, so that the next pass stays in translated code.
-    // Nested loops link and look up as the outermost does; the title's return from a
+    // Nested loops link and look up as the outermost does; the guest's return from a
     // nested call misses, as nothing is at NestedReturnAddress.
     //
-    // The title escapes a nested call when it unwinds its stack above the call's frame. That
+    // The guest escapes a nested call when it unwinds its stack above the call's frame. That
     // is seen when it next leaves translated code, for the dispatcher or host code: until
     // then it runs as it would, on its own stack.
-    class Dispatcher final : public TitleCaller
+    class Dispatcher final : public GuestCaller
     {
     public:
         Dispatcher(const ExecutionEnvironment& environment, ThreadID thread) :
@@ -82,7 +82,7 @@ namespace bjit
 
         Result<StopInfo> run(ThreadContext& context);
 
-        // The dispatcher running on the calling host thread, in the title thread's host
+        // The dispatcher running on the calling host thread, in the guest thread's host
         // functions and hooks, or in a call on an attached thread; else null.
         static Dispatcher* active() noexcept;
 
@@ -95,12 +95,12 @@ namespace bjit
         // Calls function with the stack and register arguments from host code on this
         // dispatcher's thread, and gives the thread's registers back as they were, EAX and
         // EDX among them.
-        TitleCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
-        // Runs a call on an attached thread, whose context is not running title code: as
+        // Runs a call on an attached thread, whose context is not running guest code: as
         // call, with the dispatcher active for the call's host functions and hooks. An
         // abnormal stop is in stopInfo afterwards.
-        TitleCallResult callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
         // How the thread stopped in the last call, where it did.
         const std::optional<Result<StopInfo>>& stopInfo() const noexcept
@@ -108,14 +108,14 @@ namespace bjit
             return m_Stop;
         }
 
-        TitleCallResult call(Address function, std::span<const std::uint32_t> arguments) override;
-        TitleCallResult callOriginal(CallFrame& frame) override;
+        GuestCallResult call(Address function, std::span<const std::uint32_t> arguments) override;
+        GuestCallResult callOriginal(CallFrame& frame) override;
 
         // ExecutionStubTable's hook runner: runs the hooks of the instruction at the context's EIP
         // on the dispatcher that owns the context.
         static std::uint32_t runHooks(ThreadContext* context);
         // ExecutionStubTable's call runner: calls what is bound at the context's EIP and returns
-        // as the title function would.
+        // as the guest function would.
         static std::uint32_t callHost(ThreadContext* context);
 
     private:
@@ -126,7 +126,7 @@ namespace bjit
             Escaped
         };
 
-        // Runs until the thread stops, or, nested with escapeESP, until the title returns to
+        // Runs until the thread stops, or, nested with escapeESP, until the guest returns to
         // NestedReturnAddress or unwinds its stack above escapeESP.
         LoopEnd loop(std::optional<Address> escapeESP);
         // Runs the hooks at EIP; returns 0 to go on in translated code at HookResume, 1 to
@@ -139,7 +139,7 @@ namespace bjit
         std::uint32_t callHooked();
         // Calls the top layer of chain, null where nothing is bound.
         std::uint32_t callChain(const BindingChain* chain);
-        // Whether the title has unwound its stack past the innermost nested call.
+        // Whether the guest has unwound its stack past the innermost nested call.
         bool escaped() const noexcept;
         // Clears what translated code left pending, for the loop to go on at EIP.
         std::uint32_t leave() noexcept;
@@ -156,10 +156,10 @@ namespace bjit
         ThreadContext* m_Context = nullptr;
         // How the thread ended, once it has.
         std::optional<Result<StopInfo>> m_Stop;
-        // Set by a nested loop that the title escaped, for the host call it escaped from.
+        // Set by a nested loop that the guest escaped, for the host call it escaped from.
         bool m_Escaped = false;
         HookActivity::Thread m_Hooks;
-        // The bound address the loop's next pass runs the title's code at, for callOriginal.
+        // The bound address the loop's next pass runs the guest's code at, for callOriginal.
         std::optional<Address> m_Bypass;
         // The innermost nested loop's escapeESP.
         std::optional<Address> m_EscapeESP;

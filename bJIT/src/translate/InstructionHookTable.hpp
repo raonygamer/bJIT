@@ -11,7 +11,7 @@
 
 namespace bjit
 {
-    // The hooks of one title instruction, in the order they were added, which is the order
+    // The hooks of one guest instruction, in the order they were added, which is the order
     // they run in.
     struct InstructionHookSet
     {
@@ -25,7 +25,7 @@ namespace bjit
         std::vector<Entry> Hooks;
     };
 
-    // The title instructions with hooks, which their translations call before running them.
+    // The guest instructions with hooks, which their translations call before running them.
     //
     // Thread-safe; find takes no lock. Sets and hooks are never freed, also once replaced,
     // so that a thread running one is safe; but hooks removed go once

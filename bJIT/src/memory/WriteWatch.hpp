@@ -11,11 +11,11 @@
 namespace bjit
 {
     // The tracking of writes to reserved memory: which pages were written since they were
-    // last asked about. See Recompiler::trackTitleWrites.
+    // last asked about. See Recompiler::trackGuestWrites.
     //
-    // Writes are marked in TitleWrites' map, by translated code after each of its stores and
+    // Writes are marked in GuestWrites' map, by translated code after each of its stores and
     // by host code; asking about pages takes their marks. A mirrored reservation's two views
-    // have marks of their own, as the title may write through either, so both are asked.
+    // have marks of their own, as the guest may write through either, so both are asked.
     //
     // Calls are serialized by the owner; the marks themselves are made on any thread.
     class WriteWatch

@@ -34,7 +34,7 @@ namespace bjit
             return std::unexpected(std::move(result.error()));
         }
         std::memcpy(toPointer<void>(image.baseAddress()), headers.data(), headers.size());
-        TitleWrites::note(image.baseAddress(), static_cast<std::uint32_t>(headers.size()));
+        GuestWrites::note(image.baseAddress(), static_cast<std::uint32_t>(headers.size()));
 
         for (std::size_t i = 0; i < image.sections().size(); i++)
         {
@@ -94,7 +94,7 @@ namespace bjit
         const std::span<const std::byte> data = m_Image->sectionData(index);
         std::memcpy(toPointer<void>(section.VirtualAddress), data.data(), data.size());
         std::memset(toPointer<std::byte>(section.VirtualAddress) + data.size(), 0, section.VirtualSize - data.size());
-        TitleWrites::note(section.VirtualAddress, section.VirtualSize);
+        GuestWrites::note(section.VirtualAddress, section.VirtualSize);
         // Published after the data, so that translation never reads a half-loaded section.
         m_SectionLoaded[index].store(true, std::memory_order_release);
         return {};

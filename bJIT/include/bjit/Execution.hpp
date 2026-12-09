@@ -9,28 +9,28 @@
 
 namespace bjit
 {
-    // Identifies a title thread for as long as bJIT runs it. IDs are not reused.
+    // Identifies a guest thread for as long as bJIT runs it. IDs are not reused.
     using ThreadID = std::uint32_t;
 
     // Returning to this address ends the thread. It lies in the Xbox flash ROM window,
-    // which titles never execute, so a start routine may be given it as its return address.
+    // which guests never execute, so a start routine may be given it as its return address.
     constexpr Address ThreadExitAddress = 0xFFFFFFF0;
 
-    // The rate of the title's time-stamp counter, which RDTSC reads: the Xbox CPU's
+    // The rate of the guest's time-stamp counter, which RDTSC reads: the Xbox CPU's
     // 733.33 MHz clock, kept from the host's steady clock whatever the host CPU runs at.
     constexpr std::uint64_t TimeStampFrequency = 733'333'333;
 
     enum class StopReason : std::uint32_t
     {
         None,
-        // Title code raised an exception, as the CPU would; FaultKind says which.
+        // Guest code raised an exception, as the CPU would; FaultKind says which.
         Fault,
         // The instruction at EIP has no translation yet.
         UnsupportedInstruction,
         UndecodableInstruction,
         // Control reached a kernel export that nothing is bound to.
         KernelCall,
-        // Control reached an address outside the title's loaded code.
+        // Control reached an address outside the guest's loaded code.
         InvalidTarget,
         // The thread returned to ThreadExitAddress, or a host function ended it.
         ThreadExit,
@@ -45,11 +45,11 @@ namespace bjit
         Arithmetic
     };
 
-    // How title code runs. Translated: as host code, block by block. Lowered: translated,
+    // How guest code runs. Translated: as host code, block by block. Lowered: translated,
     // with every instruction the lifter takes lifted to bIL and lowered rather than
     // re-encoded, and Magnum planning nothing; amd64's only, Translated elsewhere.
     // Interpreted: lifted to bIL and interpreted block by block, many times slower, for
-    // checking the lifter against whole titles. Interpreted code is no translation: watched
+    // checking the lifter against whole games. Interpreted code is no translation: watched
     // instructions get no patch points, and translation rules are not asked.
     enum class ExecutionMode
     {
@@ -58,17 +58,17 @@ namespace bjit
         Interpreted
     };
 
-    // Chooses how title code runs, for the whole process: a Recompiler takes it when its
-    // title first runs.
+    // Chooses how guest code runs, for the whole process: a Recompiler takes it when its
+    // guest first runs.
     BJIT_API void setExecutionMode(ExecutionMode mode) noexcept;
     BJIT_API ExecutionMode executionMode() noexcept;
 
-    // What the blocks the execution mode runs are checked against as the title runs them.
+    // What the blocks the execution mode runs are checked against as the guest runs them.
     // Interpreted, for Lowered only: before a block that the dispatcher enters, the
-    // interpreter runs it on a copy of the thread's state, and its stores to title memory
+    // interpreter runs it on a copy of the thread's state, and its stores to guest memory
     // are undone; after the block, where the thread goes on where the interpreter's would,
-    // each slot of title state and each byte the interpreter stored that differs is logged
-    // (LogCategory::Coherence) and made the interpreter's, so that the title runs on as the
+    // each slot of guest state and each byte the interpreter stored that differs is logged
+    // (LogCategory::Coherence) and made the interpreter's, so that the guest runs on as the
     // interpreter would have it. A block is checked its first runs, unlinked, and then
     // linked and run on unchecked. Slow, and other threads may see the interpreter's stores
     // before they are undone: for finding where the lowering differs.
@@ -78,12 +78,12 @@ namespace bjit
         Interpreted
     };
 
-    // Chooses the reference, for the whole process: a Recompiler takes it when its title
+    // Chooses the reference, for the whole process: a Recompiler takes it when its guest
     // first runs.
     BJIT_API void setCoherenceReference(CoherenceReference reference) noexcept;
     BJIT_API CoherenceReference coherenceReference() noexcept;
 
-    // The title's registers at the point execution stopped.
+    // The guest's registers at the point execution stopped.
     struct RegisterState
     {
         std::uint32_t EAX;
@@ -111,19 +111,19 @@ namespace bjit
         std::string Instruction;
     };
 
-    // Where a new title thread starts. The caller owns the stack and the memory FS points
+    // Where a new guest thread starts. The caller owns the stack and the memory FS points
     // at, and lays out whatever the start routine expects on its stack, including the
     // return address.
     struct ThreadStart
     {
         Address EntryPoint;
         Address StackPointer;
-        // The thread's FS base, at which titles expect the kernel's KPCR.
+        // The thread's FS base, at which guests expect the kernel's KPCR.
         Address FSBase;
     };
 
-    // Notifications from running title threads. Each is called on the thread it concerns,
-    // or on the thread that requested the stop, and must not block on other title threads.
+    // Notifications from running guest threads. Each is called on the thread it concerns,
+    // or on the thread that requested the stop, and must not block on other guest threads.
     struct ExecutionCallbacks
     {
         // A stop was requested, by the host or because a thread stopped abnormally. Host
@@ -131,8 +131,8 @@ namespace bjit
         std::function<void()> StopRequested;
         // A thread ended, for any reason.
         std::function<void(const StopInfo&)> ThreadStopped;
-        // A host thread that is no title thread calls title code for the first time, with the
-        // title thread ID it is given: lays out its stack and FS base as for a thread that is
+        // A host thread that is no guest thread calls guest code for the first time, with the
+        // guest thread ID it is given: lays out its stack and FS base as for a thread that is
         // started, without a start routine. Without it, bJIT lays out a standalone stack and
         // control region.
         std::function<Result<ThreadStart>(ThreadID)> ThreadAttached;

@@ -114,7 +114,7 @@ namespace bjit
         std::scoped_lock lock(m_Mutex);
         if (m_Running != 0)
         {
-            return fail(ErrorCode::Running, "callbacks cannot change while title threads run");
+            return fail(ErrorCode::Running, "callbacks cannot change while guest threads run");
         }
         m_Callbacks = std::move(callbacks);
         std::scoped_lock attachments(m_Attachments->Mutex);
@@ -223,11 +223,11 @@ namespace bjit
 
     Result<StopInfo> ThreadTable::wait()
     {
-        // A thread that runs title code would wait for itself; an attached thread between
+        // A thread that runs guest code would wait for itself; an attached thread between
         // calls may wait.
         if (Dispatcher::active())
         {
-            return fail(ErrorCode::Running, "a title thread cannot wait for the title to stop");
+            return fail(ErrorCode::Running, "a guest thread cannot wait for the guest to stop");
         }
         std::optional<Result<StopInfo>> outcome;
         {
@@ -243,7 +243,7 @@ namespace bjit
         reapFinished();
         if (!outcome)
         {
-            return fail(ErrorCode::NotFound, "no title thread ran");
+            return fail(ErrorCode::NotFound, "no guest thread ran");
         }
         return std::move(*outcome);
     }
@@ -335,22 +335,22 @@ namespace bjit
         return record;
     }
 
-    TitleCallResult ThreadTable::callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult ThreadTable::callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         if (m_StopRequested.load())
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
         auto thread = attach(environment, searchFrom);
         if (!thread)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
         AttachedThread& attached = **thread;
         // Each call starts on the thread's empty stack, whatever the last one left.
         attached.Context.GPR[static_cast<std::size_t>(Register::ESP)] = attached.StackPointer;
         attached.Context.EFLAGS = s_InitialEFLAGS;
-        const TitleCallResult result = attached.Runner->callAttached(attached.Context, function, stack, registers);
+        const GuestCallResult result = attached.Runner->callAttached(attached.Context, function, stack, registers);
         if (const auto& stop = attached.Runner->stopInfo(); stop && !isNormalEnd(*stop))
         {
             stopAbnormally(*stop);

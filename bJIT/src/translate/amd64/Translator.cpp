@@ -4,9 +4,9 @@
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/FloatState.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/StringIdiom.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "lower/amd64/BlockEmitter.hpp"
 #include "lower/amd64/BlockSelector.hpp"
 #include "lower/amd64/InstructionLowering.hpp"
@@ -42,16 +42,16 @@
 #include <span>
 #include <vector>
 
-// The x86-64 translation. Translated code keeps the title's registers in the host's 32-bit
+// The x86-64 translation. Translated code keeps the guest's registers in the host's 32-bit
 // registers, but for ESP, which is in R9. 32-bit operations zero-extend, and stack
 // operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
 // the pages they write with, see amd64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
 // scratch, and XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a
-// title call is a host call too, and a return a host return, see ExecutionStubTable.
+// guest call is a host call too, and a return a host return, see ExecutionStubTable.
 //
 // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
-// too. With based addressing, R12 holds the title's base, R9 is the title's ESP plus the
-// base, and memory operands add the base to the title's 32-bit address: see rebase.
+// too. With based addressing, R12 holds the guest's base, R9 is the guest's ESP plus the
+// base, and memory operands add the base to the guest's 32-bit address: see rebase.
 namespace bjit
 {
     namespace
@@ -65,7 +65,7 @@ namespace bjit
         constexpr ZydisRegister s_Base = ZYDIS_REGISTER_R12;
         // A displacement this short off a register is taken as a field of what the register
         // points to, never as an address the register offsets, so that adding them does not
-        // wrap around 4 GB. Title addresses are all above it.
+        // wrap around 4 GB. Guest addresses are all above it.
         constexpr std::int64_t s_ShortDisplacement = 0x10000;
 
         constexpr ZyanU64 s_SegmentPrefixes = ZYDIS_ATTRIB_HAS_SEGMENT | ZYDIS_ATTRIB_HAS_SEGMENT_CS | ZYDIS_ATTRIB_HAS_SEGMENT_SS | ZYDIS_ATTRIB_HAS_SEGMENT_DS | ZYDIS_ATTRIB_HAS_SEGMENT_ES | ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS;
@@ -106,14 +106,14 @@ namespace bjit
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && widened(operand.reg.value) == ZYDIS_REGISTER_RSP;
         }
 
-        // The host register a title register is in: its own, but ESP's, which is R9's low
+        // The host register a guest register is in: its own, but ESP's, which is R9's low
         // half.
         x86::Gp hostGPR32(ZydisRegister reg)
         {
             return reg == ZYDIS_REGISTER_ESP ? x86::r9d : x86::gpd(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
         }
 
-        // Puts the title's stack pointer where translated code keeps it, in R9: as a
+        // Puts the guest's stack pointer where translated code keeps it, in R9: as a
         // register in its sizes, and as a memory operand's base, whose low half is ESP.
         void renameStackPointer(ZydisEncoderRequest& encoderRequest)
         {
@@ -203,7 +203,7 @@ namespace bjit
                 m_Marks = marks;
                 m_FlagsLiveAfter = flagsLiveAfter;
 
-                // Titles run at ring 0 and write back the CPU's caches before a device reads
+                // Guests run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
                 if (instruction.mnemonic == ZYDIS_MNEMONIC_WBINVD)
                 {
@@ -514,7 +514,7 @@ namespace bjit
             }
 
         public:
-            // Goes on to the title address in R14D: to the indirect entry the table has for it,
+            // Goes on to the guest address in R14D: to the indirect entry the table has for it,
             // which checks that it is the target's, or to the table's miss code, which leaves
             // for the dispatcher. See BlockLinker.
             void indirectExit()
@@ -586,7 +586,7 @@ namespace bjit
                 return true;
             }
 
-            // The title's FS is the thread's KPCR. The host's FS belongs to the host, so an
+            // The guest's FS is the thread's KPCR. The host's FS belongs to the host, so an
             // FS-relative operand becomes an absolute one: R13D = KPCR + offset.
             bool relocateFS(ZydisEncoderOperand& memory)
             {
@@ -596,7 +596,7 @@ namespace bjit
                 {
                     return false;
                 }
-                // LEA keeps the title's flags intact.
+                // LEA keeps the guest's flags intact.
                 m_Assembler.mov(x86::r14d, contextField(offsetof(ThreadContext, KPCR)));
                 m_Assembler.lea(x86::r13d, x86::ptr(x86::r13d, x86::r14d));
                 memory.mem.base = s_Address;
@@ -607,7 +607,7 @@ namespace bjit
             }
 
             // With based addressing, makes operand, if it is a memory access, one that reaches
-            // the title's memory: the title's base plus its 32-bit address. The
+            // the guest's memory: the guest's base plus its 32-bit address. The
             // address is computed into R13D where it may wrap around 4 GB, and LEA's operand,
             // which accesses nothing, keeps 32 bits. Emits what that needs, so it comes right
             // before the instruction, where the registers it uses have their values.
@@ -628,7 +628,7 @@ namespace bjit
                         memory.base = ZYDIS_REGISTER_R9;
                         return true;
                     }
-                    // The title's registers are zero-extended.
+                    // The guest's registers are zero-extended.
                     if (memory.base != ZYDIS_REGISTER_NONE && shortDisplacement)
                     {
                         memory.index = widened(memory.base);
@@ -667,7 +667,7 @@ namespace bjit
                 return true;
             }
 
-            // The stack pointer as translated code addresses the title's stack with it: ESP,
+            // The stack pointer as translated code addresses the guest's stack with it: ESP,
             // zero-extended, or with based addressing, ESP plus the base. Stack addresses
             // never wrap around 4 GB.
             static x86::Gp stackPointer()
@@ -680,13 +680,13 @@ namespace bjit
                 return x86::dword_ptr(stackPointer(), displacement);
             }
 
-            // Moves ESP; LEA keeps the title's flags intact.
+            // Moves ESP; LEA keeps the guest's flags intact.
             void moveStack(std::int32_t delta)
             {
                 m_Assembler.lea(m_Based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, delta));
             }
 
-            // Sets ESP to the title address in value.
+            // Sets ESP to the guest address in value.
             void setStack(x86::Gp value)
             {
                 if (m_Based)
@@ -945,7 +945,7 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
-            // A host call too, so that the title's return is a host return, which the
+            // A host call too, so that the guest's return is a host return, which the
             // processor predicts. The block goes on after it, where the return lands: see
             // returnCheck. A direct call is linkable, as a jump is, though its unlinked path
             // is cold; an indirect one calls what the table has for its target.
@@ -965,7 +965,7 @@ namespace bjit
 
         public:
             // The rest of a call, once its return address is pushed: to target, or to the
-            // title address in R14D where there is none. Its return goes on at next, where
+            // guest address in R14D where there is none. Its return goes on at next, where
             // flagsLiveAfter says whether the flags may be read.
             void callPushed(std::optional<Address> target, Address next, bool flagsLiveAfter)
             {
@@ -998,7 +998,7 @@ namespace bjit
                 loadHostFloat(m_HostFloat);
             }
 
-            // In lowered blocks, around code that runs the title's x87 or MMX instructions as
+            // In lowered blocks, around code that runs the guest's x87 or MMX instructions as
             // the host's own: puts the state use needs into the host's, and takes it back.
             void enterHostFloat(amd64::FloatUse use)
             {
@@ -1017,7 +1017,7 @@ namespace bjit
                 m_HostFloat = amd64::FloatUse::None;
             }
 
-            // Returns to the title address in R14D, as the host returns.
+            // Returns to the guest address in R14D, as the host returns.
             void hostReturn()
             {
                 storeHostFloat();
@@ -1086,7 +1086,7 @@ namespace bjit
                 }
             }
 
-            // Write marks for a store of size bytes at the title address LEA computes from
+            // Write marks for a store of size bytes at the guest address LEA computes from
             // address: its pages before it, and their marks after it.
             void preparePagesOf(x86::Mem address, std::int32_t size)
             {
@@ -1111,7 +1111,7 @@ namespace bjit
             }
 
         private:
-            // Where a call returns, with the title address the return came back to in R14D:
+            // Where a call returns, with the guest address the return came back to in R14D:
             // on in the block where it is the one after the call, else to what the table has
             // for it. Where the flags may be read after the call, the check leaves them as
             // they are, borrowing RCX, at the cost of a taken branch.
@@ -1131,7 +1131,7 @@ namespace bjit
                 {
                     m_ReturnChecks.push_back({ static_cast<std::uint32_t>(m_Assembler.offset() + ValueOffset - IndirectEntrySize), retired });
                 };
-                // No title code lies at the address a retired check accepts.
+                // No guest code lies at the address a retired check accepts.
                 constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
                 if (m_FlagsLiveAfter)
                 {
@@ -1166,7 +1166,7 @@ namespace bjit
                 return Outcome::EndBlock;
             }
 
-            // A title memory operand for the encoder, with displacement.
+            // A guest memory operand for the encoder, with displacement.
             static ZydisEncoderOperand encoderMemory(const ZydisDecodedOperand& operand, std::int64_t displacement)
             {
                 ZydisEncoderOperand memory{};
@@ -1179,7 +1179,7 @@ namespace bjit
                 return memory;
             }
 
-            // R13D = the title's 32-bit address of operand, wrapping as the title's does.
+            // R13D = the guest's 32-bit address of operand, wrapping as the guest's does.
             bool addressInto(const ZydisDecodedOperand& operand)
             {
                 ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), encoderMemory(operand, operand.mem.disp.value) });
@@ -1206,13 +1206,13 @@ namespace bjit
                 return x86::xmm(static_cast<std::uint32_t>(StackForwarding::FirstStash + stash));
             }
 
-            static x86::Vec titleXMM(ZydisRegister reg)
+            static x86::Vec guestXMM(ZydisRegister reg)
             {
                 return x86::xmm(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_XMM0));
             }
 
             // Copies the value the store just wrote into its stash register. Moves between
-            // registers leave the title's flags alone.
+            // registers leave the guest's flags alone.
             void stashStore()
             {
                 const x86::Vec stash = stashRegister(m_Rewrite->Stash);
@@ -1228,7 +1228,7 @@ namespace bjit
                 }
                 else
                 {
-                    m_Assembler.movaps(stash, titleXMM(source.reg.value));
+                    m_Assembler.movaps(stash, guestXMM(source.reg.value));
                 }
                 m_StashedBy[m_Rewrite->Stash] = m_Index;
                 m_Stashed[m_Rewrite->Stash] = true;
@@ -1250,7 +1250,7 @@ namespace bjit
                         return false;
                     }
                 }
-                const x86::Vec destination = titleXMM(m_Operands[0].reg.value);
+                const x86::Vec destination = guestXMM(m_Operands[0].reg.value);
                 const auto displacement = static_cast<std::int32_t>(m_Operands[1].mem.disp.value);
                 // Lane's value: its stash register, or temporary loaded from memory.
                 const auto lane = [&](std::uint8_t index, x86::Vec temporary)
@@ -1332,7 +1332,7 @@ namespace bjit
                 return outcome;
             }
 
-            // What the instruction writes of title memory, other than its stack: a memory
+            // What the instruction writes of guest memory, other than its stack: a memory
             // operand, by its index, or the base register of an implicit one such as a
             // string instruction's; repeated, the range from where the base started, by
             // elements of Size bytes.
@@ -1429,7 +1429,7 @@ namespace bjit
             }
 
             // marks::Page and marks::Last = the pages of the first and last bytes of a store
-            // of size bytes to memory, a title memory operand.
+            // of size bytes to memory, a guest memory operand.
             bool preparePage(const ZydisEncoderOperand& memory, std::int32_t size)
             {
                 ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(ZYDIS_REGISTER_R11D), memory });
@@ -1462,10 +1462,10 @@ namespace bjit
                     return;
                 }
                 m_Assembler.pushfq();
-                m_Assembler.shr(marks::Page, TitleWrites::PageShift);
+                m_Assembler.shr(marks::Page, GuestWrites::PageShift);
                 if (last)
                 {
-                    m_Assembler.shr(marks::Last, TitleWrites::PageShift);
+                    m_Assembler.shr(marks::Last, GuestWrites::PageShift);
                 }
                 m_Assembler.popfq();
             }
@@ -1473,10 +1473,10 @@ namespace bjit
             // After the store: the same page twice, unless it crossed into the next.
             void markPages(std::int32_t size)
             {
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), TitleWrites::Written);
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), GuestWrites::Written);
                 if (size > 1)
                 {
-                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), TitleWrites::Written);
+                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), GuestWrites::Written);
                 }
             }
 
@@ -1501,10 +1501,10 @@ namespace bjit
                 m_Assembler.lea(x86::r13d, x86::ptr(marks::Page, size - 1));
                 m_Assembler.mov(marks::Page, x86::r14d);
                 m_Assembler.bind(ordered);
-                m_Assembler.shr(marks::Page, TitleWrites::PageShift);
-                m_Assembler.shr(x86::r13d, TitleWrites::PageShift);
+                m_Assembler.shr(marks::Page, GuestWrites::PageShift);
+                m_Assembler.shr(x86::r13d, GuestWrites::PageShift);
                 m_Assembler.bind(next);
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), TitleWrites::Written);
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), GuestWrites::Written);
                 m_Assembler.inc(marks::Page);
                 m_Assembler.cmp(marks::Page, x86::r13d);
                 m_Assembler.jbe(next);
@@ -1592,7 +1592,7 @@ namespace bjit
                 {
                     return unsupported();
                 }
-                // The base's low half is zero, so the low half is the title's address.
+                // The base's low half is zero, so the low half is the guest's address.
                 for (std::size_t i = 0; i < implicitCount; i++)
                 {
                     const x86::Gp reg = hostGPR32(implicitBases[i]);
@@ -1628,7 +1628,7 @@ namespace bjit
                 return nullptr;
             }
 
-            // Puts borrowedAddress's address in a title register the instruction does not
+            // Puts borrowedAddress's address in a guest register the instruction does not
             // use, kept meanwhile in R14, for the caller to put back after the instruction.
             bool borrowAddress(ZydisEncoderRequest& encoderRequest, std::optional<x86::Gp>& borrowed)
             {
@@ -1644,7 +1644,7 @@ namespace bjit
                 }
                 borrowed = hostGPR32(*free).r64();
                 m_Assembler.mov(x86::r14, *borrowed);
-                // The title's 32-bit address, zero-extended, or with the base, the host's.
+                // The guest's 32-bit address, zero-extended, or with the base, the host's.
                 ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(m_Based ? widened(*free) : *free), *operand });
                 lea.operands[1].mem.size = m_Based ? 8 : 4;
                 if (!emit(lea))
@@ -1670,7 +1670,7 @@ namespace bjit
                 return false;
             }
 
-            // A title register, other than ESP, that none of the instruction's operands use.
+            // A guest register, other than ESP, that none of the instruction's operands use.
             std::optional<ZydisRegister> unusedRegister() const
             {
                 for (const ZydisRegister candidate : { ZYDIS_REGISTER_EBP, ZYDIS_REGISTER_ESI, ZYDIS_REGISTER_EDI, ZYDIS_REGISTER_EDX, ZYDIS_REGISTER_ECX, ZYDIS_REGISTER_EBX, ZYDIS_REGISTER_EAX })
@@ -1734,7 +1734,7 @@ namespace bjit
 
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
-            // The title's floating state the host's holds, in lowered blocks, for code that
+            // The guest's floating state the host's holds, in lowered blocks, for code that
             // runs its instructions as the host's own: put back in the context before every
             // way out, and taken again after a call.
             amd64::FloatUse m_HostFloat = amd64::FloatUse::None;
@@ -1915,7 +1915,7 @@ namespace bjit
         bool usesConditions(const DecodedInstruction& instruction)
         {
             thread_local bil::Block s_Lifted;
-            s_Lifted.Layout = &lift::titleLayout();
+            s_Lifted.Layout = &lift::guestLayout();
             s_Lifted.Start = instruction.Address;
             s_Lifted.Ops.clear();
             lift::Lifter lifter(s_Lifted);
@@ -1929,7 +1929,7 @@ namespace bjit
             });
         }
 
-        // The title's floating state an instruction run as the host's own reads or writes,
+        // The guest's floating state an instruction run as the host's own reads or writes,
         // where lowered code does not keep it in the host's: the MMX registers where it names
         // one, as EMMS clears them; C0 to C3 where it is an x87 instruction, or saves or
         // restores the x87's state, that uses them.
@@ -2075,7 +2075,7 @@ namespace bjit
         {
             const DecodedInstruction& instruction = block[index];
             thread_local bil::Block s_Lifted;
-            s_Lifted.Layout = &lift::titleLayout();
+            s_Lifted.Layout = &lift::guestLayout();
             s_Lifted.Start = instruction.Address;
             s_Lifted.Ops.clear();
             lift::Lifter lifter(s_Lifted);
@@ -2104,7 +2104,7 @@ namespace bjit
         std::optional<Outcome> loweredRule(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, const lift::RuleRun& run)
         {
             thread_local bil::Block s_Ruled;
-            s_Ruled.Layout = &lift::titleLayout();
+            s_Ruled.Layout = &lift::guestLayout();
             s_Ruled.Ops.clear();
             lift::Lifter lifter(s_Ruled);
             if (!lifter.liftRun(block, run) || !lower::amd64::lowerable(s_Ruled))
@@ -2147,7 +2147,7 @@ namespace bjit
             genericLowering.clear();
             const auto lift = [&]
             {
-                s_Lifted.Layout = &lift::titleLayout();
+                s_Lifted.Layout = &lift::guestLayout();
                 s_Lifted.Start = instructions.front().Address;
                 s_Lifted.Ops.clear();
                 lift::Lifter lifter(s_Lifted);
@@ -2355,7 +2355,7 @@ namespace bjit
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        // What is bound does not read the title's flags, and the call stub keeps them.
+        // What is bound does not read the guest's flags, and the call stub keeps them.
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, false);
         if (!check)
         {
@@ -2471,7 +2471,7 @@ namespace bjit
             begin(instruction.Address, instruction.Watched, hookedNext);
         };
         // Runs an instruction of a lowered segment as the per-instruction lowering runs it, or
-        // as it is, the title's floating state it uses in the host's meanwhile.
+        // as it is, the guest's floating state it uses in the host's meanwhile.
         auto genericLoweringAt = [&](std::uint32_t index)
         {
             const DecodedInstruction& instruction = decoded[index];
@@ -2500,7 +2500,7 @@ namespace bjit
             }
             beginAt(index);
             // In lowered blocks, a rule's code, and the instruction run as it is where the rule
-            // declines, find the title's x87 state in the host's.
+            // declines, find the guest's x87 state in the host's.
             if (lowering)
             {
                 builder.enterHostFloat(amd64::FloatUse::X87);

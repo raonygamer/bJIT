@@ -7,7 +7,7 @@
 
 namespace bjit::benchmarks
 {
-    // The benchmark's title code, generated for i386 at BenchmarkImage::TextAddress. Each
+    // The benchmark's guest code, generated for i386 at BenchmarkImage::TextAddress. Each
     // entry is cdecl, takes a count at [esp+4] and returns a checksum in EAX.
     struct Program
     {

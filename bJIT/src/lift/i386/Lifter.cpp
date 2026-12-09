@@ -1,6 +1,6 @@
 #include "lift/i386/Lifter.hpp"
 
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include <bit>
 
@@ -12,7 +12,7 @@ namespace bjit::lift
 
     namespace
     {
-        // A title general register as a ZydisRegister names it: its slot, and the bits of it
+        // A guest general register as a ZydisRegister names it: its slot, and the bits of it
         // the name covers.
         struct RegisterPart
         {
@@ -169,7 +169,7 @@ namespace bjit::lift
     Outcome Lifter::liftInstruction(const DecodedInstruction& decoded)
     {
         const ZydisDecodedInstruction& instruction = decoded.Instruction;
-        // Titles run at ring 0 and write back the CPU's caches before a device reads what
+        // Guests run at ring 0 and write back the CPU's caches before a device reads what
         // they wrote, but the host's memory is already what any reader sees.
         if (instruction.mnemonic == ZYDIS_MNEMONIC_WBINVD)
         {
@@ -437,7 +437,7 @@ namespace bjit::lift
 
     bil::Ordering Lifter::ordering(const ZydisDecodedOperand& operand)
     {
-        // The title's own stack and frames, which other threads do not share.
+        // The guest's own stack and frames, which other threads do not share.
         const bool local = operand.mem.segment != ZYDIS_REGISTER_FS && (operand.mem.base == ZYDIS_REGISTER_ESP || operand.mem.base == ZYDIS_REGISTER_EBP);
         return local ? bil::Ordering::Local : bil::Ordering::Shared;
     }

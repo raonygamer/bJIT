@@ -31,35 +31,35 @@ namespace bjit::a64translation
         return Imm(static_cast<std::uint32_t>(code));
     }
 
-    std::optional<TitleRegister> titleRegister(ZydisRegister reg)
+    std::optional<GuestRegister> guestRegister(ZydisRegister reg)
     {
         if (reg >= ZYDIS_REGISTER_EAX && reg <= ZYDIS_REGISTER_EDI)
         {
-            return TitleRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX), 0, 32 };
+            return GuestRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX), 0, 32 };
         }
         if (reg >= ZYDIS_REGISTER_AX && reg <= ZYDIS_REGISTER_DI)
         {
-            return TitleRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AX), 0, 16 };
+            return GuestRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AX), 0, 16 };
         }
         if (reg >= ZYDIS_REGISTER_AL && reg <= ZYDIS_REGISTER_BL)
         {
-            return TitleRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AL), 0, 8 };
+            return GuestRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AL), 0, 8 };
         }
         if (reg >= ZYDIS_REGISTER_AH && reg <= ZYDIS_REGISTER_BH)
         {
-            return TitleRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AH), 8, 8 };
+            return GuestRegister{ static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AH), 8, 8 };
         }
         return std::nullopt;
     }
 
-    bool isTitleGPR32(ZydisRegister reg)
+    bool isGuestGPR32(ZydisRegister reg)
     {
         return reg >= ZYDIS_REGISTER_EAX && reg <= ZYDIS_REGISTER_EDI;
     }
 
-    Gp titleGPR32(ZydisRegister reg)
+    Gp guestGPR32(ZydisRegister reg)
     {
-        return title(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
+        return guest(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
     }
 
     std::uint32_t widthMask(std::uint32_t width)
@@ -126,7 +126,7 @@ namespace bjit::a64translation
         m_Next = decoded.next();
         m_Live = liveAfter;
 
-        // Titles run at ring 0 and write back the CPU's caches before a device reads
+        // Guests run at ring 0 and write back the CPU's caches before a device reads
         // what they wrote, but the host's memory is already what any reader sees.
         if (instruction.mnemonic == ZYDIS_MNEMONIC_WBINVD)
         {
@@ -270,22 +270,22 @@ namespace bjit::a64translation
         case ZYDIS_MNEMONIC_BSR:
             return bitScan();
         case ZYDIS_MNEMONIC_BSWAP:
-            m_Assembler.rev(titleGPR32(m_Operands[0].reg.value), titleGPR32(m_Operands[0].reg.value));
+            m_Assembler.rev(guestGPR32(m_Operands[0].reg.value), guestGPR32(m_Operands[0].reg.value));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CBW:
-            m_Assembler.sxtb(a64::w0, title(0));
-            m_Assembler.bfi(title(0), a64::w0, 0, 16);
+            m_Assembler.sxtb(a64::w0, guest(0));
+            m_Assembler.bfi(guest(0), a64::w0, 0, 16);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CWDE:
-            m_Assembler.sxth(title(0), title(0));
+            m_Assembler.sxth(guest(0), guest(0));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CWD:
-            m_Assembler.sxth(a64::w0, title(0));
+            m_Assembler.sxth(a64::w0, guest(0));
             m_Assembler.asr(a64::w0, a64::w0, 16);
-            m_Assembler.bfi(title(2), a64::w0, 0, 16);
+            m_Assembler.bfi(guest(2), a64::w0, 0, 16);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CDQ:
-            m_Assembler.asr(title(2), title(0), 31);
+            m_Assembler.asr(guest(2), guest(0), 31);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_XLAT:
             return translateByte();
@@ -317,9 +317,9 @@ namespace bjit::a64translation
         case ZYDIS_MNEMONIC_POPAD:
             return popAll();
         case ZYDIS_MNEMONIC_LEAVE:
-            m_Assembler.mov(title(StackIndex), title(FrameIndex));
-            m_Assembler.ldr(title(FrameIndex), stackSlot());
-            m_Assembler.add(title(StackIndex), title(StackIndex), 4);
+            m_Assembler.mov(guest(StackIndex), guest(FrameIndex));
+            m_Assembler.ldr(guest(FrameIndex), stackSlot());
+            m_Assembler.add(guest(StackIndex), guest(StackIndex), 4);
             return Outcome::Continue;
         default:
             return unsupported();
@@ -489,7 +489,7 @@ namespace bjit::a64translation
             switch (operand.type)
             {
             case ZYDIS_OPERAND_TYPE_REGISTER:
-                if (visible && !titleRegister(operand.reg.value) && !isVectorRegister(operand.reg.value))
+                if (visible && !guestRegister(operand.reg.value) && !isVectorRegister(operand.reg.value))
                 {
                     return false;
                 }
@@ -502,7 +502,7 @@ namespace bjit::a64translation
                 }
                 const ZydisRegister base = operand.mem.base;
                 const ZydisRegister index = operand.mem.index;
-                if ((base != ZYDIS_REGISTER_NONE && !isTitleGPR32(base)) || (index != ZYDIS_REGISTER_NONE && !isTitleGPR32(index)))
+                if ((base != ZYDIS_REGISTER_NONE && !isGuestGPR32(base)) || (index != ZYDIS_REGISTER_NONE && !isGuestGPR32(index)))
                 {
                     return false;
                 }
@@ -626,16 +626,16 @@ namespace bjit::a64translation
         const Gp out = a64::w17;
         if (base != ZYDIS_REGISTER_NONE && index != ZYDIS_REGISTER_NONE)
         {
-            m_Assembler.add(out, titleGPR32(base), titleGPR32(index), a64::lsl(shift));
+            m_Assembler.add(out, guestGPR32(base), guestGPR32(index), a64::lsl(shift));
             addImmediate(out, out, displacement);
         }
         else if (base != ZYDIS_REGISTER_NONE)
         {
-            addImmediate(out, titleGPR32(base), displacement);
+            addImmediate(out, guestGPR32(base), displacement);
         }
         else if (index != ZYDIS_REGISTER_NONE)
         {
-            m_Assembler.lsl(out, titleGPR32(index), shift);
+            m_Assembler.lsl(out, guestGPR32(index), shift);
             addImmediate(out, out, displacement);
         }
         else
@@ -678,14 +678,14 @@ namespace bjit::a64translation
         return operand.mem.segment != ZYDIS_REGISTER_FS && (operand.mem.base == ZYDIS_REGISTER_ESP || operand.mem.base == ZYDIS_REGISTER_EBP);
     }
 
-    a64::Mem BlockBuilder::titleMemory(const Gp& address)
+    a64::Mem BlockBuilder::guestMemory(const Gp& address)
     {
         return a64::ptr(Base, address, a64::uxtw(0));
     }
 
     void BlockBuilder::load(const Gp& out, std::uint32_t width, bool unordered)
     {
-        const a64::Mem memory = titleMemory(a64::w17);
+        const a64::Mem memory = guestMemory(a64::w17);
         width == 8 ? m_Assembler.ldrb(out, memory) : width == 16 ? m_Assembler.ldrh(out, memory)
                                                                  : m_Assembler.ldr(out, memory);
         if (!unordered)
@@ -700,7 +700,7 @@ namespace bjit::a64translation
         {
             m_Assembler.dmb(Imm(a64::Predicate::DB::kISHST));
         }
-        const a64::Mem memory = titleMemory(a64::w17);
+        const a64::Mem memory = guestMemory(a64::w17);
         width == 8 ? m_Assembler.strb(value, memory) : width == 16 ? m_Assembler.strh(value, memory)
                                                                    : m_Assembler.str(value, memory);
     }
@@ -708,14 +708,14 @@ namespace bjit::a64translation
     void BlockBuilder::markWritten(const Gp& address, std::uint32_t size)
     {
         const SpanScope scope(*this, CodePart::WriteMarks);
-        m_Assembler.mov(a64::w8, TitleWrites::Written);
-        m_Assembler.lsr(a64::w16, address, TitleWrites::PageShift);
+        m_Assembler.mov(a64::w8, GuestWrites::Written);
+        m_Assembler.lsr(a64::w16, address, GuestWrites::PageShift);
         m_Assembler.add(a64::x16, Marks, a64::w16, a64::uxtw(0));
         m_Assembler.stlrb(a64::w8, a64::ptr(a64::x16));
         if (size > 1)
         {
             m_Assembler.add(a64::w16, address, size - 1);
-            m_Assembler.lsr(a64::w16, a64::w16, TitleWrites::PageShift);
+            m_Assembler.lsr(a64::w16, a64::w16, GuestWrites::PageShift);
             m_Assembler.add(a64::x16, Marks, a64::w16, a64::uxtw(0));
             m_Assembler.stlrb(a64::w8, a64::ptr(a64::x16));
         }
@@ -729,8 +729,8 @@ namespace bjit::a64translation
             m_Assembler.mov(scratch, static_cast<std::uint32_t>(operand.imm.value.u) & widthMask(width));
             return scratch;
         case ZYDIS_OPERAND_TYPE_REGISTER: {
-            const TitleRegister reg = *titleRegister(operand.reg.value);
-            const Gp host = title(reg.Index);
+            const GuestRegister reg = *guestRegister(operand.reg.value);
+            const Gp host = guest(reg.Index);
             if (reg.Width == 32)
             {
                 return host;
@@ -753,9 +753,9 @@ namespace bjit::a64translation
 
     Gp BlockBuilder::destination(const ZydisDecodedOperand& operand, const Gp& scratch)
     {
-        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && isTitleGPR32(operand.reg.value))
+        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && isGuestGPR32(operand.reg.value))
         {
-            return titleGPR32(operand.reg.value);
+            return guestGPR32(operand.reg.value);
         }
         return scratch;
     }
@@ -764,8 +764,8 @@ namespace bjit::a64translation
     {
         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
         {
-            const TitleRegister reg = *titleRegister(operand.reg.value);
-            const Gp host = title(reg.Index);
+            const GuestRegister reg = *guestRegister(operand.reg.value);
+            const Gp host = guest(reg.Index);
             if (reg.Width == 32)
             {
                 if (host != value)
@@ -790,22 +790,22 @@ namespace bjit::a64translation
     {
         if (width == 32)
         {
-            if (title(index) != value)
+            if (guest(index) != value)
             {
-                m_Assembler.mov(title(index), value);
+                m_Assembler.mov(guest(index), value);
             }
             return;
         }
-        m_Assembler.bfi(title(index), value, shift, width);
+        m_Assembler.bfi(guest(index), value, shift, width);
     }
 
     Gp BlockBuilder::accumulator(const Gp& scratch, std::uint32_t width)
     {
         if (width == 32)
         {
-            return title(0);
+            return guest(0);
         }
-        width == 8 ? m_Assembler.uxtb(scratch, title(0)) : m_Assembler.uxth(scratch, title(0));
+        width == 8 ? m_Assembler.uxtb(scratch, guest(0)) : m_Assembler.uxth(scratch, guest(0));
         return scratch;
     }
 
@@ -887,7 +887,7 @@ namespace bjit::a64translation
 
     void BlockBuilder::narrowCarry(Operation operation, std::uint32_t width, const Gp& out, const Gp& lhs, const Gp& rhs)
     {
-        // C is the title's CF, or for SBB its inverse, as SBC takes it.
+        // C is the guest's CF, or for SBB its inverse, as SBC takes it.
         if (operation == Operation::AddWithCarry)
         {
             m_Assembler.adc(a64::w9, lhs, rhs);
@@ -1351,7 +1351,7 @@ namespace bjit::a64translation
         {
             return static_cast<std::uint32_t>(count.imm.value.u & 31);
         }
-        m_Assembler.and_(a64::w3, title(1), 31);
+        m_Assembler.and_(a64::w3, guest(1), 31);
         return std::nullopt;
     }
 
@@ -1695,10 +1695,10 @@ namespace bjit::a64translation
         const Gp factor = value(source, a64::w1, width);
         if (width == 32)
         {
-            signedness ? m_Assembler.smull(a64::x2, title(0), factor) : m_Assembler.umull(a64::x2, title(0), factor);
-            m_Assembler.mov(title(0), a64::w2);
+            signedness ? m_Assembler.smull(a64::x2, guest(0), factor) : m_Assembler.umull(a64::x2, guest(0), factor);
+            m_Assembler.mov(guest(0), a64::w2);
             m_Assembler.lsr(a64::x5, a64::x2, 32);
-            m_Assembler.mov(title(2), a64::w5);
+            m_Assembler.mov(guest(2), a64::w5);
             if (conditionsLive())
             {
                 signedness ? m_Assembler.cmp(a64::x2, a64::w2, a64::sxtw(0)) : m_Assembler.cmp(a64::w5, 0);
@@ -1708,12 +1708,12 @@ namespace bjit::a64translation
         }
         if (signedness)
         {
-            width == 8 ? m_Assembler.sxtb(a64::w0, title(0)) : m_Assembler.sxth(a64::w0, title(0));
+            width == 8 ? m_Assembler.sxtb(a64::w0, guest(0)) : m_Assembler.sxth(a64::w0, guest(0));
             width == 8 ? m_Assembler.sxtb(a64::w1, factor) : m_Assembler.sxth(a64::w1, factor);
         }
         else
         {
-            width == 8 ? m_Assembler.uxtb(a64::w0, title(0)) : m_Assembler.uxth(a64::w0, title(0));
+            width == 8 ? m_Assembler.uxtb(a64::w0, guest(0)) : m_Assembler.uxth(a64::w0, guest(0));
             if (factor != a64::w1)
             {
                 m_Assembler.mov(a64::w1, factor);
@@ -1722,13 +1722,13 @@ namespace bjit::a64translation
         m_Assembler.mul(a64::w2, a64::w0, a64::w1);
         if (width == 8)
         {
-            m_Assembler.bfi(title(0), a64::w2, 0, 16);
+            m_Assembler.bfi(guest(0), a64::w2, 0, 16);
         }
         else
         {
-            m_Assembler.bfi(title(0), a64::w2, 0, 16);
+            m_Assembler.bfi(guest(0), a64::w2, 0, 16);
             m_Assembler.lsr(a64::w5, a64::w2, 16);
-            m_Assembler.bfi(title(2), a64::w5, 0, 16);
+            m_Assembler.bfi(guest(2), a64::w5, 0, 16);
         }
         if (conditionsLive())
         {
@@ -1763,13 +1763,13 @@ namespace bjit::a64translation
         // X1 = the dividend, X2 the divisor, extended as the division takes them.
         if (width == 32)
         {
-            m_Assembler.lsl(a64::x1, title(2).x(), 32);
-            m_Assembler.orr(a64::x1, a64::x1, title(0).x());
+            m_Assembler.lsl(a64::x1, guest(2).x(), 32);
+            m_Assembler.orr(a64::x1, a64::x1, guest(0).x());
         }
         else if (width == 16)
         {
-            m_Assembler.uxth(a64::w1, title(0));
-            m_Assembler.orr(a64::w1, a64::w1, title(2), a64::lsl(16));
+            m_Assembler.uxth(a64::w1, guest(0));
+            m_Assembler.orr(a64::w1, a64::w1, guest(2), a64::lsl(16));
             if (signedness)
             {
                 m_Assembler.sxtw(a64::x1, a64::w1);
@@ -1777,7 +1777,7 @@ namespace bjit::a64translation
         }
         else
         {
-            signedness ? m_Assembler.sxth(a64::x1, title(0)) : m_Assembler.uxth(a64::w1, title(0));
+            signedness ? m_Assembler.sxth(a64::x1, guest(0)) : m_Assembler.uxth(a64::w1, guest(0));
         }
         if (signedness)
         {
@@ -1803,8 +1803,8 @@ namespace bjit::a64translation
         m_Assembler.msub(a64::x4, a64::x3, a64::x2, a64::x1);
         if (width == 8)
         {
-            m_Assembler.bfi(title(0), a64::w3, 0, 8);
-            m_Assembler.bfi(title(0), a64::w4, 8, 8);
+            m_Assembler.bfi(guest(0), a64::w3, 0, 8);
+            m_Assembler.bfi(guest(0), a64::w4, 8, 8);
         }
         else
         {
@@ -1972,7 +1972,7 @@ namespace bjit::a64translation
 
     Outcome BlockBuilder::translateByte()
     {
-        m_Assembler.add(a64::w17, title(3), title(0), a64::uxtb(0));
+        m_Assembler.add(a64::w17, guest(3), guest(0), a64::uxtb(0));
         const ZydisDecodedOperand* memory = nullptr;
         for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
         {
@@ -1987,7 +1987,7 @@ namespace bjit::a64translation
             m_Assembler.add(a64::w17, a64::w17, a64::w16);
         }
         load(a64::w0, 8, false);
-        m_Assembler.bfi(title(0), a64::w0, 0, 8);
+        m_Assembler.bfi(guest(0), a64::w0, 0, 8);
         return Outcome::Continue;
     }
 
@@ -1996,13 +1996,13 @@ namespace bjit::a64translation
         canonicalize();
         m_Assembler.mov(a64::w0, 2);
         composeFlags(m_Assembler, a64::w0, a64::w0, a64::w1, a64::w2);
-        m_Assembler.bfi(title(0), a64::w0, 8, 8);
+        m_Assembler.bfi(guest(0), a64::w0, 8, 8);
         return Outcome::Continue;
     }
 
     Outcome BlockBuilder::storeFlags()
     {
-        m_Assembler.ubfx(a64::w0, title(0), 8, 8);
+        m_Assembler.ubfx(a64::w0, guest(0), 8, 8);
         m_Assembler.mrs(a64::x1, NZCV);
         m_Assembler.and_(a64::w1, a64::w1, 1u << V);
         m_Assembler.ubfx(a64::w2, a64::w0, SF, 1);
@@ -2051,9 +2051,9 @@ namespace bjit::a64translation
         const bool repeated = (attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) != 0;
         const bool whileEqual = compares && (attributes & ZYDIS_ATTRIB_HAS_REPE) != 0;
         const bool whileDifferent = compares && (attributes & ZYDIS_ATTRIB_HAS_REPNE) != 0;
-        const Gp source = title(6);
-        const Gp destination = title(7);
-        const Gp count = title(1);
+        const Gp source = guest(6);
+        const Gp destination = guest(7);
+        const Gp count = guest(1);
 
         // W13 = the step: the size, negative where DF is set.
         m_Assembler.ldr(a64::w16, contextField(offsetof(ThreadContext, EFLAGS)));
@@ -2075,11 +2075,11 @@ namespace bjit::a64translation
         }
         if (reads)
         {
-            loadElement(a64::w0, titleMemory(source), width);
+            loadElement(a64::w0, guestMemory(source), width);
         }
         if (writes)
         {
-            storeElement(mnemonic == ZYDIS_MNEMONIC_STOSB || mnemonic == ZYDIS_MNEMONIC_STOSW || mnemonic == ZYDIS_MNEMONIC_STOSD ? title(0) : a64::w0, titleMemory(destination), width);
+            storeElement(mnemonic == ZYDIS_MNEMONIC_STOSB || mnemonic == ZYDIS_MNEMONIC_STOSW || mnemonic == ZYDIS_MNEMONIC_STOSD ? guest(0) : a64::w0, guestMemory(destination), width);
             markWritten(destination, size);
         }
         if (loads)
@@ -2090,7 +2090,7 @@ namespace bjit::a64translation
         {
             // CMPS compares the source with the destination, SCAS the accumulator.
             const Gp lhs = scans ? accumulator(a64::w3, width) : a64::w0;
-            loadElement(a64::w1, titleMemory(destination), width);
+            loadElement(a64::w1, guestMemory(destination), width);
             arithmetic(Operation::Compare, width, a64::w2, lhs, a64::w1);
         }
         if (reads)
@@ -2135,12 +2135,12 @@ namespace bjit::a64translation
 
     a64::Mem BlockBuilder::stackSlot()
     {
-        return titleMemory(title(StackIndex));
+        return guestMemory(guest(StackIndex));
     }
 
     void BlockBuilder::pushValue(const Gp& value)
     {
-        m_Assembler.sub(title(StackIndex), title(StackIndex), 4);
+        m_Assembler.sub(guest(StackIndex), guest(StackIndex), 4);
         m_Assembler.str(value, stackSlot());
     }
 
@@ -2153,7 +2153,7 @@ namespace bjit::a64translation
         const ZydisDecodedOperand& operand = m_Operands[0];
         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value != ZYDIS_REGISTER_ESP)
         {
-            pushValue(titleGPR32(operand.reg.value));
+            pushValue(guestGPR32(operand.reg.value));
             return Outcome::Continue;
         }
         // Anything else is evaluated before ESP changes.
@@ -2181,18 +2181,18 @@ namespace bjit::a64translation
         {
             if (operand.reg.value == ZYDIS_REGISTER_ESP)
             {
-                m_Assembler.ldr(title(StackIndex), stackSlot());
+                m_Assembler.ldr(guest(StackIndex), stackSlot());
             }
             else
             {
-                m_Assembler.ldr(titleGPR32(operand.reg.value), stackSlot());
-                m_Assembler.add(title(StackIndex), title(StackIndex), 4);
+                m_Assembler.ldr(guestGPR32(operand.reg.value), stackSlot());
+                m_Assembler.add(guest(StackIndex), guest(StackIndex), 4);
             }
             return Outcome::Continue;
         }
         // A memory destination is addressed with the incremented ESP.
         m_Assembler.ldr(a64::w0, stackSlot());
-        m_Assembler.add(title(StackIndex), title(StackIndex), 4);
+        m_Assembler.add(guest(StackIndex), guest(StackIndex), 4);
         address(operand);
         write(operand, a64::w0, 32);
         return Outcome::Continue;
@@ -2210,7 +2210,7 @@ namespace bjit::a64translation
     Outcome BlockBuilder::popFlags()
     {
         m_Assembler.ldr(a64::w0, stackSlot());
-        m_Assembler.add(title(StackIndex), title(StackIndex), 4);
+        m_Assembler.add(guest(StackIndex), guest(StackIndex), 4);
         // Bit 1 is always set.
         m_Assembler.orr(a64::w0, a64::w0, 2);
         m_Assembler.str(a64::w0, contextField(offsetof(ThreadContext, EFLAGS)));
@@ -2221,12 +2221,12 @@ namespace bjit::a64translation
 
     Outcome BlockBuilder::pushAll()
     {
-        m_Assembler.mov(a64::w0, title(StackIndex));
-        m_Assembler.sub(title(StackIndex), title(StackIndex), 32);
+        m_Assembler.mov(a64::w0, guest(StackIndex));
+        m_Assembler.sub(guest(StackIndex), guest(StackIndex), 32);
         for (std::uint32_t i = 0; i < 8; i++)
         {
-            m_Assembler.add(a64::w17, title(StackIndex), 28 - i * 4);
-            m_Assembler.str(i == StackIndex ? a64::w0 : title(i), titleMemory(a64::w17));
+            m_Assembler.add(a64::w17, guest(StackIndex), 28 - i * 4);
+            m_Assembler.str(i == StackIndex ? a64::w0 : guest(i), guestMemory(a64::w17));
         }
         return Outcome::Continue;
     }
@@ -2237,11 +2237,11 @@ namespace bjit::a64translation
         {
             if (i != StackIndex)
             {
-                m_Assembler.add(a64::w17, title(StackIndex), 28 - i * 4);
-                m_Assembler.ldr(title(i), titleMemory(a64::w17));
+                m_Assembler.add(a64::w17, guest(StackIndex), 28 - i * 4);
+                m_Assembler.ldr(guest(i), guestMemory(a64::w17));
             }
         }
-        m_Assembler.add(title(StackIndex), title(StackIndex), 32);
+        m_Assembler.add(guest(StackIndex), guest(StackIndex), 32);
         return Outcome::Continue;
     }
 
@@ -2263,7 +2263,7 @@ namespace bjit::a64translation
             return unsupported();
         }
         Label taken = m_Assembler.new_label();
-        const Gp count = title(1);
+        const Gp count = guest(1);
         switch (m_Instruction->mnemonic)
         {
         case ZYDIS_MNEMONIC_JECXZ:
@@ -2378,7 +2378,7 @@ namespace bjit::a64translation
     {
         const std::uint32_t release = m_Instruction->operand_count_visible > 0 ? static_cast<std::uint32_t>(m_Operands[0].imm.value.u & 0xFFFF) : 0;
         m_Assembler.ldr(Target, stackSlot());
-        addImmediate(title(StackIndex), title(StackIndex), 4 + release);
+        addImmediate(guest(StackIndex), guest(StackIndex), 4 + release);
         canonicalize();
         m_Assembler.ldr(a64::x30, a64::ptr_post(a64::sp, 16));
         m_Assembler.ret(a64::x30);

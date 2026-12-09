@@ -69,7 +69,7 @@ namespace bjit::tests
         };
         constexpr Address s_Hooked = SyntheticXBE::TextAddress + 5;
 
-        const TestCase s_Registers("An instruction hook sees and changes the title's registers before the instruction", []
+        const TestCase s_Registers("An instruction hook sees and changes the guest's registers before the instruction", []
         {
             Recompiler recompiler = loadCode(s_AddTwo);
             std::optional<std::uint32_t> seen;
@@ -144,7 +144,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.hookManager().unhook(id).error().Code == ErrorCode::NotFound);
         });
 
-        const TestCase s_CallFromInstruction("An instruction hook calls title code and the thread goes on as it was", []
+        const TestCase s_CallFromInstruction("An instruction hook calls guest code and the thread goes on as it was", []
         {
             constexpr std::uint8_t main[] = {
                 0xBB, 0x33, 0x00, 0x00, 0x00,       // mov ebx, 0x33
@@ -153,16 +153,16 @@ namespace bjit::tests
                 0xC3,                               // ret
             };
             Recompiler recompiler = loadCode(main, s_Add);
-            std::optional<TitleCallStatus> status;
+            std::optional<GuestCallStatus> status;
             recompiler.hookManager().hookInstruction(SyntheticXBE::TextAddress + 10, [&](InstructionContext& context)
             {
                 const std::array<std::uint32_t, 2> arguments = { 5, 6 };
-                const TitleCallResult result = context.call(s_FunctionAddress, arguments);
+                const GuestCallResult result = context.call(s_FunctionAddress, arguments);
                 status = result.Status;
                 context.registerValue(Register::EAX) = result.EAX;
             });
             const auto stop = run(recompiler);
-            BJIT_CHECK(status == TitleCallStatus::Returned);
+            BJIT_CHECK(status == GuestCallStatus::Returned);
             BJIT_CHECK(eaxOf(stop) == 12);
             BJIT_CHECK(stop && stop->Registers.EBX == 0x33);
         });
@@ -197,19 +197,19 @@ namespace bjit::tests
         });
 #endif
 
-        const TestCase s_FunctionHook("A function hook runs the title's function as its original", []
+        const TestCase s_FunctionHook("A function hook runs the guest's function as its original", []
         {
             Recompiler recompiler = loadCode(s_CallAdd, s_Add);
-            std::optional<TitleCallStatus> status;
+            std::optional<GuestCallStatus> status;
             recompiler.hookManager().hookFunction(s_FunctionAddress, [&](CallFrame& frame)
             {
                 BJIT_CHECK(frame.function() == s_FunctionAddress);
-                const TitleCallResult result = frame.callOriginal();
+                const GuestCallResult result = frame.callOriginal();
                 status = result.Status;
                 frame.returns(result.EAX * 2);
             }, CallingConvention::Cdecl, 2);
             BJIT_CHECK(eaxOf(run(recompiler)) == 22);
-            BJIT_CHECK(status == TitleCallStatus::Returned);
+            BJIT_CHECK(status == GuestCallStatus::Returned);
         });
 
         const TestCase s_Chain("Function hooks chain, each calling the one before it", []
@@ -307,7 +307,7 @@ namespace bjit::tests
             }, CallingConvention::Cdecl, 2);
 
             std::optional<StopInfo> stop;
-            std::thread title([&]
+            std::thread guest([&]
             {
                 stop = run(recompiler);
             });
@@ -323,7 +323,7 @@ namespace bjit::tests
             BJIT_CHECK(hooks.waitForHooks(10s));
             // Then the hook's function goes, with what it holds.
             BJIT_CHECK(watched.expired());
-            title.join();
+            guest.join();
             BJIT_CHECK(ownWait == true);
             BJIT_CHECK(eaxOf(stop) == 12);
             // Removed, the hook no longer runs.
@@ -370,7 +370,7 @@ namespace bjit::tests
 
             const auto translation = recompiler.translationAt(SyntheticXBE::TextAddress);
             BJIT_CHECK(!translated || (translation && translation->Instructions == 4));
-            BJIT_CHECK(!translated || (translation && recompiler.titleAddressAt(translation->Code) == SyntheticXBE::TextAddress));
+            BJIT_CHECK(!translated || (translation && recompiler.guestAddressAt(translation->Code) == SyntheticXBE::TextAddress));
             const auto instruction = recompiler.disassemble(s_Hooked);
             BJIT_CHECK(instruction && instruction->Length == 3 && instruction->Text == "add eax, 0x07");
             BJIT_CHECK(recompiler.writeCode(SyntheticXBE::DataAddress + 0x4000, addSeven).error().Code == ErrorCode::InvalidArgument);

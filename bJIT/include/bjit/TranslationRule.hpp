@@ -21,7 +21,7 @@ namespace bjit
     {
     };
 
-    // One title instruction of a block, as the translator decoded it.
+    // One guest instruction of a block, as the translator decoded it.
     struct DecodedInstruction
     {
         bjit::Address Address = 0;
@@ -34,8 +34,8 @@ namespace bjit
         // A translation rule translates it, alone or with others around it.
         bool Ruled = false;
 
-        // Whether host code may see and change the title's state before it runs: nothing
-        // the translation keeps outside the title's registers and memory lives across it.
+        // Whether host code may see and change the guest's state before it runs: nothing
+        // the translation keeps outside the guest's registers and memory lives across it.
         bool barrier() const noexcept
         {
             return Watched || Hooked;
@@ -71,8 +71,8 @@ namespace bjit
             return position < instructions.size() ? &instructions[position] : nullptr;
         }
 
-        // Whether the title's memory is based: see TitleAddressing. Memory operands then
-        // add R12, the base, to the title's 32-bit address.
+        // Whether the guest's memory is based: see GuestAddressing. Memory operands then
+        // add R12, the base, to the guest's 32-bit address.
         virtual bool based() const noexcept = 0;
 
         // Whether the code after the count instructions from this one may read the
@@ -86,20 +86,20 @@ namespace bjit
 
     // What a translation rule emits a translation with, at the instructions it took.
     //
-    // The code runs as translated code does: the title's EAX to EDI in the host's 32-bit
+    // The code runs as translated code does: the guest's EAX to EDI in the host's 32-bit
     // registers, zero-extended, but for ESP, which is in R9 (with based memory, ESP plus
     // the base); R15 holds the thread's context, and R12 the base where memory is based.
     // The code may use R11, R13 and R14 and XMM8 to XMM15 as it likes, and R12 where
-    // memory is not based; it changes the title's registers, memory and flags as the
+    // memory is not based; it changes the guest's registers, memory and flags as the
     // instructions it translates would, and no other register. The host's stack is RSP,
     // which holds return frames: the code may push and pop on it, leaving it as it found
-    // it. MXCSR and the x87 control word are the title's.
+    // it. MXCSR and the x87 control word are the guest's.
     class TranslationEmitter : public TranslationContext
     {
     public:
         virtual asmjit::x86::Assembler& assembler() noexcept = 0;
 
-        // The host register a title general register is in, in the size given, from 8 to
+        // The host register a guest general register is in, in the size given, from 8 to
         // 32 bits: ESP's is R9's low half.
         virtual asmjit::x86::Gp hostRegister(ZydisRegister reg) const = 0;
 
@@ -118,9 +118,9 @@ namespace bjit
         // bytes, placed with the block's code at alignment, as the code reads them.
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
 
-        // Ends the block: goes on at the title's address, as a jump there would.
+        // Ends the block: goes on at the guest's address, as a jump there would.
         virtual void jumpTo(Address address) = 0;
-        // Ends the block: returns from the title's function, as RET release would.
+        // Ends the block: returns from the guest's function, as RET release would.
         virtual void returnFromFunction(std::uint16_t release) = 0;
 
     protected:
@@ -217,9 +217,9 @@ namespace bjit
     };
 
     // What a translation rule emits bIL with, at the instructions it took: the same on
-    // every host, and wherever the translator lifts title code, interpreted or lowered.
+    // every host, and wherever the translator lifts guest code, interpreted or lowered.
     //
-    // The values are of one block, computed in order; the title's state changes only where
+    // The values are of one block, computed in order; the guest's state changes only where
     // the rule writes it, and the block ends where the rule ends it or goes on after the
     // instructions. Values given to an operation must be of the types it takes: a rule
     // whose bIL is not, or that ends nowhere though its last instruction ends the block, is
@@ -247,7 +247,7 @@ namespace bjit
         // A float rounded to an integer, of its type.
         virtual IRValue round(IRValue value, IRRounding rounding) = 0;
 
-        // A title general register, EAX to EDI or a part of one, as an integer of its width,
+        // A guest general register, EAX to EDI or a part of one, as an integer of its width,
         // and a new value for it.
         virtual IRValue readRegister(ZydisRegister reg) = 0;
         virtual void writeRegister(ZydisRegister reg, IRValue value) = 0;
@@ -264,8 +264,8 @@ namespace bjit
         virtual IRValue load(IRType type, const ZydisDecodedOperand& memory) = 0;
         virtual void store(const ZydisDecodedOperand& memory, IRValue value) = 0;
 
-        // Ends the block: goes on at the title's address, as a jump there would; returns
-        // from the title's function, as RET release would.
+        // Ends the block: goes on at the guest's address, as a jump there would; returns
+        // from the guest's function, as RET release would.
         virtual void jumpTo(Address address) = 0;
         virtual void returnFromFunction(std::uint16_t release) = 0;
 
@@ -273,7 +273,7 @@ namespace bjit
         ~IREmitter() = default;
     };
 
-    // Translates title instructions in its own way, in place of the translator's: for
+    // Translates guest instructions in its own way, in place of the translator's: for
     // instructions that run faster another way, or patterns of them. The translator asks
     // the rules, in the order they were added, about each instruction of each block it
     // translates; the first to take it translates it, and those it takes with it.
@@ -309,7 +309,7 @@ namespace bjit
         }
 
         // The same translation as bIL, which runs on every host and wherever the translator
-        // lifts title code: on amd64, where translate has none, and wherever title code is
+        // lifts guest code: on amd64, where translate has none, and wherever guest code is
         // interpreted. Returns false, having emitted nothing, where it has none; the
         // default. A rule has at least one of the two.
         virtual bool translateIR(IREmitter& emitter, std::uint32_t count) const

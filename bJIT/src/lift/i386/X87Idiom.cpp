@@ -1,7 +1,7 @@
 #include "lift/i386/X87Idiom.hpp"
 
 #include "bil/FlagIdiom.hpp"
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/X87Constant.hpp"
 
 #include <array>
@@ -335,7 +335,7 @@ namespace bjit::lift
             }
 
             // value, where it is an f80 op that rounds in the control word, as the host's
-            // x87 rounds in the title's.
+            // x87 rounds in the guest's.
             std::optional<std::uint32_t> rounded(std::uint32_t value) const
             {
                 const Op& op = opOf(value);

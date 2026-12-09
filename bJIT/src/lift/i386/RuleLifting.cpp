@@ -1,5 +1,5 @@
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <span>
 
 // Translation rules' bIL form: what TranslationRule::translateIR emits, lifted in place of
-// the instructions the rule took, through the lifter's own ways with title state.
+// the instructions the rule took, through the lifter's own ways with guest state.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -28,7 +28,7 @@ namespace bjit::lift
             IntegerComparison,
             FloatUnary,
             FloatBinary,
-            // Rounding in the title's environment.
+            // Rounding in the guest's environment.
             RoundedUnary,
             RoundedBinary,
             FloatComparison
@@ -127,8 +127,8 @@ namespace bjit::lift
             return kind == ZYDIS_REGCLASS_GPR8 || kind == ZYDIS_REGCLASS_GPR16 || kind == ZYDIS_REGCLASS_GPR32;
         }
 
-        // A memory operand through the title's flat segments or FS, of 32-bit registers.
-        bool isTitleMemory(const ZydisDecodedOperand& operand)
+        // A memory operand through the guest's flat segments or FS, of 32-bit registers.
+        bool isGuestMemory(const ZydisDecodedOperand& operand)
         {
             const auto addressing = [](ZydisRegister reg)
             {
@@ -171,7 +171,7 @@ namespace bjit::lift
             return m_Context.flagsLiveAfter(count);
         }
 
-        // The title's environment a float op of these types rounds in: the x87's control
+        // The guest's environment a float op of these types rounds in: the x87's control
         // word or MXCSR.
         Value environment(Type operand, Type result)
         {
@@ -318,7 +318,7 @@ namespace bjit::lift
 
         IRValue load(IRType type, const ZydisDecodedOperand& memory) override
         {
-            if (!usable() || !isTitleMemory(memory) || bil::bitWidth(typeOf(type)) != memory.size || type == IRType::I1)
+            if (!usable() || !isGuestMemory(memory) || bil::bitWidth(typeOf(type)) != memory.size || type == IRType::I1)
             {
                 return invalid();
             }
@@ -327,7 +327,7 @@ namespace bjit::lift
 
         void store(const ZydisDecodedOperand& memory, IRValue value) override
         {
-            if (!usable() || !isTitleMemory(memory) || !owns(value) || bil::bitWidth(typeOf(value)) != memory.size || typeOf(value) == Type::I1)
+            if (!usable() || !isGuestMemory(memory) || !owns(value) || bil::bitWidth(typeOf(value)) != memory.size || typeOf(value) == Type::I1)
             {
                 m_Valid = false;
                 return;

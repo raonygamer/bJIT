@@ -441,7 +441,7 @@ namespace bjit::bil
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
                 const U value = bjit::load<U>(get<Address>(frame, instruction->Operands[0]));
-                // Title memory is shared with other threads' translated code, which no C++
+                // Guest memory is shared with other threads' translated code, which no C++
                 // atomics describe: the fences give the host's ordering instructions, as
                 // translated code orders its accesses.
                 if constexpr (Order == Ordering::Shared)
@@ -521,14 +521,14 @@ namespace bjit::bil
                     frame.Journal->note(address, sizeof(Cell));
                 }
                 std::memcpy(toPointer<void>(address), &frame.Values[instruction->Operands[1]], sizeof(Cell));
-                TitleWrites::note(address, sizeof(Cell));
+                GuestWrites::note(address, sizeof(Cell));
                 return instruction + 1;
             }
         };
 
         // Serializes the locked accesses that straddle their type's alignment, which host
         // atomics cannot make. They are indivisible to each other, not to translated code;
-        // titles do not lock unaligned memory.
+        // guests do not lock unaligned memory.
         std::mutex s_UnalignedAtomics;
 
         template <typename U>
@@ -613,7 +613,7 @@ namespace bjit::bil
                     const U result = combine<U>(old, value);
                     std::memcpy(pointer, &result, sizeof(U));
                 }
-                TitleWrites::note(address, sizeof(U));
+                GuestWrites::note(address, sizeof(U));
                 put<U>(frame, instruction->Result, old);
                 return instruction + 1;
             }
@@ -647,13 +647,13 @@ namespace bjit::bil
                     expected = old;
                 }
                 // An i386 writes the destination either way.
-                TitleWrites::note(address, sizeof(U));
+                GuestWrites::note(address, sizeof(U));
                 put<U>(frame, instruction->Result, expected);
                 return instruction + 1;
             }
         };
 
-        // Title state at its home: Immediate is its offset in the state.
+        // Guest state at its home: Immediate is its offset in the state.
         template <std::size_t Size>
         const Instruction* getState(const Instruction* instruction, Frame& frame) noexcept
         {

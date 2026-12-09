@@ -1,5 +1,5 @@
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "lift/i386/X87Constant.hpp"
 
 // x87, as the slots FPR, FPUTop, FPUTags, C0 to C3 and FPUControl hold it: its registers

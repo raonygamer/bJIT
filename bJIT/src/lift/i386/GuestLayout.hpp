@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-// The title's i386 state as bIL slots, at their homes in ThreadContext: what the i386
+// The guest's i386 state as bIL slots, at their homes in ThreadContext: what the i386
 // lifter reads and writes, and the only place bIL's slots get i386 names.
 namespace bjit::lift
 {
@@ -51,5 +51,5 @@ namespace bjit::lift
     }
 
     // The layout, built once.
-    const bil::StateLayout& titleLayout();
+    const bil::StateLayout& guestLayout();
 }

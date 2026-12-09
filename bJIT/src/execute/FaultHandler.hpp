@@ -9,8 +9,8 @@ namespace bjit
 {
     class CodeCache;
 
-    // Where a fault in title memory goes when host code, the interpreter, made the access
-    // for the title: back to Point, set with setjmp, with Kind and FaultAddress recorded. A
+    // Where a fault in guest memory goes when host code, the interpreter, made the access
+    // for the guest: back to Point, set with setjmp, with Kind and FaultAddress recorded. A
     // thread's innermost one is current while it lives, and catches faults only while armed,
     // around the interpreter's run and nothing else, so that host code's own faults still
     // crash as they would.
@@ -40,10 +40,10 @@ namespace bjit
 
     // Turns CPU exceptions raised by translated code into stops: the handler records the
     // fault in the thread's context (R15) and resumes at the exit stub, which returns to the
-    // dispatcher. Access violations in title memory under an armed FaultRecovery go back to
+    // dispatcher. Access violations in guest memory under an armed FaultRecovery go back to
     // it. Exceptions elsewhere go to the handlers installed before.
     //
-    // Process-wide, so one may be installed at a time. Each thread that runs title code also
+    // Process-wide, so one may be installed at a time. Each thread that runs guest code also
     // needs a FaultStack.
     class FaultHandler
     {

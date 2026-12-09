@@ -1,7 +1,7 @@
 #include "lower/amd64/InstructionLowering.hpp"
 
 #include "execute/ThreadContext.hpp"
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 
 #include <array>
@@ -109,7 +109,7 @@ namespace bjit::lower::amd64
         // A slot's bit in the word its home is a byte of, from home's offset in it.
         std::uint32_t bitOf(std::uint32_t slot, std::size_t word)
         {
-            const bil::SlotHome home = lift::titleLayout().slot(slot).Home;
+            const bil::SlotHome home = lift::guestLayout().slot(slot).Home;
             return static_cast<std::uint32_t>((home.Offset - word) * 8 + home.Bit);
         }
 
@@ -254,7 +254,7 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // Puts the images back into the host's state, as the title's.
+            // Puts the images back into the host's state, as the guest's.
             void restore()
             {
                 x86::Assembler& a = m_Assembler;
@@ -467,7 +467,7 @@ namespace bjit::lower::amd64
                 storeResult(index, s_A, op.DataType);
             }
 
-            // By CL, borrowed from the title's ECX.
+            // By CL, borrowed from the guest's ECX.
             void shift(std::uint32_t index, const Op& op)
             {
                 x86::Assembler& a = m_Assembler;
@@ -603,8 +603,8 @@ namespace bjit::lower::amd64
 
             // Memory.
 
-            // The title memory at the address value, of size bytes; its address stays in B.
-            x86::Mem titleMemory(std::uint32_t value, std::uint32_t size)
+            // The guest memory at the address value, of size bytes; its address stays in B.
+            x86::Mem guestMemory(std::uint32_t value, std::uint32_t size)
             {
                 m_Assembler.mov(s_B.r32(), cell(value, 4));
                 if (m_Based)
@@ -621,17 +621,17 @@ namespace bjit::lower::amd64
                 x86::Assembler& a = m_Assembler;
                 a.mov(s_C.r32(), s_B.r32());
                 a.lea(s_Saved.r32(), x86::ptr(s_B, static_cast<std::int32_t>(size - 1)));
-                a.shr(s_C.r32(), TitleWrites::PageShift);
-                a.shr(s_Saved.r32(), TitleWrites::PageShift);
-                a.mov(x86::byte_ptr(marks::Map.r64(), s_C.r64()), TitleWrites::Written);
-                a.mov(x86::byte_ptr(marks::Map.r64(), s_Saved.r64()), TitleWrites::Written);
+                a.shr(s_C.r32(), GuestWrites::PageShift);
+                a.shr(s_Saved.r32(), GuestWrites::PageShift);
+                a.mov(x86::byte_ptr(marks::Map.r64(), s_C.r64()), GuestWrites::Written);
+                a.mov(x86::byte_ptr(marks::Map.r64(), s_Saved.r64()), GuestWrites::Written);
             }
 
             void load(std::uint32_t index, const Op& op)
             {
                 x86::Assembler& a = m_Assembler;
                 const std::uint32_t size = bil::bitWidth(op.DataType) / 8;
-                const x86::Mem memory = titleMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(op.Operands[0], size);
                 switch (size)
                 {
                 case 1:
@@ -665,7 +665,7 @@ namespace bjit::lower::amd64
                 {
                     loadValue(s_A, op.Operands[1]);
                 }
-                const x86::Mem memory = titleMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(op.Operands[0], size);
                 if (size == 16)
                 {
                     a.movdqu(memory, s_Vector);
@@ -677,7 +677,7 @@ namespace bjit::lower::amd64
                 markWritten(size);
             }
 
-            // RAX is the title's EAX, and is borrowed where the access compares with it.
+            // RAX is the guest's EAX, and is borrowed where the access compares with it.
             void atomic(std::uint32_t index, const Op& op)
             {
                 x86::Assembler& a = m_Assembler;
@@ -687,7 +687,7 @@ namespace bjit::lower::amd64
                 if (operation == bil::AtomicOperation::Add || operation == bil::AtomicOperation::Exchange)
                 {
                     loadValue(s_A, op.Operands[1]);
-                    const x86::Mem memory = titleMemory(op.Operands[0], size);
+                    const x86::Mem memory = guestMemory(op.Operands[0], size);
                     if (operation == bil::AtomicOperation::Add)
                     {
                         a.lock().xadd(memory, sized(s_A, type));
@@ -701,7 +701,7 @@ namespace bjit::lower::amd64
                     return;
                 }
                 a.mov(s_Saved, x86::rax);
-                const x86::Mem memory = titleMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(op.Operands[0], size);
                 if (size < 4)
                 {
                     a.movzx(x86::eax, memory);
@@ -741,7 +741,7 @@ namespace bjit::lower::amd64
                 a.mov(s_Saved, x86::rax);
                 a.mov(x86::rax, cell(op.Operands[1]));
                 loadValue(s_A, op.Operands[2]);
-                const x86::Mem memory = titleMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(op.Operands[0], size);
                 a.lock().cmpxchg(memory, sized(s_A, type), sized(x86::rax, type));
                 a.mov(s_A, x86::rax);
                 a.mov(x86::rax, s_Saved);
@@ -981,7 +981,7 @@ namespace bjit::lower::amd64
                 else
                 {
                     // At its home in the context.
-                    const std::uint32_t offset = lift::titleLayout().slot(slot).Home.Offset;
+                    const std::uint32_t offset = lift::guestLayout().slot(slot).Home.Offset;
                     switch (bil::bitWidth(op.DataType))
                     {
                     case 8:
@@ -1024,7 +1024,7 @@ namespace bjit::lower::amd64
                 }
                 else
                 {
-                    const std::uint32_t offset = lift::titleLayout().slot(slot).Home.Offset;
+                    const std::uint32_t offset = lift::guestLayout().slot(slot).Home.Offset;
                     const Type type = typeOf(value);
                     loadValue(s_A, value);
                     a.mov(field(offset, bil::bitWidth(type) / 8), sized(s_A, type));

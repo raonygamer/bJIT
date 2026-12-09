@@ -1,5 +1,5 @@
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 
 // MOVS, STOS, LODS, CMPS and SCAS. A repeated one is one element per pass: its block skips
 // it where ECX is zero, moves one element, and goes on at itself while ECX and, for CMPS and

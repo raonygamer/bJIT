@@ -15,40 +15,40 @@ namespace bjit
     // The host code that switches between bJIT and translated code, for the host's processor:
     // amd64/ExecutionStubTable.cpp or aarch64/ExecutionStubTable.cpp, which say which registers hold what.
     //
-    // enter saves the host's callee-saved state, loads the title's registers and flags from
+    // enter saves the host's callee-saved state, loads the guest's registers and flags from
     // the context into the registers translated code keeps them in, with the context, the
-    // title's base and what translated code marks its writes with, and jumps to its Target.
-    // Translated code leaves through exit, which stores the title's registers and flags
-    // back, restores the host state and returns from enter. Neither touches the title's
+    // guest's base and what translated code marks its writes with, and jumps to its Target.
+    // Translated code leaves through exit, which stores the guest's registers and flags
+    // back, restores the host state and returns from enter. Neither touches the guest's
     // stack.
     //
     // The host's stack pointer stays the host's: translated code runs below enter's frame,
-    // and a title call is a host call, so that its return is a host return, which the
+    // and a guest call is a host call, so that its return is a host return, which the
     // processor predicts. Each return frame holds the host code that goes on after a call; a
-    // return lands there, with the title address it returned to in a register, which that
+    // return lands there, with the guest address it returned to in a register, which that
     // code checks. Below enter's frame lies the sentinel, a frame for returns with no host
     // call to return to, which looks that address up in the indirect branch table and stays
-    // in place. Frames left by title code that does not return, such as a longjmp, are
-    // dropped whenever a stub finds them past StackLimit, and whenever the title leaves for
+    // in place. Frames left by guest code that does not return, such as a longjmp, are
+    // dropped whenever a stub finds them past StackLimit, and whenever the guest leaves for
     // the dispatcher.
     class ExecutionStubTable
     {
     public:
         using EnterFunction = void (*)(ThreadContext*);
-        // Host code that translated code runs, with the title's state in the context: the
+        // Host code that translated code runs, with the guest's state in the context: the
         // hooks of the instruction at EIP, or the host functions bound there. Returns 0 to go
         // on in translated code, or else to leave for the dispatcher, which goes on at EIP.
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
-        // titleBase is TitleSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost);
+        // guestBase is GuestSpace::base(), which is zero with identity addressing.
+        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost);
 
         void enter(ThreadContext& context) const
         {
             m_Enter(&context);
         }
 
-        // Translated code jumps here with the title's state live and EIP already stored.
+        // Translated code jumps here with the guest's state live and EIP already stored.
         void* exitAddress() const noexcept
         {
             return m_Exit;
@@ -60,24 +60,24 @@ namespace bjit
             return m_Miss;
         }
 
-        // Where a hooked instruction's translation goes first, with the title's registers live and EIP, HookNext and HookResume stored. It stores the
-        // title's state in the context, runs the hooks below the return frames, loads the
+        // Where a hooked instruction's translation goes first, with the guest's registers live and EIP, HookNext and HookResume stored. It stores the
+        // guest's state in the context, runs the hooks below the return frames, loads the
         // state back and goes on at HookResume, or leaves as exit does.
         void* hookAddress() const noexcept
         {
             return m_Hook;
         }
 
-        // Where a bound address's translation goes, with the title's registers live and EIP stored: as the hook stub, but it then returns to the EIP the
-        // host functions left, as the title's return does.
+        // Where a bound address's translation goes, with the guest's registers live and EIP stored: as the hook stub, but it then returns to the EIP the
+        // host functions left, as the guest's return does.
         void* callAddress() const noexcept
         {
             return m_Call;
         }
 
-        // Where lowered code calls a host function, with the title's registers and floating
+        // Where lowered code calls a host function, with the guest's registers and floating
         // state live and its flags kept elsewhere: R11 holds the function and R14 its
-        // argument, which it is called with after the context. It keeps the title's
+        // argument, which it is called with after the context. It keeps the guest's
         // registers and floating state, not the flags or R13, and returns to the caller.
         // amd64's only, null elsewhere; see lower/amd64/InstructionLowering.hpp.
         void* helperAddress() const noexcept

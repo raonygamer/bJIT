@@ -1,5 +1,5 @@
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 
 // Shifts and rotates. Each computes in 64 bits where the bits shifted out matter, so that
 // the last one out, CF, is kept. A count of zero, once masked, changes nothing, the flags

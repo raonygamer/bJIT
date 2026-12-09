@@ -78,9 +78,9 @@ namespace bjit::bil
         // overflows as signed values.
         SubBorrow,
         SubOverflow,
-        // The value at the i32 title address operand 0. Auxiliary is its Ordering.
+        // The value at the i32 guest address operand 0. Auxiliary is its Ordering.
         Load,
-        // Operand 1 is stored at the title address operand 0. Auxiliary is its Ordering.
+        // Operand 1 is stored at the guest address operand 0. Auxiliary is its Ordering.
         Store,
         // Applies AtomicOperation Immediate with operand 1 to the value at operand 0, as one
         // indivisible access, ordered as an i386's locked instruction. Its value is the one
@@ -212,14 +212,14 @@ namespace bjit::bil
         InsertLane,
         // The lanes' sign bits, lane i at bit i of an i32.
         SignMask,
-        // Title state in the slots Immediate names is at its homes here, and may be read or
+        // Guest state in the slots Immediate names is at its homes here, and may be read or
         // changed there: bit i names slot i, and slots from 64 on are always named. A hook
         // or watch's names every slot; an instruction a lowering runs as it is, its own.
         Barrier,
         // Stops with FaultKind Immediate, at this op's source instruction, when the i1
         // operand 0 is set.
         FaultIf,
-        // Leaves the block for Immediate, as Jump does, when the i1 operand 0 is set; title
+        // Leaves the block for Immediate, as Jump does, when the i1 operand 0 is set; guest
         // state is at its homes there.
         ExitIf,
         // Orders every earlier access before every later one, as MFENCE does.
@@ -234,7 +234,7 @@ namespace bjit::bil
         // Goes on at the i32 operand 0.
         Indirect,
         // Calls Immediate, whose return goes on at Auxiliary. The return address is already
-        // pushed, as title state.
+        // pushed, as guest state.
         Call,
         CallIndirect,
         // Returns to the i32 operand 0.
@@ -254,7 +254,7 @@ namespace bjit::bil
         // Anything else: ordered as an i386 orders it, loads with loads and stores with
         // stores.
         Shared,
-        // Reserved for device-like memory, should titles' ever need it.
+        // Reserved for device-like memory, should guests' ever need it.
         Device
     };
 

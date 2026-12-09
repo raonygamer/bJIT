@@ -34,7 +34,7 @@ namespace bjit::magnum
     // reach the new one at their next dispatch. Threads still in the old block finish
     // there: its code stays. A block invalidated or replaced meanwhile is not optimized.
     //
-    // Destroying the optimizer stops its thread; title threads must have stopped first,
+    // Destroying the optimizer stops its thread; guest threads must have stopped first,
     // as they tell it of the blocks they translate.
     class Optimizer
     {
@@ -67,7 +67,7 @@ namespace bjit::magnum
         const Log& m_Log;
         const std::atomic<bool>& m_StopRequested;
 
-        // Blocks title threads translated since the last scan.
+        // Blocks guest threads translated since the last scan.
         std::mutex m_Mutex;
         std::vector<const TranslatedBlock*> m_Arrived;
 

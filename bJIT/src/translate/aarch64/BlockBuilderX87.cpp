@@ -17,7 +17,7 @@
 // register is ever empty. What A64 has no instruction for, and the 80-bit formats, are host
 // functions on the context.
 //
-// Nothing here touches NZCV but FCOMI and the others that write EFLAGS, as the title's flags
+// Nothing here touches NZCV but FCOMI and the others that write EFLAGS, as the guest's flags
 // may be live across the rest.
 namespace bjit::a64translation
 {
@@ -402,7 +402,7 @@ namespace bjit::a64translation
         address(operand);
         if (operand.size == 64)
         {
-            m_Assembler.ldr(a64::x0, titleMemory(a64::w17));
+            m_Assembler.ldr(a64::x0, guestMemory(a64::w17));
             if (!relaxed(operand))
             {
                 m_Assembler.dmb(Imm(a64::Predicate::DB::kISHLD));
@@ -446,7 +446,7 @@ namespace bjit::a64translation
     void BlockBuilder::roundAsPrecision(const Vec& value)
     {
         // PC is the control word's bits 8 and 9. Direct3D sets 00, 24 bits, so results
-        // compare equal to the floats the title stores; 10 and 11 keep FP64's 53 bits. The
+        // compare equal to the floats the guest stores; 10 and 11 keep FP64's 53 bits. The
         // significand is rounded to nearest even in the integer bits, so the exponent keeps
         // its range as on the x87, where FCVT to single would overflow. Arithmetic results are
         // never signalling NaNs, which the rounding could turn into infinities.
@@ -491,7 +491,7 @@ namespace bjit::a64translation
 
     void BlockBuilder::callHelper(X87Helper helper, bool memory)
     {
-        // A host call keeps X19 to X28 and V8 to V15's low halves; the rest of the title's
+        // A host call keeps X19 to X28 and V8 to V15's low halves; the rest of the guest's
         // state, the parity register, the write marks, NZCV and the XMM and MMX registers,
         // waits on the stack, which is the host's.
         constexpr std::int32_t VectorBytes = 16 * 16;
@@ -679,7 +679,7 @@ namespace bjit::a64translation
                 {
                     m_Assembler.dmb(Imm(a64::Predicate::DB::kISHST));
                 }
-                m_Assembler.str(a64::x0, titleMemory(a64::w17));
+                m_Assembler.str(a64::x0, guestMemory(a64::w17));
                 if (first.mem.base != ZYDIS_REGISTER_ESP)
                 {
                     markWritten(a64::w17, 8);

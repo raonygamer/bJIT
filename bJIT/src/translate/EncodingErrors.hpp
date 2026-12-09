@@ -8,7 +8,7 @@
 
 namespace bjit
 {
-    // The first instruction AsmJit refused to emit, and in the translation of which title
+    // The first instruction AsmJit refused to emit, and in the translation of which guest
     // instruction: every emit returns whether it was emitted, and one refused leaves the code
     // without it, so a translation with one is not used.
     class EncodingErrors : public asmjit::ErrorHandler
@@ -26,7 +26,7 @@ namespace bjit
 
         bool Failed = false;
         std::string Message;
-        // The title instruction being translated, as the translator sets it.
+        // The guest instruction being translated, as the translator sets it.
         Address Current = 0;
         Address At = 0;
     };

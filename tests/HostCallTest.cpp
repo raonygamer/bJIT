@@ -40,9 +40,9 @@ namespace bjit::tests
         // FS base at the bottom of the same reservation.
         std::optional<ThreadStart> threadAt(Recompiler& recompiler, Address entry)
         {
-            auto base = recompiler.reserveTitleMemory(0x100000, 0x80000000, s_ThreadMemorySize);
+            auto base = recompiler.reserveGuestMemory(0x100000, 0x80000000, s_ThreadMemorySize);
             BJIT_CHECK(base);
-            if (!base || !recompiler.commitTitleMemory(*base, s_ThreadMemorySize))
+            if (!base || !recompiler.commitGuestMemory(*base, s_ThreadMemorySize))
             {
                 return std::nullopt;
             }
@@ -75,7 +75,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
-        const TestCase s_Cdecl("A bound title function leaves cdecl arguments to the caller", []
+        const TestCase s_Cdecl("A bound guest function leaves cdecl arguments to the caller", []
         {
             constexpr std::uint8_t code[] = {
                 0x6A, 0x05,                         // push 5
@@ -205,7 +205,7 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit && stop->Registers.EAX == 0xCAFE);
         });
 
-        const TestCase s_Threads("Title threads run on host threads of their own", []
+        const TestCase s_Threads("Guest threads run on host threads of their own", []
         {
             constexpr std::uint8_t code[] = {
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
@@ -278,7 +278,7 @@ namespace bjit::tests
             BJIT_CHECK(!recompiler.stopRequested());
         });
 
-        const TestCase s_RequestStop("A host function can stop the title", []
+        const TestCase s_RequestStop("A host function can stop the guest", []
         {
             constexpr std::uint8_t code[] = {
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
@@ -299,57 +299,57 @@ namespace bjit::tests
             BJIT_CHECK(waitError == ErrorCode::Running);
         });
 
-        const TestCase s_TitleMemory("Title memory is reserved, committed and released at title addresses", []
+        const TestCase s_GuestMemory("Guest memory is reserved, committed and released at guest addresses", []
         {
             Recompiler recompiler;
             // 64 KB, a multiple of every host's reservation granularity, so the end is exact.
-            auto base = recompiler.reserveTitleMemory(0x200000, 0x80000000, 0x10000);
+            auto base = recompiler.reserveGuestMemory(0x200000, 0x80000000, 0x10000);
             BJIT_CHECK(base);
             if (!base)
             {
                 return;
             }
             BJIT_CHECK(*base >= 0x200000);
-            BJIT_CHECK(recompiler.reserveTitleMemoryAt(*base, 0x1000).error().Code == ErrorCode::AddressInUse);
-            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x1800, 0x10));
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(*base, 0x1000).error().Code == ErrorCode::AddressInUse);
+            BJIT_CHECK(recompiler.commitGuestMemory(*base + 0x1800, 0x10));
             store<std::uint32_t>(*base + 0x1800, 0x11223344);
             BJIT_CHECK(load<std::uint32_t>(*base + 0x1800) == 0x11223344);
             BJIT_CHECK(load<std::uint32_t>(*base + 0x1000) == 0);
-            BJIT_CHECK(recompiler.decommitTitleMemory(*base + 0x1000, 0x1000));
-            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.decommitGuestMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.commitGuestMemory(*base + 0x1000, 0x1000));
             BJIT_CHECK(load<std::uint32_t>(*base + 0x1800) == 0);
-            BJIT_CHECK(recompiler.commitTitleMemory(*base + 0xF000, 0x2000).error().Code == ErrorCode::NotFound);
-            BJIT_CHECK(recompiler.releaseTitleMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
-            BJIT_CHECK(recompiler.releaseTitleMemory(*base));
-            auto again = recompiler.reserveTitleMemoryAt(*base, 0x1000);
+            BJIT_CHECK(recompiler.commitGuestMemory(*base + 0xF000, 0x2000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.releaseGuestMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.releaseGuestMemory(*base));
+            auto again = recompiler.reserveGuestMemoryAt(*base, 0x1000);
             BJIT_CHECK(again && *again == *base);
         });
 
-        const TestCase s_MirroredMemory("Mirrored title memory is one memory at two addresses", []
+        const TestCase s_MirroredMemory("Mirrored guest memory is one memory at two addresses", []
         {
             Recompiler recompiler;
             constexpr Address base = 0x40000000;
             constexpr Address mirror = 0x50000000;
-            auto reserved = recompiler.reserveMirroredTitleMemoryAt(base, mirror, 0x20000);
+            auto reserved = recompiler.reserveMirroredGuestMemoryAt(base, mirror, 0x20000);
             BJIT_CHECK(reserved && *reserved == base);
             if (!reserved)
             {
                 return;
             }
-            BJIT_CHECK(recompiler.reserveTitleMemoryAt(mirror, 0x10000).error().Code == ErrorCode::AddressInUse);
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(mirror, 0x10000).error().Code == ErrorCode::AddressInUse);
             // Committed through the mirror, written through the base, read through both.
-            BJIT_CHECK(recompiler.commitTitleMemory(mirror + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.commitGuestMemory(mirror + 0x1000, 0x1000));
             store<std::uint32_t>(base + 0x1004, 0xCAFEF00D);
             BJIT_CHECK(load<std::uint32_t>(mirror + 0x1004) == 0xCAFEF00D);
             store<std::uint32_t>(mirror + 0x1008, 0x12345678);
             BJIT_CHECK(load<std::uint32_t>(base + 0x1008) == 0x12345678);
             // Decommitted pages come back zeroed at both addresses.
-            BJIT_CHECK(recompiler.decommitTitleMemory(base + 0x1000, 0x1000));
-            BJIT_CHECK(recompiler.commitTitleMemory(base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.decommitGuestMemory(base + 0x1000, 0x1000));
+            BJIT_CHECK(recompiler.commitGuestMemory(base + 0x1000, 0x1000));
             BJIT_CHECK(load<std::uint32_t>(base + 0x1004) == 0);
             BJIT_CHECK(load<std::uint32_t>(mirror + 0x1008) == 0);
-            BJIT_CHECK(recompiler.releaseTitleMemory(base));
-            auto again = recompiler.reserveTitleMemoryAt(mirror, 0x10000);
+            BJIT_CHECK(recompiler.releaseGuestMemory(base));
+            auto again = recompiler.reserveGuestMemoryAt(mirror, 0x10000);
             BJIT_CHECK(again && *again == mirror);
         });
 
@@ -369,7 +369,7 @@ namespace bjit::tests
             return pages;
         }
 
-        const TestCase s_TrackedWrites("Writes to tracked title memory are reported once, through either view", []
+        const TestCase s_TrackedWrites("Writes to tracked guest memory are reported once, through either view", []
         {
             constexpr std::uint8_t code[] = {
                 0xC7, 0x05, 0x04, 0x30, 0x00, 0x40, 0xDD, 0xCC, 0xBB, 0xAA, // mov dword [0x40003004], 0xAABBCCDD
@@ -379,42 +379,42 @@ namespace bjit::tests
             Recompiler recompiler = loadCode(code);
             constexpr Address base = 0x40000000;
             constexpr Address mirror = 0x50000000;
-            BJIT_CHECK(recompiler.reserveMirroredTitleMemoryAt(base, mirror, 0x10000));
-            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x8000));
+            BJIT_CHECK(recompiler.reserveMirroredGuestMemoryAt(base, mirror, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(base, 0x8000));
             std::vector<AddressRange> written;
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written).error().Code == ErrorCode::Unsupported);
-            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(recompiler.trackGuestWrites(base, 0x10000));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written));
             BJIT_CHECK(written.empty());
 
             // Host code, through each view.
             store<std::uint32_t>(base + 0x1000, 1);
             store<std::uint32_t>(mirror + 0x2000, 2);
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written));
             BJIT_CHECK((pagesOf(written) == std::vector<Address>{ base + 0x1000, base + 0x2000 }));
             written.clear();
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written));
             BJIT_CHECK(written.empty());
 
-            // Title code, reported at the addresses of the view asked about.
+            // Guest code, reported at the addresses of the view asked about.
             const auto stop = run(recompiler);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(load<std::uint32_t>(mirror + 0x3004) == 0xAABBCCDD);
             BJIT_CHECK(load<std::uint32_t>(base + 0x5008) == 1);
-            BJIT_CHECK(recompiler.takeTitleWrites(mirror, 0x8000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(mirror, 0x8000, written));
             BJIT_CHECK((pagesOf(written) == std::vector<Address>{ mirror + 0x3000, mirror + 0x5000 }));
             written.clear();
 
             // Decommitting counts as writing, and pages stay tracked once committed again.
-            BJIT_CHECK(recompiler.decommitTitleMemory(base + 0x6000, 0x1000));
-            BJIT_CHECK(recompiler.commitTitleMemory(base + 0x6000, 0x1000));
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(recompiler.decommitGuestMemory(base + 0x6000, 0x1000));
+            BJIT_CHECK(recompiler.commitGuestMemory(base + 0x6000, 0x1000));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written));
             BJIT_CHECK(pagesOf(written) == std::vector<Address>{ base + 0x6000 });
             written.clear();
             store<std::uint32_t>(base + 0x6000, 3);
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x8000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x8000, written));
             BJIT_CHECK(pagesOf(written) == std::vector<Address>{ base + 0x6000 });
-            BJIT_CHECK(recompiler.releaseTitleMemory(base));
+            BJIT_CHECK(recompiler.releaseGuestMemory(base));
         });
 
         const TestCase s_TrackedWritesAcross("Write tracking spans reservations and skips what is not reserved", []
@@ -425,21 +425,21 @@ namespace bjit::tests
             constexpr Address untracked = 0x60040000;
             for (const Address base : { first, second, untracked })
             {
-                BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
-                BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
+                BJIT_CHECK(recompiler.reserveGuestMemoryAt(base, 0x10000));
+                BJIT_CHECK(recompiler.commitGuestMemory(base, 0x10000));
             }
-            BJIT_CHECK(recompiler.trackTitleWrites(first, untracked - first));
+            BJIT_CHECK(recompiler.trackGuestWrites(first, untracked - first));
             store<std::uint32_t>(first + 0xF000, 1);
             store<std::uint32_t>(second, 2);
             std::vector<AddressRange> written;
-            BJIT_CHECK(recompiler.takeTitleWrites(first, untracked - first, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(first, untracked - first, written));
             BJIT_CHECK((pagesOf(written) == std::vector<Address>{ first + 0xF000, second }));
             written.clear();
-            BJIT_CHECK(recompiler.takeTitleWrites(first, untracked - first + 0x1000, written).error().Code == ErrorCode::Unsupported);
-            BJIT_CHECK(recompiler.trackTitleWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(recompiler.takeGuestWrites(first, untracked - first + 0x1000, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(recompiler.trackGuestWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
         });
 
-        const TestCase s_StoresMarked("Title stores mark the pages they write, and keep the flags", []
+        const TestCase s_StoresMarked("Guest stores mark the pages they write, and keep the flags", []
         {
             constexpr std::uint8_t code[] = {
                 0xB8, 0x00, 0x10, 0x00, 0x40,       // mov eax, 0x40001000
@@ -466,15 +466,15 @@ namespace bjit::tests
             };
             Recompiler recompiler = loadCode(code);
             constexpr Address base = 0x40000000;
-            BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
-            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
-            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(base, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(base, 0x10000));
+            BJIT_CHECK(recompiler.trackGuestWrites(base, 0x10000));
             const auto stop = run(recompiler);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(load<std::uint8_t>(base + 0xD004) == 1);
             BJIT_CHECK(load<std::uint32_t>(base + 0x4000) == base + 0x4000);
             std::vector<AddressRange> written;
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x10000, written));
             // Exactly the pages written: fills from their first byte to their last, in either
             // direction, and single stores the pages of their first and last bytes.
             std::vector<Address> expected;
@@ -484,7 +484,7 @@ namespace bjit::tests
             }
             BJIT_CHECK(pagesOf(written) == expected);
             written.clear();
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x10000, written));
             BJIT_CHECK(written.empty());
         });
 
@@ -514,9 +514,9 @@ namespace bjit::tests
             };
             Recompiler recompiler = loadCode(code);
             constexpr Address base = 0x40000000;
-            BJIT_CHECK(recompiler.reserveTitleMemoryAt(base, 0x10000));
-            BJIT_CHECK(recompiler.commitTitleMemory(base, 0x10000));
-            BJIT_CHECK(recompiler.trackTitleWrites(base, 0x10000));
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(base, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(base, 0x10000));
+            BJIT_CHECK(recompiler.trackGuestWrites(base, 0x10000));
             const auto stop = run(recompiler);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(load<std::uint32_t>(base + 0x1FFC) == 0x11223344);
@@ -524,7 +524,7 @@ namespace bjit::tests
             BJIT_CHECK(load<std::uint32_t>(base + 0xD000) == base + 0xB000);
             BJIT_CHECK(load<std::uint32_t>(base + 0xF004) == 0x11223344);
             std::vector<AddressRange> written;
-            BJIT_CHECK(recompiler.takeTitleWrites(base, 0x10000, written));
+            BJIT_CHECK(recompiler.takeGuestWrites(base, 0x10000, written));
             std::vector<Address> expected;
             for (const Address page : { 0x1000u, 0x2000u, 0x3000u, 0x5000u, 0x7000u, 0x9000u, 0xB000u, 0xD000u, 0xF000u })
             {
@@ -533,7 +533,7 @@ namespace bjit::tests
             BJIT_CHECK(pagesOf(written) == expected);
         });
 
-        // A title function at s_FunctionAddress, after padding: EAX = [esp + 4] + [esp + 8] + ECX.
+        // A guest function at s_FunctionAddress, after padding: EAX = [esp + 4] + [esp + 8] + ECX.
         std::vector<std::uint8_t> withSumFunction(std::span<const std::uint8_t> entry)
         {
             std::vector<std::uint8_t> code(entry.begin(), entry.end());
@@ -549,7 +549,7 @@ namespace bjit::tests
             return code;
         }
 
-        const TestCase s_CallFromHost("A host thread that is no title thread calls a title function", []
+        const TestCase s_CallFromHost("A host thread that is no guest thread calls a guest function", []
         {
             constexpr std::uint8_t entry[] = { 0xC3 }; // ret
             const std::vector<std::uint8_t> code = withSumFunction(entry);
@@ -557,13 +557,13 @@ namespace bjit::tests
             constexpr std::uint32_t stack[] = { 3, 4 };
             constexpr RegisterValue registers[] = { { Register::ECX, 10 } };
             BJIT_CHECK(Recompiler::currentThread() == 0);
-            const TitleCallResult first = recompiler.call(s_FunctionAddress, stack, registers);
-            BJIT_CHECK(first.Status == TitleCallStatus::Returned && first.EAX == 17 && first.EDX == 0x99);
+            const GuestCallResult first = recompiler.call(s_FunctionAddress, stack, registers);
+            BJIT_CHECK(first.Status == GuestCallStatus::Returned && first.EAX == 17 && first.EDX == 0x99);
             const ThreadID attached = Recompiler::currentThread();
             BJIT_CHECK(attached != 0);
             // The thread stays attached for its later calls.
-            const TitleCallResult second = recompiler.call(s_FunctionAddress, stack);
-            BJIT_CHECK(second.Status == TitleCallStatus::Returned && second.EAX == 7);
+            const GuestCallResult second = recompiler.call(s_FunctionAddress, stack);
+            BJIT_CHECK(second.Status == GuestCallStatus::Returned && second.EAX == 7);
             BJIT_CHECK(Recompiler::currentThread() == attached);
         });
 
@@ -604,8 +604,8 @@ namespace bjit::tests
                     const std::uint32_t stack[] = { index, 1 };
                     for (int call = 0; call < 100; call++)
                     {
-                        const TitleCallResult result = recompiler.call(s_FunctionAddress, stack);
-                        if (result.Status == TitleCallStatus::Returned && result.EAX == index + 1)
+                        const GuestCallResult result = recompiler.call(s_FunctionAddress, stack);
+                        if (result.Status == GuestCallStatus::Returned && result.EAX == index + 1)
                         {
                             sums++;
                         }
@@ -624,7 +624,7 @@ namespace bjit::tests
             BJIT_CHECK(attached == detached);
         });
 
-        const TestCase s_CallFromHook("A hook's call into the title keeps the thread's registers", []
+        const TestCase s_CallFromHook("A hook's call into the guest keeps the thread's registers", []
         {
             constexpr std::uint8_t entry[] = {
                 0xB8, 0x55, 0x00, 0x00, 0x00,       // mov eax, 0x55
@@ -640,8 +640,8 @@ namespace bjit::tests
             {
                 constexpr std::uint32_t stack[] = { 20, 30 };
                 constexpr RegisterValue registers[] = { { Register::ECX, 100 } };
-                const TitleCallResult result = recompiler.call(s_FunctionAddress, stack, registers);
-                called = result.Status == TitleCallStatus::Returned ? result.EAX : 0;
+                const GuestCallResult result = recompiler.call(s_FunctionAddress, stack, registers);
+                called = result.Status == GuestCallStatus::Returned ? result.EAX : 0;
             });
             const auto stop = run(recompiler);
             if (!stop)

@@ -33,7 +33,7 @@ namespace bjit::bil
         // Constants and slot numbers, targets and stop reasons, as Opcode describes.
         std::uint64_t Immediate = 0;
         std::uint32_t Auxiliary = 0;
-        // The title instruction it was lifted from.
+        // The guest instruction it was lifted from.
         Address Source = 0;
     };
 
@@ -46,12 +46,12 @@ namespace bjit::bil
         return slot >= 64 || ((barrier.Immediate >> slot) & 1) != 0;
     }
 
-    // One block of title code in bIL: its ops in order, every value defined before it is
+    // One block of guest code in bIL: its ops in order, every value defined before it is
     // used, and a terminator last. Builder writes it, and Verifier checks it.
     struct Block
     {
         const StateLayout* Layout = nullptr;
-        // The title address the block starts at.
+        // The guest address the block starts at.
         Address Start = 0;
         std::vector<Op> Ops;
 

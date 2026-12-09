@@ -44,7 +44,7 @@ set(BJIT_SOURCES
     src/lift/i386/WideIdiom.cpp
     src/lift/i386/StringIdiom.cpp
     src/lift/i386/X87Idiom.cpp
-    src/lift/i386/TitleLayout.cpp
+    src/lift/i386/GuestLayout.cpp
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
@@ -62,8 +62,8 @@ set(BJIT_SOURCES
     src/magnum/StateForwarding.cpp
     src/memory/AddressReservation.cpp
     src/memory/CommitMap.cpp
-    src/memory/TitleArena.cpp
-    src/memory/TitleMemory.cpp
+    src/memory/GuestArena.cpp
+    src/memory/GuestMemory.cpp
     src/memory/WriteWatch.cpp
     src/support/Log.cpp
     src/translate/BlockLinker.cpp

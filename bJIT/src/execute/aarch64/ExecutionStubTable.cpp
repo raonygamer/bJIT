@@ -13,9 +13,9 @@
 #include <cstddef>
 #include <format>
 
-// The A64 stubs. enter jumps to Target with the title's state where aarch64/Registers.hpp says;
+// The A64 stubs. enter jumps to Target with the guest's state where aarch64/Registers.hpp says;
 // a return frame is 16 bytes, the host code a return lands in at its start, and a return
-// lands there with the title address it returned to in W15. The context's EFLAGS is the
+// lands there with the guest address it returned to in W15. The context's EFLAGS is the
 // i386's, which enter and exit convert from and to NZCV and the parity register.
 namespace bjit
 {
@@ -61,15 +61,15 @@ namespace bjit
             a.add(a64::sp, a64::sp, SavedSize);
         }
 
-        // The title's registers, flags and FPCR from the context, and what translated code
+        // The guest's registers, flags and FPCR from the context, and what translated code
         // keeps besides: the base and the write marks' map.
-        void loadState(a64::Assembler& a, std::uintptr_t titleBase, std::uintptr_t marks)
+        void loadState(a64::Assembler& a, std::uintptr_t guestBase, std::uintptr_t marks)
         {
-            a.mov(Base, titleBase);
+            a.mov(Base, guestBase);
             a.mov(Marks, marks);
             for (std::uint32_t i = 0; i < 8; i++)
             {
-                a.ldr(title(i), field(offsetof(ThreadContext, GPR) + i * 4));
+                a.ldr(guest(i), field(offsetof(ThreadContext, GPR) + i * 4));
             }
             a.ldr(a64::w9, field(offsetof(ThreadContext, EFLAGS)));
             decomposeFlags(a, a64::w9, a64::w10, a64::w11);
@@ -87,12 +87,12 @@ namespace bjit
             loadFPCR(a, a64::w9, a64::w10, a64::w11);
         }
 
-        // The title's registers and flags into the context, and the host's FPCR back.
+        // The guest's registers and flags into the context, and the host's FPCR back.
         void storeState(a64::Assembler& a)
         {
             for (std::uint32_t i = 0; i < 8; i++)
             {
-                a.str(title(i), field(offsetof(ThreadContext, GPR) + i * 4));
+                a.str(guest(i), field(offsetof(ThreadContext, GPR) + i * 4));
             }
             a.ldr(a64::w9, field(offsetof(ThreadContext, EFLAGS)));
             composeFlags(a, a64::w9, a64::w9, a64::w10, a64::w11);
@@ -112,7 +112,7 @@ namespace bjit
             a.msr(FPCR, a64::x16);
         }
 
-        // Goes on at the title address in W15 through the indirect branch table, as
+        // Goes on at the guest address in W15 through the indirect branch table, as
         // the A64 translation's indirect exits do.
         void lookUp(a64::Assembler& a)
         {
@@ -124,14 +124,14 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost)
     {
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;
         code.set_error_handler(&errors);
         a64::Assembler a(&code);
-        const auto marks = reinterpret_cast<std::uintptr_t>(TitleWrites::s_Marks.Pages);
+        const auto marks = reinterpret_cast<std::uintptr_t>(GuestWrites::s_Marks.Pages);
         Label exit = a.new_label();
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
@@ -148,11 +148,11 @@ namespace bjit
         a.str(a64::x16, a64::ptr_pre(a64::sp, -FrameSize));
         a.sub(a64::x16, a64::sp, ReturnStackBudget);
         a.str(a64::x16, field(offsetof(ThreadContext, StackLimit)));
-        loadState(a, titleBase, marks);
+        loadState(a, guestBase, marks);
         a.ldr(a64::x16, field(offsetof(ThreadContext, Target)));
         a.br(a64::x16);
 
-        // exit: the title's state is live.
+        // exit: the guest's state is live.
         a.bind(exit);
         storeState(a);
         a.ldr(a64::x16, field(offsetof(ThreadContext, HostRSP)));
@@ -168,14 +168,14 @@ namespace bjit
         a.str(Target, field(offsetof(ThreadContext, EIP)));
         a.b(exit);
 
-        // sentinel: a return with no host call to return to, the title address in W15. The
+        // sentinel: a return with no host call to return to, the guest address in W15. The
         // frame stays for the next one.
         a.bind(sentinel);
         a.sub(a64::sp, a64::sp, FrameSize);
         lookUp(a);
 
         // hook and call: as exit, but host code runs below the return frames, and the
-        // title's state is loaded back after it. Frames past StackLimit are dropped first,
+        // guest's state is loaded back after it. Frames past StackLimit are dropped first,
         // down to the sentinel.
         Label leave = a.new_label();
         const auto runHost = [&](HostRunner runner, Label resume)
@@ -198,7 +198,7 @@ namespace bjit
             a.ldr(a64::x16, field(offsetof(ThreadContext, ReturnStack)));
             a.mov(a64::sp, a64::x16);
             // The host code may have changed what translated code marks its writes with.
-            loadState(a, titleBase, marks);
+            loadState(a, guestBase, marks);
             a.b(resume);
         };
 
@@ -211,7 +211,7 @@ namespace bjit
         a.br(a64::x16);
 
         // Back to the return frame at SP, with the EIP the host functions left in W15, as
-        // the title's return goes.
+        // the guest's return goes.
         Label call = a.new_label();
         Label callResume = a.new_label();
         a.bind(call);
@@ -221,7 +221,7 @@ namespace bjit
         a.ldr(a64::x30, a64::ptr_post(a64::sp, FrameSize));
         a.ret(a64::x30);
 
-        // The title's state is in the context, with EIP where it goes on.
+        // The guest's state is in the context, with EIP where it goes on.
         a.bind(leave);
         a.ldr(a64::x16, field(offsetof(ThreadContext, HostRSP)));
         a.mov(a64::sp, a64::x16);

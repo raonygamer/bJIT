@@ -2,7 +2,7 @@
 
 #include "bil/FlagIdiom.hpp"
 #include "bil/ValueForm.hpp"
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include <algorithm>
 #include <array>

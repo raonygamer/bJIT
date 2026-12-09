@@ -87,10 +87,10 @@ namespace bjit
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             if (s_Cache)
             {
-                if (const auto address = s_Cache->titleAddressAt(programCounter(machine)))
+                if (const auto address = s_Cache->guestAddressAt(programCounter(machine)))
                 {
                     auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
-                    // Return frames left by title code that did not return ran out of host
+                    // Return frames left by guest code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
                     // again. See ExecutionStubTable.
                     const std::uintptr_t stack = stackPointer(machine);
@@ -108,16 +108,16 @@ namespace bjit
                     return;
                 }
             }
-            // The interpreter's access to title memory: back to where it was armed. The signal
+            // The interpreter's access to guest memory: back to where it was armed. The signal
             // is not blocked in the handler (SA_NODEFER), so leaving it by longjmp leaves the
             // mask as it was.
             FaultRecovery* recovery = FaultRecovery::current();
             const auto faulted = reinterpret_cast<std::uintptr_t>(info->si_addr);
-            if (recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - TitleSpace::base() <= UINT32_MAX)
+            if (recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - GuestSpace::base() <= UINT32_MAX)
             {
                 recovery->Armed = false;
                 recovery->Kind = FaultKind::AccessViolation;
-                recovery->FaultAddress = static_cast<Address>(faulted - TitleSpace::base());
+                recovery->FaultAddress = static_cast<Address>(faulted - GuestSpace::base());
                 std::longjmp(recovery->Point, 1);
             }
             // Not translated code: hand the signal on as if bJIT were not there.

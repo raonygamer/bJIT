@@ -14,7 +14,7 @@ namespace bjit
     // Where bJIT's lines go. A category that is off costs one relaxed load: lines are only
     // formatted for categories that are on. Without BJIT_LOGGING, nothing is.
     //
-    // Thread-safe, also while title threads write: a line being written when the sink
+    // Thread-safe, also while guest threads write: a line being written when the sink
     // changes goes to the one before.
     class Log
     {

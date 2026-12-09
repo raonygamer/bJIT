@@ -108,7 +108,7 @@ namespace
         std::println("  esp {:08x}  ebp {:08x}  esi {:08x}  edi {:08x}  eflags {:08x}", r.ESP, r.EBP, r.ESI, r.EDI, r.EFLAGS);
     }
 
-    // The title's stack lives at its own address, so it stays readable after the stop.
+    // The guest's stack lives at its own address, so it stays readable after the stop.
     void printStack(const bjit::RegisterState& registers, const bjit::XBEImage& image, std::uint32_t stackSize)
     {
         std::print("  stack");

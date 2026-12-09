@@ -16,11 +16,11 @@
 #include <format>
 #include <iterator>
 
-// The x86-64 stubs. enter jumps to Target with R15 holding the context, R9 the title's ESP
+// The x86-64 stubs. enter jumps to Target with R15 holding the context, R9 the guest's ESP
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
-// addressing, R12 holds the title's base and R9 the title's ESP plus that base. A return
-// lands in its frame's host code with the title address it returned to in R14D. EFLAGS
-// is RFLAGS. Translated and lowered code keep the title's x87 in the host's (see
+// addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
+// lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
+// is RFLAGS. Translated and lowered code keep the guest's x87 in the host's (see
 // amd64/FloatState.hpp): lowered code's goes into the context where host code may read it,
 // and back.
 namespace bjit
@@ -40,7 +40,7 @@ namespace bjit
         // ones of either.
         const x86::Gp s_CalleeSaved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
         const x86::Gp s_CallerSaved[] = { x86::rax, x86::rcx, x86::rdx, x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
-        // Windows also preserves XMM6-15; the title can only touch XMM0-7.
+        // Windows also preserves XMM6-15; the guest can only touch XMM0-7.
         constexpr std::uint32_t s_SavedXMMCount = 10;
         // After 8 pushes the stack is 8 bytes off alignment.
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
@@ -50,9 +50,9 @@ namespace bjit
         constexpr std::int32_t ReturnStackBudget = 128 * 1024;
         constexpr std::size_t ESP = 4;
 
-        // The title's registers from the context, ESP into R9, plus the base where there
+        // The guest's registers from the context, ESP into R9, plus the base where there
         // is one; MOV and LEA leave the flags alone.
-        void loadRegisters(x86::Assembler& a, std::uintptr_t titleBase)
+        void loadRegisters(x86::Assembler& a, std::uintptr_t guestBase)
         {
             for (std::uint32_t i = 0; i < 8; i++)
             {
@@ -62,13 +62,13 @@ namespace bjit
                 }
             }
             a.mov(x86::r9d, field(offsetof(ThreadContext, GPR) + ESP * 4, 4));
-            if (titleBase != 0)
+            if (guestBase != 0)
             {
                 a.lea(x86::r9, x86::ptr(x86::r9, x86::r12));
             }
         }
 
-        // The title's registers into the context; with a base, R9's low half is ESP.
+        // The guest's registers into the context; with a base, R9's low half is ESP.
         void storeRegisters(x86::Assembler& a)
         {
             for (std::uint32_t i = 0; i < 8; i++)
@@ -77,7 +77,7 @@ namespace bjit
             }
         }
 
-        // Goes on at the title address in R14D through the indirect branch table, as
+        // Goes on at the guest address in R14D through the indirect branch table, as
         // Translator's indirectExit does.
         void lookUp(x86::Assembler& a)
         {
@@ -88,7 +88,7 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t titleBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost)
     {
         CodeHolder code;
         code.init(runtime.environment());
@@ -129,18 +129,18 @@ namespace bjit
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
         }
-        if (titleBase != 0)
+        if (guestBase != 0)
         {
-            a.mov(x86::r12, titleBase);
+            a.mov(x86::r12, guestBase);
         }
-        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Marks.Pages));
+        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
         // Flags last, as MOV and LEA leave them.
         a.push(field(offsetof(ThreadContext, EFLAGS), 8));
         a.popfq();
-        loadRegisters(a, titleBase);
+        loadRegisters(a, guestBase);
         a.jmp(field(offsetof(ThreadContext, Target), 8));
 
-        // exit: R15 is the context, the title's registers are live.
+        // exit: R15 is the context, the guest's registers are live.
         a.bind(exit);
         storeRegisters(a);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
@@ -180,17 +180,17 @@ namespace bjit
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
 
-        // sentinel: a return with no host call to return to, the title address in R14D.
+        // sentinel: a return with no host call to return to, the guest address in R14D.
         // The frame stays for the next one.
         a.bind(sentinel);
         a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
         lookUp(a);
 
         // hook and call: as exit, but host code runs below the return frames, 16-byte
-        // aligned, and the title's state is loaded back after it. Frames past StackLimit
-        // are dropped first, down to the sentinel. A hook may run anywhere in the title's
+        // aligned, and the guest's state is loaded back after it. Frames past StackLimit
+        // are dropped first, down to the sentinel. A hook may run anywhere in the guest's
         // code, where the x87 stack and XMM8-15, which hold stack values, may be live:
-        // those stay on the host stack. A call runs where the title calls a function, with
+        // those stay on the host stack. A call runs where the guest calls a function, with
         // none of them live.
         Label leave = a.new_label();
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
@@ -247,11 +247,11 @@ namespace bjit
             }
             a.mov(x86::rsp, field(offsetof(ThreadContext, ReturnStack), 8));
             // The host code may have changed what translated code marks its writes with.
-            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(TitleWrites::s_Marks.Pages));
+            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
             a.push(field(offsetof(ThreadContext, EFLAGS), 8));
             a.popfq();
             // From here on, MOV, LEA, RET and JMP leave the flags as loaded.
-            loadRegisters(a, titleBase);
+            loadRegisters(a, guestBase);
             a.jmp(resume);
         };
 
@@ -263,7 +263,7 @@ namespace bjit
         a.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))));
 
         // Back to the return frame at RSP, with the EIP the host functions left in R14D, as
-        // the title's return goes.
+        // the guest's return goes.
         Label call = a.new_label();
         Label callResume = a.new_label();
         a.bind(call);
@@ -272,7 +272,7 @@ namespace bjit
         a.mov(x86::r14d, field(offsetof(ThreadContext, EIP), 4));
         a.ret();
 
-        // The title's state is in the context, with EIP where it goes on.
+        // The guest's state is in the context, with EIP where it goes on.
         a.bind(leave);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
@@ -280,7 +280,7 @@ namespace bjit
         // helper: calls the function in R11 with the context and R14, below the caller's
         // frames, 16-byte aligned, after dropping return frames past StackLimit as the hook
         // stub does, keeping the return address. The host ABIs' caller-saved registers and
-        // the floating state, which FXSAVE keeps, are the title's and come back as they
+        // the floating state, which FXSAVE keeps, are the guest's and come back as they
         // were; the flags and R13 are the caller's to keep, as lowered code keeps them.
         Label helper = a.new_label();
         a.bind(helper);

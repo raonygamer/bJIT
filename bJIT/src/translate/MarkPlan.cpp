@@ -9,7 +9,7 @@ namespace bjit
 {
     namespace
     {
-        constexpr std::int64_t s_PageSize = std::int64_t{ 1 } << TitleWrites::PageShift;
+        constexpr std::int64_t s_PageSize = std::int64_t{ 1 } << GuestWrites::PageShift;
 
         ZydisRegister widened(ZydisRegister reg)
         {

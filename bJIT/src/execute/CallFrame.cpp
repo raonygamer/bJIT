@@ -8,7 +8,7 @@ namespace bjit
         constexpr std::uint32_t s_FirstArgumentOffset = 4;
     }
 
-    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller) noexcept :
+    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, GuestCaller* caller) noexcept :
         m_Registers(registers),
         m_Caller(caller),
         m_Thread(thread),
@@ -16,7 +16,7 @@ namespace bjit
     {
     }
 
-    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, TitleCaller* caller, Address function, const void* chain, std::uint32_t layer) noexcept :
+    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, GuestCaller* caller, Address function, const void* chain, std::uint32_t layer) noexcept :
         m_Registers(registers),
         m_Caller(caller),
         m_Function(function),
@@ -27,14 +27,14 @@ namespace bjit
     {
     }
 
-    TitleCallResult CallFrame::callOriginal()
+    GuestCallResult CallFrame::callOriginal()
     {
         if (!m_Caller || m_Ended || m_Function == 0)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
-        const TitleCallResult result = m_Caller->callOriginal(*this);
-        m_Ended = result.Status != TitleCallStatus::Returned;
+        const GuestCallResult result = m_Caller->callOriginal(*this);
+        m_Ended = result.Status != GuestCallStatus::Returned;
         return result;
     }
 
@@ -55,14 +55,14 @@ namespace bjit
         return load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + s_FirstArgumentOffset + index * 4);
     }
 
-    TitleCallResult CallFrame::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult CallFrame::call(Address function, std::span<const std::uint32_t> arguments)
     {
         if (!m_Caller || m_Ended)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
-        const TitleCallResult result = m_Caller->call(function, arguments);
-        m_Ended = result.Status != TitleCallStatus::Returned;
+        const GuestCallResult result = m_Caller->call(function, arguments);
+        m_Ended = result.Status != GuestCallStatus::Returned;
         return result;
     }
 

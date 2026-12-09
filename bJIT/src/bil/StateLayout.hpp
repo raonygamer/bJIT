@@ -36,7 +36,7 @@ namespace bjit::bil
         std::uint32_t Stride;
     };
 
-    // The title state a lifter declares: numbered slots, each a type and a home. bIL knows
+    // The guest state a lifter declares: numbered slots, each a type and a home. bIL knows
     // slots only by their numbers; the names are for logs.
     class StateLayout
     {

@@ -39,9 +39,9 @@ namespace bjit::magnum
             }
         };
 
-        // Ops whose value is not theirs alone to compute from their operands: title state
+        // Ops whose value is not theirs alone to compute from their operands: guest state
         // and memory as they are where the op is, atomic accesses, and divisions, which
-        // fault where the title's instruction does.
+        // fault where the guest's instruction does.
         constexpr Opcode ImpureTable[] = {
             Opcode::GetState,
             Opcode::GetStateAt,

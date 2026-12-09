@@ -21,7 +21,7 @@
 
 namespace bjit
 {
-    // What translated code does besides the title's instructions, as profilers tell it.
+    // What translated code does besides the guest's instructions, as profilers tell it.
     enum class CodePart : std::uint8_t
     {
         // Marking the pages a store wrote; see amd64/WriteMarks.hpp.
@@ -35,7 +35,7 @@ namespace bjit
         Rule,
     };
 
-    // Where a call's translation checks the title address a return came back with, in
+    // Where a call's translation checks the guest address a return came back with, in
     // R14D, against the address after the call: a 32-bit value, 4-byte aligned, at Offset
     // from the block's HostStart. Storing Retired there fails every check, so that once the
     // block is invalidated, returns into it look their address up rather than go on in it.
@@ -62,8 +62,8 @@ namespace bjit
         Address FirstNext;
     };
 
-    // The translation of one block of title code, entered at its first instruction: host
-    // code, or where title code is interpreted, bIL, without host code.
+    // The translation of one block of guest code, entered at its first instruction: host
+    // code, or where guest code is interpreted, bIL, without host code.
     struct TranslatedBlock
     {
         Address Entry;
@@ -71,18 +71,18 @@ namespace bjit
         std::size_t HostSize;
         // Where indirect branches enter it, at most IndirectEntrySize bytes before HostStart.
         std::uintptr_t IndirectStart;
-        // Host code offset and title address of each translated instruction, in order.
+        // Host code offset and guest address of each translated instruction, in order.
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
         // What the instructions' code does besides their own work, in order: recorded only
         // while a code map is written.
         std::vector<CodeSpan> Spans;
         // The calls' checks where they return, see ReturnCheck.
         std::vector<ReturnCheck> ReturnChecks;
-        // Host code offset and title address of each watched instruction's patch point.
+        // Host code offset and guest address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
         // The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
-        // The title's own code at a bound address, which only CallFrame::callOriginal runs:
+        // The guest's own code at a bound address, which only CallFrame::callOriginal runs:
         // found by findBypass, never by find, so nothing links to it.
         bool Bypass = false;
         // The block in bIL, where it is interpreted; HostStart and HostSize are zero then,
@@ -92,11 +92,11 @@ namespace bjit
 
     class WatchTable;
 
-    // Maps title addresses to their translations, and host code back to title addresses.
+    // Maps guest addresses to their translations, and host code back to guest addresses.
     //
     // Thread-safe; find takes no lock. Blocks are never freed, so returned references stay
     // valid, also after invalidation. The fault
-    // handler calls titleAddressAt from signal context; it takes the lock only for program
+    // handler calls guestAddressAt from signal context; it takes the lock only for program
     // counters within the range of translated code, which no thread faults in while holding it.
     class CodeCache
     {
@@ -118,14 +118,14 @@ namespace bjit
         // The patch points of address in the blocks threads can find.
         std::vector<void*> patchPointsOf(Address address) const;
 
-        // The title instruction whose translation contains host address pc, if any.
-        std::optional<Address> titleAddressAt(std::uintptr_t pc) const;
+        // The guest instruction whose translation contains host address pc, if any.
+        std::optional<Address> guestAddressAt(std::uintptr_t pc) const;
 
         // Describes the blocks added from now on in a perf map at path, as profilers read
-        // /tmp/perf-<pid>.map: a line per instruction, title_<address>, with the code its
-        // translation adds apart, as title_<address>.marks for write marks and
-        // title_<address>.lookup for an indirect branch's lookup, and each block's indirect
-        // entry as title_<entry>.indirect.
+        // /tmp/perf-<pid>.map: a line per instruction, guest_<address>, with the code its
+        // translation adds apart, as guest_<address>.marks for write marks and
+        // guest_<address>.lookup for an indirect branch's lookup, and each block's indirect
+        // entry as guest_<entry>.indirect.
         bool describeTo(const std::filesystem::path& path);
 
         // Whether a perf map is written.

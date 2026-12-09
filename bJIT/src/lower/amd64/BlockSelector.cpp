@@ -2,8 +2,8 @@
 
 #include "bil/FlagIdiom.hpp"
 #include "execute/ThreadContext.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/StringIdiom.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "lift/i386/X87Constant.hpp"
 #include "lower/amd64/StringForm.hpp"
 
@@ -32,10 +32,10 @@ namespace bjit::lower::amd64
         constexpr std::uint32_t AtEntry = 0xFFFFFFFE;
         constexpr std::uint32_t RegisterCount = 8;
 
-        // The host register each title register is kept in, by slot.
+        // The host register each guest register is kept in, by slot.
         constexpr std::uint8_t HomeTable[RegisterCount] = { 0, 1, 2, 3, 9, 5, 6, 7 };
 
-        // The title's XMM registers, each in the host's of its number: from bit 16 of a
+        // The guest's XMM registers, each in the host's of its number: from bit 16 of a
         // RegisterMask.
         constexpr std::uint32_t VectorCount = 8;
         constexpr std::uint32_t FirstVectorHost = 16;
@@ -43,7 +43,7 @@ namespace bjit::lower::amd64
 
         constexpr RegisterMask AllHomes = 0b1110'1111u | (1u << 9) | AllVectorHomes;
 
-        // What an instruction run as it is may write besides the homes of the title
+        // What an instruction run as it is may write besides the homes of the guest
         // registers it writes: R8, R11 to R14, and XMM8 to XMM15.
         constexpr RegisterMask GenericLoweringScratch = (1u << 8) | (1u << 11) | (1u << 12) | (1u << 13) | (1u << 14) | 0xFF00'0000u;
 
@@ -97,7 +97,7 @@ namespace bjit::lower::amd64
             return slot >= slots::XMM && slot < slots::XMM + VectorCount;
         }
 
-        // The host register a title register or XMM register is kept in, by its bit.
+        // The host register a guest register or XMM register is kept in, by its bit.
         std::uint8_t homeOf(std::uint32_t slot)
         {
             return isVectorSlot(slot) ? static_cast<std::uint8_t>(FirstVectorHost + slot - slots::XMM) : HomeTable[slot];
@@ -126,7 +126,7 @@ namespace bjit::lower::amd64
         // A host x87 register, as selection knows it.
         enum class X87Kind : std::uint8_t
         {
-            // As the epoch found it: the title's, tagged as the title's was.
+            // As the epoch found it: the guest's, tagged as the guest's was.
             Original,
             // Tagged empty.
             Empty,
@@ -138,7 +138,7 @@ namespace bjit::lower::amd64
         {
             X87Kind Kind = X87Kind::Original;
             std::uint32_t Value = Nothing;
-            // Whether it is what the title had at its position where the epoch began.
+            // Whether it is what the guest had at its position where the epoch began.
             bool Entry = false;
         };
 
@@ -490,7 +490,7 @@ namespace bjit::lower::amd64
             return division;
         }
 
-        // The forms of host instruction that set the flags of a title instruction.
+        // The forms of host instruction that set the flags of a guest instruction.
         enum class Form : std::uint8_t
         {
             None,
@@ -550,7 +550,7 @@ namespace bjit::lower::amd64
             return FormTable[static_cast<std::size_t>(form)];
         }
 
-        // The flags of one title instruction: the host instruction that sets them, what it
+        // The flags of one guest instruction: the host instruction that sets them, what it
         // computes from, and the values the lifter wrote them with.
         struct Group
         {
@@ -567,7 +567,7 @@ namespace bjit::lower::amd64
             std::array<std::uint32_t, FlagCount> Kept{ Nothing, Nothing, Nothing, Nothing, Nothing, Nothing };
             std::array<std::uint32_t, FlagCount> Written{ Nothing, Nothing, Nothing, Nothing, Nothing, Nothing };
             std::uint8_t Mask = 0;
-            // The flags its host instruction sets as the title's does, and those it leaves
+            // The flags its host instruction sets as the guest's does, and those it leaves
             // undefined.
             std::uint8_t Defined = 0;
             std::uint8_t Undefined = 0;
@@ -596,7 +596,7 @@ namespace bjit::lower::amd64
                 Entry,
                 // Value Op, which the selected code of Instruction set.
                 Value,
-                // What Instruction's host code left there, which the title's leaves
+                // What Instruction's host code left there, which the guest's leaves
                 // undefined: any value the lifter wrote for that instruction, or Op, the
                 // value the slot had, where the lifter left it as it was.
                 Undefined,
@@ -609,7 +609,7 @@ namespace bjit::lower::amd64
             std::uint32_t Instruction = Nothing;
         };
 
-        constexpr std::int64_t PageSize = std::int64_t{ 1 } << TitleWrites::PageShift;
+        constexpr std::int64_t PageSize = std::int64_t{ 1 } << GuestWrites::PageShift;
 
         // Marks of stores not made yet: the pages of [base + index << shift + First, that
         // + End - First).
@@ -622,7 +622,7 @@ namespace bjit::lower::amd64
             std::int64_t End = 0;
         };
 
-        // The title registers and flags something sees at their homes, as masks: registers
+        // The guest registers and flags something sees at their homes, as masks: registers
         // by slot, flags by bitOf.
         struct Seen
         {
@@ -1202,7 +1202,7 @@ namespace bjit::lower::amd64
                 return count;
             }
 
-            // The host instruction a title instruction's flags come from, by what the lifter
+            // The host instruction a guest instruction's flags come from, by what the lifter
             // wrote them with: Lifter::arithmetic's, increment's and negate's shapes.
             bool classify(Group& group, std::uint32_t first, std::uint32_t end) const
             {
@@ -1904,7 +1904,7 @@ namespace bjit::lower::amd64
 
             // A general register for value: hinted at the home of the slot whose value it
             // is where state next goes home, which is its own; otherwise at that of the
-            // first slot it is written to, as the title keeps it, which a copy it dies at may
+            // first slot it is written to, as the guest keeps it, which a copy it dies at may
             // pass another.
             std::uint32_t hinted(std::uint32_t value)
             {
@@ -1931,8 +1931,8 @@ namespace bjit::lower::amd64
 
             void inst(InstId id, std::initializer_list<Operand> operands)
             {
-                // The title's flags, kept from the first host instruction that writes RFLAGS
-                // in a title instruction that writes none of them, or after its flags group
+                // The guest's flags, kept from the first host instruction that writes RFLAGS
+                // in a guest instruction that writes none of them, or after its flags group
                 // in one that does.
                 if (m_GuardFlags && !m_FlagsSaved && writesFlags(id, operands))
                 {
@@ -1962,7 +1962,7 @@ namespace bjit::lower::amd64
                 instruction.Count = 2;
             }
 
-            // Regions: from the block's start, and from wherever title state was at its
+            // Regions: from the block's start, and from wherever guest state was at its
             // homes and may have changed there.
 
             // Takes the slots seen names from their homes. A flag it does not name stays as
@@ -2014,7 +2014,7 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // Title state to its homes, of the slots seen names: the registers by copies,
+            // Guest state to its homes, of the slots seen names: the registers by copies,
             // the flags as RFLAGS must already hold them.
             bool home(Seen seen = {})
             {
@@ -2154,13 +2154,13 @@ namespace bjit::lower::amd64
                 return held.What == Held::Kind::Value && held.Op == value;
             }
 
-            // Enters the title instruction at source.
+            // Enters the guest instruction at source.
             bool enter(Address source)
             {
                 restoreFlags();
                 m_SetsFlags = false;
                 m_Source = source;
-                // After an instruction the generic lowering runs, the host's x87 is the title's
+                // After an instruction the generic lowering runs, the host's x87 is the guest's
                 // as its code left it.
                 if (m_EpochPending)
                 {
@@ -2181,7 +2181,7 @@ namespace bjit::lower::amd64
                 }
                 m_Instruction = index;
                 const BlockInstruction& instruction = m_Instructions[index];
-                // What its code reads, and reads or writes, of title state: all of it at a
+                // What its code reads, and reads or writes, of guest state: all of it at a
                 // hook or watch, and for one run as it is or by the host, what its barriers
                 // name, the one before its ops and the one after.
                 std::uint64_t read = bil::AllSlots;
@@ -2223,7 +2223,7 @@ namespace bjit::lower::amd64
                 }
                 if (instruction.Barrier || instruction.GenericLowering)
                 {
-                    // The host's x87 the title's: the generic lowering and a hook or watch use it,
+                    // The host's x87 the guest's: the generic lowering and a hook or watch use it,
                     // and may change it.
                     if (!home(seenOf(read)) || !arrangeX87(m_At, true))
                     {
@@ -2261,7 +2261,7 @@ namespace bjit::lower::amd64
             }
 
             // RFLAGS kept across what the instruction's host code does to them where the
-            // title's are read after, from the first host instruction that writes RFLAGS on
+            // guest's are read after, from the first host instruction that writes RFLAGS on
             // (see inst): the flags an instruction leaves as they were, and in one with a
             // flags group, those of the group from the first host instruction after it (see
             // emitGroup), such as FCOMIP's pop after its compare or the shift that takes a
@@ -2325,7 +2325,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // The title's flags back in RFLAGS, and no longer kept: at the instruction's end,
+            // The guest's flags back in RFLAGS, and no longer kept: at the instruction's end,
             // and at the ways out.
             void restoreFlags()
             {
@@ -2440,7 +2440,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // DF, RFLAGS', as a bit: read where the title reads it, before it may change.
+            // DF, RFLAGS', as a bit: read where the guest reads it, before it may change.
             bool readDirection()
             {
                 if (!m_Needed[m_At])
@@ -2457,7 +2457,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // A condition of the title's flags: one RFLAGS holds, or one they hold again
+            // A condition of the guest's flags: one RFLAGS holds, or one they hold again
             // reloaded from where they are kept.
             std::optional<x86::CondCode> flagCondition(std::uint32_t value)
             {
@@ -2512,7 +2512,7 @@ namespace bjit::lower::amd64
                     {
                         return op.Code == Opcode::GetState;
                     }
-                    // A fault's handler sees the title's flags.
+                    // A fault's handler sees the guest's flags.
                     if (op.Code == Opcode::Barrier || op.Code == Opcode::FaultIf || bil::info(op.Code).Terminator)
                     {
                         return true;
@@ -2596,7 +2596,7 @@ namespace bjit::lower::amd64
                     return true;
                 case Opcode::DivUnsigned:
                 case Opcode::DivSigned:
-                    // Of 64 bits by a constant, as any pure op; else the title's DIV or IDIV.
+                    // Of 64 bits by a constant, as any pure op; else the guest's DIV or IDIV.
                     return constantDivision(m_Block, op) || divide();
                 case Opcode::FaultIf:
                     // A division's, whose host instruction faults itself.
@@ -2656,8 +2656,8 @@ namespace bjit::lower::amd64
                 return op.Code == Opcode::FloatToInt && opOf(op.Operands[0]).DataType == Type::F80 && !stored;
             }
 
-            // DIV and IDIV, of the instruction at m_At's division, as the host's, with title
-            // state at its homes as a #DE sees it. The flags are undefined, the title's kept.
+            // DIV and IDIV, of the instruction at m_At's division, as the host's, with guest
+            // state at its homes as a #DE sees it. The flags are undefined, the guest's kept.
             bool divide()
             {
                 std::uint32_t first = m_At;
@@ -2730,7 +2730,7 @@ namespace bjit::lower::amd64
                     {
                         if (remainderReg == Nothing)
                         {
-                            // AH, brought down; the title's flags are kept where read after.
+                            // AH, brought down; the guest's flags are kept where read after.
                             remainderReg = newRegister(RegisterClass::General);
                             copy(gpOf(remainderReg, 64), gpOf(quotientReg, 64));
                             inst(x86::Inst::kIdShr, { gpOf(remainderReg, 32), Imm(8) });
@@ -2888,7 +2888,7 @@ namespace bjit::lower::amd64
                     }
                     m_Value[i] = *reg;
                 }
-                // Title registers in their homes: every value first, then the copies.
+                // Guest registers in their homes: every value first, then the copies.
                 std::array<std::uint32_t, RegisterCount> homed{};
                 for (std::uint32_t slot = 0; slot < RegisterCount; slot++)
                 {
@@ -2924,7 +2924,7 @@ namespace bjit::lower::amd64
                             continue;
                         }
                         const x86::Gp home = x86::gpq(HomeTable[slot]);
-                        // The base's low half is zero, so the low half is the title's address.
+                        // The base's low half is zero, so the low half is the guest's address.
                         if (on)
                         {
                             inst(x86::Inst::kIdLea, { home, x86::ptr(home, x86::r12) });
@@ -3058,7 +3058,7 @@ namespace bjit::lower::amd64
                     {
                         return failed(m_Instruction);
                     }
-                    // Marks through the slot's old value are made now, as the title's
+                    // Marks through the slot's old value are made now, as the guest's
                     // register changes, so that it need not outlive it.
                     const std::uint32_t old = m_Slot[slot] == AtEntry ? m_Entry[slot] : m_Value[m_Slot[slot]];
                     if (old != Nothing)
@@ -3089,7 +3089,7 @@ namespace bjit::lower::amd64
                 if (at == Nothing || m_Groups[at].Kind == Form::None || m_Groups[at].Written[*flag] != value)
                 {
                     // Not a host instruction's: its bit, now, while what it reads is still
-                    // there, for RFLAGS to take where the title's flags must be in it.
+                    // there, for RFLAGS to take where the guest's flags must be in it.
                     if (!computeBit(value))
                     {
                         return failed(m_Instruction);
@@ -3248,7 +3248,7 @@ namespace bjit::lower::amd64
                 const AddressForm form{ .Base = pending.Base, .Index = pending.Index, .Shift = pending.Shift, .Displacement = static_cast<std::uint32_t>(pending.First) };
                 const auto size = static_cast<std::uint64_t>(pending.End - pending.First);
                 MachineInstruction& prepare = add(Kind::PreparePages);
-                prepare.Operands[0] = titleAddress(form);
+                prepare.Operands[0] = guestAddress(form);
                 prepare.Count = 1;
                 prepare.Immediate = size;
                 prepare.Writes = maskOf(x86::r8) | maskOf(x86::r11);
@@ -3526,7 +3526,7 @@ namespace bjit::lower::amd64
                 case Opcode::RemUnsigned:
                     return constantDivision(m_Block, op) ? divideByConstant(value) : std::nullopt;
                 case Opcode::GetState: {
-                    // The title's FS base, the thread's KPCR, from its home in the context.
+                    // The guest's FS base, the thread's KPCR, from its home in the context.
                     if (op.Immediate == slots::KPCR)
                     {
                         reg = fresh();
@@ -3837,7 +3837,7 @@ namespace bjit::lower::amd64
                         return integerOfX87(value);
                     }
                     // CVTTSS2SI, or CVTSS2SI where the single is rounded as MXCSR says, which
-                    // is the title's.
+                    // is the guest's.
                     std::uint32_t single = op.Operands[0];
                     InstId id = x86::Inst::kIdCvttss2si;
                     const Op& rounded = opOf(single);
@@ -3928,8 +3928,8 @@ namespace bjit::lower::amd64
 
             // x87, on the host's: an f80 is computed on its stack from what it reads where
             // it is used, and kept in a FloatSpill cell where it is used more than once or
-            // where what it reads may change before. The host's control word is the title's,
-            // so ops that round in the title's are its instructions. TOP, the tags and the
+            // where what it reads may change before. The host's control word is the guest's,
+            // so ops that round in the guest's are its instructions. TOP, the tags and the
             // registers are in the context, read and written there.
 
             x86::Mem contextField(std::size_t offset, std::uint32_t size) const
@@ -3940,7 +3940,7 @@ namespace bjit::lower::amd64
             // A 32-bit slot's home in the context.
             static x86::Mem slotHome(std::uint32_t slot)
             {
-                return x86::dword_ptr(x86::r15, static_cast<std::int32_t>(lift::titleLayout().slot(slot).Home.Offset));
+                return x86::dword_ptr(x86::r15, static_cast<std::int32_t>(lift::guestLayout().slot(slot).Home.Offset));
             }
 
             x86::Mem mmxField(std::uint32_t slot) const
@@ -4049,7 +4049,7 @@ namespace bjit::lower::amd64
                 return isRoundingOf(value, slots::FPUControl, 10);
             }
 
-            // Whether title memory or an x87 register may change after from and before to.
+            // Whether guest memory or an x87 register may change after from and before to.
             bool clobberedBetween(std::uint32_t from, std::uint32_t to) const
             {
                 constexpr Opcode WriteTable[] = { Opcode::Store, Opcode::AtomicRMW, Opcode::CmpXchg, Opcode::Barrier, Opcode::Fence, Opcode::SetStateAt };
@@ -4123,17 +4123,17 @@ namespace bjit::lower::amd64
                 return m_LastUse[value];
             }
 
-            // The host's x87 holds the title's (see execute/amd64/FloatState.hpp). Selection
+            // The host's x87 holds the guest's (see execute/amd64/FloatState.hpp). Selection
             // keeps a model of it by position: a register's physical number less the
-            // title's TOP where the epoch began, modulo 8. An epoch runs from the block's
+            // guest's TOP where the epoch began, modulo 8. An epoch runs from the block's
             // start, a hook's barrier, the end of an instruction the generic lowering runs, or
             // the first op that names a register by its physical number, from a TOP made
             // constant (see rebaseX87), to the next, where the host's x87 is made the
-            // title's as the epoch leaves it. Within it, TOP, the tags and the registers are
+            // guest's as the epoch leaves it. Within it, TOP, the tags and the registers are
             // resolved to positions from the ops that compute them from TOP's at the epoch's
-            // start, without code; the host's registers hold the title's, f80s the block keeps,
-            // and nothing, the allocator's own values only where the title's are empty. The
-            // title never overflows the stack: a register it pushes onto is empty, and one it
+            // start, without code; the host's registers hold the guest's, f80s the block keeps,
+            // and nothing, the allocator's own values only where the guest's are empty. The
+            // guest never overflows the stack: a register it pushes onto is empty, and one it
             // pushes onto before it reads or frees it, above where TOP began, is empty where
             // the epoch begins.
 
@@ -4191,7 +4191,7 @@ namespace bjit::lower::amd64
             }
 
             // Whether op names a register, or writes TOP, by a physical number, which an
-            // epoch from TOP's where it began does not resolve: where the title's TOP is
+            // epoch from TOP's where it began does not resolve: where the guest's TOP is
             // made a constant, as FNINIT and MMX instructions make it.
             bool isPhysical(const Op& op) const
             {
@@ -4336,7 +4336,7 @@ namespace bjit::lower::amd64
                 return (op.Code == Opcode::SetStateAt && op.Immediate == slots::FPR) || (op.Code == Opcode::SetState && isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate)));
             }
 
-            // What the title has at a position where the epoch ends.
+            // What the guest has at a position where the epoch ends.
             enum class FinalTag : std::uint8_t
             {
                 Empty,
@@ -4355,9 +4355,9 @@ namespace bjit::lower::amd64
                 return (m_FinalTags.Keep & bit) != 0 ? FinalTag::Entry : FinalTag::Empty;
             }
 
-            // Begins an epoch at op at, with the host's x87 the title's, TOP zero where
+            // Begins an epoch at op at, with the host's x87 the guest's, TOP zero where
             // absolute, the registers tagged empty where empty says so: what it does to the
-            // title's x87, looked at up to its end, which is at an op that names a register
+            // guest's x87, looked at up to its end, which is at an op that names a register
             // physically where it is not absolute (see rebaseX87).
             void beginEpoch(std::uint32_t at, bool absolute, bool empty)
             {
@@ -4369,7 +4369,7 @@ namespace bjit::lower::amd64
                 m_TagsCell = Nothing;
                 m_X87.fill(X87Slot{ .Kind = empty ? X87Kind::Empty : X87Kind::Original });
                 m_X87Top = 0;
-                m_TitleTop = 0;
+                m_GuestTop = 0;
                 m_Target.fill(Nothing);
                 m_EntryValue.fill(Nothing);
                 m_EntryReach.fill(0);
@@ -4569,8 +4569,8 @@ namespace bjit::lower::amd64
             }
 
             // Whether what a held register has is still wanted there or somewhere: used
-            // after now, or now where the statement at m_At is being selected, the title's
-            // where the epoch ends, or the entry value the title keeps.
+            // after now, or now where the statement at m_At is being selected, the guest's
+            // where the epoch ends, or the entry value the guest keeps.
             bool wanted(std::uint32_t position, bool during = false) const
             {
                 const X87Slot& slot = m_X87[position];
@@ -4764,7 +4764,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // value computed now over an operand nothing wants after, as the title's
+            // value computed now over an operand nothing wants after, as the guest's
             // instruction computes it: one held, or one computed where it is used that can be
             // computed so in turn. Its position, where it is.
             std::optional<std::uint32_t> computeOver(std::uint32_t value)
@@ -4807,7 +4807,7 @@ namespace bjit::lower::amd64
             }
 
             // A read of an x87 register: of what the epoch wrote there, or began with, which
-            // the first read finds where the title has it.
+            // the first read finds where the guest has it.
             bool readX87()
             {
                 const Op& op = m_Ops[m_At];
@@ -4860,7 +4860,7 @@ namespace bjit::lower::amd64
                 return slot.Kind == X87Kind::Held && slot.Value == canonical(value) && (heldElsewhere(slot.Value, position) || (m_Reach[slot.Value] <= m_At && !isTarget(slot.Value) && !(slot.Entry && ((m_EntryFinal >> position) & 1) != 0)));
             }
 
-            // value computed in place at position, over an operand there: as the title's
+            // value computed in place at position, over an operand there: as the guest's
             // instruction on its stack does.
             bool computeInPlace(std::uint32_t position, std::uint32_t value)
             {
@@ -4955,7 +4955,7 @@ namespace bjit::lower::amd64
 
             // A select of f80s computed at position, over the one there nothing wants after:
             // FCMOVNE of the true one over the false one, or FCMOVE the other way round, as
-            // FCMOVcc does on the title's stack.
+            // FCMOVcc does on the guest's stack.
             bool selectInPlace(std::uint32_t position, std::uint32_t value)
             {
                 const Op& op = opOf(value);
@@ -5028,8 +5028,8 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // A write of an x87 register: what the title has there after, put there where it
-            // is the epoch's last and the title has the register valid where the epoch ends,
+            // A write of an x87 register: what the guest has there after, put there where it
+            // is the epoch's last and the guest has the register valid where the epoch ends,
             // or the epoch reads it.
             bool writeX87(const Op& op)
             {
@@ -5060,11 +5060,11 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                m_TitleTop = form->Offset;
+                m_GuestTop = form->Offset;
                 return true;
             }
 
-            // The tags where the epoch began, the title's and the host's alike there, stored
+            // The tags where the epoch began, the guest's and the host's alike there, stored
             // by FNSTENV into two cells, before the epoch's code changes the host's.
             bool storeEntryTags()
             {
@@ -5075,7 +5075,7 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 m_TagsCell = *first;
-                // FNSTENV masks the exceptions; the control word it stored is the title's.
+                // FNSTENV masks the exceptions; the control word it stored is the guest's.
                 inst(x86::Inst::kIdFnstenv, { spillCell(*first, 0) });
                 inst(x86::Inst::kIdFldcw, { spillCell(*first, 2) });
                 return true;
@@ -5121,9 +5121,9 @@ namespace bjit::lower::amd64
             }
 
             // The epoch that names registers physically from op m_At on: the host's x87 made
-            // the title's, then its TOP zero, by an MMX instruction's read, so that host and
-            // title number their registers alike. That tags every register valid, so it needs
-            // the tags the title had there to be dead: the epoch sets them all before it
+            // the guest's, then its TOP zero, by an MMX instruction's read, so that host and
+            // guest number their registers alike. That tags every register valid, so it needs
+            // the tags the guest had there to be dead: the epoch sets them all before it
             // ends. The registers whose values it reads or keeps stay; the rest are tagged
             // empty, all by EMMS where none stay.
             bool rebaseX87()
@@ -5170,8 +5170,8 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // The host's x87 made the title's as the epoch leaves it, before op from: the
-            // values the title has there where it has them, those it has empty empty, TOP
+            // The host's x87 made the guest's as the epoch leaves it, before op from: the
+            // values the guest has there where it has them, those it has empty empty, TOP
             // its. Where code after it may change the host's (boundary), the values ops from
             // from on use are kept in cells too.
             bool arrangeX87(std::uint32_t from, bool boundary)
@@ -5332,8 +5332,8 @@ namespace bjit::lower::amd64
                         freeX87(position);
                     }
                 }
-                moveTop(static_cast<std::uint32_t>(m_TitleTop) & (RegisterCount - 1));
-                m_X87Top = m_TitleTop;
+                moveTop(static_cast<std::uint32_t>(m_GuestTop) & (RegisterCount - 1));
+                m_X87Top = m_GuestTop;
                 return true;
             }
 
@@ -5855,7 +5855,7 @@ namespace bjit::lower::amd64
                         {
                             return false;
                         }
-                        // In a control word of its own where the title's is another.
+                        // In a control word of its own where the guest's is another.
                         const bool current = isCurrent(from.Operands[1], slots::FPUControl);
                         const std::optional<x86::Mem> saved = current ? std::nullopt : switchControl(from.Operands[1], false, depth + 1);
                         if (!current && !saved)
@@ -5895,7 +5895,7 @@ namespace bjit::lower::amd64
                     }
                     const X87Arithmetic& form = *std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
                     const std::uint32_t right = op.Operands[1];
-                    // The operation in its control word, where that is not the title's: the
+                    // The operation in its control word, where that is not the guest's: the
                     // operands pushed first, in theirs.
                     const auto operate = [&](InstId id, std::initializer_list<Operand> operands, std::uint32_t pushed)
                     {
@@ -6004,7 +6004,7 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdFstp, { x86::st1 });
                     return true;
                 // The transcendentals, as the host's x87 computes them, which bIL leaves to
-                // the lowering: the title's own instructions' results.
+                // the lowering: the guest's own instructions' results.
                 case Opcode::FSin:
                     return unary(x86::Inst::kIdFsin);
                 case Opcode::FCos:
@@ -6097,7 +6097,7 @@ namespace bjit::lower::amd64
             }
 
             // The host's control word set to the environment mode names, a whole control word
-            // or, where rounding is, a rounding control in the title's: the title's kept in a
+            // or, where rounding is, a rounding control in the guest's: the guest's kept in a
             // cell, which FLDCW restores from after. A mode that is not a constant, such as
             // one the passes left the block no write of, is computed above the pushed values
             // the code calling it pushed.
@@ -6162,7 +6162,7 @@ namespace bjit::lower::amd64
             }
 
             // value pushed for code that pops it: where it is held, or computed in place over
-            // an operand nothing wants after, as the title's instructions compute it on its
+            // an operand nothing wants after, as the guest's instructions compute it on its
             // stack, and wanted nowhere after, taken from there.
             bool pushOrTakeX87(std::uint32_t value)
             {
@@ -6336,7 +6336,7 @@ namespace bjit::lower::amd64
                 std::uint32_t Equal = Nothing;
             };
 
-            // A comparison of an f80 the host's x87 holds, where it is, as the title's FCOM
+            // A comparison of an f80 the host's x87 holds, where it is, as the guest's FCOM
             // compares it, rather than pushed with the other: by FUCOMI with another held, or
             // FCOM or FICOM of one in memory, whose status word's condition codes FNSTSW
             // stores. The condition as a bit, or nothing where neither is so.
@@ -6564,7 +6564,7 @@ namespace bjit::lower::amd64
             }
 
             // The control word, by FNSTCW, or MXCSR, by STMXCSR, stored to memory where value
-            // is what the title's is now.
+            // is what the guest's is now.
             bool storeControl(std::uint32_t value, const x86::Mem& memory)
             {
                 const Op& op = opOf(value);
@@ -6577,7 +6577,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // A store of an f80 as a single or double, rounded in the title's control word,
+            // A store of an f80 as a single or double, rounded in the guest's control word,
             // or as an integer, by FSTP, FISTP and FISTTP. Whether it was stored, or nothing
             // where it is not such a store.
             std::optional<bool> storeX87(const Op& op)
@@ -6606,7 +6606,7 @@ namespace bjit::lower::amd64
                 }
                 std::uint32_t operand = Nothing;
                 InstId id = x86::Inst::kIdNone;
-                // The control word the store rounds in, where it is not the title's.
+                // The control word the store rounds in, where it is not the guest's.
                 std::uint32_t mode = Nothing;
                 if (stored.Code == Opcode::FConvert && opOf(stored.Operands[0]).DataType == Type::F80)
                 {
@@ -6837,9 +6837,9 @@ namespace bjit::lower::amd64
 
             // XMM registers' values.
 
-            // Whether op, if it rounds, does so in MXCSR as the title's is now: its whole
+            // Whether op, if it rounds, does so in MXCSR as the guest's is now: its whole
             // environment, or a conversion's rounding control.
-            bool roundsInTitleMXCSR(const Op& op) const
+            bool roundsInGuestMXCSR(const Op& op) const
             {
                 const bil::Shape shape = bil::info(op.Code).Shape;
                 const std::uint32_t mode = op.Operands[bil::info(op.Code).OperandCount - 1];
@@ -6854,8 +6854,8 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // MXCSR set to the value mode, or where rounding is, to the title's with mode as
-            // its rounding control, which the code after rounds in: the title's kept in a
+            // MXCSR set to the value mode, or where rounding is, to the guest's with mode as
+            // its rounding control, which the code after rounds in: the guest's kept in a
             // cell, which LDMXCSR restores from after.
             std::optional<x86::Mem> switchMXCSR(std::uint32_t mode, bool rounding)
             {
@@ -7144,7 +7144,7 @@ namespace bjit::lower::amd64
                     return x86::Inst::kIdNone;
                 };
                 std::uint32_t reg = Nothing;
-                // An op that rounds does so in MXCSR, the host's: the title's as the op reads
+                // An op that rounds does so in MXCSR, the host's: the guest's as the op reads
                 // it, or else one of its own, which the host's is switched to around it. Its
                 // last operand is the whole environment, or for a conversion from integers, a
                 // rounding control.
@@ -7415,8 +7415,8 @@ namespace bjit::lower::amd64
                     return reg;
                 }
                 // A scalar op on the vector's own low lane, done in place, used nowhere else,
-                // where it rounds in MXCSR as the title's is.
-                if (m_Users[part] == 1 && m_Value[part] == Nothing && roundsInTitleMXCSR(partOp))
+                // where it rounds in MXCSR as the guest's is.
+                if (m_Users[part] == 1 && m_Value[part] == Nothing && roundsInGuestMXCSR(partOp))
                 {
                     for (const auto& [code, id] : { std::pair{ Opcode::FAdd, x86::Inst::kIdAddss }, std::pair{ Opcode::FSub, x86::Inst::kIdSubss }, std::pair{ Opcode::FMul, x86::Inst::kIdMulss }, std::pair{ Opcode::FDiv, x86::Inst::kIdDivss }, std::pair{ Opcode::FMin, x86::Inst::kIdMinss }, std::pair{ Opcode::FMax, x86::Inst::kIdMaxss } })
                     {
@@ -7457,7 +7457,7 @@ namespace bjit::lower::amd64
                 return x86::Inst::cmovcc_from_cond(condition);
             }
 
-            // An arithmetic op whose flags no title instruction reads: its host instruction,
+            // An arithmetic op whose flags no guest instruction reads: its host instruction,
             // which leaves RFLAGS as nothing may read it.
             // A bit as 0 or 1 in a register: a condition RFLAGS holds, an x87 comparison,
             // or the logic, comparisons and bits the lifter computes bits with (FXAM's).
@@ -7903,7 +7903,7 @@ namespace bjit::lower::amd64
             // RFLAGS no longer holds those flags: the current instruction's code changed
             // them.
             // The flags a shift, rotate or IMUL by count leaves: those it defines, which the
-            // passes found nothing reads, garbage; those the title's leaves undefined, as
+            // passes found nothing reads, garbage; those the guest's leaves undefined, as
             // Held::Kind::Undefined; the rest as they were.
             void leaveFlags(Form kind, std::uint32_t count)
             {
@@ -7977,7 +7977,7 @@ namespace bjit::lower::amd64
                 return gpOf(*reg, width);
             }
 
-            // The flags group's host instruction, in an instruction that writes the title's
+            // The flags group's host instruction, in an instruction that writes the guest's
             // flags with RFLAGS kept from then on, while what it holds is read after: see
             // saveFlags.
             bool emitGroup(Group& group)
@@ -7986,7 +7986,7 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                // A carry alone, which no flag of the title keeps: see the groups.
+                // A carry alone, which no flag of the guest keeps: see the groups.
                 if (!m_SetsFlags || group.Mask == 0)
                 {
                     return selectGroup(group);
@@ -8031,7 +8031,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // The flags group's host instruction leaves undefined that the title's leaves
+            // The flags group's host instruction leaves undefined that the guest's leaves
             // as they were (AND's AF), where RFLAGS holds them and an op after reads them:
             // computed as bits first, which the flags' reconciliation merges back.
             bool keepUndefined(const Group& group)
@@ -8077,7 +8077,7 @@ namespace bjit::lower::amd64
                 }
                 if (group.CarryIn != Nothing && !holds(Carry, group.CarryIn))
                 {
-                    // Into RFLAGS as it is, where the title's flags may be kept apart.
+                    // Into RFLAGS as it is, where the guest's flags may be kept apart.
                     const std::optional<std::uint32_t> bit = computeBit(group.CarryIn);
                     if (!bit)
                     {
@@ -8117,7 +8117,7 @@ namespace bjit::lower::amd64
                 if (group.Counted != Nothing)
                 {
                     // By CL, which leaves the flags where it is zero: they must hold what
-                    // the title's do as it starts, once the count's code has run.
+                    // the guest's do as it starts, once the count's code has run.
                     if (!computeBeforeCount(group.Left))
                     {
                         return failed(m_Instruction);
@@ -8226,7 +8226,7 @@ namespace bjit::lower::amd64
                 for (std::uint32_t flag = 0; flag < FlagCount; flag++)
                 {
                     const std::uint8_t bit = bitOf(flag);
-                    // One the title's leaves undefined holds what the lifter wrote, which any
+                    // One the guest's leaves undefined holds what the lifter wrote, which any
                     // value is.
                     if (((group.Defined | group.Undefined) & bit) != 0 && group.Written[flag] != Nothing)
                     {
@@ -8415,7 +8415,7 @@ namespace bjit::lower::amd64
                 m_Code.Code.back().Options = InstOptions::kX86_Lock;
             }
 
-            // A locked read-modify-write, as the title's: XADD and XCHG give memory's old
+            // A locked read-modify-write, as the guest's: XADD and XCHG give memory's old
             // value; AND, OR and XOR the locked forms where nothing reads it.
             bool atomic(std::uint32_t value)
             {
@@ -8953,8 +8953,8 @@ namespace bjit::lower::amd64
                 return place(form, *reg, 0);
             }
 
-            // As LEA computes it, from 64-bit registers: the low 32 bits are the title's
-            // address, wrapped as the title's.
+            // As LEA computes it, from 64-bit registers: the low 32 bits are the guest's
+            // address, wrapped as the guest's.
             x86::Mem wideAddress(const AddressForm& form) const
             {
                 const auto displacement = static_cast<std::int32_t>(form.Displacement);
@@ -8974,12 +8974,12 @@ namespace bjit::lower::amd64
                 return x86::ptr_abs(absolute);
             }
 
-            x86::Mem titleAddress(const AddressForm& form) const
+            x86::Mem guestAddress(const AddressForm& form) const
             {
                 return wideAddress(form);
             }
 
-            // The title memory at address, of size bytes.
+            // The guest memory at address, of size bytes.
             std::optional<x86::Mem> memoryOf(std::uint32_t value, std::uint32_t size, AddressForm& form)
             {
                 if (!address(value, form))
@@ -8989,7 +8989,7 @@ namespace bjit::lower::amd64
                 return memoryAt(form, size);
             }
 
-            // The title memory at form, whose registers are computed, of size bytes.
+            // The guest memory at form, whose registers are computed, of size bytes.
             x86::Mem memoryAt(AddressForm& form, std::uint32_t size)
             {
                 form.Stack = form.Stack && form.Index == Nothing;
@@ -9109,10 +9109,10 @@ namespace bjit::lower::amd64
             std::vector<std::uint32_t>& m_Reach = s_Reach;
             // The values pushed above the host's TOP by the code being selected.
             std::uint32_t m_X87Above = 0;
-            // The host's x87 registers by position, and its TOP's position; the title's TOP's.
+            // The host's x87 registers by position, and its TOP's position; the guest's TOP's.
             std::array<X87Slot, RegisterCount> m_X87{};
             std::int32_t m_X87Top = 0;
-            std::int32_t m_TitleTop = 0;
+            std::int32_t m_GuestTop = 0;
             // The epoch: its first op and the op after its last, whether its TOP began as
             // zero, whether the next begins at its end by rebaseX87, and whether the next
             // begins at the next instruction.
@@ -9125,11 +9125,11 @@ namespace bjit::lower::amd64
             // FNSTENV stored them in where it began.
             bool m_TagsWanted = false;
             std::uint32_t m_TagsCell = Nothing;
-            // The tags where it ends; the positions whose values where it began the title
+            // The tags where it ends; the positions whose values where it began the guest
             // has where it ends.
             TagForm m_FinalTags{};
             std::uint8_t m_EntryFinal = 0;
-            // By position: the value the title has there where the epoch ends, of the writes
+            // By position: the value the guest has there where the epoch ends, of the writes
             // selected so far; the first read of what it began with, as found, and as
             // beginEpoch found it; the last op that may push what it began with.
             std::array<std::uint32_t, RegisterCount> m_Target{};
@@ -9154,7 +9154,7 @@ namespace bjit::lower::amd64
             // whether it is, and what it held.
             std::uint32_t m_FlagCell = Nothing;
             bool m_FlagsSaved = false;
-            // Whether the instruction writes the title's flags; whether RFLAGS is to be kept
+            // Whether the instruction writes the guest's flags; whether RFLAGS is to be kept
             // from the next host instruction that writes it, for what is read from op
             // m_GuardFrom on: see inst.
             bool m_SetsFlags = false;

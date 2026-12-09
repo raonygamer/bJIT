@@ -17,7 +17,7 @@
 #include <string>
 #include <string_view>
 
-// A synthetic benchmark of bJIT: micro kernels, each one pattern of title code, and a macro
+// A synthetic benchmark of bJIT: micro kernels, each one pattern of guest code, and a macro
 // program of tens of thousands of random functions, megabytes of code over 16 MB of data,
 // to measure translation and code that misses the caches. Each kernel runs once cold, with
 // its translation, then warm; results are checked against references where they are known.
@@ -156,9 +156,9 @@ namespace bjit::benchmarks
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
-            const TitleCallResult result = recompiler.call(entry, stack);
+            const GuestCallResult result = recompiler.call(entry, stack);
             const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-            return { seconds, result.EAX, result.Status == TitleCallStatus::Returned };
+            return { seconds, result.EAX, result.Status == GuestCallStatus::Returned };
         }
 
         void addHooks(Recompiler& recompiler, const Program& program)
@@ -271,10 +271,10 @@ namespace bjit::benchmarks
 
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
-// --based for based title addressing, --lowered for every instruction lowered from bIL,
+// --based for based guest addressing, --lowered for every instruction lowered from bIL,
 // --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
 // against the interpreter and log where they differ, --dump-translation FOLDER to write each
-// translation's title code, bIL and host code there.
+// translation's guest code, bIL and host code there.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -285,7 +285,7 @@ int main(int argc, char** argv)
         bool parsed = true;
         if (argument == "--based")
         {
-            if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
+            if (auto set = bjit::setGuestAddressing(bjit::GuestAddressing::Based); !set)
             {
                 std::println(stderr, "cannot use based addressing: {}", set.error().Message);
                 return 1;

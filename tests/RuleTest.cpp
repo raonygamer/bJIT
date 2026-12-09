@@ -89,7 +89,7 @@ namespace bjit::tests
             0xC3,                               // ret
         };
 
-        const TestCase s_Registers("A rule's bIL reads and writes the title's registers in place of its instructions", []
+        const TestCase s_Registers("A rule's bIL reads and writes the guest's registers in place of its instructions", []
         {
             Recompiler recompiler = loadCode(s_Add);
             recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)

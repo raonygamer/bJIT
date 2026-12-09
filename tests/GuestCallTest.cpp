@@ -25,7 +25,7 @@ namespace bjit::tests
             return recompiler;
         }
 
-        const TestCase s_Call("A host function calls title code and gets its result", []
+        const TestCase s_Call("A host function calls guest code and gets its result", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             constexpr std::uint8_t main[] = {
@@ -42,16 +42,16 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             std::copy(std::begin(add), std::end(add), code.begin() + 0x40);
             Recompiler recompiler = loadCode(code);
-            std::optional<TitleCallStatus> status;
+            std::optional<GuestCallStatus> status;
             BJIT_CHECK(recompiler.bindKernelExport(1, [&](CallFrame& frame)
             {
                 const std::array<std::uint32_t, 2> arguments = { 5, 6 };
-                const TitleCallResult result = frame.call(s_FunctionAddress, arguments);
+                const GuestCallResult result = frame.call(s_FunctionAddress, arguments);
                 status = result.Status;
                 frame.returns(result.EAX + 1);
             }, CallingConvention::Stdcall, 0));
             const auto stop = recompiler.run();
-            BJIT_CHECK(status == TitleCallStatus::Returned);
+            BJIT_CHECK(status == GuestCallStatus::Returned);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.EAX == 12);
             // The call keeps the caller's registers.
@@ -59,7 +59,7 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Registers.ESP % 0x1000 == 0);
         });
 
-        const TestCase s_Escape("Title code that unwinds past a host function continues where it went", []
+        const TestCase s_Escape("Guest code that unwinds past a host function continues where it went", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             constexpr std::uint8_t main[] = {
@@ -76,7 +76,7 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             std::copy(std::begin(unwind), std::end(unwind), code.begin() + 0x40);
             Recompiler recompiler = loadCode(code);
-            std::optional<TitleCallStatus> status;
+            std::optional<GuestCallStatus> status;
             bool endedAfterEscape = false;
             BJIT_CHECK(recompiler.bindKernelExport(1, [&](CallFrame& frame)
             {
@@ -85,13 +85,13 @@ namespace bjit::tests
                 frame.returns(1);
             }, CallingConvention::Stdcall, 0));
             const auto stop = recompiler.run();
-            BJIT_CHECK(status == TitleCallStatus::Escaped);
+            BJIT_CHECK(status == GuestCallStatus::Escaped);
             BJIT_CHECK(endedAfterEscape);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.EAX == 77);
         });
 
-        const TestCase s_StopInCall("A stop in called title code ends the thread", []
+        const TestCase s_StopInCall("A stop in called guest code ends the thread", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             constexpr std::uint8_t main[] = {
@@ -101,13 +101,13 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             code[0x40] = 0xF4;                      // hlt
             Recompiler recompiler = loadCode(code);
-            std::optional<TitleCallStatus> status;
+            std::optional<GuestCallStatus> status;
             BJIT_CHECK(recompiler.bindKernelExport(1, [&](CallFrame& frame)
             {
                 status = frame.call(s_FunctionAddress, {}).Status;
             }, CallingConvention::Stdcall, 0));
             const auto stop = recompiler.run();
-            BJIT_CHECK(status == TitleCallStatus::Stopped);
+            BJIT_CHECK(status == GuestCallStatus::Stopped);
             BJIT_CHECK(stop && stop->Reason == StopReason::UnsupportedInstruction);
             BJIT_CHECK(stop && stop->Registers.EIP == s_FunctionAddress);
         });

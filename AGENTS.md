@@ -117,19 +117,19 @@ Track the processes each test starts, including launchers, workers, and child pr
 
 ## bJIT-specific requirements
 
-bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2006) and usable with other titles. Keep title-specific knowledge out of the generic recompiler; express it as data or metadata supplied by the embedder.
+bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2006) and usable with other games. Keep game-specific knowledge out of the generic recompiler; express it as data or metadata supplied by the embedder.
 
 ### Execution model
 
-bJIT does not isolate a guest from a host. It translates the title's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process: one address space, the same memory, the title's absolute addresses fixed as assumptions, so an address in the title is that same address in the process.
+bJIT does not isolate a guest from a host. It translates the guest's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process: one address space, the same memory, the guest's absolute addresses fixed as assumptions, so an address in the guest is that same address in the process.
 
-The process is x86-64; 32-bit builds are not supported. Translated code operates on 32-bit values and addresses: 32-bit operations zero-extend as i386 code expects, address arithmetic wraps at 4 GB, and stack operations move 4 bytes. Title memory, including its image, heaps and stacks, lives in one of two ways, decided when the image loads (see `TitleAddressing`). With identity addressing it lives below 4 GB at the title's own addresses, so everything below 4 GB belongs to the title, and memory operands use 32-bit address size. With based addressing, for hosts whose low 4 GB are not free, it lives in a 4 GB-aligned arena with guards around it, R12 holds the arena's base, RSP is the title's ESP plus the base, and memory operands add the base to the 32-bit address. Convert between title addresses and pointers only with `toPointer` and `toAddress`, never with casts. Translated code and bJIT's own memory live above 4 GB. There is no mode switch: translated code calls bJIT directly.
+The process is x86-64; 32-bit builds are not supported. Translated code operates on 32-bit values and addresses: 32-bit operations zero-extend as i386 code expects, address arithmetic wraps at 4 GB, and stack operations move 4 bytes. Guest memory, including its image, heaps and stacks, lives in one of two ways, decided when the image loads (see `GuestAddressing`). With identity addressing it lives below 4 GB at the guest's own addresses, so everything below 4 GB belongs to the guest, and memory operands use 32-bit address size. With based addressing, for hosts whose low 4 GB are not free, it lives in a 4 GB-aligned arena with guards around it, R12 holds the arena's base, RSP is the guest's ESP plus the base, and memory operands add the base to the 32-bit address. Convert between guest addresses and pointers only with `toPointer` and `toAddress`, never with casts. Translated code and bJIT's own memory live above 4 GB. There is no mode switch: translated code calls bJIT directly.
 
-Every routine the title runs is translated; branches, calls and returns go through translation to their translated targets.
+Every routine the guest runs is translated; branches, calls and returns go through translation to their translated targets.
 
 Do not add address translation, sandboxing or an emulated CPU state that stands between translated code and the process.
 
-Metadata-driven widening of the title's code to 64-bit pointers is planned: do not implement or prepare for it without being asked.
+Metadata-driven widening of the guest's code to 64-bit pointers is planned: do not implement or prepare for it without being asked.
 
 `bJIT/` is the library and must keep building both as a shared library and as a static library embedded into another CMake project. `runner/` is a thin executable that links it statically; recompiler logic belongs in the library.
 

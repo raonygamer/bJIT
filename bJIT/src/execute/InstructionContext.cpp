@@ -2,7 +2,7 @@
 
 namespace bjit
 {
-    InstructionContext::InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, TitleCaller* caller) noexcept :
+    InstructionContext::InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept :
         m_Address(address),
         m_Next(next),
         m_Registers(registers),
@@ -18,14 +18,14 @@ namespace bjit
         return load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + index * 4);
     }
 
-    TitleCallResult InstructionContext::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult InstructionContext::call(Address function, std::span<const std::uint32_t> arguments)
     {
         if (!m_Caller || m_Ended)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
-        const TitleCallResult result = m_Caller->call(function, arguments);
-        m_Ended = result.Status != TitleCallStatus::Returned;
+        const GuestCallResult result = m_Caller->call(function, arguments);
+        m_Ended = result.Status != GuestCallStatus::Returned;
         return result;
     }
 }

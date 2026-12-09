@@ -31,7 +31,7 @@ namespace bjit::magnum
             return operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.type == ZYDIS_MEMOP_TYPE_MEM && operand.mem.base == ZYDIS_REGISTER_ESP && operand.mem.index == ZYDIS_REGISTER_NONE && (operand.mem.segment == ZYDIS_REGISTER_SS || operand.mem.segment == ZYDIS_REGISTER_DS);
         }
 
-        bool isTitleXMM(const ZydisDecodedOperand& operand)
+        bool isGuestXMM(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value >= ZYDIS_REGISTER_XMM0 && operand.reg.value <= ZYDIS_REGISTER_XMM7;
         }
@@ -57,7 +57,7 @@ namespace bjit::magnum
         }
 
         // The slot of a 4-byte store to the stack whose value can be stashed: MOVSS or MOVD
-        // from a title XMM register, or MOV from a general register or an immediate.
+        // from a guest XMM register, or MOV from a general register or an immediate.
         std::optional<std::int64_t> stashableStore(const DecodedInstruction& decoded)
         {
             if (!isLegacy(decoded))
@@ -74,7 +74,7 @@ namespace bjit::magnum
             {
             case ZYDIS_MNEMONIC_MOVSS:
             case ZYDIS_MNEMONIC_MOVD:
-                if (!isTitleXMM(source))
+                if (!isGuestXMM(source))
                 {
                     return std::nullopt;
                 }
@@ -91,7 +91,7 @@ namespace bjit::magnum
             return destination.mem.disp.value;
         }
 
-        // The displacement of a 16-byte load from the stack into a title XMM register.
+        // The displacement of a 16-byte load from the stack into a guest XMM register.
         std::optional<std::int64_t> rebuildableLoad(const DecodedInstruction& decoded)
         {
             if (!isLegacy(decoded))
@@ -110,7 +110,7 @@ namespace bjit::magnum
                 return std::nullopt;
             }
             const ZydisDecodedOperand& source = decoded.Operands[1];
-            if (!isTitleXMM(decoded.Operands[0]) || !isStackOperand(source) || source.size != s_LoadSize * 8)
+            if (!isGuestXMM(decoded.Operands[0]) || !isStackOperand(source) || source.size != s_LoadSize * 8)
             {
                 return std::nullopt;
             }

@@ -28,17 +28,17 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(recompiler.image() && recompiler.image()->entryPoint() == SyntheticXBE::TextAddress);
-            // Loading decides the addressing; based addressing puts title memory 4 GB-aligned.
-            BJIT_CHECK(titleAddressing() != TitleAddressing::Automatic);
-            if (titleAddressing() == TitleAddressing::Based)
+            // Loading decides the addressing; based addressing puts guest memory 4 GB-aligned.
+            BJIT_CHECK(guestAddressing() != GuestAddressing::Automatic);
+            if (guestAddressing() == GuestAddressing::Based)
             {
-                BJIT_CHECK(TitleSpace::base() != 0 && TitleSpace::base() % (std::uint64_t{ 1 } << 32) == 0);
+                BJIT_CHECK(GuestSpace::base() != 0 && GuestSpace::base() % (std::uint64_t{ 1 } << 32) == 0);
             }
             else
             {
-                BJIT_CHECK(TitleSpace::base() == 0);
+                BJIT_CHECK(GuestSpace::base() == 0);
             }
-            // The headers are mapped at the base address, as titles expect.
+            // The headers are mapped at the base address, as guests expect.
             BJIT_CHECK(std::memcmp(toPointer<void>(SyntheticXBE::BaseAddress), "XBEH", 4) == 0);
             BJIT_CHECK(load<std::uint32_t>(SyntheticXBE::BaseAddress + 0x104) == SyntheticXBE::BaseAddress);
             BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::TextAddress + 0x1F) == 0xC0);
@@ -53,7 +53,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()).error().Code == ErrorCode::AlreadyLoaded);
         });
 
-        const TestCase s_Exclusive("Only one Recompiler holds the title's addresses at a time", []
+        const TestCase s_Exclusive("Only one Recompiler holds the guest's addresses at a time", []
         {
             Recompiler first;
             BJIT_CHECK(first.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
@@ -63,7 +63,7 @@ namespace bjit::tests
             BJIT_CHECK(second.image() == nullptr);
         });
 
-        const TestCase s_Release("Destroying a Recompiler releases the title's addresses", []
+        const TestCase s_Release("Destroying a Recompiler releases the guest's addresses", []
         {
             {
                 Recompiler first;
@@ -107,10 +107,10 @@ namespace bjit::tests
                 return text.find(std::format(" {}\n", name)) != std::string::npos;
             };
             constexpr Address Entry = SyntheticXBE::TextAddress;
-            BJIT_CHECK(named(std::format("title_{:08x}", Entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.marks", Entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.indirect", Entry)));
-            BJIT_CHECK(named(std::format("title_{:08x}.lookup", Entry + 15)));
+            BJIT_CHECK(named(std::format("guest_{:08x}", Entry)));
+            BJIT_CHECK(named(std::format("guest_{:08x}.marks", Entry)));
+            BJIT_CHECK(named(std::format("guest_{:08x}.indirect", Entry)));
+            BJIT_CHECK(named(std::format("guest_{:08x}.lookup", Entry + 15)));
             BJIT_CHECK(named("bjit_exit"));
             BJIT_CHECK(named("bjit_sentinel"));
             BJIT_CHECK(named("bjit_indirect_miss"));

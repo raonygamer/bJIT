@@ -18,7 +18,7 @@
 
 namespace bjit
 {
-    // Runs each title thread on a host thread of its own, and collects how they stop.
+    // Runs each guest thread on a host thread of its own, and collects how they stop.
     //
     // The first thread to stop abnormally, or to fail, ends the run: it requests a stop, and
     // the other threads end as Terminated when they next reach the dispatcher. A run ends when
@@ -43,19 +43,19 @@ namespace bjit
 
         // The environment must outlive the thread.
         Result<ThreadID> start(const ThreadStart& start, const ExecutionEnvironment& environment);
-        // Fails with Running when called from title code.
+        // Fails with Running when called from guest code.
         Result<StopInfo> wait();
         void requestStop();
 
-        // The title thread the calling host thread runs, or zero.
+        // The guest thread the calling host thread runs, or zero.
         static ThreadID current() noexcept;
 
-        // Calls function on the calling host thread, which is no title thread: attached the
+        // Calls function on the calling host thread, which is no guest thread: attached the
         // first time, with its memory placed from searchFrom on where no kernel lays it out.
         // See Recompiler::call. The environment must outlive the table.
-        TitleCallResult callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
-        // A host thread that calls title code without being a title thread: its context,
+        // A host thread that calls guest code without being a guest thread: its context,
         // its dispatcher and, without a kernel, its memory.
         struct AttachedThread
         {

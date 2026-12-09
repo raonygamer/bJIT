@@ -18,7 +18,7 @@
 // SSE, MMX and x87 instructions, case by case: each runs as a program of its own, which reads
 // its inputs through ESI and writes its results through EDI, and the results are compared
 // with what an i386 leaves. On x86-64 hosts the instructions run as they are, on others as
-// the translation implements them, the x87 one in double precision, as the title's control
+// the translation implements them, the x87 one in double precision, as the guest's control
 // word, double precision, asks.
 namespace bjit::tests
 {
@@ -781,7 +781,7 @@ namespace bjit::tests
 
         // Values a block begins with on the x87, whose other registers it does not know, as
         // BLACK's code has them: computed over where they are, compared and examined there,
-        // as the title's instructions do, which push nothing the title did not.
+        // as the guest's instructions do, which push nothing the guest did not.
         const TestCase s_X87InPlace("x87 values a block begins with are computed, compared and examined where they are", []
         {
             expect("x87 in place", { bits(2.5f), bits(0.5f), bits(3.0f), bits(0.0f), bits(1.0f), bits(3.0f) }, [](A& a)

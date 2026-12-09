@@ -2,7 +2,7 @@
 
 #include "execute/Dispatcher.hpp"
 #include "execute/FaultHandler.hpp"
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include <bjit/Log.hpp>
 
@@ -129,7 +129,7 @@ namespace bjit
 
     bool CoherenceCheck::slotsDiffer(ThreadContext& context, Reference& reference, Address address)
     {
-        const bil::StateLayout& layout = lift::titleLayout();
+        const bil::StateLayout& layout = lift::guestLayout();
         auto* const actual = reinterpret_cast<std::byte*>(&context);
         const auto* const expected = reinterpret_cast<const std::byte*>(m_Expected.get());
         bool differs = false;
@@ -212,7 +212,7 @@ namespace bjit
                 m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: [0x{:08X}] lowered {} interpreted {}", m_Block, address, stored.At, hexOf({ actual, stored.Size }), hexOf({ stored.After.data(), stored.Size }));
             }
             std::memcpy(actual, stored.After.data(), stored.Size);
-            TitleWrites::note(stored.At, stored.Size);
+            GuestWrites::note(stored.At, stored.Size);
             differs = true;
         }
         return differs;

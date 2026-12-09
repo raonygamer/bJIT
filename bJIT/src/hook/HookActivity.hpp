@@ -9,7 +9,7 @@
 namespace bjit
 {
     // Which threads run hooks, so that the code of hooks removed may go once no thread runs
-    // it. Each title thread marks itself as it enters its outermost hook, before it looks the
+    // it. Each guest thread marks itself as it enters its outermost hook, before it looks the
     // hook up, and clears the mark as it leaves; a wait, after the hooks are removed, waits
     // for the threads marked at that moment to leave. Those that mark themselves later find
     // the hooks gone.
@@ -23,7 +23,7 @@ namespace bjit
     public:
         HookActivity();
 
-        // A title thread's mark, known to the activity while it lives. Used by its own
+        // A guest thread's mark, known to the activity while it lives. Used by its own
         // thread only, the wait aside.
         class Thread
         {
@@ -108,7 +108,7 @@ namespace bjit
         };
 
         // Waits until every thread that was in a hook when it was called, caller aside (the
-        // calling thread's mark where it is a title thread), has left it: false where timeout
+        // calling thread's mark where it is a guest thread), has left it: false where timeout
         // passed first.
         bool wait(std::chrono::milliseconds timeout, const Thread* caller);
 

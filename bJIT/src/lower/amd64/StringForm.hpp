@@ -7,7 +7,7 @@
 #include <array>
 #include <cstdint>
 
-// The host's string instructions, by the operation lift::matchString finds in a title
+// The host's string instructions, by the operation lift::matchString finds in a guest
 // instruction's ops.
 namespace bjit::lower::amd64
 {

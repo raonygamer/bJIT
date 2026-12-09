@@ -1,4 +1,4 @@
-#include "memory/TitleMemory.hpp"
+#include "memory/GuestMemory.hpp"
 
 #include <algorithm>
 #include <format>
@@ -13,7 +13,7 @@ namespace bjit
         }
     }
 
-    Result<Address> TitleMemory::reserve(Address low, Address high, std::uint32_t size)
+    Result<Address> GuestMemory::reserve(Address low, Address high, std::uint32_t size)
     {
         if (size == 0 || low >= high)
         {
@@ -22,7 +22,7 @@ namespace bjit
         return track(AddressReservation::reserveWithin(low, high, roundUp(size, AddressReservation::granularity())));
     }
 
-    Result<Address> TitleMemory::reserveAt(Address base, std::uint32_t size)
+    Result<Address> GuestMemory::reserveAt(Address base, std::uint32_t size)
     {
         if (size == 0 || base % AddressReservation::granularity() != 0 || std::uint64_t(base) + size > 0x100000000)
         {
@@ -31,7 +31,7 @@ namespace bjit
         return track(AddressReservation::reserve(base, roundUp(size, AddressReservation::granularity())));
     }
 
-    Result<Address> TitleMemory::reserveMirroredAt(Address base, Address mirror, std::uint32_t size)
+    Result<Address> GuestMemory::reserveMirroredAt(Address base, Address mirror, std::uint32_t size)
     {
         const std::size_t rounded = roundUp(size, AddressReservation::granularity());
         if (size == 0 || std::uint64_t(base) + rounded > 0x100000000 || std::uint64_t(mirror) + rounded > 0x100000000)
@@ -47,7 +47,7 @@ namespace bjit
         return tracked;
     }
 
-    Result<Address> TitleMemory::track(Result<AddressReservation> reservation)
+    Result<Address> GuestMemory::track(Result<AddressReservation> reservation)
     {
         if (!reservation)
         {
@@ -59,7 +59,7 @@ namespace bjit
         return base;
     }
 
-    Result<std::pair<AddressReservation*, TitleMemory::PageRange>> TitleMemory::locate(Address address, std::uint32_t size)
+    Result<std::pair<AddressReservation*, GuestMemory::PageRange>> GuestMemory::locate(Address address, std::uint32_t size)
     {
         // An address in a mirror stands for the same page of the range it mirrors.
         if (auto mirror = m_Mirrors.upper_bound(address); mirror != m_Mirrors.begin())
@@ -86,7 +86,7 @@ namespace bjit
         return std::pair{ &reservation, PageRange{ start, static_cast<std::size_t>(end - start) } };
     }
 
-    Result<void> TitleMemory::commit(Address address, std::uint32_t size)
+    Result<void> GuestMemory::commit(Address address, std::uint32_t size)
     {
         std::scoped_lock lock(m_Mutex);
         auto located = locate(address, size);
@@ -103,7 +103,7 @@ namespace bjit
         return committed;
     }
 
-    Result<void> TitleMemory::decommit(Address address, std::uint32_t size)
+    Result<void> GuestMemory::decommit(Address address, std::uint32_t size)
     {
         std::scoped_lock lock(m_Mutex);
         auto located = locate(address, size);
@@ -120,7 +120,7 @@ namespace bjit
         return {};
     }
 
-    Result<void> TitleMemory::release(Address base)
+    Result<void> GuestMemory::release(Address base)
     {
         AddressReservation released;
         std::scoped_lock lock(m_Mutex);
@@ -139,7 +139,7 @@ namespace bjit
     }
 
     template <typename Visit>
-    Result<void> TitleMemory::forEachPart(Address address, std::uint32_t size, Visit&& visit)
+    Result<void> GuestMemory::forEachPart(Address address, std::uint32_t size, Visit&& visit)
     {
         const std::uint64_t start = address / PageSize * PageSize;
         const std::uint64_t end = roundUp(std::uint64_t(address) + size, PageSize);
@@ -187,7 +187,7 @@ namespace bjit
         });
     }
 
-    Result<void> TitleMemory::trackWrites(Address address, std::uint32_t size)
+    Result<void> GuestMemory::trackWrites(Address address, std::uint32_t size)
     {
         std::scoped_lock lock(m_Mutex);
         bool any = false;
@@ -204,7 +204,7 @@ namespace bjit
         return tracked;
     }
 
-    Result<void> TitleMemory::takeWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
+    Result<void> GuestMemory::takeWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
     {
         std::scoped_lock lock(m_Mutex);
         return forEachPart(address, size, [&](AddressReservation& reservation, Address start, std::size_t pages, Address view) -> Result<void>

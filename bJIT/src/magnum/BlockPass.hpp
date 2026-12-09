@@ -11,9 +11,9 @@
 // host's lowering and the interpreter alike. They know no host: what a host's instructions
 // make cheap is the lowering's to choose.
 //
-// Title state is at its homes where the block is entered, where it leaves, at barriers,
+// Guest state is at its homes where the block is entered, where it leaves, at barriers,
 // side exits and faults it raises itself, so the passes keep what those see. An access to
-// title memory that faults stops the thread with the registers as they are found, which
+// guest memory that faults stops the thread with the registers as they are found, which
 // the passes do not keep.
 namespace bjit::magnum
 {
@@ -55,7 +55,7 @@ namespace bjit::magnum
     // again in order.
     void eliminateDeadOps(bil::Block& block);
 
-    // Puts a barrier before and after the ops of each title instruction at the addresses in
+    // Puts a barrier before and after the ops of each guest instruction at the addresses in
     // isolated, so that no pass forwards anything into them or out of them: those a
     // lowering runs as they are, rather than from their ops. The one before names the
     // slots the instruction reads, the one after those it reads or writes, and both every

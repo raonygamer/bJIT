@@ -1,7 +1,7 @@
 #include "lift/i386/WideIdiom.hpp"
 
 #include "bil/FlagIdiom.hpp"
-#include "lift/i386/TitleLayout.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include <bjit/Execution.hpp>
 
@@ -128,7 +128,7 @@ namespace bjit::lift
                 return found;
             }
 
-            // The source operand: a title register, or the block's one load, extended to 64
+            // The source operand: a guest register, or the block's one load, extended to 64
             // bits.
             bool source(std::uint32_t value, Opcode extension, WideMatch& found) const noexcept
             {

@@ -43,7 +43,7 @@ namespace bjit::lift
     // before the instruction's ops.
     using EntryTest = std::function<bool(std::uint32_t value, std::uint32_t slot)>;
 
-    // Whether block, lifted from one title instruction that goes on at next, is a string
+    // Whether block, lifted from one guest instruction that goes on at next, is a string
     // instruction as Lifter::string lifts it, with its source in the flat segment.
     std::optional<StringMatch> matchString(const bil::Block& block, Address next);
 

@@ -24,7 +24,7 @@ if(BJIT_BUILD_TESTS)
     enable_testing()
 endif()
 
-# Executables must be position independent so that they load above the title's addresses.
+# Executables must be position independent so that they load above the guest's addresses.
 include(CheckPIESupported)
 check_pie_supported()
 

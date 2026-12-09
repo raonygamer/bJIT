@@ -34,15 +34,15 @@ Name a class for its role. A class that owns or manages things of a kind is name
 
 Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
 
-Code written once for each architecture or platform goes in a subfolder named for it, under the feature's folder, with the same file names in each, never in a suffix: `bJIT/src/translate/aarch64/Translator.cpp`, not `TranslatorA64.cpp`. Architectures are named `i386` (the title's), `amd64`, `aarch64` and `aarch32`; platforms `posix` and `windows`.
+Code written once for each architecture or platform goes in a subfolder named for it, under the feature's folder, with the same file names in each, never in a suffix: `bJIT/src/translate/aarch64/Translator.cpp`, not `TranslatorA64.cpp`. Architectures are named `i386` (the guest's), `amd64`, `aarch64` and `aarch32`; platforms `posix` and `windows`.
 
 Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers, unless exposing them is useful and makes the API more flexible, as translation rules, which decode and emit with them, need. bJIT then links them publicly, as the shared libraries it ships beside itself, so that its embedders and their libraries use the same copy.
 
 ## Memory layouts and addresses
 
-The title shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). A title address converts to a process pointer unchanged. Pointer fields in title layouts are 32 bits wide, because native pointers are 64 bits wide.
+The guest shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). A guest address converts to a process pointer unchanged. Pointer fields in guest layouts are 32 bits wide, because native pointers are 64 bits wide.
 
-Model title state and image formats with named types, using fixed-width members and explicit padding. Give every title function, global or fixed address that code refers to a descriptive name, define it once on its owning type with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
+Model guest state and image formats with named types, using fixed-width members and explicit padding. Give every guest function, global or fixed address that code refers to a descriptive name, define it once on its owning type with the evidence for it, and use the name instead of a raw address. Record the executable revision or evidence for inferred layouts, and check field offsets and structure sizes at compile time where known.
 
 ## Dependencies
 
@@ -71,7 +71,7 @@ Do not chain the conditional operator (`a ? x : b ? y : z`): clang-format always
 Logs are for someone reading a terminal or a log file to find what happened, not prose addressed to a reader. The documentation style of comments does not apply to them.
 
 - Start with the subsystem as a lowercase tag, `vulkan:` or `[bKRNL file]`, then the event or state in as few words as carry it: `vulkan: HDR10 available`, not `vulkan: the window can show HDR10`.
-- Name things by their technical names, not by descriptions of them: `title mapped at native addresses`, not `title memory: at its own addresses`.
+- Name things by their technical names, not by descriptions of them: `guest mapped at native addresses`, not `guest memory: at its own addresses`.
 - Put values as `name value` or `name=value` pairs, units included, after the event: `thread 24 started at 0x000259CB, stack 64 KB`.
 - No full sentences, no articles or possessives that carry nothing, no explanations of why the event matters, no addressing the user.
 - A warning or error says what failed and on what, then the cause where it is known: `mods: my-mod: load failed: missing symbol Foo`.

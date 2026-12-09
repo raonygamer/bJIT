@@ -17,7 +17,7 @@ namespace bjit
         Optimization = 1u << 1,
         // Translations dropped, for a binding, a watch or an unloaded section.
         Invalidation = 1u << 2,
-        // Exits linked to the blocks they reach. Frequent until the title's code is warm.
+        // Exits linked to the blocks they reach. Frequent until the guest's code is warm.
         Linking = 1u << 3,
         // Where a block differs from its reference; see CoherenceReference.
         Coherence = 1u << 4,
@@ -37,6 +37,6 @@ namespace bjit
     BJIT_API bool logBuilt() noexcept;
 
     // Receives a line at a time, without a line end, on the thread whose work it tells of,
-    // which may be any title thread: it must be thread-safe.
+    // which may be any guest thread: it must be thread-safe.
     using LogSink = std::function<void(LogCategory category, std::string_view line)>;
 }

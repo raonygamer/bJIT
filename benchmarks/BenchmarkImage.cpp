@@ -66,8 +66,8 @@ namespace bjit::benchmarks
 
         put32(file, certificate, 0x1D0);
         put32(file, certificate + 8, 0x4D530002);
-        const std::u16string_view title = u"bJIT benchmark";
-        std::memcpy(file.data() + certificate + 0x0C, title.data(), title.size() * sizeof(char16_t));
+        const std::u16string_view guest = u"bJIT benchmark";
+        std::memcpy(file.data() + certificate + 0x0C, guest.data(), guest.size() * sizeof(char16_t));
 
         struct Section
         {

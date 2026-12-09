@@ -31,7 +31,7 @@ namespace bjit::magnum
             s_Taken.store(Capacity, std::memory_order_relaxed);
             return std::nullopt;
         }
-        const std::ptrdiff_t displacement = reinterpret_cast<const std::byte*>(&s_Counts[slot]) - reinterpret_cast<const std::byte*>(TitleWrites::s_Marks.Pages);
+        const std::ptrdiff_t displacement = reinterpret_cast<const std::byte*>(&s_Counts[slot]) - reinterpret_cast<const std::byte*>(GuestWrites::s_Marks.Pages);
         if (displacement < std::numeric_limits<std::int32_t>::min() || displacement > std::numeric_limits<std::int32_t>::max())
         {
             return std::nullopt;

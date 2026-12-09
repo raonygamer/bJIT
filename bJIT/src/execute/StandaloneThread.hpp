@@ -6,13 +6,13 @@
 
 namespace bjit
 {
-    // A stack and a minimal processor control region in title memory, for running a title
+    // A stack and a minimal processor control region in guest memory, for running a guest
     // without a kernel. A kernel lays out its threads' memory itself.
     class StandaloneThread
     {
     public:
         // Prepares a thread that starts at startAddress and returns to ThreadExitAddress.
-        // Its memory is placed in the free title space from searchFrom on.
+        // Its memory is placed in the free guest space from searchFrom on.
         static Result<StandaloneThread> create(Address startAddress, std::uint32_t stackSize, Address searchFrom);
 
         const ThreadStart& start() const noexcept

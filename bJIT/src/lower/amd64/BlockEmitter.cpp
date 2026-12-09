@@ -27,10 +27,10 @@ namespace bjit::lower::amd64
         constexpr x86::Gp s_Context = x86::r15;
 
         // The registers values may be kept in: the general ones but RSP, R10 (the write-mark
-        // map), R15 (the context), and R12 where it is the title's base; every vector one.
+        // map), R15 (the context), and R12 where it is the guest's base; every vector one.
         constexpr RegisterMask AllocatableMask = 0b0111'1011'1110'1111u | 0xFFFF'0000u;
         constexpr RegisterMask BaseMask = 1u << 12;
-        // The order free registers are taken in, by class: those that are no title
+        // The order free registers are taken in, by class: those that are no guest
         // register's home first, so that values written home later need no copy out of the
         // way.
         constexpr std::array<std::uint8_t, 13> GeneralChoiceOrder = { 11, 8, 13, 14, 12, 0, 1, 2, 3, 5, 6, 7, 9 };
@@ -136,7 +136,7 @@ namespace bjit::lower::amd64
         private:
             // Analysis.
 
-            // Where values live at once outnumber the cells they could spill to: the title
+            // Where values live at once outnumber the cells they could spill to: the guest
             // instruction there.
             std::optional<std::uint32_t> analyze()
             {
@@ -153,7 +153,7 @@ namespace bjit::lower::amd64
                 {
                     list.clear();
                 }
-                // Where the block starts, the title's registers are in their homes until
+                // Where the block starts, the guest's registers are in their homes until
                 // they are copied out.
                 std::array<std::uint32_t, HostCount> written;
                 std::array<std::uint32_t, HostCount> value;

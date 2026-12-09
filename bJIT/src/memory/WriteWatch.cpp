@@ -7,11 +7,11 @@
 
 namespace bjit
 {
-    alignas(64) TitleWrites::Map TitleWrites::s_Marks;
+    alignas(64) GuestWrites::Map GuestWrites::s_Marks;
 
     namespace
     {
-        constexpr std::uint32_t s_PageSize = std::uint32_t{ 1 } << TitleWrites::PageShift;
+        constexpr std::uint32_t s_PageSize = std::uint32_t{ 1 } << GuestWrites::PageShift;
 
         // The views of a reservation's range: its own addresses, and its mirror's.
         std::array<Address, 2> viewsOf(const AddressReservation& reservation, Address start)
@@ -22,7 +22,7 @@ namespace bjit
         // The pages of [start, start + size), first to last, both included.
         std::pair<std::size_t, std::size_t> pagesOf(Address start, std::size_t size)
         {
-            return { start >> TitleWrites::PageShift, static_cast<std::size_t>((std::uint64_t(start) + size - 1) >> TitleWrites::PageShift) };
+            return { start >> GuestWrites::PageShift, static_cast<std::size_t>((std::uint64_t(start) + size - 1) >> GuestWrites::PageShift) };
         }
     }
 
@@ -37,7 +37,7 @@ namespace bjit
             const auto [first, last] = pagesOf(view, size);
             for (std::size_t page = first; page <= last; page++)
             {
-                std::atomic_ref(TitleWrites::s_Marks.Pages[page]).store(0, std::memory_order_relaxed);
+                std::atomic_ref(GuestWrites::s_Marks.Pages[page]).store(0, std::memory_order_relaxed);
             }
         }
         reservation.setTracked();
@@ -64,7 +64,7 @@ namespace bjit
             // runs of pages as one range.
             const auto report = [&](std::size_t page)
             {
-                const Address at = static_cast<Address>((page << TitleWrites::PageShift) - view + start);
+                const Address at = static_cast<Address>((page << GuestWrites::PageShift) - view + start);
                 if (!written.empty() && written.back().Start + written.back().Size == at)
                 {
                     written.back().Size += s_PageSize;
@@ -76,7 +76,7 @@ namespace bjit
             };
             for (std::size_t page = first; page <= last; page++)
             {
-                std::atomic_ref mark(TitleWrites::s_Marks.Pages[page]);
+                std::atomic_ref mark(GuestWrites::s_Marks.Pages[page]);
                 // Acquire: what the write wrote before marking is seen once its mark is.
                 if (mark.load(std::memory_order_relaxed) != 0 && mark.exchange(0, std::memory_order_acquire) != 0)
                 {
@@ -89,6 +89,6 @@ namespace bjit
 
     void WriteWatch::noteChanged(Address start, std::size_t size) noexcept
     {
-        TitleWrites::note(start, static_cast<std::uint32_t>(size));
+        GuestWrites::note(start, static_cast<std::uint32_t>(size));
     }
 }

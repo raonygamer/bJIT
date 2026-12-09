@@ -6,7 +6,7 @@
 #include <optional>
 
 // bIL into amd64 code by patterns: host instructions chosen for the ops lifted from one
-// title instruction, the title's registers where translated code keeps them, and the flags
+// guest instruction, the guest's registers where translated code keeps them, and the flags
 // in RFLAGS. A pattern takes a tree of ops into one host instruction, with what it reads
 // folded into its operands: a getstate is its register, a constant an immediate, a load
 // a memory operand, address arithmetic an address. The flags the lifter computes from a

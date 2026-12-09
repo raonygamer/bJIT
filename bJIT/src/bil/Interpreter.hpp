@@ -12,7 +12,7 @@
 
 namespace bjit::bil
 {
-    // How a block ended, and where the title goes on.
+    // How a block ended, and where the guest goes on.
     enum class ExitKind : std::uint8_t
     {
         // At Target, through a jump that may be linked: jump, and branch either way.
@@ -47,7 +47,7 @@ namespace bjit::bil
         std::uint64_t High = 0;
     };
 
-    // The title memory a run of blocks stored to, each store's bytes as they were before
+    // The guest memory a run of blocks stored to, each store's bytes as they were before
     // it, so that the stores can be undone, latest first.
     struct StoreJournal
     {
@@ -107,9 +107,9 @@ namespace bjit::bil
     // for it once when its block is prepared, each handler handing on to the next as an
     // execution unit dispatches, never through one switch over all opcodes.
     //
-    // Title state lives at its homes throughout: getstate reads it there and setstate
+    // Guest state lives at its homes throughout: getstate reads it there and setstate
     // writes it there, so that at every op, and at a barrier, a host function sees it as
-    // the title left it.
+    // the guest left it.
     //
     // One Interpreter runs blocks on one thread at a time.
     class Interpreter
@@ -120,12 +120,12 @@ namespace bjit::bil
 
         // Runs block against state, the base of the layout's homes.
         //
-        // An access to title memory that faults does not return here: the host's fault
-        // handling takes the thread elsewhere, with title state as the ops before it left it.
-        // With a journal, each store to title memory is noted there first.
+        // An access to guest memory that faults does not return here: the host's fault
+        // handling takes the thread elsewhere, with guest state as the ops before it left it.
+        // With a journal, each store to guest memory is noted there first.
         BlockExit run(const PreparedBlock& block, void* state, StoreJournal* journal = nullptr);
 
-        // The title instruction of the op that ran last: after a fault, the faulting one's.
+        // The guest instruction of the op that ran last: after a fault, the faulting one's.
         Address source() const noexcept
         {
             return m_Frame.Current != nullptr ? m_Frame.Current->Source : 0;

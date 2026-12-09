@@ -23,13 +23,13 @@ namespace bjit::lift
     {
         WideOperation Operation = WideOperation::Multiply;
         bool Signed = false;
-        // The title register slot of the multiplier or divisor, or the value of the address
+        // The guest register slot of the multiplier or divisor, or the value of the address
         // it is loaded from, and ~0 for the other.
         std::uint32_t Source = ~std::uint32_t{ 0 };
         std::uint32_t Address = ~std::uint32_t{ 0 };
     };
 
-    // Whether block, lifted from one title instruction that goes on at next, is MUL, IMUL,
+    // Whether block, lifted from one guest instruction that goes on at next, is MUL, IMUL,
     // DIV or IDIV with a 32-bit register or memory operand, as Lifter::widen and
     // Lifter::divide lift them.
     std::optional<WideMatch> matchWide(const bil::Block& block, Address next);

@@ -4,31 +4,31 @@
 
 #include <cstdint>
 
-// Where A64 translated code keeps the title's state, which aarch64/Translator.cpp and
+// Where A64 translated code keeps the guest's state, which aarch64/Translator.cpp and
 // aarch64/ExecutionStubTable.cpp share.
 //
-// The title's EAX to EDI, ESP among them, are in W19 to W26, in i386 encoding order, the
+// The guest's EAX to EDI, ESP among them, are in W19 to W26, in i386 encoding order, the
 // host registers' upper halves zero. X27 holds the thread's ThreadContext and X28 the
-// title's base, zero with identity addressing, so that every title access is
-// [X28, Wn, UXTW] whichever the addressing. NZCV holds the title's ZF, SF, OF and CF, CF
-// as the C flag, and W12 a value whose low byte has the parity the title's PF says. The
+// guest's base, zero with identity addressing, so that every guest access is
+// [X28, Wn, UXTW] whichever the addressing. NZCV holds the guest's ZF, SF, OF and CF, CF
+// as the C flag, and W12 a value whose low byte has the parity the guest's PF says. The
 // direction flag stays in the context's EFLAGS, which string instructions read; AF is not
-// kept. X14 is what stores mark the pages they write in (TitleWrites' map). W15 holds the
-// title address an indirect branch or a return goes to.
+// kept. X14 is what stores mark the pages they write in (GuestWrites' map). W15 holds the
+// guest address an indirect branch or a return goes to.
 //
 // XMM0 to XMM7 are in V16 to V23, MM0 to MM7 in V24 to V31's low halves; the x87 registers
 // stay in the context (ThreadContext's DoubleFPR), as doubles. FPCR follows MXCSR's rounding and
 // flush to zero. V0 to V7 are scratch, and V8 to V15 untouched.
 //
-// SP is the host's, and holds a return frame of 16 bytes for each title call, its LR at the
+// SP is the host's, and holds a return frame of 16 bytes for each guest call, its LR at the
 // frame's start: see ExecutionStubTable. X0 to X11, X13, X16 and X17 are scratch; X18 is the
 // platform's and never touched; X29 and X30 belong to the host's frame and return.
 namespace bjit::a64regs
 {
     using asmjit::a64::Gp;
 
-    // The title's general purpose register numbered index in i386 encoding order.
-    inline Gp title(std::uint32_t index) noexcept
+    // The guest's general purpose register numbered index in i386 encoding order.
+    inline Gp guest(std::uint32_t index) noexcept
     {
         return asmjit::a64::w(19 + index);
     }

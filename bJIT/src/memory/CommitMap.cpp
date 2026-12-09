@@ -21,15 +21,15 @@ namespace bjit
     }
 
     CommitMap::CommitMap(std::size_t size, std::size_t hostPageSize) :
-        m_HostPageSize(std::max(hostPageSize, TitlePageSize)),
-        m_Pages(size / TitlePageSize),
+        m_HostPageSize(std::max(hostPageSize, GuestPageSize)),
+        m_Pages(size / GuestPageSize),
         m_Committed((m_Pages + WordBits - 1) / WordBits)
     {
     }
 
     bool CommitMap::committed(std::size_t offset) const noexcept
     {
-        const std::size_t page = offset / TitlePageSize;
+        const std::size_t page = offset / GuestPageSize;
         return page < m_Pages && (m_Committed[page / WordBits] >> (page % WordBits) & 1) != 0;
     }
 
@@ -49,7 +49,7 @@ namespace bjit
     bool CommitMap::hostPageCommitted(std::size_t offset) const noexcept
     {
         const std::size_t start = offset / m_HostPageSize * m_HostPageSize;
-        for (std::size_t at = start; at < start + m_HostPageSize; at += TitlePageSize)
+        for (std::size_t at = start; at < start + m_HostPageSize; at += GuestPageSize)
         {
             if (committed(at))
             {
@@ -75,9 +75,9 @@ namespace bjit
 
     void CommitMap::markCommitted(std::size_t offset, std::size_t size) noexcept
     {
-        for (std::size_t at = offset; at < offset + size; at += TitlePageSize)
+        for (std::size_t at = offset; at < offset + size; at += GuestPageSize)
         {
-            set(at / TitlePageSize, true);
+            set(at / GuestPageSize, true);
         }
     }
 
@@ -87,17 +87,17 @@ namespace bjit
         const std::size_t end = offset + size;
         for (std::size_t host = offset / m_HostPageSize * m_HostPageSize; host < end; host += m_HostPageSize)
         {
-            // The title pages of this host page that the range decommits and that were
+            // The guest pages of this host page that the range decommits and that were
             // committed: the rest of the range's already read as zeros.
             const std::size_t from = std::max(offset, host);
             const std::size_t to = std::min(end, host + m_HostPageSize);
             std::vector<Range> dropped;
-            for (std::size_t at = from; at < to; at += TitlePageSize)
+            for (std::size_t at = from; at < to; at += GuestPageSize)
             {
                 if (committed(at))
                 {
-                    set(at / TitlePageSize, false);
-                    append(dropped, at, TitlePageSize);
+                    set(at / GuestPageSize, false);
+                    append(dropped, at, GuestPageSize);
                 }
             }
             if (dropped.empty())

@@ -17,31 +17,31 @@ namespace bjit::magnum
 
 namespace bjit
 {
-    // A title address.
+    // A guest address.
     using Address = std::uint32_t;
 
-    // Where title memory lives in the process. Identity: at the title's own addresses,
-    // below 4 GB, so that title addresses are process addresses. Based: in 4 GB reserved
-    // anywhere, aligned to 4 GB, so that a title address is the low 32 bits of the process
+    // Where guest memory lives in the process. Identity: at the guest's own addresses,
+    // below 4 GB, so that guest addresses are process addresses. Based: in 4 GB reserved
+    // anywhere, aligned to 4 GB, so that a guest address is the low 32 bits of the process
     // address; for hosts whose low 4 GB are not free, such as Wine, which maps its own
-    // structures where titles load. Automatic: identity where the title's image can be
+    // structures where guests load. Automatic: identity where the guest's image can be
     // placed at its address, based otherwise, decided when the image is loaded.
-    enum class TitleAddressing
+    enum class GuestAddressing
     {
         Automatic,
         Identity,
         Based
     };
 
-    // Chooses how title memory is placed, for the whole process. Fails with AlreadyLoaded
-    // once title memory is reserved.
-    BJIT_API Result<void> setTitleAddressing(TitleAddressing addressing);
+    // Chooses how guest memory is placed, for the whole process. Fails with AlreadyLoaded
+    // once guest memory is reserved.
+    BJIT_API Result<void> setGuestAddressing(GuestAddressing addressing);
 
     // The placement in use: Automatic until it is decided.
-    BJIT_API TitleAddressing titleAddressing() noexcept;
+    BJIT_API GuestAddressing guestAddressing() noexcept;
 
-    // Where title address 0 is in the process: 0 with identity addressing.
-    class TitleSpace
+    // Where guest address 0 is in the process: 0 with identity addressing.
+    class GuestSpace
     {
     public:
         static std::uintptr_t base() noexcept
@@ -50,23 +50,23 @@ namespace bjit
         }
 
     private:
-        friend class TitleArena;
+        friend class GuestArena;
         BJIT_API static std::uintptr_t s_Base;
     };
 
     template <typename T>
     T* toPointer(Address address) noexcept
     {
-        return reinterpret_cast<T*>(TitleSpace::base() + address);
+        return reinterpret_cast<T*>(GuestSpace::base() + address);
     }
 
-    // Only valid for title memory.
+    // Only valid for guest memory.
     inline Address toAddress(const void* pointer) noexcept
     {
-        return static_cast<Address>(reinterpret_cast<std::uintptr_t>(pointer) - TitleSpace::base());
+        return static_cast<Address>(reinterpret_cast<std::uintptr_t>(pointer) - GuestSpace::base());
     }
 
-    // A range of title memory.
+    // A range of guest memory.
     struct AddressRange
     {
         Address Start = 0;
@@ -75,11 +75,11 @@ namespace bjit
         friend bool operator==(const AddressRange&, const AddressRange&) = default;
     };
 
-    // Which pages of title memory were written: a byte for each 4 KB page of the 4 GB,
+    // Which pages of guest memory were written: a byte for each 4 KB page of the 4 GB,
     // nonzero once the page is written. Translated code marks the pages of each store, and
     // host code those it writes through store or reports through note. Write tracking
-    // takes the marks; see Recompiler::trackTitleWrites.
-    class TitleWrites
+    // takes the marks; see Recompiler::trackGuestWrites.
+    class GuestWrites
     {
     public:
         static constexpr std::uint32_t PageShift = 12;
@@ -87,7 +87,7 @@ namespace bjit
         static constexpr std::size_t MapSize = std::size_t{ 1 } << (32 - PageShift);
 
         // Reports that host code wrote [address, address + size) other than through store:
-        // copied into title memory, or had the host's kernel read a file into it. Called
+        // copied into guest memory, or had the host's kernel read a file into it. Called
         // after the write. Thread-safe.
         static void note(Address address, std::uint32_t size) noexcept
         {
@@ -122,7 +122,7 @@ namespace bjit
         alignas(64) BJIT_API static Map s_Marks;
     };
 
-    // Title data is not necessarily aligned for the host type.
+    // Guest data is not necessarily aligned for the host type.
     template <typename T>
         requires std::is_trivially_copyable_v<T>
     T load(Address address) noexcept
@@ -137,10 +137,10 @@ namespace bjit
     void store(Address address, const T& value) noexcept
     {
         std::memcpy(toPointer<void>(address), &value, sizeof(T));
-        TitleWrites::note(address, sizeof(T));
+        GuestWrites::note(address, sizeof(T));
     }
 
-    // A pointer field in a title layout: always 32 bits, unlike a native pointer.
+    // A pointer field in a guest layout: always 32 bits, unlike a native pointer.
     template <typename T>
     struct Pointer32
     {

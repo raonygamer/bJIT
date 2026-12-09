@@ -32,7 +32,7 @@ namespace bjit::tests
             map.markCommitted(offset, size);
         }
 
-        const TestCase s_SmallHostPages("Title pages on 4 KB host pages commit and decommit alone", []
+        const TestCase s_SmallHostPages("Guest pages on 4 KB host pages commit and decommit alone", []
         {
             CommitMap map(0x10000, 0x1000);
             BJIT_CHECK(same(map.hostPagesToCommit(0x1000, 0x3000), { { 0x1000, 0x3000 } }));
@@ -44,10 +44,10 @@ namespace bjit::tests
             BJIT_CHECK(map.committed(0x1000) && !map.committed(0x2000));
         });
 
-        const TestCase s_LargeHostPages("Title pages on 16 KB host pages share them: committed with the first, cleared, given back with the last", []
+        const TestCase s_LargeHostPages("Guest pages on 16 KB host pages share them: committed with the first, cleared, given back with the last", []
         {
             CommitMap map(0x10000, 0x4000);
-            // The first title page commits its host page; the rest of it comes along.
+            // The first guest page commits its host page; the rest of it comes along.
             BJIT_CHECK(same(map.hostPagesToCommit(0x1000, 0x1000), { { 0, 0x4000 } }));
             commit(map, 0x1000, 0x1000);
             BJIT_CHECK(same(map.hostPagesToCommit(0x2000, 0x3000), { { 0x4000, 0x4000 } }));
@@ -72,11 +72,11 @@ namespace bjit::tests
             BJIT_CHECK(same(decommit.HostPages, { { 0x4000, 0x4000 } }));
             BJIT_CHECK(same(decommit.Cleared, { { 0x3000, 0x1000 }, { 0x8000, 0x1000 } }));
             BJIT_CHECK(map.committed(0x2000) && !map.committed(0x3000) && !map.committed(0x8000) && map.committed(0x9000));
-            // A host page with committed title pages needs no commit for its others.
+            // A host page with committed guest pages needs no commit for its others.
             BJIT_CHECK(same(map.hostPagesToCommit(0x3000, 0x6000), { { 0x4000, 0x4000 } }));
         });
 
-        const TestCase s_HugeHostPages("Title pages on 64 KB host pages merge the host pages to give back", []
+        const TestCase s_HugeHostPages("Guest pages on 64 KB host pages merge the host pages to give back", []
         {
             CommitMap map(0x40000, 0x10000);
             BJIT_CHECK(same(map.hostPagesToCommit(0xF000, 0x12000), { { 0, 0x30000 } }));

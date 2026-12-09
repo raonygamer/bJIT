@@ -86,7 +86,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.patchPointsOf(s_Watched + 1).empty());
         });
 
-        const TranslationTestCase s_Hook("Code written over a patch point sees and changes the title's registers", []
+        const TranslationTestCase s_Hook("Code written over a patch point sees and changes the guest's registers", []
         {
             Recompiler recompiler = loadCode(s_Code);
             // add eax, 10: five bytes, the patch point's size.

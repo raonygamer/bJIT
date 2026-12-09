@@ -20,21 +20,21 @@
 #include <span>
 #include <vector>
 
-// The A64 translation, one title instruction at a time, with the title's state where
-// aarch64/Registers.hpp keeps it. Every title access is [X28, Wn, UXTW], Wn the title's 32-bit
+// The A64 translation, one guest instruction at a time, with the guest's state where
+// aarch64/Registers.hpp keeps it. Every guest access is [X28, Wn, UXTW], Wn the guest's 32-bit
 // address, so identity and based addressing translate alike.
 //
-// NZCV holds the title's CF as C, or, right after a subtraction, as its inverse, which is
+// NZCV holds the guest's CF as C, or, right after a subtraction, as its inverse, which is
 // what A64's subtractions leave: the translation tracks which, and puts CF back as C before
 // anything outside the instruction's own code may read it. Flags that no later instruction
 // of the block reads before writing are not computed; at the block's end they all may be.
 // AF is not kept, so the instructions that read it are not translated.
 //
 // x86 orders every load and store but a store before a later load, A64 does not: accesses
-// through other bases than ESP and EBP, which hold the title's own frames, are ordered with
+// through other bases than ESP and EBP, which hold the guest's own frames, are ordered with
 // barriers, as load-acquire and store-release would need aligned addresses, and locked
 // instructions are A64 atomics, which do too. Stores through other bases than ESP mark the
-// pages they write in TitleWrites' map, after the store and with a release, as on x86-64.
+// pages they write in GuestWrites' map, after the store and with a release, as on x86-64.
 namespace bjit::a64translation
 {
     namespace a64 = asmjit::a64;
@@ -48,7 +48,7 @@ namespace bjit::a64translation
     constexpr std::uint32_t FrameIndex = 5;
     // A64's NOP, which a hook's branch replaces whole.
     constexpr std::uint32_t Nop = 0xD503201F;
-    // No title code lies at the address a retired return check accepts.
+    // No guest code lies at the address a retired return check accepts.
     constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
 
     constexpr ZydisAccessedFlagsMask CarryFlag = ZYDIS_CPUFLAG_CF;
@@ -64,20 +64,20 @@ namespace bjit::a64translation
 
     Imm condition(CondCode code);
 
-    // A title general register as a ZydisRegister names it: its index in encoding order,
+    // A guest general register as a ZydisRegister names it: its index in encoding order,
     // and the bits of it the name covers.
-    struct TitleRegister
+    struct GuestRegister
     {
         std::uint32_t Index;
         std::uint32_t Shift;
         std::uint32_t Width;
     };
 
-    std::optional<TitleRegister> titleRegister(ZydisRegister reg);
+    std::optional<GuestRegister> guestRegister(ZydisRegister reg);
 
-    bool isTitleGPR32(ZydisRegister reg);
+    bool isGuestGPR32(ZydisRegister reg);
 
-    Gp titleGPR32(ZydisRegister reg);
+    Gp guestGPR32(ZydisRegister reg);
 
     std::uint32_t widthMask(std::uint32_t width);
 
@@ -91,7 +91,7 @@ namespace bjit::a64translation
     a64::Vec sized(const a64::Vec& v, std::uint32_t bytes);
 
     // A host function the x87 translation calls for what it has no instruction for, on the
-    // thread's context and the title memory its operand addresses, if it has one.
+    // thread's context and the guest memory its operand addresses, if it has one.
     using X87Helper = void (*)(ThreadContext& context, std::uint8_t* memory);
 
     // The flags an instruction leaves written whatever its operands: a shift or rotate
@@ -155,7 +155,7 @@ namespace bjit::a64translation
 
         void stop(StopReason reason, Address address);
 
-        // Puts the title's CF in C: what host code expects, and code where the
+        // Puts the guest's CF in C: what host code expects, and code where the
         // translation cannot know how it is kept.
         void canonicalize();
 
@@ -199,18 +199,18 @@ namespace bjit::a64translation
 
         Label indirectCall();
 
-        // A linkable jump to the title's address, as BlockLinker expects it: a B that leads
+        // A linkable jump to the guest's address, as BlockLinker expects it: a B that leads
         // to code leaving for the dispatcher until it is linked, which goes on at address
         // and links the jump, followed by its far form, for a target out of the B's reach:
         // an LDR of the 8-aligned literal after it and a BR.
         void linkableJump(Address address);
 
-        // X16 = what the table has for the title address in W15: the indirect entry that
+        // X16 = what the table has for the guest address in W15: the indirect entry that
         // checks that it is the target's, or the table's miss code, which leaves for the
         // dispatcher. See BlockLinker.
         void lookUp();
 
-        // Goes on to the title address in W15.
+        // Goes on to the guest address in W15.
         void indirectExit();
 
         Outcome unsupported();
@@ -218,7 +218,7 @@ namespace bjit::a64translation
         // The dispatcher keeps the counter at the Xbox CPU's rate, and goes on past it.
         Outcome readTimeStampCounter();
 
-        // Whether the visible operands are what this translation handles: the title's
+        // Whether the visible operands are what this translation handles: the guest's
         // general, XMM, MMX and x87 registers, immediates, and memory through general
         // registers, flat or FS-relative.
         bool operandsSupported() const;
@@ -233,7 +233,7 @@ namespace bjit::a64translation
 
         bool carryLive() const;
 
-        // Makes C the title's CF, or its inverse.
+        // Makes C the guest's CF, or its inverse.
         void setCarry(bool inverted);
 
         // The A64 condition for the i386 condition code in an instruction's low opcode
@@ -246,40 +246,40 @@ namespace bjit::a64translation
         // which is PF's inverse.
         void oddParity(const Gp& out);
 
-        // W17 = the title's 32-bit address of a memory operand, wrapping as the title's
+        // W17 = the guest's 32-bit address of a memory operand, wrapping as the guest's
         // does, with FS's base where the operand is FS-relative and segment says to add it.
         void address(const ZydisDecodedOperand& operand, bool segment = true);
 
         // out = in + value, in 32 bits, without the flags.
         void addImmediate(const Gp& out, const Gp& in, std::int64_t value);
 
-        // Whether an access may go unordered: one to the title's stack or frames, which
+        // Whether an access may go unordered: one to the guest's stack or frames, which
         // other threads do not share.
         static bool relaxed(const ZydisDecodedOperand& operand);
 
-        static a64::Mem titleMemory(const Gp& address);
+        static a64::Mem guestMemory(const Gp& address);
 
-        // Loads width bits at the title address in W17 into out, zero-extended. An
+        // Loads width bits at the guest address in W17 into out, zero-extended. An
         // ordered load is followed by a barrier that keeps later loads and stores after
         // it. Load-acquire would need the address aligned, which the i386 does not.
         void load(const Gp& out, std::uint32_t width, bool unordered);
 
-        // Stores value's low width bits at the title address in W17. An ordered store
+        // Stores value's low width bits at the guest address in W17. An ordered store
         // comes after a barrier that keeps earlier stores before it; earlier loads are
         // kept before it by their own.
         void store(const Gp& value, std::uint32_t width, bool unordered);
 
-        // Marks the pages of a store of size bytes at the title address in address: the
+        // Marks the pages of a store of size bytes at the guest address in address: the
         // one of its first byte, and of its last, the same one unless it crossed into the
         // next. After the store, and released, so that whoever sees a mark sees what was
-        // written. See TitleWrites.
+        // written. See GuestWrites.
         void markWritten(const Gp& address, std::uint32_t size);
 
         // An operand's value, its low width bits zero-extended: in scratch, or where a
-        // 32-bit title register is, that register. A memory operand's address is in W17.
+        // 32-bit guest register is, that register. A memory operand's address is in W17.
         Gp value(const ZydisDecodedOperand& operand, const Gp& scratch, std::uint32_t width);
 
-        // Where to compute an operand's new value: the 32-bit title register it is, or
+        // Where to compute an operand's new value: the 32-bit guest register it is, or
         // scratch.
         static Gp destination(const ZydisDecodedOperand& operand, const Gp& scratch);
 
@@ -287,7 +287,7 @@ namespace bjit::a64translation
         // in W17, and marks the pages a store wrote.
         void write(const ZydisDecodedOperand& operand, const Gp& value, std::uint32_t width);
 
-        // Writes the low width bits of value to the title register index.
+        // Writes the low width bits of value to the guest register index.
         void writeRegister(std::uint32_t index, const Gp& value, std::uint32_t width, std::uint32_t shift = 0);
 
         // EAX in width bits, AL, AX or EAX, zero-extended.
@@ -316,11 +316,11 @@ namespace bjit::a64translation
 
         void setCarryFlag(bool set);
 
-        // An atomic operation on the title memory at W17, as a locked instruction does:
+        // An atomic operation on the guest memory at W17, as a locked instruction does:
         // old = what was there, value the operand. Uses W8, W11 and X16.
         void atomic(Atomic kind, std::uint32_t width, const Gp& old, const Gp& operand);
 
-        // Compares the title memory at W17 with expected, zero-extended, and stores
+        // Compares the guest memory at W17 with expected, zero-extended, and stores
         // desired there where they match, atomically: old = what was there. Uses W8, W11
         // and X16.
         void atomicCompareExchange(std::uint32_t width, const Gp& old, const Gp& expected, const Gp& desired);
@@ -412,7 +412,7 @@ namespace bjit::a64translation
 
         void storeElement(const Gp& value, const a64::Mem& memory, std::uint32_t width);
 
-        // Stack operations: ESP is W23, and the stack is the title's memory.
+        // Stack operations: ESP is W23, and the stack is the guest's memory.
         static a64::Mem stackSlot();
 
         void pushValue(const Gp& value);
@@ -439,13 +439,13 @@ namespace bjit::a64translation
         // W15 = the first operand's value, the target of an indirect branch.
         void loadTarget();
 
-        // A host call too, so that the title's return is a host return, which the
+        // A host call too, so that the guest's return is a host return, which the
         // processor predicts: BL to code that pushes the return frame and goes on to the
         // callee, through a linkable jump or the table. The block goes on after it,
         // where the return lands: see returnCheck.
         Outcome call();
 
-        // Where a call returns, with the title address the return came back to in W15: on
+        // Where a call returns, with the guest address the return came back to in W15: on
         // in the block where it is the one after the call, else to what the table has
         // for it. The value it is checked against is a literal, which retiring the block
         // replaces. The flags are the callee's, and stay.
@@ -458,11 +458,11 @@ namespace bjit::a64translation
         // SSE and MMX: see aarch64/BlockBuilderVector.cpp.
         Outcome vector();
 
-        // Loads bytes at the title address in W17 into out, zeroing the rest of it, ordered
+        // Loads bytes at the guest address in W17 into out, zeroing the rest of it, ordered
         // as load orders.
         void loadVector(const a64::Vec& out, std::uint32_t bytes, bool unordered);
 
-        // Stores value's low bytes at the title address in W17, which operand addresses, as
+        // Stores value's low bytes at the guest address in W17, which operand addresses, as
         // store orders, and marks the pages written.
         void storeVector(const a64::Vec& value, std::uint32_t bytes, const ZydisDecodedOperand& operand);
 
@@ -509,7 +509,7 @@ namespace bjit::a64translation
         // and V2 to V5.
         void statusCompare(const a64::Vec& lhs, const a64::Vec& rhs);
 
-        // Calls helper, with the title memory at W17 where memory says, keeping the title's
+        // Calls helper, with the guest memory at W17 where memory says, keeping the guest's
         // state that a host call does not.
         void callHelper(X87Helper helper, bool memory);
 
@@ -552,7 +552,7 @@ namespace bjit::a64translation
         std::vector<ColdPath> m_Cold;
         std::vector<Literal> m_Literals;
         Label m_IndirectCall;
-        // Whether C holds the title's CF inverted, as subtractions leave it.
+        // Whether C holds the guest's CF inverted, as subtractions leave it.
         bool m_CarryInverted = false;
         ZydisAccessedFlagsMask m_Live = ArithmeticFlags;
         const ZydisDecodedInstruction* m_Instruction = nullptr;

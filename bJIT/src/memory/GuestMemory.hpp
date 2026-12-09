@@ -13,14 +13,14 @@
 
 namespace bjit
 {
-    // Memory a kernel allocates for the title at title addresses. Ranges are reserved first,
+    // Memory a kernel allocates for the guest at guest addresses. Ranges are reserved first,
     // then committed in pages, which read and write and start zeroed. Thread-safe.
-    class TitleMemory
+    class GuestMemory
     {
     public:
-        // The granularity of commits and decommits: the title's pages, which the host's may
+        // The granularity of commits and decommits: the guest's pages, which the host's may
         // be larger than. See AddressReservation.
-        static constexpr std::uint32_t PageSize = CommitMap::TitlePageSize;
+        static constexpr std::uint32_t PageSize = CommitMap::GuestPageSize;
 
         // Reserves size bytes, rounded up to the reservation granularity, at the lowest free
         // address within [low, high).
@@ -38,7 +38,7 @@ namespace bjit
         // Releases the whole reservation that starts at base.
         Result<void> release(Address base);
 
-        // See Recompiler::trackTitleWrites and Recompiler::takeTitleWrites.
+        // See Recompiler::trackGuestWrites and Recompiler::takeGuestWrites.
         Result<void> trackWrites(Address address, std::uint32_t size);
         Result<void> takeWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written);
 

@@ -9,14 +9,14 @@
 
 namespace bjit::magnum
 {
-    // Repairs store forwarding on the title's stack within a block: see <bjit/Magnum.hpp>.
+    // Repairs store forwarding on the guest's stack within a block: see <bjit/Magnum.hpp>.
     //
     // A 4-byte store to [ESP+d] from an XMM register, a general register or an immediate
     // also copies its value into a stash register, XMM12 to XMM15, which translated code
     // otherwise leaves alone. A 16-byte load of [ESP+d] into an XMM register that overlaps
     // stashed stores only at its lanes is then built from the stash registers, with each
     // lane no stash holds read from memory alone. The stores stay, so memory is always
-    // what the title wrote.
+    // what the guest wrote.
     //
     // A stash holds what its slot holds for as long as the analysis keeps it: until the
     // slot is written otherwise, the block writes memory through anything but ESP, ESP

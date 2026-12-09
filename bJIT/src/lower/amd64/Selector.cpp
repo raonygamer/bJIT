@@ -1,8 +1,8 @@
 #include "lower/amd64/Selector.hpp"
 
 #include "bil/FlagIdiom.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/StringIdiom.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "lift/i386/WideIdiom.hpp"
 #include "lift/i386/X87Idiom.hpp"
 #include "lower/amd64/StringForm.hpp"
@@ -39,8 +39,8 @@ namespace bjit::lower::amd64
 
         constexpr std::uint32_t AllStatus = bitOf(slots::CF) | bitOf(slots::PF) | bitOf(slots::AF) | bitOf(slots::ZF) | bitOf(slots::SF) | bitOf(slots::OF);
 
-        // What values are computed in, where no title register takes them. R12 is only
-        // with identity addressing; with based, it is the title's base.
+        // What values are computed in, where no guest register takes them. R12 is only
+        // with identity addressing; with based, it is the guest's base.
         constexpr x86::Gp TemporaryRegister[] = { x86::r14, x86::r13, x86::r12 };
 
         bool isRegisterSlot(std::uint32_t slot)
@@ -53,7 +53,7 @@ namespace bjit::lower::amd64
             return slot >= slots::XMM && slot < slots::XMM + RegisterCount;
         }
 
-        // Where translated code keeps a title XMM register: in the host's.
+        // Where translated code keeps a guest XMM register: in the host's.
         x86::Vec vectorRegister(std::uint32_t slot)
         {
             return x86::xmm(slot - slots::XMM);
@@ -104,8 +104,8 @@ namespace bjit::lower::amd64
             return slot >= slots::MM && slot < slots::MM + RegisterCount;
         }
 
-        // Where translated code keeps a title MM register: in the host's, the x87's
-        // physical register of its number, as the title's x87 registers are.
+        // Where translated code keeps a guest MM register: in the host's, the x87's
+        // physical register of its number, as the guest's x87 registers are.
         x86::Mm mmRegister(std::uint32_t slot)
         {
             return x86::mm(slot - slots::MM);
@@ -314,7 +314,7 @@ namespace bjit::lower::amd64
             return (bitOf(slot) & AllStatus) != 0 && slot <= slots::OF;
         }
 
-        // Where translated code keeps a title register.
+        // Where translated code keeps a guest register.
         x86::Gp pinned(std::uint32_t slot)
         {
             return slot == slots::ESP ? x86::r9 : x86::gpq(slot);
@@ -419,7 +419,7 @@ namespace bjit::lower::amd64
             std::uint32_t Counted = Nothing;
         };
 
-        // Where a value already is: a temporary, or a title register it was written to,
+        // Where a value already is: a temporary, or a guest register it was written to,
         // until that is written again.
         struct Location
         {
@@ -436,7 +436,7 @@ namespace bjit::lower::amd64
             std::uint32_t Version = 0;
         };
 
-        // What a selected host instruction does with the title's flags.
+        // What a selected host instruction does with the guest's flags.
         enum class FlagEffect : std::uint8_t
         {
             None,
@@ -470,12 +470,12 @@ namespace bjit::lower::amd64
             Address Source = 0;
         };
 
-        // A title address as a memory operand: what the access uses, the address for LEA
+        // A guest address as a memory operand: what the access uses, the address for LEA
         // to compute for write marks, and whether it is the stack's, which is not marked.
         struct Memory
         {
             x86::Mem Access = {};
-            x86::Mem Title = {};
+            x86::Mem Guest = {};
             bool Stack = false;
             // A temporary the access borrows, released after it.
             std::optional<x86::Gp> Borrowed = std::nullopt;
@@ -490,8 +490,8 @@ namespace bjit::lower::amd64
             std::uint32_t Displacement = 0;
             bool Stack = false;
 
-            // As LEA computes it, from 64-bit registers: the low 32 bits are the title's
-            // address, wrapped as the title's.
+            // As LEA computes it, from 64-bit registers: the low 32 bits are the guest's
+            // address, wrapped as the guest's.
             x86::Mem wide() const
             {
                 const auto displacement = static_cast<std::int32_t>(Displacement);
@@ -518,7 +518,7 @@ namespace bjit::lower::amd64
         struct Target
         {
             x86::Gp Register = {};
-            // The title register slot it is, or Nothing for a temporary, and how many
+            // The guest register slot it is, or Nothing for a temporary, and how many
             // setstates of it the write completes.
             std::uint32_t Slot = Nothing;
             std::uint32_t Version = 0;
@@ -566,7 +566,7 @@ namespace bjit::lower::amd64
 
             // MUL and IMUL into EDX:EAX, and DIV and IDIV of it, lifted whole, as the host's
             // one, which leaves the flags x86 leaves undefined as it does. A division's #DE
-            // fault, which changes nothing, is the title's through the fault handler.
+            // fault, which changes nothing, is the guest's through the fault handler.
             bool planWide(const lift::WideMatch& match)
             {
                 if (!analyze())
@@ -903,7 +903,7 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 // The host instruction must write what the lifter writes, and nothing the
-                // title instruction leaves alone.
+                // guest instruction leaves alone.
                 for (const std::uint32_t slot : StatusFlag)
                 {
                     const bool writes = (mask & bitOf(slot)) != 0;
@@ -1394,7 +1394,7 @@ namespace bjit::lower::amd64
                 return location.Where == Location::Kind::Temporary ? location.Register : pinned(location.Slot);
             }
 
-            // Whether value is a getstate of a title register that still holds what it read.
+            // Whether value is a getstate of a guest register that still holds what it read.
             bool isCurrent(std::uint32_t value) const
             {
                 const Op& op = opOf(value);
@@ -1567,7 +1567,7 @@ namespace bjit::lower::amd64
             struct Instruction
             {
                 Step Selected = {};
-                // The title register it writes, or Nothing, and how many setstates of it that
+                // The guest register it writes, or Nothing, and how many setstates of it that
                 // completes.
                 std::uint32_t Writes = Nothing;
                 std::uint32_t Version = 0;
@@ -1628,7 +1628,7 @@ namespace bjit::lower::amd64
                 {
                     Step prepare;
                     prepare.What = Step::Kind::PreparePages;
-                    prepare.Operands[0] = instruction.Stored->Title;
+                    prepare.Operands[0] = instruction.Stored->Guest;
                     prepare.Size = instruction.StoredSize;
                     m_Steps.push_back(prepare);
                 }
@@ -1658,7 +1658,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // Before title register slot is written: what still reads what it holds moves to
+            // Before guest register slot is written: what still reads what it holds moves to
             // a temporary.
             bool beforeWrite(std::uint32_t slot)
             {
@@ -1710,7 +1710,7 @@ namespace bjit::lower::amd64
             }
 
             // Loads not yet done but for those of the statement whose operands are roots,
-            // before it changes the title's state: they are in order before it.
+            // before it changes the guest's state: they are in order before it.
             bool loadsBefore(std::initializer_list<std::uint32_t> roots)
             {
                 for (std::uint32_t value = 0; value < m_At; value++)
@@ -1731,7 +1731,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // The setstate of title register that is value's only use, where value may be
+            // The setstate of guest register that is value's only use, where value may be
             // computed into the register already: nothing between here and there reads the
             // register, leaves, or accesses memory.
             std::uint32_t destinationOf(std::uint32_t value) const
@@ -1778,7 +1778,7 @@ namespace bjit::lower::amd64
                 return takes && last.Operands[0] == value && m_Remaining[value] == 1;
             }
 
-            // value computed where it can be used from: the title register its only use
+            // value computed where it can be used from: the guest register its only use
             // writes, or a temporary it stays in.
             std::optional<x86::Gp> materialize(std::uint32_t value)
             {
@@ -1906,12 +1906,12 @@ namespace bjit::lower::amd64
                 case Opcode::Const:
                     return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, Imm(static_cast<std::int32_t>(op.Immediate)) }));
                 case Opcode::GetState: {
-                    // The title's FS base, the thread's KPCR, from its home in the context.
+                    // The guest's FS base, the thread's KPCR, from its home in the context.
                     if (op.Immediate != slots::KPCR)
                     {
                         return false;
                     }
-                    const std::uint32_t offset = lift::titleLayout().slot(slots::KPCR).Home.Offset;
+                    const std::uint32_t offset = lift::guestLayout().slot(slots::KPCR).Home.Offset;
                     return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, x86::dword_ptr(x86::r15, static_cast<std::int32_t>(offset)) }));
                 }
                 case Opcode::SignMask: {
@@ -2068,7 +2068,7 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // Whether value is in register reg already, as a title register or its view.
+            // Whether value is in register reg already, as a guest register or its view.
             bool isIn(std::uint32_t value, const x86::Gp& reg, std::uint32_t width) const
             {
                 const std::optional<x86::Gp> in = registerOf(value, width);
@@ -2317,7 +2317,7 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // The title memory at address, of size bytes.
+            // The guest memory at address, of size bytes.
             std::optional<Memory> memoryOf(std::uint32_t address, std::uint32_t size)
             {
                 AddressForm form;
@@ -2327,10 +2327,10 @@ namespace bjit::lower::amd64
                 }
                 Memory memory;
                 memory.Stack = form.Stack;
-                memory.Title = form.wide();
+                memory.Guest = form.wide();
                 const auto displacement = static_cast<std::int32_t>(form.Displacement);
                 const bool registers = form.Base || form.Index;
-                // The stack's addresses never wrap around 4 GB: R9 is the title's ESP, plus
+                // The stack's addresses never wrap around 4 GB: R9 is the guest's ESP, plus
                 // the base where there is one.
                 if (form.Stack && !form.Index)
                 {
@@ -2388,7 +2388,7 @@ namespace bjit::lower::amd64
                 m_Steps.push_back(instruction(x86::Inst::kIdLea, { temporary->r32(), form.wide() }));
                 Memory memory;
                 memory.Stack = form.Stack && !form.Index;
-                memory.Title = x86::ptr(temporary->r64());
+                memory.Guest = x86::ptr(temporary->r64());
                 memory.Borrowed = *temporary;
                 memory.Access = m_Based ? x86::ptr(x86::r12, temporary->r64(), 0, 0, size) : x86::ptr(temporary->r32(), 0, size);
                 return memory;
@@ -3087,7 +3087,7 @@ namespace bjit::lower::amd64
                 return found == Place.size() && isConstant(at, 2);
             }
 
-            // A write of part of a title register: an insert into what the register held.
+            // A write of part of a guest register: an insert into what the register held.
             bool setPart(std::uint32_t slot, std::uint32_t value)
             {
                 const Op& op = opOf(value);
@@ -3278,23 +3278,23 @@ namespace bjit::lower::amd64
             const std::vector<Op>& m_Ops;
             bool m_Based;
             std::uint32_t m_At = 0;
-            // Per value: its uses still to come, where it is, and for a getstate of a title
+            // Per value: its uses still to come, where it is, and for a getstate of a guest
             // register, which write of it it reads after.
             std::vector<std::uint32_t> m_Remaining;
             std::vector<Location> m_Location;
             std::vector<std::uint32_t> m_ReadVersion;
-            // Per setstate of a title register: how many there are up to it.
+            // Per setstate of a guest register: how many there are up to it.
             std::vector<std::uint32_t> m_WriteVersion;
             // Per op: a setstate done early, where its value was computed; a flag setstate
             // the group's host instruction does.
             std::vector<bool> m_Done;
             std::vector<bool> m_Covered;
-            // How many setstates of each title register the selected code has done.
+            // How many setstates of each guest register the selected code has done.
             std::array<std::uint32_t, RegisterCount> m_Version{};
             std::uint32_t m_Busy = 0;
             Group m_Group;
             bool m_Produced = false;
-            // Whether a selected instruction has changed the title's flags.
+            // Whether a selected instruction has changed the guest's flags.
             bool m_FlagsChanged = false;
             // The setstates of TOP and tags that enter MMX taken, and whether an MMX
             // instruction is selected, which enters it.
@@ -3397,7 +3397,7 @@ namespace bjit::lower::amd64
                 a.rep();
             }
             a.emit_op_array(form.Id, operands.data(), operands.size());
-            // The base's low half is zero, so the low half is the title's address.
+            // The base's low half is zero, so the low half is the guest's address.
             if (based)
             {
                 for (std::size_t i = 0; i < rebasedCount; i++)

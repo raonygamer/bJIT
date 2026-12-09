@@ -13,9 +13,9 @@
 #include <optional>
 #include <span>
 
-// The generic lowering: bIL into amd64 code, op by op, one title instruction at a time,
+// The generic lowering: bIL into amd64 code, op by op, one guest instruction at a time,
 // for whatever the block selector does not select. Before and after the
-// instruction, the title's state is where translated code keeps it (see
+// instruction, the guest's state is where translated code keeps it (see
 // translate/amd64/Translator.cpp): the general registers in the host's, ESP in R9, the
 // flags in RFLAGS, the x87, MMX and SSE state in the host's. Within it:
 //
@@ -32,51 +32,51 @@
 //   valid.
 //
 // Both images go back into the host's state where the instruction ends and wherever it
-// leaves. An access to title memory that faults midway leaves the title's flags and
+// leaves. An access to guest memory that faults midway leaves the guest's flags and
 // floating state in the images rather than in the host's.
 namespace bjit::lower::amd64
 {
     // What an instruction is lowered into: the translation of its block, which emits the
-    // ways out of it, with the title's state at its homes.
+    // ways out of it, with the guest's state at its homes.
     class Translation
     {
     public:
         virtual ~Translation() = default;
 
         virtual asmjit::x86::Assembler& assembler() noexcept = 0;
-        // Whether title addresses are based; see ExecutionStubTable.
+        // Whether guest addresses are based; see ExecutionStubTable.
         virtual bool based() const noexcept = 0;
-        // Whether the title's flags may be read after the instruction.
+        // Whether the guest's flags may be read after the instruction.
         virtual bool flagsLiveAfter() const = 0;
         // Data placed after the block's code.
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
 
         // Goes on at target, through a jump that may be linked.
         virtual void jump(Address target) = 0;
-        // Goes on at taken where condition holds of the title's flags, at notTaken
+        // Goes on at taken where condition holds of the guest's flags, at notTaken
         // otherwise, both through jumps that may be linked.
         virtual void branch(asmjit::x86::CondCode condition, Address taken, Address notTaken) = 0;
         // Goes on at zero where ECX, in its home, is zero; otherwise at taken where condition
-        // holds of the title's flags, or where there is none, at notTaken otherwise. Leaves
+        // holds of the guest's flags, or where there is none, at notTaken otherwise. Leaves
         // the flags as they are, as JECXZ and LOOP do.
         virtual void branchOnCount(Address zero, std::optional<asmjit::x86::CondCode> condition, Address taken, Address notTaken) = 0;
-        // Before a store of size bytes at the title address that LEA computes from address:
+        // Before a store of size bytes at the guest address that LEA computes from address:
         // the pages it writes; after it, their marks. See amd64/WriteMarks.hpp.
         virtual void preparePages(const asmjit::x86::Mem& address, std::int32_t size) = 0;
         virtual void markPages(std::int32_t size) = 0;
-        // Before a repeated string instruction storing elements of size bytes from the title
+        // Before a repeated string instruction storing elements of size bytes from the guest
         // address in start: where it starts; after it, the marks of the pages from there to
         // end, where it stopped.
         virtual void prepareRange(const asmjit::x86::Gp& start) = 0;
         virtual void markRange(const asmjit::x86::Gp& end, std::int32_t size) = 0;
         // Goes on at target through the dispatcher.
         virtual void exit(Address target) = 0;
-        // Goes on at the title address in R14D.
+        // Goes on at the guest address in R14D.
         virtual void indirect() = 0;
-        // Calls target, or the title address in R14D where there is none, its return
+        // Calls target, or the guest address in R14D where there is none, its return
         // address already pushed, and goes on where it returns to next.
         virtual void call(std::optional<Address> target, Address next) = 0;
-        // Returns to the title address in R14D.
+        // Returns to the guest address in R14D.
         virtual void returnTo() = 0;
         virtual void stop(StopReason reason, Address address) = 0;
     };
@@ -88,11 +88,11 @@ namespace bjit::lower::amd64
         EndBlock
     };
 
-    // Whether block, the ops lifted from one title instruction, can be lowered: it has no
+    // Whether block, the ops lifted from one guest instruction, can be lowered: it has no
     // more values than the context holds, and the lifter took the instruction.
     bool lowerable(const bil::Block& block) noexcept;
 
-    // Lowers block, the ops lifted from the title instruction at block.Start, which
+    // Lowers block, the ops lifted from the guest instruction at block.Start, which
     // prepared holds ready to interpret, into translation. next is the address after the
     // instruction; continues, whether the block's code may go on there, where the ops jump.
     // Calls go on after their return.

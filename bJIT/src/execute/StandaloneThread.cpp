@@ -7,9 +7,9 @@ namespace bjit
 {
     namespace
     {
-        constexpr Address s_TitleSpaceEnd = 0x80000000;
+        constexpr Address s_GuestSpaceEnd = 0x80000000;
 
-        // The Xbox kernel's processor control region, which titles reach through FS. Layout
+        // The Xbox kernel's processor control region, which guests reach through FS. Layout
         // as in Cxbx-Reloaded's xboxkrnl headers: an NT_TIB, then SelfPcr, Prcb, Irql and the
         // KPRCB, whose first field is the current thread.
         struct KPCR
@@ -45,13 +45,13 @@ namespace bjit
         const std::size_t stackBytes = (std::max<std::size_t>(stackSize, granularity) + granularity - 1) / granularity * granularity;
 
         StandaloneThread thread;
-        auto stack = AddressReservation::reserveWithin(searchFrom, s_TitleSpaceEnd, stackBytes);
+        auto stack = AddressReservation::reserveWithin(searchFrom, s_GuestSpaceEnd, stackBytes);
         if (!stack)
         {
             return std::unexpected(std::move(stack.error()));
         }
         thread.m_Stack = std::move(*stack);
-        auto control = AddressReservation::reserveWithin(searchFrom, s_TitleSpaceEnd, std::max<std::size_t>(s_ControlRegionSize, granularity));
+        auto control = AddressReservation::reserveWithin(searchFrom, s_GuestSpaceEnd, std::max<std::size_t>(s_ControlRegionSize, granularity));
         if (!control)
         {
             return std::unexpected(std::move(control.error()));

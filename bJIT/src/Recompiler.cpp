@@ -8,8 +8,8 @@
 #include "execute/ThreadTable.hpp"
 #include "hook/HookParts.hpp"
 #include "magnum/Optimizer.hpp"
-#include "memory/TitleArena.hpp"
-#include "memory/TitleMemory.hpp"
+#include "memory/GuestArena.hpp"
+#include "memory/GuestMemory.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -37,12 +37,12 @@ namespace bjit
 {
     namespace
     {
-        constexpr std::uint64_t s_TitleSpaceEnd = 0x100000000;
+        constexpr std::uint64_t s_GuestSpaceEnd = 0x100000000;
         // Leaves room for bJIT's own code around the anchor within a direct branch's reach.
-        constexpr std::uint64_t s_CodeReach = TitleArena::CodeReach;
+        constexpr std::uint64_t s_CodeReach = GuestArena::CodeReach;
 
-        // Translated code is the host's, so it may live anywhere except where the title
-        // expects its own memory: everything below 4 GB is the title's. Within that constraint
+        // Translated code is the host's, so it may live anywhere except where the guest
+        // expects its own memory: everything below 4 GB is the guest's. Within that constraint
         // it is placed around bJIT's helpers, in a range shorter than a direct branch reaches
         // (rel32's 2 GB on x86-64, B's 128 MB on A64), so that blocks reach each other and the
         // execution stubs with direct branches. In a process that loads bJIT below 4 GB the
@@ -51,7 +51,7 @@ namespace bjit
         // On x86-64 the range is strict: BlockLinker links blocks only with rel32 jumps. On
         // A64 it is only preferred, since 128 MB around bJIT may be taken, as it is in an
         // Android app's process: code goes elsewhere once it is, where the system places
-        // mappings, above the title's 4 GB. Blocks reach the stubs through the context, and
+        // mappings, above the guest's 4 GB. Blocks reach the stubs through the context, and
         // BlockLinker links blocks out of a B's reach through the jump's far form.
 #if defined(__aarch64__) || defined(_M_ARM64)
         static_assert(s_CodeReach < 0x8000000);
@@ -63,7 +63,7 @@ namespace bjit
         {
             const auto anchor = reinterpret_cast<std::uintptr_t>(&codeAllocatorParams);
             const std::uint64_t half = s_CodeReach / 2;
-            const std::uint64_t start = anchor > s_TitleSpaceEnd + half ? anchor - half : s_TitleSpaceEnd;
+            const std::uint64_t start = anchor > s_GuestSpaceEnd + half ? anchor - half : s_GuestSpaceEnd;
             const std::uint64_t end = start + s_CodeReach;
 
             asmjit::JitAllocator::CreateParams params;
@@ -122,7 +122,7 @@ namespace bjit
         std::optional<ImageMapping> Mapping;
         // Serializes section loads and unloads.
         std::mutex SectionMutex;
-        TitleMemory Memory;
+        GuestMemory Memory;
         BindingTable Bindings;
         WatchTable Watches;
         InstructionHookTable InstructionHooks;
@@ -141,7 +141,7 @@ namespace bjit
         bool Dumping = false;
         std::optional<Translator> BlockTranslator;
         std::optional<FaultHandler> Faults;
-        // Stopped once the title threads have, which tell it of their blocks.
+        // Stopped once the guest threads have, which tell it of their blocks.
         std::optional<magnum::Optimizer> Optimizer;
         std::optional<ExecutionEnvironment> Environment;
         std::mutex EnvironmentMutex;
@@ -154,7 +154,7 @@ namespace bjit
             Links.unlinkAll();
         } };
 
-        // Creates what title threads run with, once an image is loaded.
+        // Creates what guest threads run with, once an image is loaded.
         Result<const ExecutionEnvironment*> environment();
         // Describes the stubs in the code map, and has translations record their spans for
         // it. Holds EnvironmentMutex, with the environment made.
@@ -164,7 +164,7 @@ namespace bjit
 
     Result<const ExecutionEnvironment*> Recompiler::State::environment()
     {
-        // Host threads that call title code may be the first to need it.
+        // Host threads that call guest code may be the first to need it.
         if (const ExecutionEnvironment* ready = ReadyEnvironment.load(std::memory_order_acquire))
         {
             return ready;
@@ -178,7 +178,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubTable::create(Runtime, TitleSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -191,7 +191,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), TitleArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), GuestArena::based());
         if (Cache.describing())
         {
             describeCode();
@@ -249,7 +249,7 @@ namespace bjit
             if (import.Ordinal == ordinal)
             {
                 std::atomic_ref(*toPointer<std::uint32_t>(import.Slot)).store(value);
-                TitleWrites::note(import.Slot, sizeof(std::uint32_t));
+                GuestWrites::note(import.Slot, sizeof(std::uint32_t));
                 found = true;
             }
         }
@@ -300,7 +300,7 @@ namespace bjit
             return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
         // Identity addressing where the image's range is free, based otherwise.
-        if (auto decided = TitleArena::decide(image.baseAddress(), image.imageSize()); !decided)
+        if (auto decided = GuestArena::decide(image.baseAddress(), image.imageSize()); !decided)
         {
             return decided;
         }
@@ -432,7 +432,7 @@ namespace bjit
         return ThreadTable::current();
     }
 
-    TitleCallResult Recompiler::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Recompiler::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         if (Dispatcher* const active = Dispatcher::active())
         {
@@ -442,48 +442,48 @@ namespace bjit
         auto environment = state.environment();
         if (!environment)
         {
-            return { TitleCallStatus::Stopped, 0, 0 };
+            return { GuestCallStatus::Stopped, 0, 0 };
         }
         const XBEImage& image = *state.Image;
         return state.Threads.callAttached(**environment, image.baseAddress() + image.imageSize(), function, stack, registers);
     }
 
-    Result<Address> Recompiler::reserveTitleMemory(Address low, Address high, std::uint32_t size)
+    Result<Address> Recompiler::reserveGuestMemory(Address low, Address high, std::uint32_t size)
     {
         return m_State->Memory.reserve(low, high, size);
     }
 
-    Result<Address> Recompiler::reserveTitleMemoryAt(Address base, std::uint32_t size)
+    Result<Address> Recompiler::reserveGuestMemoryAt(Address base, std::uint32_t size)
     {
         return m_State->Memory.reserveAt(base, size);
     }
 
-    Result<Address> Recompiler::reserveMirroredTitleMemoryAt(Address base, Address mirror, std::uint32_t size)
+    Result<Address> Recompiler::reserveMirroredGuestMemoryAt(Address base, Address mirror, std::uint32_t size)
     {
         return m_State->Memory.reserveMirroredAt(base, mirror, size);
     }
 
-    Result<void> Recompiler::commitTitleMemory(Address address, std::uint32_t size)
+    Result<void> Recompiler::commitGuestMemory(Address address, std::uint32_t size)
     {
         return m_State->Memory.commit(address, size);
     }
 
-    Result<void> Recompiler::decommitTitleMemory(Address address, std::uint32_t size)
+    Result<void> Recompiler::decommitGuestMemory(Address address, std::uint32_t size)
     {
         return m_State->Memory.decommit(address, size);
     }
 
-    Result<void> Recompiler::releaseTitleMemory(Address base)
+    Result<void> Recompiler::releaseGuestMemory(Address base)
     {
         return m_State->Memory.release(base);
     }
 
-    Result<void> Recompiler::trackTitleWrites(Address address, std::uint32_t size)
+    Result<void> Recompiler::trackGuestWrites(Address address, std::uint32_t size)
     {
         return m_State->Memory.trackWrites(address, size);
     }
 
-    Result<void> Recompiler::takeTitleWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
+    Result<void> Recompiler::takeGuestWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
     {
         return m_State->Memory.takeWrites(address, size, written);
     }
@@ -565,17 +565,17 @@ namespace bjit
         }
         if (state.Mapping->readableBytes(address) < bytes.size())
         {
-            return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded title code", address, address + bytes.size()));
+            return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
         }
         std::memcpy(toPointer<void>(address), bytes.data(), bytes.size());
-        TitleWrites::note(address, static_cast<std::uint32_t>(bytes.size()));
+        GuestWrites::note(address, static_cast<std::uint32_t>(bytes.size()));
         retranslate(address, static_cast<std::uint32_t>(bytes.size()));
         return {};
     }
 
-    std::optional<Address> Recompiler::titleAddressAt(const void* host) const noexcept
+    std::optional<Address> Recompiler::guestAddressAt(const void* host) const noexcept
     {
-        return m_State->Cache.titleAddressAt(reinterpret_cast<std::uintptr_t>(host));
+        return m_State->Cache.guestAddressAt(reinterpret_cast<std::uintptr_t>(host));
     }
 
     std::optional<Translation> Recompiler::translationAt(Address entry) const

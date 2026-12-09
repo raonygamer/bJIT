@@ -37,14 +37,14 @@ namespace bjit
         bool Again = false;
         // Counting its entries there, for Magnum to find it hot.
         std::optional<magnum::EntryCounter> Counter;
-        // The title's own code at a bound address, in place of the call to what is bound.
+        // The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;
     };
 
-    // Translates blocks of the title's i386 code into the host's code with i386 semantics:
+    // Translates blocks of the guest's i386 code into the host's code with i386 semantics:
     // x86-64 code (amd64/Translator.cpp) or A64 code (aarch64/Translator.cpp), whose comments say
-    // where translated code keeps the title's state. Either way, the host's stack holds a
-    // return frame for each title call, so that a title return is a host return; see
+    // where translated code keeps the guest's state. Either way, the host's stack holds a
+    // return frame for each guest call, so that a guest return is a host return; see
     // ExecutionStubTable.
     //
     // A block ends at a control transfer: a direct one
@@ -61,16 +61,16 @@ namespace bjit
     class Translator
     {
     public:
-        // based translates for based title addressing; see ExecutionStubTable.
+        // based translates for based guest addressing; see ExecutionStubTable.
         // Hooked instructions' translations go to hookStub first; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
         Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
-        // Translates the block at entry; empty when entry is not loaded title code.
+        // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
 
-        // Lifts the block at entry to bIL for the interpreter, the title's own code at a bound
-        // address where bypass; empty when entry is not loaded title code. A hooked
+        // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
+        // address where bypass; empty when entry is not loaded guest code. A hooked
         // instruction starts the block it is in, for the hooks to run before the block.
         Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass) const;
 
@@ -147,7 +147,7 @@ namespace bjit
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 
         // The translation of a bound address: on to the call stub, which runs what is bound
-        // there and returns as the title function would; see ExecutionStubTable.
+        // there and returns as the guest function would; see ExecutionStubTable.
         Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
 
         // Decodes the block at entry, up to the first instruction that always ends it, and

@@ -10,11 +10,11 @@
 
 namespace bjit
 {
-    // Owns a range of the process address space at a fixed title address. Pages start
+    // Owns a range of the process address space at a fixed guest address. Pages start
     // inaccessible; committed pages read and write, never execute, and start zeroed.
     //
-    // Titles commit and decommit 4 KB pages, the Xbox's, which a host's pages may be larger
-    // than: a host page is committed while any of its title pages is, so the title pages
+    // Guests commit and decommit 4 KB pages, the Xbox's, which a host's pages may be larger
+    // than: a host page is committed while any of its guest pages is, so the guest pages
     // around one committed with it can be read and written too. See CommitMap. Commits and
     // decommits are serialized by the owner.
     class AddressReservation
@@ -44,7 +44,7 @@ namespace bjit
         AddressReservation& operator=(const AddressReservation&) = delete;
         ~AddressReservation();
 
-        // The title pages of [address, address + size), which is in whole title pages and in
+        // The guest pages of [address, address + size), which is in whole guest pages and in
         // the reservation's range, not its mirror's; a mirrored reservation commits and
         // decommits both. Committing pages that are already committed keeps their contents;
         // decommitted pages read as zeros once committed again.

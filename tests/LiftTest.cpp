@@ -4,8 +4,8 @@
 #include "bil/Interpreter.hpp"
 #include "bil/Printer.hpp"
 #include "execute/ThreadContext.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "magnum/BlockPass.hpp"
 #include "translate/DecodedInstruction.hpp"
 
@@ -109,7 +109,7 @@ namespace bjit::tests
             return block;
         }
 
-        // Runs the title code at entry lifted, with Magnum's passes where optimized, and
+        // Runs the guest code at entry lifted, with Magnum's passes where optimized, and
         // interpreted, block after block, until it returns to ThreadExitAddress.
         Outcome interpret(const InputSet& inputs, bool optimized)
         {
@@ -130,7 +130,7 @@ namespace bjit::tests
                     break;
                 }
                 const std::vector<DecodedInstruction> decoded = decodeBlock(decoder, context.EIP);
-                bil::Block block{ .Layout = &lift::titleLayout() };
+                bil::Block block{ .Layout = &lift::guestLayout() };
                 lift::Lifter lifter(block);
                 lifter.lift(decoded);
                 if (optimized)

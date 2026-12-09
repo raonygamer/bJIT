@@ -117,12 +117,12 @@ namespace bjit
         {
             if (end > start)
             {
-                std::fprintf(m_Map.get(), "%zx %x title_%08x%s\n", static_cast<std::size_t>(block.HostStart + start), end - start, address, part);
+                std::fprintf(m_Map.get(), "%zx %x guest_%08x%s\n", static_cast<std::size_t>(block.HostStart + start), end - start, address, part);
             }
         };
         if (block.IndirectStart != 0)
         {
-            std::fprintf(m_Map.get(), "%zx %zx title_%08x.indirect\n", static_cast<std::size_t>(block.IndirectStart), static_cast<std::size_t>(block.HostStart - block.IndirectStart), block.Entry);
+            std::fprintf(m_Map.get(), "%zx %zx guest_%08x.indirect\n", static_cast<std::size_t>(block.IndirectStart), static_cast<std::size_t>(block.HostStart - block.IndirectStart), block.Entry);
         }
         // Each instruction's code runs to the next one's; the last one's takes the block's
         // exit too. The spans within it are named apart.
@@ -140,11 +140,11 @@ namespace bjit
             }
             line(at, end, address, "");
         }
-        // Read while the title still runs.
+        // Read while the guest still runs.
         std::fflush(m_Map.get());
     }
 
-    std::optional<Address> CodeCache::titleAddressAt(std::uintptr_t pc) const
+    std::optional<Address> CodeCache::guestAddressAt(std::uintptr_t pc) const
     {
         if (pc < m_LowestHost.load(std::memory_order_acquire) || pc >= m_HighestHost.load(std::memory_order_acquire))
         {

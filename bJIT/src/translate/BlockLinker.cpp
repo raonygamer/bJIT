@@ -25,7 +25,7 @@ namespace bjit
     bool BlockLinker::link(std::uintptr_t jump, const TranslatedBlock& target)
     {
         std::scoped_lock lock(m_Mutex);
-        // Neither a stopping title nor an invalidated block gets new links: unlinkAll and
+        // Neither a stopping guest nor an invalidated block gets new links: unlinkAll and
         // forget run under the same lock, after the stop or the invalidation.
         if (m_StopRequested.load() || m_Cache.find(target.Entry) != &target)
         {

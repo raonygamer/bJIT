@@ -10,7 +10,7 @@
 
 namespace bjit
 {
-    // The title instructions whose translations host code wants to know of, and what is told.
+    // The guest instructions whose translations host code wants to know of, and what is told.
     //
     // Thread-safe; contains takes no lock. Watches are never removed.
     class WatchTable

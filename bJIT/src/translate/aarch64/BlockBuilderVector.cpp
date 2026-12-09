@@ -7,7 +7,7 @@
 #include <cstdint>
 
 // SSE and MMX: XMM registers in V16 to V23, MMX ones in V24 to V31, V0 to V7 scratch. None
-// of it touches NZCV but the instructions that write EFLAGS, as the title's flags may be live
+// of it touches NZCV but the instructions that write EFLAGS, as the guest's flags may be live
 // across the rest.
 namespace bjit::a64translation
 {
@@ -78,7 +78,7 @@ namespace bjit::a64translation
 
     void BlockBuilder::loadVector(const Vec& out, std::uint32_t bytes, bool unordered)
     {
-        m_Assembler.ldr(sized(out, bytes), titleMemory(a64::w17));
+        m_Assembler.ldr(sized(out, bytes), guestMemory(a64::w17));
         if (!unordered)
         {
             m_Assembler.dmb(Imm(a64::Predicate::DB::kISHLD));
@@ -91,7 +91,7 @@ namespace bjit::a64translation
         {
             m_Assembler.dmb(Imm(a64::Predicate::DB::kISHST));
         }
-        m_Assembler.str(sized(value, bytes), titleMemory(a64::w17));
+        m_Assembler.str(sized(value, bytes), guestMemory(a64::w17));
         if (operand.mem.base != ZYDIS_REGISTER_ESP)
         {
             markWritten(a64::w17, bytes);
@@ -294,7 +294,7 @@ namespace bjit::a64translation
                 const Vec d = vectorRegister(first.reg.value);
                 if (isRegister(second))
                 {
-                    m_Assembler.fmov(d.s(), titleGPR32(second.reg.value));
+                    m_Assembler.fmov(d.s(), guestGPR32(second.reg.value));
                 }
                 else
                 {
@@ -304,7 +304,7 @@ namespace bjit::a64translation
             }
             else if (isRegister(first))
             {
-                m_Assembler.fmov(titleGPR32(first.reg.value), vectorRegister(second.reg.value).s());
+                m_Assembler.fmov(guestGPR32(first.reg.value), vectorRegister(second.reg.value).s());
             }
             else
             {
@@ -409,7 +409,7 @@ namespace bjit::a64translation
             }
             m_Assembler.fcvtzs(a64::x0, rounded);
             integerIndefinite(a64::x0, rounded, 32);
-            m_Assembler.mov(titleGPR32(first.reg.value), a64::w0);
+            m_Assembler.mov(guestGPR32(first.reg.value), a64::w0);
         };
 
         switch (mnemonic)
@@ -464,7 +464,7 @@ namespace bjit::a64translation
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MOVMSKPS: {
             const Vec s = vectorRegister(second.reg.value);
-            const Gp out = titleGPR32(first.reg.value);
+            const Gp out = guestGPR32(first.reg.value);
             m_Assembler.umov(a64::w0, s.s(0));
             m_Assembler.lsr(a64::w0, a64::w0, 31);
             for (std::uint32_t i = 1; i < 4; i++)
@@ -804,14 +804,14 @@ namespace bjit::a64translation
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_PEXTRW:
-            m_Assembler.umov(titleGPR32(first.reg.value), vectorRegister(second.reg.value).h(static_cast<std::uint32_t>(m_Operands[2].imm.value.u) & 3));
+            m_Assembler.umov(guestGPR32(first.reg.value), vectorRegister(second.reg.value).h(static_cast<std::uint32_t>(m_Operands[2].imm.value.u) & 3));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_PINSRW: {
             const Vec d = vectorRegister(first.reg.value);
             Gp in = a64::w0;
             if (isRegister(second))
             {
-                in = titleGPR32(second.reg.value);
+                in = guestGPR32(second.reg.value);
             }
             else
             {

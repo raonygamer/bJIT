@@ -100,7 +100,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 0xC1C1C1C1);
         });
 
-        const TestCase s_ImplicitAndStack("String instructions, XLAT, high bytes and ESP writes address title memory", []
+        const TestCase s_ImplicitAndStack("String instructions, XLAT, high bytes and ESP writes address guest memory", []
         {
             constexpr std::uint8_t code[] = {
                 0xBF, 0x00, 0x12, 0x01, 0x00,       // mov edi, 0x11200

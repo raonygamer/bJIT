@@ -5,8 +5,8 @@
 namespace bjit
 {
     // The stack the fault handler runs on for the thread that creates it, while it exists.
-    // Translated code runs on the title's stack, which may be the one that failed, so on
-    // POSIX each thread that runs title code needs one. Windows delivers exceptions on the
+    // Translated code runs on the guest's stack, which may be the one that failed, so on
+    // POSIX each thread that runs guest code needs one. Windows delivers exceptions on the
     // faulting stack and needs none.
     class FaultStack
     {

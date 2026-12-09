@@ -23,7 +23,7 @@
 
 namespace bjit
 {
-    // A title instruction as it was translated: its bytes, read when it was.
+    // A guest instruction as it was translated: its bytes, read when it was.
     struct DumpedInstruction
     {
         bjit::Address Address = 0;
@@ -40,7 +40,7 @@ namespace bjit
         std::vector<Address> GenericLowering;
     };
 
-    // What one translation was made of: the title's instructions, the bIL, and the host code
+    // What one translation was made of: the guest's instructions, the bIL, and the host code
     // as it was placed, before links patched its exits.
     struct DumpedBlock
     {
@@ -53,7 +53,7 @@ namespace bjit
         // As TranslatedBlock has them.
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
         std::vector<CodeSpan> Spans;
-        std::vector<DumpedInstruction> Title;
+        std::vector<DumpedInstruction> Guest;
         std::vector<DumpedSegment> Segments;
         // Run by the interpreter, without host code; or translated again for Magnum.
         bool Interpreted = false;
@@ -73,12 +73,12 @@ namespace bjit
 
     // Writes translations to a folder as they are made, each in a folder of its own named
     // after its entry (0x00011370, and 0x00011370.2 for its next translation): source.asm,
-    // the title's code; lifted.bil and optimized.bil, its bIL before and after Magnum's
+    // the guest's code; lifted.bil and optimized.bil, its bIL before and after Magnum's
     // passes, where it was lifted; and target.asm, the host's code, where it has some. Each
     // instruction names its lines in the other files (file:line). A translation another
     // thread made first is written too, though never run. linkings.json lists every
-    // translation, the title addresses its code exits to, and the exits linked to other
-    // translations as the title ran; it is written again a second at most after it changes.
+    // translation, the guest addresses its code exits to, and the exits linked to other
+    // translations as the guest ran; it is written again a second at most after it changes.
     //
     // Translation threads never wait for it: submit queues what a block was made of, and a
     // thread of its own formats and writes it. Past Backlog bytes queued, blocks are left out,

@@ -1,5 +1,5 @@
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 
 // SSE and MMX, the Pentium III's: XMM registers are v128 slots, f32 lanes, and MMX ones i64
 // slots, kept apart from the x87 registers, worked on as the low half of a v128 whose high

@@ -33,7 +33,7 @@ namespace bjit
 
         constexpr std::string_view PartNameTable[] = { "write marks", "lookup", "return check", "rule" };
 
-        // A file's lines, and the line of each title instruction in them, counted from 0.
+        // A file's lines, and the line of each guest instruction in them, counted from 0.
         struct Lines
         {
             std::string_view Name;
@@ -82,7 +82,7 @@ namespace bjit
             }
         }
 
-        // The title addresses a block's last instruction goes on to: its branch's target,
+        // The guest addresses a block's last instruction goes on to: its branch's target,
         // and the next instruction unless it always branches.
         std::vector<Address> exitsOf(const ZydisDecoder& decoder, const DumpedInstruction& last)
         {
@@ -187,7 +187,7 @@ namespace bjit
 
     std::size_t TranslationDump::sizeOf(const DumpedBlock& block) noexcept
     {
-        std::size_t size = sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Title.size() * sizeof(DumpedInstruction);
+        std::size_t size = sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
         for (const DumpedSegment& segment : block.Segments)
         {
             size += (segment.Lifted.Ops.size() + segment.Optimized.Ops.size()) * sizeof(bil::Op) + segment.GenericLowering.size() * sizeof(Address);
@@ -278,13 +278,13 @@ namespace bjit
             });
         };
 
-        // The title's instructions.
+        // The guest's instructions.
         Lines source{ .Name = SourceFile, .Text = {}, .At = {} };
         ZydisDecoder decoder;
         ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
         ZydisFormatter formatter;
         ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
-        for (const DumpedInstruction& instruction : block.Title)
+        for (const DumpedInstruction& instruction : block.Guest)
         {
             ZydisDecodedInstruction decoded;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -418,9 +418,9 @@ namespace bjit
         record.HostStart = block.HostStart;
         record.Instructions = block.Instructions;
         record.Interpreted = block.Interpreted;
-        if (!block.Title.empty())
+        if (!block.Guest.empty())
         {
-            record.Exits = exitsOf(decoder, block.Title.back());
+            record.Exits = exitsOf(decoder, block.Guest.back());
         }
         if (!block.Interpreted)
         {
@@ -465,7 +465,7 @@ namespace bjit
             text += std::format("{}\n    {{ ", i == 0 ? "" : ",");
             if (from)
             {
-                // The title instruction whose code the jump is in.
+                // The guest instruction whose code the jump is in.
                 Address source = from->Entry;
                 for (const auto& [offset, address] : from->Instructions)
                 {
@@ -481,7 +481,7 @@ namespace bjit
         }
         text += "\n  ]\n}\n";
 
-        // Whole or not at all, for whoever reads it while the title runs.
+        // Whole or not at all, for whoever reads it while the guest runs.
         const std::filesystem::path path = m_Folder / LinkingsFile;
         std::filesystem::path temporary = path;
         temporary += ".new";

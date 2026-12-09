@@ -19,7 +19,7 @@ namespace bjit::tests
         {
             std::string Name;
             std::function<void()> Body;
-            // Whether it runs only where title code is translated, and only where its
+            // Whether it runs only where guest code is translated, and only where its
             // instructions are re-encoded.
             bool TranslationOnly;
             bool ReencodingOnly;
@@ -59,8 +59,8 @@ namespace bjit::tests
     }
 }
 
-// --based runs every test with based title addressing, --magnum with blocks optimized as
-// they are translated, --interpreted with title code interpreted, --lowered with every
+// --based runs every test with based guest addressing, --magnum with blocks optimized as
+// they are translated, --interpreted with guest code interpreted, --lowered with every
 // instruction lowered from bIL where the host's translator can, and --coherence with lowered
 // blocks checked against the interpreter. --only=<text> runs only the tests whose names
 // contain text.
@@ -76,7 +76,7 @@ int main(int argc, char** argv)
         }
         else if (argument == "--based")
         {
-            if (auto set = bjit::setTitleAddressing(bjit::TitleAddressing::Based); !set)
+            if (auto set = bjit::setGuestAddressing(bjit::GuestAddressing::Based); !set)
             {
                 std::println(stderr, "cannot use based addressing: {}", set.error().Message);
                 return 1;

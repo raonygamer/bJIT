@@ -68,7 +68,7 @@ namespace bjit
             const std::uint64_t imageEnd = std::uint64_t(m_Header.BaseAddress) + m_Header.ImageSize;
             if (m_Header.BaseAddress == 0 || m_Header.BaseAddress % 0x1000 != 0 || imageEnd > s_UserSpaceEnd)
             {
-                return fail(ErrorCode::InvalidImage, std::format("image range {:#x}+{:#x} is outside title memory", m_Header.BaseAddress, m_Header.ImageSize));
+                return fail(ErrorCode::InvalidImage, std::format("image range {:#x}+{:#x} is outside guest memory", m_Header.BaseAddress, m_Header.ImageSize));
             }
             if (m_Header.HeaderSize < sizeof(xbe::ImageHeader) || m_Header.HeaderSize > m_Image.m_File.size() || m_Header.HeaderSize > m_Header.ImageSize)
             {
@@ -249,7 +249,7 @@ namespace bjit
             return m_Image.m_File.data() + (address - m_Header.BaseAddress);
         }
 
-        // Reads initialized image data at a title address, from the headers or a section's file data.
+        // Reads initialized image data at a guest address, from the headers or a section's file data.
         bool readImage(Address address, void* out, std::size_t size) const
         {
             if (const std::byte* data = headerData(address, size))

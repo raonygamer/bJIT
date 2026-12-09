@@ -56,7 +56,7 @@ namespace bjit
         bool Debug;
     };
 
-    // One slot of the kernel thunk table, which the title calls through.
+    // One slot of the kernel thunk table, which the guest calls through.
     struct XBEKernelImport
     {
         Address Slot;
@@ -134,7 +134,7 @@ namespace bjit
             return m_TLSDirectory;
         }
 
-        // The headers, which the title finds mapped at its base address.
+        // The headers, which the guest finds mapped at its base address.
         std::span<const std::byte> headerData() const noexcept
         {
             return std::span(m_File).first(m_HeaderSize);

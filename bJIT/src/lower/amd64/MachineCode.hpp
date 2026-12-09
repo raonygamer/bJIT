@@ -42,28 +42,28 @@ namespace bjit::lower::amd64
             // Operands[0] becomes Operands[1], registers of one class, either of them
             // virtual or physical: nothing where both share a host register.
             Copy,
-            // Title instruction Instruction starts: its entry in the code map, and its hook
-            // and patch point where it has them. Title state is at its homes where it has
+            // Guest instruction Instruction starts: its entry in the code map, and its hook
+            // and patch point where it has them. Guest state is at its homes where it has
             // either, and the code after it may change all of it.
             Begin,
-            // Title instruction Instruction, given the generic lowering (the per-instruction one),
-            // title state at its homes before and after.
+            // Guest instruction Instruction, given the generic lowering (the per-instruction one),
+            // guest state at its homes before and after.
             GenericLowering,
-            // Before a store of Immediate bytes at the title address in Operands[0]: the
+            // Before a store of Immediate bytes at the guest address in Operands[0]: the
             // pages it writes, in R11 and R8; after it, their marks.
             PreparePages,
             MarkPages,
             // After a repeated string instruction that stored elements of Immediate bytes
-            // from the title address R11D held before it: the marks of the pages from there
+            // from the guest address R11D held before it: the marks of the pages from there
             // to the one in Operands[0], where it stopped.
             MarkRange,
             // Id, FPREM or FPREM1, repeated until its remainder is complete: until C2 of the
             // status word, which it stores at Operands[0], is clear. The host's x87 only.
             Remainder,
-            // Ways out, title state at its homes: as Translation's, to Target, and for
+            // Ways out, guest state at its homes: as Translation's, to Target, and for
             // Branch to Other where Condition does not hold. Indirect and Return go to the
-            // title address in R14D; Call to it where it has no Target, its return to
-            // Other; Stop for StopReason Immediate at Source. CountBranch goes to the title
+            // guest address in R14D; Call to it where it has no Target, its return to
+            // Other; Stop for StopReason Immediate at Source. CountBranch goes to the guest
             // address Immediate where ECX is zero, and is otherwise Branch, or Jump where
             // Target is Other.
             Jump,
@@ -97,7 +97,7 @@ namespace bjit::lower::amd64
     struct VirtualRegister
     {
         RegisterClass Class = RegisterClass::General;
-        // The host register it would best be in: the home of the title register it is
+        // The host register it would best be in: the home of the guest register it is
         // written to, or none.
         std::uint8_t Hint = 0xFF;
     };
@@ -106,7 +106,7 @@ namespace bjit::lower::amd64
     {
         std::vector<MachineInstruction> Code;
         std::vector<VirtualRegister> Registers;
-        // The host registers that hold title state where the block starts.
+        // The host registers that hold guest state where the block starts.
         RegisterMask Homes = 0;
 
         void clear()

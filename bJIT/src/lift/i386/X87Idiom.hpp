@@ -9,7 +9,7 @@
 
 // The shapes Lifter::x87 writes, recognized whole: a lowering that has the host's own x87
 // runs the instruction on it in place of the lifted ops, its stack and tags where the
-// title's are. What it does to the tags must be what the instruction does.
+// guest's are. What it does to the tags must be what the instruction does.
 namespace bjit::lift
 {
     enum class X87Operation : std::uint8_t
@@ -85,7 +85,7 @@ namespace bjit::lift
         std::uint32_t Pops = 0;
     };
 
-    // Whether block, lifted from one title instruction that goes on at next, is an x87
+    // Whether block, lifted from one guest instruction that goes on at next, is an x87
     // instruction as Lifter::x87 lifts it that the host's x87 runs as one instruction.
     std::optional<X87Match> matchX87(const bil::Block& block, Address next);
 }

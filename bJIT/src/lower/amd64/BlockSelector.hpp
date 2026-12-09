@@ -16,24 +16,24 @@
 // A whole block of bIL, after Magnum's passes, into host instructions on virtual registers:
 // see docs/bil-proposal.md, "amd64 back end".
 //
-// Title registers are values like any other within the block: a getstate the passes left
+// Guest registers are values like any other within the block: a getstate the passes left
 // is the value at the block's start, or after a barrier, which a copy takes from its home,
 // and a setstate makes a value the slot's current one, which a copy puts home where the
 // block leaves, at a barrier and before an instruction the generic lowering runs. Patterns take trees
 // of ops into host instructions as the per-instruction selector's do.
 //
-// RFLAGS holds the title's flags: each title instruction's host code leaves the flags it
-// writes as the title's instruction does, and code the allocator adds leaves them alone.
-// Where a host instruction sets a flag the title's does not, or not to the same value,
+// RFLAGS holds the guest's flags: each guest instruction's host code leaves the flags it
+// writes as the guest's instruction does, and code the allocator adds leaves them alone.
+// Where a host instruction sets a flag the guest's does not, or not to the same value,
 // that flag must not be read before it is written again; selection tracks which value
 // RFLAGS holds for each flag, and where one is read or must be home that RFLAGS does not
-// hold, it fails, naming the title instruction whose code changed it.
+// hold, it fails, naming the guest instruction whose code changed it.
 namespace bjit::lower::amd64
 {
     struct BlockInstruction
     {
         Address Source = 0;
-        // A hook or watch runs before it, with title state at its homes.
+        // A hook or watch runs before it, with guest state at its homes.
         bool Barrier = false;
         // It is run as the per-instruction lowering runs it; its ops are between barriers.
         bool GenericLowering = false;
@@ -44,7 +44,7 @@ namespace bjit::lower::amd64
         Address Next = 0;
     };
 
-    // Whether the block selector may take the title instruction whose ops are block.Ops[first]
+    // Whether the block selector may take the guest instruction whose ops are block.Ops[first]
     // up to end, as lifted: every op is of a kind it has patterns for.
     bool selectable(const bil::Block& block, std::uint32_t first, std::uint32_t end) noexcept;
 

@@ -3,8 +3,8 @@
 #include "bil/Interpreter.hpp"
 #include "bil/Printer.hpp"
 #include "execute/BindingTable.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
-#include "lift/i386/TitleLayout.hpp"
 #include "magnum/BlockPass.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
@@ -120,16 +120,16 @@ namespace bjit
         {
             return;
         }
-        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Title = {}, .Segments = std::move(segments), .Interpreted = block.Interpreted.has_value(), .Again = again };
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .Segments = std::move(segments), .Interpreted = block.Interpreted.has_value(), .Again = again };
         const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
         dumped.Code.assign(code, code + codeSize);
-        dumped.Title.reserve(instructions.size());
+        dumped.Guest.reserve(instructions.size());
         for (const DecodedInstruction& instruction : instructions)
         {
-            DumpedInstruction& title = dumped.Title.emplace_back();
-            title.Address = instruction.Address;
-            title.Length = instruction.Instruction.length;
-            std::copy_n(toPointer<const std::uint8_t>(instruction.Address), title.Length, title.Bytes.begin());
+            DumpedInstruction& guest = dumped.Guest.emplace_back();
+            guest.Address = instruction.Address;
+            guest.Length = instruction.Instruction.length;
+            std::copy_n(toPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
         }
         dump->submit(std::move(dumped));
     }
@@ -144,8 +144,8 @@ namespace bjit
 
     bool Translator::flagsLiveAt(Address entry) const
     {
-        // What is bound is the kernel's or the host's, which reads none of the title's
-        // flags, and which the title, as on the console, cannot count on to keep them.
+        // What is bound is the kernel's or the host's, which reads none of the guest's
+        // flags, and which the guest, as on the console, cannot count on to keep them.
         if (m_Bindings.contains(entry))
         {
             return false;
@@ -231,7 +231,7 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Lifted;
         std::vector<DecodedInstruction>& decoded = s_Lifted;
         static_cast<void>(decode(entry, decoded, true));
-        bil::Block block{ .Layout = &lift::titleLayout(), .Start = entry, .Ops = {} };
+        bil::Block block{ .Layout = &lift::guestLayout(), .Start = entry, .Ops = {} };
         lift::Lifter lifter(block);
         std::uint32_t count = 0;
         if (decoded.empty())

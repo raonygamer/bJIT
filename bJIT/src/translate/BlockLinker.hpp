@@ -19,7 +19,7 @@ namespace bjit
 {
     // Every translated block's code comes this many bytes after the start of its own, which
     // ends with its indirect entry, at IndirectStart, where indirect branches enter it: code
-    // that checks the title address in R14D, or W15 on A64, against the block's, and falls
+    // that checks the guest address in R14D, or W15 on A64, against the block's, and falls
     // through to HostStart where they match, or leaves through the context's IndirectMiss
     // where they do not.
     constexpr std::size_t IndirectEntrySize = 32;
@@ -61,7 +61,7 @@ namespace bjit
         BlockLinker& operator=(const BlockLinker&) = delete;
 
         // Sets where indirect branches go when their target is not in the table: code that
-        // leaves for the dispatcher. Called once, before any title code runs.
+        // leaves for the dispatcher. Called once, before any guest code runs.
         void setMissTarget(std::uintptr_t missTarget);
 
         std::uintptr_t missTarget() const noexcept
@@ -76,7 +76,7 @@ namespace bjit
         }
 
         // Points the linkable jump at host address jump to target's code. Fails where the
-        // title is stopping, target was invalidated, or, on x86-64, its code is out of the
+        // guest is stopping, target was invalidated, or, on x86-64, its code is out of the
         // jump's reach; on A64, a target out of the B's reach is reached through the jump's
         // far form.
         bool link(std::uintptr_t jump, const TranslatedBlock& target);

@@ -45,7 +45,7 @@ block()
         else()
             set(ASMJIT_STATIC ON)
         endif()
-        # The host's backend, and x86's, which title code is: rules and tools emit it on
+        # The host's backend, and x86's, which guest code is: rules and tools emit it on
         # any host.
         if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
             set(ASMJIT_NO_FOREIGN ON)
