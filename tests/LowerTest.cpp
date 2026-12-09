@@ -1314,6 +1314,89 @@ namespace bjit::tests
             BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), AllFormed + 2));
         });
 
+        const TestCase s_PackedFormsAgree("amd64's forms of f32 lanes' arithmetic, lesser and greater, and a v128's bits leave what the interpreter leaves, in every rounding the guest's MXCSR asks for", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            const float denormal = std::numeric_limits<float>::denorm_min() * 3;
+            const std::array<float, 12> valueTable = { 0.0f, -0.0f, 1.0f, 1.5f, 3.0f, -2.0f, 16777217.0f, denormal, std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::signaling_NaN() };
+            constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
+            constexpr std::array<bil::Opcode, 5> RoundedTable = { bil::Opcode::VFAdd, bil::Opcode::VFSub, bil::Opcode::VFMul, bil::Opcode::VFDiv, bil::Opcode::VFSqrt };
+            constexpr std::array<bil::Opcode, 6> PlainTable = { bil::Opcode::VMin, bil::Opcode::VMax, bil::Opcode::VAnd, bil::Opcode::VOr, bil::Opcode::VXor, bil::Opcode::VAndNot };
+            // XMM2 becomes what the operation makes of XMM0 and XMM1.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value left = b.getState(lift::slots::XMM);
+                const bil::Value right = b.getState(lift::slots::XMM + 1);
+                bil::Value made;
+                if (bil::info(code).Shape == bil::Shape::RoundedVectorBinary)
+                {
+                    made = b.emit(code, bil::Type::V128, { left, right, b.getState(lift::slots::MXCSR) });
+                }
+                else if (bil::info(code).Shape == bil::Shape::RoundedVectorUnary)
+                {
+                    made = b.emit(code, bil::Type::V128, { right, b.getState(lift::slots::MXCSR) });
+                }
+                else
+                {
+                    made = b.vector(code, bil::LaneFormat::F32x4, { left, right });
+                }
+                b.setState(lift::slots::XMM + 2, made);
+                b.jump(0x12000);
+                return block;
+            };
+            // Every pair of the values meets in some lane.
+            const auto setLanes = [&](std::size_t first, std::size_t shift)
+            {
+                for (std::size_t lane = 0; lane < 4; lane++)
+                {
+                    const float left = valueTable[(first + lane) % valueTable.size()];
+                    const float right = valueTable[(first + lane + shift) % valueTable.size()];
+                    std::memcpy(&start.XMM[0][lane * 4], &left, sizeof(left));
+                    std::memcpy(&start.XMM[1][lane * 4], &right, sizeof(right));
+                }
+            };
+            std::uint32_t failures = 0;
+            for (std::size_t first = 0; first < valueTable.size(); first += 4)
+            {
+                for (std::size_t shift = 0; shift < valueTable.size(); shift++)
+                {
+                    setLanes(first, shift);
+                    for (const std::uint32_t control : ControlTable)
+                    {
+                        start.MXCSR = control;
+                        for (const bil::Opcode code : RoundedTable)
+                        {
+                            const bil::Block block = blockOf(code);
+                            failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                        }
+                    }
+                    // The lesser and the greater read a denormal as zero under DAZ, which
+                    // the interpreter does not.
+                    start.MXCSR = 0x1F80;
+                    for (const bil::Opcode code : PlainTable)
+                    {
+                        const bil::Block block = blockOf(code);
+                        failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            const Host& host = amd64::host();
+            const bil::Block product = blockOf(bil::Opcode::VFMul);
+            const auto prepared = bil::Interpreter::prepare(product);
+            BJIT_CHECK(prepared.has_value());
+            if (prepared)
+            {
+                const auto covered = cover({ .Code = product, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                BJIT_CHECK(covered && print(covered->Code, host).find("  mulps.128 ") != std::string::npos);
+            }
+        });
+
         const TestCase s_SingleComparisonFormsAgree("amd64's forms of f32 comparisons, lesser and greater, and conversions leave what the interpreter leaves, NaNs and values out of range too", []
         {
             BothWays both;

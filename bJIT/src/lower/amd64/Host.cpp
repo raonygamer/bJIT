@@ -140,6 +140,17 @@ namespace bjit::lower::amd64
             { "punpcklqdq", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             // pxor of the register with itself, which the encoder names twice.
             { "pxor", 1, { W }, {}, Leaves, { Reg }, false, { Vector } },
+            { "addps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "subps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "mulps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "divps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "sqrtps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "minps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "maxps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "andps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "orps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "xorps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "andnps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

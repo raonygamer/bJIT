@@ -115,6 +115,17 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMovq,
             x86::Inst::kIdPunpcklqdq,
             x86::Inst::kIdPxor,
+            x86::Inst::kIdAddps,
+            x86::Inst::kIdSubps,
+            x86::Inst::kIdMulps,
+            x86::Inst::kIdDivps,
+            x86::Inst::kIdSqrtps,
+            x86::Inst::kIdMinps,
+            x86::Inst::kIdMaxps,
+            x86::Inst::kIdAndps,
+            x86::Inst::kIdOrps,
+            x86::Inst::kIdXorps,
+            x86::Inst::kIdAndnps,
             x86::Inst::kIdNone
         };
 

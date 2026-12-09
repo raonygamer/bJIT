@@ -82,6 +82,9 @@ or plain decisions with better ones.
   the Verifier holds it to); `fadd`, `fsub`, `fmul`, `fdiv` and `fsqrt` of f32s, the host's
   `addss` and so on, where the environment the operation rounds in is the guest's MXCSR as
   it is there (4a-2, see Floating point); `fmin` and `fmax` of f32s, `minss` and `maxss`;
+  the same of f32 lanes, `vfadd`, `vfsub`, `vfmul`, `vfdiv` and `vfsqrt` by `addps` and so
+  on under the same rule, `vmin` and `vmax` by `minps` and `maxps`, and a v128's `vand`,
+  `vor`, `vxor` and `vandn` by `andps`, `orps`, `xorps` and `andnps` (4a-5);
   the four f32 comparisons, `ucomiss` and a read of its flags, two for equal; `itof` of an
   i32 or an i64 to an f32 rounded by the guest's MXCSR, `cvtsi2ss`, and `ftoi` of an f32 to
   an i32 or an i64, `cvttss2si` (4a-3); `load` and `store` of an f32 and of a v128, `movss`
@@ -810,7 +813,9 @@ translator, warm-up included, and the time to Press Start.
 | 4a-1 | XMM registers and their f32 lanes: vector registers as host instructions' operands |
 | 4a-2 | f32 arithmetic by the host's, with the guest's MXCSR in the host's where the operation rounds in it |
 | 4a-3 | conversions and comparisons; loads and stores of floats and vectors |
-| 4a-4 | XMM registers resident within a block; packed forms |
+| 4a-4 | XMM registers resident within a block |
+| 4a-5 | packed f32 arithmetic, which bIL rounds in its environment since; lesser, greater and bitwise forms |
+| 4a-6 | packed comparisons, shuffles and unpacks, sign masks, estimates, rounded conversions |
 | 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
 | 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |

@@ -435,11 +435,20 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
+        // Whether it is f32 lanes' arithmetic rounded in the guest's MXCSR as it is there,
+        // as roundsSingle.
+        template <std::uint32_t Environment>
+        bool roundsSingleLanes(const CoverSource& source, std::uint32_t index)
+        {
+            return isControlAt(source, source.Target.VectorControl.Register, source.Code.Operations[index].Operands[Environment], index);
+        }
+
+        template <Code Instruction>
         void expandSquareRoot(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.VectorControl.Register, index);
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Code::SquareRootSingle), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
         // Whether the operation is an integer's access to the guest's memory, ordered as
@@ -960,10 +969,11 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(ordered, Access::Read) }, index);
         }
 
-        // minss and maxss give their second operand where either is a NaN and where the
-        // two are equal, as bIL's lesser and greater do.
+        // The result becomes operand 0, then itself and operand 1 by Instruction, whatever
+        // MXCSR holds. minss, maxss and their packed forms give their second operand where
+        // either is a NaN and where the two are equal, as bIL's lesser and greater do.
         template <Code Instruction>
-        void expandSelectSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        void expandVectorBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
@@ -1237,9 +1247,20 @@ namespace bjit::lower::amd64
         constexpr Form FSubFormTable[] = { { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> } };
         constexpr Form FMulFormTable[] = { { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> } };
         constexpr Form FDivFormTable[] = { { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> } };
-        constexpr Form FSqrtFormTable[] = { { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot } };
-        constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandSelectSingle<Code::MinimumSingle> } };
-        constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandSelectSingle<Code::MaximumSingle> } };
+        constexpr Form FSqrtFormTable[] = { { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot<Code::SquareRootSingle> } };
+        constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
+        constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
+        constexpr Form VFAddFormTable[] = { { "addps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::AddSingleLanes> } };
+        constexpr Form VFSubFormTable[] = { { "subps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::SubtractSingleLanes> } };
+        constexpr Form VFMulFormTable[] = { { "mulps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::MultiplySingleLanes> } };
+        constexpr Form VFDivFormTable[] = { { "divps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::DivideSingleLanes> } };
+        constexpr Form VFSqrtFormTable[] = { { "sqrtps", OneInstruction, &roundsSingleLanes<1>, &expandSquareRoot<Code::SquareRootSingleLanes> } };
+        constexpr Form VMinFormTable[] = { { "minps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MinimumSingleLanes> } };
+        constexpr Form VMaxFormTable[] = { { "maxps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MaximumSingleLanes> } };
+        constexpr Form VAndFormTable[] = { { "andps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndVector> } };
+        constexpr Form VOrFormTable[] = { { "orps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::OrVector> } };
+        constexpr Form VXorFormTable[] = { { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> } };
+        constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
         constexpr Form IntToFloatFormTable[] = { { "cvtsi2ss", OneInstruction, &convertsToSingle, &expandConvertToSingle } };
         constexpr Form FloatToIntFormTable[] = { { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle } };
         constexpr Form SetStateFormTable[] = {
@@ -1366,6 +1387,17 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FSqrt) = FSqrtFormTable;
             at(bil::Opcode::FMin) = FMinFormTable;
             at(bil::Opcode::FMax) = FMaxFormTable;
+            at(bil::Opcode::VFAdd) = VFAddFormTable;
+            at(bil::Opcode::VFSub) = VFSubFormTable;
+            at(bil::Opcode::VFMul) = VFMulFormTable;
+            at(bil::Opcode::VFDiv) = VFDivFormTable;
+            at(bil::Opcode::VFSqrt) = VFSqrtFormTable;
+            at(bil::Opcode::VMin) = VMinFormTable;
+            at(bil::Opcode::VMax) = VMaxFormTable;
+            at(bil::Opcode::VAnd) = VAndFormTable;
+            at(bil::Opcode::VOr) = VOrFormTable;
+            at(bil::Opcode::VXor) = VXorFormTable;
+            at(bil::Opcode::VAndNot) = VAndNotFormTable;
             at(bil::Opcode::IntToFloat) = IntToFloatFormTable;
             at(bil::Opcode::FloatToInt) = FloatToIntFormTable;
             at(bil::Opcode::FCmpEqual) = FCmpEqualFormTable;

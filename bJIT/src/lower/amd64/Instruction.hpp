@@ -109,6 +109,22 @@ namespace bjit::lower::amd64
         UnpackLowQuadwords,
         // Operand 0 becomes zero.
         ZeroVector,
+        // Each of operand 0's four f32 lanes becomes it and operand 1's added and so on,
+        // and operand 1's square root, rounded as MXCSR says.
+        AddSingleLanes,
+        SubtractSingleLanes,
+        MultiplySingleLanes,
+        DivideSingleLanes,
+        SquareRootSingleLanes,
+        // The lesser and the greater of each lane, as MinimumSingle and MaximumSingle.
+        MinimumSingleLanes,
+        MaximumSingleLanes,
+        // Operand 0's 128 bits become them and operand 1's, or them or operand 1's, and
+        // one or the other; and operand 1's without operand 0's.
+        AndVector,
+        OrVector,
+        XorVector,
+        AndNotVector,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
