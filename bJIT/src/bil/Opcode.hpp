@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string_view>
 
 namespace bjit::bil
@@ -547,6 +548,79 @@ namespace bjit::bil
     constexpr const OpcodeInfo& info(Opcode code) noexcept
     {
         return OpcodeTable[static_cast<std::size_t>(code)];
+    }
+
+    // What an operation does beyond computing its result from its operands, each a bit of
+    // an Effects mask: what whoever runs it must have in place around it.
+    enum class Effect : std::uint8_t
+    {
+        // It reads guest state where the layout has it.
+        ReadsState = 1u << 0,
+        // It writes guest state there.
+        WritesState = 1u << 1,
+        // It may end the block: by its exit, or by stopping the thread at a fault of its
+        // own.
+        Leaves = 1u << 2,
+        // It accesses the guest's memory, which may fault and stop the thread there.
+        AccessesMemory = 1u << 3
+    };
+
+    using Effects = std::uint8_t;
+
+    constexpr Effects effectsOf(std::initializer_list<Effect> effects) noexcept
+    {
+        Effects mask = 0;
+        for (const Effect effect : effects)
+        {
+            mask = static_cast<Effects>(mask | static_cast<Effects>(effect));
+        }
+        return mask;
+    }
+
+    constexpr bool has(Effects effects, Effect effect) noexcept
+    {
+        return (effects & static_cast<Effects>(effect)) != 0;
+    }
+
+    constexpr std::size_t ShapeCount = static_cast<std::size_t>(Shape::SignMask) + 1;
+
+    // By shape: every other shape's operations only compute. A conditional operation is
+    // a branch, an exitif or a faultif, which all may leave.
+    inline constexpr std::array<Effects, ShapeCount> ShapeEffectTable = []
+    {
+        std::array<Effects, ShapeCount> table{};
+        const auto at = [&table](Shape shape) -> Effects&
+        {
+            return table[static_cast<std::size_t>(shape)];
+        };
+        at(Shape::GetState) = effectsOf({ Effect::ReadsState });
+        at(Shape::GetStateAt) = effectsOf({ Effect::ReadsState });
+        at(Shape::SetState) = effectsOf({ Effect::WritesState });
+        at(Shape::SetStateAt) = effectsOf({ Effect::WritesState });
+        at(Shape::Load) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::Store) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::AtomicRMW) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::CmpXchg) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::Conditional) = effectsOf({ Effect::Leaves });
+        return table;
+    }();
+
+    // The operations that are no terminators and of no shape that leaves, and may stop
+    // the thread: the divisions, at a divide error.
+    inline constexpr std::array<Opcode, 4> FaultingOpcodeTable = { Opcode::DivUnsigned, Opcode::DivSigned, Opcode::RemUnsigned, Opcode::RemSigned };
+
+    // An operation's effects: its shape's, and that it leaves where it is a terminator or
+    // may fault.
+    constexpr Effects effects(Opcode code) noexcept
+    {
+        const OpcodeInfo& known = info(code);
+        Effects found = ShapeEffectTable[static_cast<std::size_t>(known.Shape)];
+        bool leaves = known.Terminator;
+        for (const Opcode faulting : FaultingOpcodeTable)
+        {
+            leaves = leaves || faulting == code;
+        }
+        return leaves ? static_cast<Effects>(found | static_cast<Effects>(Effect::Leaves)) : found;
     }
 
     constexpr std::string_view orderingName(Ordering ordering) noexcept

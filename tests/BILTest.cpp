@@ -325,6 +325,38 @@ namespace bjit::tests
             BJIT_CHECK(exit.Kind == ExitKind::Jump && exit.Target == 0x2000);
         });
 
+        const TestCase s_Effects("bIL tells which operations touch guest state, may end a block or access the guest's memory", []
+        {
+            constexpr Effects None = 0;
+            constexpr Effects Reads = effectsOf({ Effect::ReadsState });
+            constexpr Effects Writes = effectsOf({ Effect::WritesState });
+            constexpr Effects Leaves = effectsOf({ Effect::Leaves });
+            constexpr Effects Memory = effectsOf({ Effect::AccessesMemory });
+            for (const Opcode computing : { Opcode::Const, Opcode::Add, Opcode::Mul, Opcode::MulHighSigned, Opcode::Extract, Opcode::Insert, Opcode::Select, Opcode::FAdd, Opcode::VShiftLeft, Opcode::SignMask, Opcode::Barrier, Opcode::Fence })
+            {
+                BJIT_CHECK(effects(computing) == None);
+            }
+            BJIT_CHECK(effects(Opcode::GetState) == Reads && effects(Opcode::GetStateAt) == Reads);
+            BJIT_CHECK(effects(Opcode::SetState) == Writes && effects(Opcode::SetStateAt) == Writes);
+            for (const Opcode accessing : { Opcode::Load, Opcode::Store, Opcode::AtomicRMW, Opcode::CmpXchg })
+            {
+                BJIT_CHECK(effects(accessing) == Memory);
+            }
+            // Every terminator leaves, and six operations that are none may: the divisions
+            // at a divide error, a faultif and an exitif.
+            std::size_t leaving = 0;
+            for (const OpcodeInfo& known : OpcodeTable)
+            {
+                BJIT_CHECK(!known.Terminator || effects(known.Code) == Leaves);
+                leaving += !known.Terminator && has(effects(known.Code), Effect::Leaves) ? 1 : 0;
+            }
+            BJIT_CHECK(leaving == 6);
+            for (const Opcode leaver : { Opcode::DivUnsigned, Opcode::DivSigned, Opcode::RemUnsigned, Opcode::RemSigned, Opcode::FaultIf, Opcode::ExitIf })
+            {
+                BJIT_CHECK(effects(leaver) == Leaves);
+            }
+        });
+
         const TestCase s_Exits("bIL's exits and faults end blocks where they say", []
         {
             State state{};
