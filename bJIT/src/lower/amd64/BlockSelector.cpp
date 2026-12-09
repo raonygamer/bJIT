@@ -1129,7 +1129,8 @@ namespace bjit::lower::amd64
                 for (const std::uint32_t flag : { Zero, Sign, Parity, Adjust })
                 {
                     const FlagMatch match = matchOf(flag);
-                    if (group.Written[flag] == Nothing)
+                    // AF clear, as AND, OR and XOR leave it, names no result.
+                    if (group.Written[flag] == Nothing || (flag == Adjust && match.Idiom == FlagIdiom::Constant && match.Index == 0))
                     {
                         continue;
                     }
@@ -1323,6 +1324,12 @@ namespace bjit::lower::amd64
                         if (group.Kind == Form::Negate)
                         {
                             matches = match.Idiom == FlagIdiom::Adjust && isConstant(match.Left, 0) && match.Right == group.Left && match.Root == group.Result;
+                        }
+                        else if (!adds && !subtracts)
+                        {
+                            // AND, OR and XOR leave AF undefined, and the processors clear it, as
+                            // the lifter writes it.
+                            matches = match.Idiom == FlagIdiom::Constant && match.Index == 0;
                         }
                         else
                         {
