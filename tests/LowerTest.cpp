@@ -1438,6 +1438,11 @@ namespace bjit::tests
                 const std::size_t before = code.Instructions.size();
                 writeControls(code, host);
                 BJIT_CHECK(verify(code, host) && code.Instructions.size() == before + 2 * 4);
+                // By what the registers are known to hold, once: nothing between the
+                // first of them and the exit writes either.
+                Block once = generic->Code;
+                writeControls(once, host, true);
+                BJIT_CHECK(verify(once, host) && once.Instructions.size() == before + 2);
             }
             // An access that may fault goes on at a landing that stores what is not in
             // the context where the access is: here every part, and nothing is loaded.

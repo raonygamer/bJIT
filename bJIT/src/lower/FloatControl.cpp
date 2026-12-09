@@ -45,17 +45,44 @@ namespace bjit::lower
         }
     }
 
-    void writeControls(Block& block, const Host& host)
+    void writeControls(Block& block, const Host& host, bool known)
     {
         std::vector<Instruction> instructions = std::exchange(block.Instructions, {});
         block.Instructions.reserve(instructions.size() * 3);
         Builder out(block);
+        // Whether each control register is known to hold the host's own value here: by
+        // the block's order, from the load of it.
+        const std::array<const Home*, 2> controls = { &host.VectorControl, &host.FloatControl };
+        std::array<bool, 2> own = { false, false };
         for (const Instruction& instruction : instructions)
         {
+            // What may be reached from elsewhere, and what runs code that is not the
+            // block's, a hook's or what is written over a patch point: nothing is known
+            // after it.
+            if (instruction.Kind == InstructionKind::Label || instruction.Kind == InstructionKind::Marker)
+            {
+                own = { false, false };
+            }
             if (NeedsHostTable[static_cast<std::size_t>(instruction.Kind)](block, instruction))
             {
-                out.copy(hostOperand(host.VectorControl.Register, Access::Write), ownValue(host, host.VectorControl), instruction.Operation);
-                out.copy(hostOperand(host.FloatControl.Register, Access::Write), ownValue(host, host.FloatControl), instruction.Operation);
+                for (std::size_t i = 0; i < controls.size(); i++)
+                {
+                    if (!known || !own[i])
+                    {
+                        out.copy(hostOperand(controls[i]->Register, Access::Write), ownValue(host, *controls[i]), instruction.Operation);
+                        own[i] = true;
+                    }
+                }
+            }
+            // A copy that writes one leaves it what the copy says: the guest's, as
+            // Boundary's are. A call leaves both as it found them, by the host's
+            // convention.
+            if (instruction.Kind == InstructionKind::Copy && instruction.Operands[0].Kind == OperandKind::Host)
+            {
+                for (std::size_t i = 0; i < controls.size(); i++)
+                {
+                    own[i] = own[i] && instruction.Operands[0].Host != controls[i]->Register;
+                }
             }
             block.Instructions.push_back(instruction);
         }

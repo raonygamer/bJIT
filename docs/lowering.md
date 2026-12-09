@@ -533,6 +533,14 @@ the stores before them, wrongly, and restarts at each, twice a pass
 (`bp_redirects.ex_redir` on Zen 5). It goes with the traffic: the flags kept in the
 host's, and FloatControl's known values.
 
+Measured at 2e (same day): with lazy transitions the warm pass is 45.0 ms and `alu chain`
+12 ns; with the flags in the context at the edges, 38.3 ms and 6.0 ns, against 5.5 ms and
+1.1 ns directly translated. The kernels of handlers that compute floating point went the
+other way, 60 ns to 125 ns: FloatControl loaded the host's control values before each of
+their calls, whatever the registers held, and with the flags' stores gone each load
+restarted (twelve a pass). FloatControl now loads one only where the register may hold
+something else (`writeControls`' known, under `Transitions`).
+
 ## Frame and faults
 
 A block has a frame on the host's stack, below the return frames: the interpreter's frame,

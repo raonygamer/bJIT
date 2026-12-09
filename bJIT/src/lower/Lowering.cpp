@@ -93,7 +93,7 @@ namespace bjit::lower
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} reads kept, {} tested, {} values made", SettleStage, start, settled->Kept, settled->Tested, settled->Made);
 
         const std::size_t covering = lowering.Code.Instructions.size();
-        writeControls(lowering.Code, source.Target);
+        writeControls(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Transitions));
         if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
