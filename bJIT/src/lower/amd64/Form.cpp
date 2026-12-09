@@ -63,6 +63,19 @@ namespace bjit::lower::amd64
             return virtualOperand(target.RegisterOf[source.Code.Operations[index].Operands[operand]], Access::Read);
         }
 
+        // The flags the operation's operand'th operand is in, an i1 that the form which
+        // made it left there.
+        FlagRead heldOf(const CoverSource& source, std::uint32_t index, std::uint32_t operand, const CoverTarget& target)
+        {
+            return target.ConditionOf[source.Code.Operations[index].Operands[operand]];
+        }
+
+        // The same flags, read for where the value is clear.
+        constexpr FlagRead clearOf(FlagRead held) noexcept
+        {
+            return { .Flags = held.Flags, .Condition = conditionOf(oppositeOf(static_cast<Condition>(held.Condition))) };
+        }
+
         // The type of the operation's operand'th operand.
         bil::Type operandType(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
         {
@@ -226,10 +239,15 @@ namespace bjit::lower::amd64
             narrow(target.Out, result, type, index);
         }
 
-        // An i1's complement: its one bit, flipped.
+        // An i1's complement: its one bit, flipped. Of a value the flags are in, it is in
+        // the same flags, by the opposite condition.
         void expandNotBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const std::uint32_t result = define(source, index, target);
+            if (const FlagRead held = heldOf(source, index, 0, target); held.Flags != NoRegister)
+            {
+                target.ConditionOf[index] = clearOf(held);
+            }
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::Xor), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
         }
@@ -279,6 +297,7 @@ namespace bjit::lower::amd64
             target.Out.leaving(flags, codeOf(Code::Compare), width, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
             target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
             target.Out.truth(flags, conditionOf(Holds), result);
+            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
 
         // The carry or borrow in made the host's, the sum or difference with it made in the
@@ -297,17 +316,24 @@ namespace bjit::lower::amd64
             target.Out.leaving(flags, codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
             target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
             target.Out.truth(flags, conditionOf(Holds), result);
+            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
 
-        // The result becomes operand 2, then operand 1 where the condition is not zero.
+        // The result becomes operand 2, then operand 1 where the condition is set: where
+        // the flags it is in say so, or with it in none, where a test of it does.
         void expandSelect(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
-            const Operand condition = operandOf(source, index, 0, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 2, target), index);
-            target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
-            target.Out.conditional(codeOf(Code::MoveIf), conditionOf(Condition::NotEqual), computedWidth(type), { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            FlagRead held = heldOf(source, index, 0, target);
+            if (held.Flags == NoRegister)
+            {
+                const Operand condition = operandOf(source, index, 0, target);
+                target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
+                held.Condition = conditionOf(Condition::NotEqual);
+            }
+            target.Out.conditional(codeOf(Code::MoveIf), held.Condition, computedWidth(type), { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index, held.Flags);
         }
 
         // A register holds its value zero-extended, so a wider type's is the same register's.
@@ -455,14 +481,24 @@ namespace bjit::lower::amd64
         }
 
         // Goes on at a new label where the i1 operand 0 is clear, and at the next
-        // instruction where it is set. The flags are the test's from here: the guest's are
-        // in the context, where the boundary has them within the block.
+        // instruction where it is set: by the flags it is in, read for where it is clear,
+        // or with it in none, by a test of it. The host's flags are not the guest's here:
+        // those are in the context, where the boundary has them within the block.
         std::uint32_t jumpWhereClear(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const std::uint32_t clear = target.Out.label();
-            const Operand condition = operandOf(source, index, 0, target);
-            target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
-            target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::Equal), NoWidth, { labelOperand(clear) }, index);
+            FlagRead read = heldOf(source, index, 0, target);
+            if (read.Flags == NoRegister)
+            {
+                const Operand condition = operandOf(source, index, 0, target);
+                target.Out.host(codeOf(Code::Test), HalfWidth, { condition, condition }, index);
+                read.Condition = conditionOf(Condition::Equal);
+            }
+            else
+            {
+                read = clearOf(read);
+            }
+            target.Out.conditional(codeOf(Code::JumpIf), read.Condition, NoWidth, { labelOperand(clear) }, index, read.Flags);
             return clear;
         }
 

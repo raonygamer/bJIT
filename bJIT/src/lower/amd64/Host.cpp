@@ -124,6 +124,11 @@ namespace bjit::lower::amd64
             out.host(codeOf(Code::Test), 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) }, operation);
         }
 
+        std::uint8_t opposite(std::uint8_t condition)
+        {
+            return conditionOf(oppositeOf(static_cast<Condition>(condition)));
+        }
+
         // Registers no edge has guest state in but as a home, which holds nothing between
         // two instructions where its part of guest state is in the context: RAX, RCX, RDX
         // and R8, and XMM8 to XMM11.
@@ -137,6 +142,7 @@ namespace bjit::lower::amd64
             .MakeValue = &makeValue,
             .TestValue = &testValue,
             .ValueSet = conditionOf(Condition::NotEqual),
+            .Opposite = &opposite,
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,

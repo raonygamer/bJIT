@@ -95,4 +95,11 @@ namespace bjit::lower::amd64
     {
         return static_cast<std::uint8_t>(condition);
     }
+
+    // The condition the flags say exactly where they do not say condition: its number's
+    // low bit flipped.
+    constexpr Condition oppositeOf(Condition condition) noexcept
+    {
+        return static_cast<Condition>(conditionOf(condition) ^ 1);
+    }
 }

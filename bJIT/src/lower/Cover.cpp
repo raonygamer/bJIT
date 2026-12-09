@@ -115,8 +115,9 @@ namespace bjit::lower
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0 };
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
+        std::vector<FlagRead> conditionOf(count);
         std::uint32_t landing = NoLabel;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .Landing = landing, .Edge = boundary };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Landing = landing, .Edge = boundary };
         const Host& host = source.Target;
         synchronize(out, host, boundary.Entry, boundary.Within);
         std::size_t marked = 0;

@@ -100,6 +100,8 @@ namespace bjit::lower
         // zero.
         void (*TestValue)(Builder& out, std::uint32_t value, std::uint32_t operation) = nullptr;
         std::uint8_t ValueSet = 0;
+        // The condition the flags say exactly where they do not say condition.
+        std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

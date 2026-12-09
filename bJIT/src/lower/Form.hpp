@@ -23,8 +23,17 @@ namespace bjit::lower
         const Host& Target;
     };
 
+    // An i1 value as the host's flags have it: set where the flags register says so by
+    // the host's condition. With no flags register, the value is in none.
+    struct FlagRead
+    {
+        std::uint32_t Flags = NoRegister;
+        std::uint8_t Condition = 0;
+    };
+
     // Where a form's expansion goes: the block being built, the virtual register of each
-    // of the bIL block's values that has one so far, NoRegister of the others, the label
+    // of the bIL block's values that has one so far, NoRegister of the others, the flags
+    // each i1 value is in where the form that made it left it so, the label
     // of the block's landing,
     // NoLabel until a form asks for it, and the contract at the block's edges, which a form
     // that leaves the block brings guest state to.
@@ -32,6 +41,7 @@ namespace bjit::lower
     {
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
+        std::vector<FlagRead>& ConditionOf;
         std::uint32_t& Landing;
         const Boundary& Edge;
     };

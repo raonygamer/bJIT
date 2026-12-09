@@ -28,6 +28,7 @@ namespace bjit::tests
         constexpr std::uint16_t Jump = amd64::codeOf(amd64::Code::JumpIf);
         constexpr std::uint8_t Equal = amd64::conditionOf(amd64::Condition::Equal);
         constexpr std::uint8_t NotEqual = amd64::conditionOf(amd64::Condition::NotEqual);
+        constexpr std::uint8_t Below = amd64::conditionOf(amd64::Condition::Below);
 
         // What is between a comparison and the jump that reads it: given the builder, the
         // register compared and the comparison's flags register.
@@ -107,23 +108,41 @@ namespace bjit::tests
                 builder.truth(flags, NotEqual, value);
             };
             BJIT_CHECK(settledText(comparing(told), false, 0, 1, 0) == expected);
-            // One of another condition is no value of this one.
-            const auto other = [](Builder& builder, std::uint32_t, std::uint32_t flags)
+            // So is a truth of the opposite condition's, read where it is clear.
+            const auto opposite = [](Builder& builder, std::uint32_t, std::uint32_t flags)
             {
                 const std::uint32_t value = builder.add(bil::Type::I1);
                 builder.host(Mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
                 builder.conditional(Set, Equal, 8, { virtualOperand(value, Access::ReadWrite) });
                 builder.truth(flags, Equal, value);
             };
-            const std::string both =
+            const std::string cleared =
                 "  truth v2 = f1 e\n"
+                "  mov.32 v0, 0x5\n"
+                "  f1 = cmp.32 v0, 0x4\n"
+                "  mov.32 v2, 0x0\n"
+                "  sete.8 v2\n"
+                "  test.32 v2, v2\n"
+                "  je L0\n" +
+                std::string(Leaves);
+            BJIT_CHECK(settledText(comparing(opposite), false, 0, 1, 0) == cleared);
+            // One of another condition is no value of this one.
+            const auto other = [](Builder& builder, std::uint32_t, std::uint32_t flags)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I1);
+                builder.host(Mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+                builder.conditional(Set, Below, 8, { virtualOperand(value, Access::ReadWrite) });
+                builder.truth(flags, Below, value);
+            };
+            const std::string both =
+                "  truth v2 = f1 b\n"
                 "  truth v3 = f1 ne\n"
                 "  mov.32 v0, 0x5\n"
                 "  f1 = cmp.32 v0, 0x4\n"
                 "  mov.32 v3, 0x0\n"
                 "  setne.8 v3\n"
                 "  mov.32 v2, 0x0\n"
-                "  sete.8 v2\n"
+                "  setb.8 v2\n"
                 "  test.32 v3, v3\n"
                 "  jne L0\n" +
                 std::string(Leaves);
@@ -160,6 +179,23 @@ namespace bjit::tests
             BJIT_CHECK(settledText(twice, false, 0, 2, 1) == tested);
             // Kept, both read the flags: a jump leaves them.
             BJIT_CHECK(settledText(twice, true, 2, 0, 0) == print(twice, amd64::host()));
+            // A read of the opposite condition tests the same value, where it is clear.
+            twice.Instructions[3].FlagCondition = Equal;
+            const std::string eitherWay =
+                "  truth v2 = f1 ne\n"
+                "  mov.32 v0, 0x5\n"
+                "  f1 = cmp.32 v0, 0x4\n"
+                "  mov.32 v2, 0x0\n"
+                "  setne.8 v2\n"
+                "  test.32 v2, v2\n"
+                "  jne L0\n"
+                "  test.32 v2, v2\n"
+                "  je L1\n"
+                "  exit linked 0x00012000\n"
+                "L0:\n"
+                "L1:\n"
+                "  exit linked 0x00013000\n";
+            BJIT_CHECK(settledText(twice, false, 0, 2, 1) == eitherWay);
         });
 
         const TestCase s_SettlesKept("Settle keeps a read of the flags where its flags register is still what the host's flags hold", []

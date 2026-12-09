@@ -17,6 +17,7 @@
 #include "lower/Placement.hpp"
 #include "lower/Printer.hpp"
 #include "lower/RecordedExit.hpp"
+#include "lower/Settle.hpp"
 #include "lower/Verifier.hpp"
 #include "lower/amd64/Encoder.hpp"
 #include "lower/amd64/Form.hpp"
@@ -1622,6 +1623,191 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(ways == 4);
+        });
+
+        // What a block adds between a condition and what reads it, and how it reads the
+        // condition and ends.
+        using ConditionUse = void (*)(bil::Builder&, bil::Value);
+
+        // Nothing; what leaves the host's flags, a constant to EBX; and what writes them,
+        // the condition to ZF and a sum to EBX.
+        constexpr std::array<ConditionUse, 4> ConditionBetweenTable = {
+            [](bil::Builder&, bil::Value)
+        {
+        },
+            [](bil::Builder& b, bil::Value)
+        {
+            b.setState(lift::slots::EBX, b.constant(bil::Type::I32, 7));
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.setState(lift::slots::ZF, condition);
+        },
+            [](bil::Builder& b, bil::Value)
+        {
+            b.setState(lift::slots::EBX, b.binary(bil::Opcode::Add, b.getState(lift::slots::EBX), b.constant(bil::Type::I32, 1)));
+        }
+        };
+
+        // The ways a block reads a condition: a branch, an exitif, a faultif and a select
+        // of it, and of its complement, and a branch of that one's.
+        constexpr std::array<ConditionUse, 8> ConditionReadTable = {
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.branch(condition, 0x12000, 0x11002);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.exitIf(condition, 0x12000);
+            b.setSource(0x11002);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
+            b.jump(0x13000);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.faultIf(condition, FaultKind::Arithmetic);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
+            b.jump(0x13000);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            const bil::Value whenSet = b.getState(lift::slots::ESI);
+            const bil::Value otherwise = b.getState(lift::slots::EDI);
+            b.setState(lift::slots::EDX, b.select(condition, whenSet, otherwise));
+            b.jump(0x13000);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.branch(b.unary(bil::Opcode::Not, condition), 0x12000, 0x11002);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            const bil::Value clear = b.unary(bil::Opcode::Not, condition);
+            b.exitIf(clear, 0x12000);
+            b.setSource(0x11002);
+            // The complement's own register too, after a read of the flags it is in.
+            b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, clear));
+            b.jump(0x13000);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            const bil::Value clear = b.unary(bil::Opcode::Not, condition);
+            const bil::Value whenSet = b.getState(lift::slots::ESI);
+            const bil::Value otherwise = b.getState(lift::slots::EDI);
+            b.setState(lift::slots::EDX, b.select(clear, whenSet, otherwise));
+            b.jump(0x13000);
+        },
+            [](bil::Builder& b, bil::Value condition)
+        {
+            b.branch(b.unary(bil::Opcode::Not, b.unary(bil::Opcode::Not, condition)), 0x12000, 0x11002);
+        }
+        };
+
+        // The operations that leave a condition in the host's flags: the comparisons, of
+        // EAX with ECX, and the carries and overflows, of them with CF.
+        constexpr std::array<bil::Opcode, 10> ConditionTable = { bil::Opcode::Equal, bil::Opcode::NotEqual, bil::Opcode::LessUnsigned, bil::Opcode::LessEqualUnsigned, bil::Opcode::LessSigned, bil::Opcode::LessEqualSigned, bil::Opcode::AddCarry, bil::Opcode::AddOverflow, bil::Opcode::SubBorrow, bil::Opcode::SubOverflow };
+
+        // A block that makes a condition of EAX and ECX by code, adds what between does,
+        // and reads the condition as reads does.
+        bil::Block conditionBlock(bil::Opcode code, ConditionUse between, ConditionUse reads)
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const bil::Value left = b.getState(lift::slots::EAX);
+            const bil::Value right = b.getState(lift::slots::ECX);
+            const bool carried = bil::info(code).Shape == bil::Shape::Flag;
+            const bil::Value condition = carried ? b.flag(code, left, right, b.getState(lift::slots::CF)) : b.compare(code, left, right);
+            between(b, condition);
+            reads(b, condition);
+            return block;
+        }
+
+        const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
+        {
+            const Host& host = amd64::host();
+            const Boundary edge = boundary(host);
+            // What the block is covered, and settled kept or plain, with as many reads
+            // kept and tested and no value made: every form makes its own.
+            const auto textOf = [&](const bil::Block& block, std::optional<bool> kept, std::uint32_t keeps, std::uint32_t tests) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+                auto covered = cover(source, {}, edge, amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                if (!covered || !kept)
+                {
+                    return covered ? print(covered->Code, host) : std::string();
+                }
+                const auto settled = settle(std::move(covered->Code), host, *kept);
+                BJIT_CHECK(settled && verify(settled->Code, host, BlockStage::Settled) && settled->Kept == keeps && settled->Tested == tests && settled->Made == 0);
+                return settled ? print(settled->Code, host) : std::string();
+            };
+            const std::string leaves = linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002);
+            // The branch goes on at its label where the comparison is clear: by the
+            // opposite condition, of the comparison's flags.
+            const bil::Block branching = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[0]);
+            const std::string compared =
+                "  mov.32 v2, 0x0\n"
+                "  f3 = cmp.32 v0, v1\n"
+                "  setl.8 v2\n";
+            BJIT_CHECK(textOf(branching, std::nullopt, 0, 0).ends_with(compared + "  jnl L0 by f3\n" + leaves));
+            BJIT_CHECK(textOf(branching, true, 1, 0).ends_with(compared + "  jnl L0 by f3\n" + leaves));
+            // Plain, the comparison's value is tested, for where it is clear.
+            BJIT_CHECK(textOf(branching, false, 0, 1).ends_with(compared + "  test.32 v2, v2\n  je L0\n" + leaves));
+            // A constant moved to a home between leaves the flags; a bit moved to one
+            // writes them.
+            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[1], ConditionReadTable[0]), true, 1, 0).ends_with("  jnl L0 by f3\n" + leaves));
+            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[2], ConditionReadTable[0]), true, 0, 1).ends_with("  test.32 v2, v2\n  je L0\n" + leaves));
+            // A complement's read is the same flags' by the opposite condition: the
+            // branch on it jumps where the comparison is set.
+            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]), std::nullopt, 0, 0).ends_with("  jl L0 by f3\n" + leaves));
+            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]), false, 0, 1).ends_with("  test.32 v2, v2\n  jne L0\n" + leaves));
+            // A select moves by the condition itself.
+            const std::string selecting = textOf(conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]), std::nullopt, 0, 0);
+            BJIT_CHECK(selecting.find("  cmovbe.32 v6, v4 by f3\n") != std::string::npos);
+            const std::string selected = textOf(conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]), false, 0, 1);
+            BJIT_CHECK(selected.find("  test.32 v2, v2\n  cmovne.32 v6, v4\n") != std::string::npos);
+        });
+
+        const TestCase s_ConditionFormsAgree("amd64's forms that read a condition from the host's flags leave what the interpreter leaves, whatever is between the condition and its read", []
+        {
+            BothWays both;
+            // EAX and ECX equal, either the less, and either the less only signed.
+            constexpr std::array<std::array<std::uint32_t, 2>, 6> ComparedTable = { { { 5, 5 }, { 5, 6 }, { 6, 5 }, { 0x80000000, 1 }, { 1, 0x80000000 }, { 0xFFFFFFFF, 0 } } };
+            std::uint32_t failures = 0;
+            std::uint32_t cases = 0;
+            for (const bil::Opcode code : ConditionTable)
+            {
+                for (const ConditionUse between : ConditionBetweenTable)
+                {
+                    for (const ConditionUse reads : ConditionReadTable)
+                    {
+                        const bil::Block block = conditionBlock(code, between, reads);
+                        BJIT_CHECK(bil::verify(block));
+                        for (const auto& compared : ComparedTable)
+                        {
+                            for (const std::uint32_t carry : { 0u, 1u })
+                            {
+                                ThreadContext start = startingState();
+                                start.GPR[lift::slots::EAX] = compared[0];
+                                start.GPR[lift::slots::ECX] = compared[1];
+                                start.GPR[lift::slots::ESI] = 0x11111111;
+                                start.GPR[lift::slots::EDI] = 0x22222222;
+                                start.EFLAGS |= carry;
+                                cases++;
+                                failures += both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                            }
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0 && cases == 10 * 4 * 8 * 6 * 2);
         });
 
         // A block of one operation, which ends it: what ends makes.

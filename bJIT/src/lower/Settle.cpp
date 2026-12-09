@@ -41,6 +41,29 @@ namespace bjit::lower
             return found == truths.end() ? nullptr : &*found;
         }
 
+        // A register to read a condition from: the value of the condition itself, or of
+        // its opposite, which is set where the condition is not.
+        struct Source
+        {
+            std::uint32_t Value = NoRegister;
+            bool Opposite = false;
+        };
+
+        // Where the truths have the flags register read by the condition, the condition's
+        // own value first.
+        Source sourceOf(std::span<const Truth> truths, const Host& host, std::uint32_t flags, std::uint8_t condition)
+        {
+            if (const Truth* truth = truthOf(truths, flags, condition))
+            {
+                return { .Value = truth->Value, .Opposite = false };
+            }
+            if (const Truth* truth = truthOf(truths, flags, host.Opposite(condition)))
+            {
+                return { .Value = truth->Value, .Opposite = true };
+            }
+            return {};
+        }
+
         bool copiesFlags(const Instruction& instruction)
         {
             const auto isFlags = [](const Operand& operand)
@@ -93,7 +116,8 @@ namespace bjit::lower
                     else
                     {
                         planned.Tested[index] = true;
-                        if (truthOf(block.Truths, instruction.FlagsRead, instruction.FlagCondition) == nullptr && truthOf(planned.Wanted, instruction.FlagsRead, instruction.FlagCondition) == nullptr)
+                        const bool told = sourceOf(block.Truths, host, instruction.FlagsRead, instruction.FlagCondition).Value != NoRegister;
+                        if (!told && truthOf(planned.Wanted, instruction.FlagsRead, instruction.FlagCondition) == nullptr && truthOf(planned.Wanted, instruction.FlagsRead, host.Opposite(instruction.FlagCondition)) == nullptr)
                         {
                             planned.Wanted.push_back({ .Flags = instruction.FlagsRead, .Condition = instruction.FlagCondition, .Value = NoRegister });
                         }
@@ -135,15 +159,15 @@ namespace bjit::lower
             {
                 // The value is a truth's by now: the block's own, or one made where the
                 // flags register is left, which is before any read of it.
-                const Truth* truth = truthOf(settled.Code.Truths, instruction.FlagsRead, instruction.FlagCondition);
-                if (truth == nullptr)
+                const Source from = sourceOf(settled.Code.Truths, host, instruction.FlagsRead, instruction.FlagCondition);
+                if (from.Value == NoRegister)
                 {
                     return std::unexpected(Failure{ .Stage = Stage, .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: no instruction before it leaves the flags register it reads", index) });
                 }
-                host.TestValue(out, truth->Value, instruction.Operation);
+                host.TestValue(out, from.Value, instruction.Operation);
                 Instruction tested = instruction;
                 tested.FlagsRead = NoRegister;
-                tested.FlagCondition = host.ValueSet;
+                tested.FlagCondition = from.Opposite ? host.Opposite(host.ValueSet) : host.ValueSet;
                 settled.Code.Instructions.push_back(tested);
                 settled.Tested++;
             }

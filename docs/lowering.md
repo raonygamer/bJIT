@@ -24,8 +24,10 @@ or plain decisions with better ones.
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
-  name the flags they leave and the value they make of them; no form reads a condition
-  from the flags yet, so every block is settled as Cover left it.
+  name the flags they leave and the value they make of them; a `branch`, an `exitif`, a
+  `faultif` and a `select` read such a condition by its flags register, and an i1's `not`
+  hands the flags on by the opposite condition. Every form still makes its value: one
+  nothing reads is Demand's to leave out.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
@@ -244,7 +246,9 @@ such read, where the condition is read from:
   the one a truth names or one Settle makes where the flags register is left (`MakeValue`,
   the host's instructions for it, which leave the flags). The read becomes the host's test
   of that register (`TestValue`) and the same instruction by the condition the test
-  leaves where the value is set;
+  leaves where the value is set. A truth of the opposite condition (`Opposite`) serves
+  too, read where its value is clear: a branch that jumps where a comparison does not
+  hold tests the comparison's own value;
 - **the flags themselves**, the optimization: where the register the read names is still
   what the host's flags hold, the read stays as it is. Nothing between the two has its own
   way with the flags, or writes them: Settle walks the block as the verifier does, with
