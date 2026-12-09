@@ -90,7 +90,7 @@ namespace bjit::tests
         {
             Recompiler recompiler = loadCode(s_Code);
             // add eax, 10: five bytes, the patch point's size.
-            constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
+            static constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
             recompiler.watchInstruction(s_Watched, [&](Address, void* point)
             {
                 patch(point, hook);
