@@ -4,6 +4,7 @@
 #include <bjit/Memory.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -86,6 +87,14 @@ namespace bjit
     // How many checked runs of blocks, in the whole process, left state or memory that
     // differed from the reference's.
     BJIT_API std::uint64_t coherenceDifferences() noexcept;
+
+    // Where blocks whose checked runs differ from the reference's are captured, for the
+    // lowering's tests to run again: a file for each block, its first run that differs, of
+    // its bIL, the guest state it was entered with and the guest memory the reference read or
+    // stored, as it was then. They hold the guest's code and data. Empty, as it starts:
+    // nowhere. For the whole process: a Recompiler takes it when its guest first runs.
+    BJIT_API void setCoherenceCapture(std::filesystem::path folder);
+    BJIT_API std::filesystem::path coherenceCapture();
 
     // The guest's registers at the point execution stopped.
     struct RegisterState

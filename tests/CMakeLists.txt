@@ -1,4 +1,4 @@
-set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp CommitMapTest.cpp BILTest.cpp LiftTest.cpp RuleTest.cpp Float80Test.cpp)
+set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp CommitMapTest.cpp BILTest.cpp LiftTest.cpp RuleTest.cpp Float80Test.cpp CapturedBlockTest.cpp)
 # Patch points hooked with x86-64 jumps, Magnum's rewrites and the log of them are the
 # x86-64 translation's.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")

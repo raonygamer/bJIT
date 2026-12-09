@@ -160,9 +160,12 @@ Every phase step passes, before it is pushed:
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, and a test whose blocks differ fails (`coherenceDifferences`). BLACK
    boots the same way, with no difference up to Press Start.
-4. **The regression corpus.** Blocks where the block selector diverged from bIL (BLACK's
-   coherence reports, census sites, faults), each its guest bytes, entry state and the memory
-   it read, replayed lowered against the interpreter. They are the game's code and data, so
+4. **The regression corpus.** Blocks where the block selector diverged from bIL, each its
+   bIL, the guest state it was entered with and the memory the interpreter read or stored,
+   replayed lowered against the interpreter. Coherence captures them where
+   `setCoherenceCapture` names a folder (`--capture=<folder>` in the tests, bRunner's
+   `--capture-coherence=<folder>`): a file for each block whose run differs, named by its
+   address and a hash of its bIL (`CapturedBlock`). BLACK's are the game's code and data, so
    they stay on the machine that captured them, outside the repository.
 5. **BLACK's headless boot** to its Press Start page.
 

@@ -126,7 +126,8 @@ namespace bjit::tests
 // they are translated, --interpreted with guest code interpreted, --lowered with every
 // instruction lowered from bIL where the host's translator can, and --coherence, with
 // --lowered, with lowered blocks checked against the interpreter: a test whose blocks differ
-// from it fails. --checksums prints each test's checksum of what its guest runs left.
+// from it fails, and --capture=<folder> captures those blocks there. --checksums prints each
+// test's checksum of what its guest runs left.
 // --only=<text> runs only the tests whose names contain text.
 int main(int argc, char** argv)
 {
@@ -166,6 +167,10 @@ int main(int argc, char** argv)
         else if (argument == "--coherence")
         {
             bjit::setCoherenceReference(bjit::CoherenceReference::Interpreted);
+        }
+        else if (argument.starts_with("--capture="))
+        {
+            bjit::setCoherenceCapture(argument.substr(10));
         }
         else
         {

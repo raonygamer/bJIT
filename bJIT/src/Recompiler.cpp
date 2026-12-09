@@ -89,6 +89,8 @@ namespace bjit
 
         std::atomic<ExecutionMode> s_ExecutionMode = ExecutionMode::Translated;
         std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
+        std::mutex s_CoherenceCaptureMutex;
+        std::filesystem::path s_CoherenceCapture;
     }
 
     void setExecutionMode(ExecutionMode mode) noexcept
@@ -109,6 +111,18 @@ namespace bjit
     CoherenceReference coherenceReference() noexcept
     {
         return s_CoherenceReference.load(std::memory_order_relaxed);
+    }
+
+    void setCoherenceCapture(std::filesystem::path folder)
+    {
+        const std::scoped_lock lock(s_CoherenceCaptureMutex);
+        s_CoherenceCapture = std::move(folder);
+    }
+
+    std::filesystem::path coherenceCapture()
+    {
+        const std::scoped_lock lock(s_CoherenceCaptureMutex);
+        return s_CoherenceCapture;
     }
 
     // Members are destroyed in reverse order: the threads first, then what they run with.
@@ -220,6 +234,7 @@ namespace bjit
             .TimeStampEpoch = std::chrono::steady_clock::now(),
             .Mode = mode,
             .Coherence = mode == ExecutionMode::Lowered ? coherenceReference() : CoherenceReference::None,
+            .CoherenceCapture = mode == ExecutionMode::Lowered ? coherenceCapture() : std::filesystem::path(),
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;

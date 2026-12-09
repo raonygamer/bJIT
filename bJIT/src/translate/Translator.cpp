@@ -222,7 +222,7 @@ namespace bjit
         return std::nullopt;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass) const
+    Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass, bil::Block* kept) const
     {
         if (m_Mapping.readableBytes(entry) == 0)
         {
@@ -268,6 +268,10 @@ namespace bjit
         if (!prepared)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot interpret the block at {:#x}: {}\n{}", entry, prepared.error().Message, bil::print(block)));
+        }
+        if (kept != nullptr)
+        {
+            *kept = block;
         }
         TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {} };
         lifted.Instructions.reserve(std::max<std::uint32_t>(count, 1));

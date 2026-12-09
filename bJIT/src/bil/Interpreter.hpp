@@ -47,22 +47,41 @@ namespace bjit::bil
         std::uint64_t High = 0;
     };
 
-    // The guest memory a run of blocks stored to, each store's bytes as they were before
-    // it, so that the stores can be undone, latest first.
-    struct StoreJournal
+    // The guest memory a run of blocks accessed: each store's bytes as they were before it,
+    // so that the stores can be undone, latest first; and where NotesLoads, what each load
+    // read.
+    struct MemoryJournal
     {
-        struct Entry
+        struct Store
         {
             Address At;
             std::uint32_t Size;
             std::array<std::byte, 16> Before;
         };
 
-        std::vector<Entry> Entries;
+        struct Load
+        {
+            Address At;
+            std::uint32_t Size;
+        };
+
+        std::vector<Store> Stores;
+        std::vector<Load> Loads;
+        bool NotesLoads = false;
 
         // Notes the size bytes at at, before a store to them.
-        void note(Address at, std::uint32_t size) noexcept;
-        // Puts the memory back as it was before the stores noted, and forgets them.
+        void noteStore(Address at, std::uint32_t size) noexcept;
+
+        void noteLoad(Address at, std::uint32_t size)
+        {
+            if (NotesLoads)
+            {
+                Loads.push_back({ .At = at, .Size = size });
+            }
+        }
+
+        // Puts the memory back as it was before the stores noted, and forgets them; the
+        // loads noted stay.
         void undo() noexcept;
     };
 
@@ -92,8 +111,8 @@ namespace bjit::bil
         BlockExit* Exit;
         // The instruction running.
         const Instruction* Current;
-        // Where stores are noted, if anywhere.
-        StoreJournal* Journal;
+        // Where accesses to guest memory are noted, if anywhere.
+        MemoryJournal* Journal;
     };
 
     // A block made ready to interpret.
@@ -122,8 +141,8 @@ namespace bjit::bil
         //
         // An access to guest memory that faults does not return here: the host's fault
         // handling takes the thread elsewhere, with guest state as the operations before it left it.
-        // With a journal, each store to guest memory is noted there first.
-        BlockExit run(const PreparedBlock& block, void* state, StoreJournal* journal = nullptr);
+        // With a journal, each access to guest memory is noted there, a store before it.
+        BlockExit run(const PreparedBlock& block, void* state, MemoryJournal* journal = nullptr);
 
         // The guest instruction of the operation that ran last: after a fault, the faulting one's.
         Address source() const noexcept

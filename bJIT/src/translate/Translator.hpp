@@ -72,7 +72,8 @@ namespace bjit
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
         // instruction starts the block it is in, for the hooks to run before the block.
-        Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass) const;
+        // Where kept is given, the bIL the interpreter's form is prepared from is left there.
+        Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass, bil::Block* kept = nullptr) const;
 
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;

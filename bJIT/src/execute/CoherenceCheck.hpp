@@ -1,12 +1,14 @@
 #pragma once
 
 #include "bil/Interpreter.hpp"
+#include "execute/CapturedBlock.hpp"
 #include "execute/ThreadContext.hpp"
 #include "translate/CodeCache.hpp"
 
 #include <bjit/Memory.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -46,6 +48,8 @@ namespace bjit
             std::optional<TranslatedBlock> Block;
             std::uint32_t Runs = 0;
             std::uint32_t Reports = 0;
+            // The bIL Block was prepared from, where blocks that differ are captured.
+            std::optional<bil::Block> Code;
         };
 
         // A store of the interpreter's: where, and what it left there.
@@ -62,10 +66,14 @@ namespace bjit
         bool interpret(const bil::PreparedBlock& code, bil::BlockExit& exit);
         bool slotsDiffer(ThreadContext& context, Reference& reference, Address address);
         bool memoryDiffers(Reference& reference, Address address);
+        // The guest memory the reference read or stored, as it is now: before its stores, or after
+        // they are undone.
+        void noteAccessed();
+        void capture(const Reference& reference);
 
         const ExecutionEnvironment& m_Environment;
         bil::Interpreter m_Interpreter;
-        bil::StoreJournal m_Journal;
+        bil::MemoryJournal m_Journal;
         std::unordered_map<Address, Reference> m_References;
         // Whether the arithmetic flags matter where code is entered, by address: translations
         // leave them as they are where they do not.
@@ -79,5 +87,10 @@ namespace bjit
         Address m_Next = 0;
         std::unique_ptr<ThreadContext> m_Expected;
         std::vector<Stored> m_Stored;
+        // Where blocks are captured, what the block prepared was entered with, and the memory
+        // it accessed then.
+        std::filesystem::path m_Capture;
+        std::unique_ptr<ThreadContext> m_Entry;
+        std::vector<CapturedBlock::Bytes> m_Accessed;
     };
 }

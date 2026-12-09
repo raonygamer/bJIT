@@ -440,7 +440,12 @@ namespace bjit::bil
             template <typename U>
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
-                const U value = bjit::load<U>(get<Address>(frame, instruction->Operands[0]));
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                if (frame.Journal)
+                {
+                    frame.Journal->noteLoad(address, sizeof(U));
+                }
+                const U value = bjit::load<U>(address);
                 // Guest memory is shared with other threads' translated code, which no C++
                 // atomics describe: the fences give the host's ordering instructions, as
                 // translated code orders its accesses.
@@ -474,7 +479,7 @@ namespace bjit::bil
                 const Address address = get<Address>(frame, instruction->Operands[0]);
                 if (frame.Journal)
                 {
-                    frame.Journal->note(address, sizeof(U));
+                    frame.Journal->noteStore(address, sizeof(U));
                 }
                 bjit::store<U>(address, get<U>(frame, instruction->Operands[1]));
                 return instruction + 1;
@@ -487,8 +492,13 @@ namespace bjit::bil
         {
             static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
             {
+                const Address address = get<Address>(frame, instruction->Operands[0]);
+                if (frame.Journal)
+                {
+                    frame.Journal->noteLoad(address, sizeof(Cell));
+                }
                 Cell cell;
-                std::memcpy(static_cast<void*>(&cell), toPointer<const void>(get<Address>(frame, instruction->Operands[0])), sizeof(Cell));
+                std::memcpy(static_cast<void*>(&cell), toPointer<const void>(address), sizeof(Cell));
                 if constexpr (Order == Ordering::Shared)
                 {
                     std::atomic_thread_fence(std::memory_order_acquire);
@@ -518,7 +528,7 @@ namespace bjit::bil
                 const Address address = get<Address>(frame, instruction->Operands[0]);
                 if (frame.Journal)
                 {
-                    frame.Journal->note(address, sizeof(Cell));
+                    frame.Journal->noteStore(address, sizeof(Cell));
                 }
                 std::memcpy(toPointer<void>(address), &frame.Values[instruction->Operands[1]], sizeof(Cell));
                 GuestWrites::note(address, sizeof(Cell));
@@ -598,7 +608,7 @@ namespace bjit::bil
                 const U value = get<U>(frame, instruction->Operands[1]);
                 if (frame.Journal)
                 {
-                    frame.Journal->note(address, sizeof(U));
+                    frame.Journal->noteStore(address, sizeof(U));
                 }
                 U* pointer = toPointer<U>(address);
                 U old;
@@ -629,7 +639,7 @@ namespace bjit::bil
                 const U desired = get<U>(frame, instruction->Operands[2]);
                 if (frame.Journal)
                 {
-                    frame.Journal->note(address, sizeof(U));
+                    frame.Journal->noteStore(address, sizeof(U));
                 }
                 U* pointer = toPointer<U>(address);
                 if (alignedForAtomics(pointer))
@@ -1171,22 +1181,22 @@ namespace bjit::bil
         return prepared;
     }
 
-    void StoreJournal::note(Address at, std::uint32_t size) noexcept
+    void MemoryJournal::noteStore(Address at, std::uint32_t size) noexcept
     {
-        Entry& entry = Entries.emplace_back(Entry{ .At = at, .Size = size, .Before = {} });
+        Store& entry = Stores.emplace_back(Store{ .At = at, .Size = size, .Before = {} });
         std::memcpy(entry.Before.data(), toPointer<const void>(at), size);
     }
 
-    void StoreJournal::undo() noexcept
+    void MemoryJournal::undo() noexcept
     {
-        for (auto entry = Entries.rbegin(); entry != Entries.rend(); ++entry)
+        for (auto entry = Stores.rbegin(); entry != Stores.rend(); ++entry)
         {
             std::memcpy(toPointer<void>(entry->At), entry->Before.data(), entry->Size);
         }
-        Entries.clear();
+        Stores.clear();
     }
 
-    BlockExit Interpreter::run(const PreparedBlock& block, void* state, StoreJournal* journal)
+    BlockExit Interpreter::run(const PreparedBlock& block, void* state, MemoryJournal* journal)
     {
         if (m_Values.size() < block.Instructions.size())
         {

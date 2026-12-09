@@ -7,12 +7,17 @@
 #include <bjit/Execution.hpp>
 #include <bjit/Log.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <csetjmp>
 #include <cstring>
 #include <format>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace bjit
 {
@@ -25,6 +30,10 @@ namespace bjit
         constexpr std::uint32_t ReportedRuns = 4;
 
         std::atomic<std::uint64_t> s_Differences{ 0 };
+
+        // The blocks captured, by every thread's check, by fingerprint: each once.
+        std::mutex s_CapturedMutex;
+        std::unordered_set<std::uint64_t> s_Captured;
 
         // Bytes as the little-endian number they are.
         std::string hexOf(std::span<const std::byte> bytes)
@@ -45,8 +54,16 @@ namespace bjit
 
     CoherenceCheck::CoherenceCheck(const ExecutionEnvironment& environment) :
         m_Environment(environment),
-        m_Expected(std::make_unique<ThreadContext>())
+        m_Expected(std::make_unique<ThreadContext>()),
+        m_Capture(environment.CoherenceCapture)
     {
+        if (!m_Capture.empty())
+        {
+            std::error_code error;
+            std::filesystem::create_directories(m_Capture, error);
+            m_Entry = std::make_unique<ThreadContext>();
+            m_Journal.NotesLoads = true;
+        }
     }
 
     void CoherenceCheck::prepare(const ThreadContext& context, Address address, const TranslatedBlock& checked, bool checkable)
@@ -62,11 +79,16 @@ namespace bjit
         Reference& reference = m_References[address];
         if (reference.Checked != checked.HostStart)
         {
-            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0 };
-            auto lifted = m_Environment.BlockTranslator.lift(address, false);
+            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0, .Code = std::nullopt };
+            bil::Block code;
+            auto lifted = m_Environment.BlockTranslator.lift(address, false, m_Capture.empty() ? nullptr : &code);
             if (lifted && *lifted && (*lifted)->Interpreted)
             {
                 reference.Block = std::move(**lifted);
+                if (!m_Capture.empty())
+                {
+                    reference.Code = std::move(code);
+                }
             }
         }
         const std::uint32_t run = reference.Runs++;
@@ -76,10 +98,15 @@ namespace bjit
         }
         std::memcpy(static_cast<void*>(m_Expected.get()), &context, sizeof(ThreadContext));
         m_Expected->Service = ServiceRequest::None;
+        if (m_Entry)
+        {
+            std::memcpy(static_cast<void*>(m_Entry.get()), &context, sizeof(ThreadContext));
+        }
+        m_Journal.Loads.clear();
         bil::BlockExit exit;
         const bool left = interpret(reference.Block->Interpreted->Code, exit);
         m_Stored.clear();
-        for (const bil::StoreJournal::Entry& entry : m_Journal.Entries)
+        for (const bil::MemoryJournal::Store& entry : m_Journal.Stores)
         {
             Stored& stored = m_Stored.emplace_back(Stored{ .At = entry.At, .Size = entry.Size, .After = {} });
             std::memcpy(stored.After.data(), toPointer<const void>(entry.At), entry.Size);
@@ -89,6 +116,11 @@ namespace bjit
         if (!left || exit.Kind == bil::ExitKind::Stop || m_Expected->Service != ServiceRequest::None)
         {
             return;
+        }
+        // Only now: an access that faulted was noted, and its memory cannot be read.
+        if (!m_Capture.empty())
+        {
+            noteAccessed();
         }
         m_Pending = &reference;
         m_Block = address;
@@ -132,6 +164,10 @@ namespace bjit
         const bool memory = memoryDiffers(*reference, address);
         if (slots || memory)
         {
+            if (!m_Capture.empty())
+            {
+                capture(*reference);
+            }
             reference->Reports++;
             s_Differences.fetch_add(1, std::memory_order_relaxed);
         }
@@ -205,6 +241,80 @@ namespace bjit
             differs = true;
         }
         return differs;
+    }
+
+    void CoherenceCheck::noteAccessed()
+    {
+        // Each access as the bytes from At to End, merged where they overlap or touch.
+        struct Span
+        {
+            std::uint64_t At;
+            std::uint64_t End;
+        };
+
+        std::vector<Span> spans;
+        spans.reserve(m_Journal.Loads.size() + m_Stored.size());
+        for (const bil::MemoryJournal::Load& load : m_Journal.Loads)
+        {
+            spans.push_back({ .At = load.At, .End = std::uint64_t{ load.At } + load.Size });
+        }
+        for (const Stored& stored : m_Stored)
+        {
+            spans.push_back({ .At = stored.At, .End = std::uint64_t{ stored.At } + stored.Size });
+        }
+        m_Journal.Loads.clear();
+        std::ranges::sort(spans, {}, &Span::At);
+        m_Accessed.clear();
+        std::optional<Span> merged;
+        const auto flush = [&]
+        {
+            CapturedBlock::Bytes& bytes = m_Accessed.emplace_back(CapturedBlock::Bytes{ .At = static_cast<Address>(merged->At), .Data = {} });
+            bytes.Data.resize(merged->End - merged->At);
+            std::memcpy(bytes.Data.data(), toPointer<const void>(bytes.At), bytes.Data.size());
+        };
+        for (const Span& span : spans)
+        {
+            if (merged && span.At <= merged->End)
+            {
+                merged->End = std::max(merged->End, span.End);
+                continue;
+            }
+            if (merged)
+            {
+                flush();
+            }
+            merged = span;
+        }
+        if (merged)
+        {
+            flush();
+        }
+    }
+
+    void CoherenceCheck::capture(const Reference& reference)
+    {
+        if (!reference.Code)
+        {
+            return;
+        }
+        {
+            const std::scoped_lock lock(s_CapturedMutex);
+            if (!s_Captured.insert(fingerprint(*reference.Code)).second)
+            {
+                return;
+            }
+        }
+        CapturedBlock block{ .Code = *reference.Code, .State = {}, .Memory = m_Accessed };
+        const auto* const entry = reinterpret_cast<const std::byte*>(m_Entry.get());
+        block.State.assign(entry, entry + sizeof(ThreadContext));
+        const std::filesystem::path path = m_Capture / std::format("{:08X}-{:016X}.block", m_Block, fingerprint(*reference.Code));
+        const Result<void> written = writeCapturedBlock(block, path);
+        if (!written)
+        {
+            m_Environment.Diagnostics.print(LogCategory::Coherence, "capture: {}", written.error().Message);
+            return;
+        }
+        m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X}: captured, {}", m_Block, path.string());
     }
 
     bool CoherenceCheck::memoryDiffers(Reference& reference, Address address)

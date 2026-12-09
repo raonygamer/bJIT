@@ -49,6 +49,8 @@ namespace bjit
         ExecutionMode Mode;
         // What blocks are checked against, if anything.
         CoherenceReference Coherence;
+        // Where blocks that differ from it are captured, if anywhere.
+        std::filesystem::path CoherenceCapture;
     };
 
     // Runs one guest thread: finds or translates the block at its EIP and enters it, and
