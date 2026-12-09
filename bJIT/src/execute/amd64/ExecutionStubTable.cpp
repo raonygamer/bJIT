@@ -17,7 +17,8 @@
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
-// is RFLAGS. Translated code keeps the guest's x87 in the host's.
+// is RFLAGS, or with EdgeFlags::Context stays in the context, the host's direction flag
+// clear throughout. Translated code keeps the guest's x87 in the host's.
 namespace bjit
 {
     namespace
@@ -83,8 +84,10 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags)
     {
+        // Whether the stubs carry the guest's flags between the context and the host's.
+        const bool carried = flags == EdgeFlags::Host;
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -125,8 +128,11 @@ namespace bjit
         }
         a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
         // Flags last, as MOV and LEA leave them.
-        a.push(field(offsetof(ThreadContext, EFLAGS), 8));
-        a.popfq();
+        if (carried)
+        {
+            a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+            a.popfq();
+        }
         loadRegisters(a, guestBase);
         a.jmp(field(offsetof(ThreadContext, Target), 8));
 
@@ -134,11 +140,14 @@ namespace bjit
         a.bind(exit);
         storeRegisters(a);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
-        a.pushfq();
-        a.pop(x86::rax);
-        a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
-        // The host ABIs require the direction flag clear.
-        a.cld();
+        if (carried)
+        {
+            a.pushfq();
+            a.pop(x86::rax);
+            a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            // The host ABIs require the direction flag clear.
+            a.cld();
+        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -182,9 +191,12 @@ namespace bjit
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
         {
             storeRegisters(a);
-            a.pushfq();
-            a.pop(x86::rax);
-            a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            if (carried)
+            {
+                a.pushfq();
+                a.pop(x86::rax);
+                a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            }
             Label within = a.new_label();
             a.cmp(x86::rsp, field(offsetof(ThreadContext, StackLimit), 8));
             a.jae(within);
@@ -193,7 +205,10 @@ namespace bjit
             a.bind(within);
             a.mov(field(offsetof(ThreadContext, ReturnStack), 8), x86::rsp);
             a.and_(x86::rsp, -16);
-            a.cld();
+            if (carried)
+            {
+                a.cld();
+            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -226,8 +241,11 @@ namespace bjit
             a.mov(x86::rsp, field(offsetof(ThreadContext, ReturnStack), 8));
             // The host code may have changed what translated code marks its writes with.
             a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
-            a.push(field(offsetof(ThreadContext, EFLAGS), 8));
-            a.popfq();
+            if (carried)
+            {
+                a.push(field(offsetof(ThreadContext, EFLAGS), 8));
+                a.popfq();
+            }
             // From here on, MOV, LEA, RET and JMP leave the flags as loaded.
             loadRegisters(a, guestBase);
             a.jmp(resume);

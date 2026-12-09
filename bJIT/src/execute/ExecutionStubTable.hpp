@@ -36,6 +36,19 @@ namespace bjit
     // sentinel is 8 bytes below it: code entered with only the sentinel under it finds the
     // stack as a function does after its call. Lowered blocks, which push no return
     // frames, are always entered so, and make their frames by it.
+    //
+    // Where the guest's flags are at the edges of the code the stubs serve is the code's to
+    // say: EdgeFlags.
+    enum class EdgeFlags : std::uint8_t
+    {
+        // In the host's: the stubs load them from the context and store them to it. The
+        // direct translators' code.
+        Host,
+        // In the context throughout, and the host's flags are no one's at an edge: the
+        // stubs leave both alone. Lowered code.
+        Context
+    };
+
     class ExecutionStubTable
     {
     public:
@@ -46,7 +59,7 @@ namespace bjit
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
         // guestBase is GuestSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost);
+        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags = EdgeFlags::Host);
 
         void enter(ThreadContext& context) const
         {

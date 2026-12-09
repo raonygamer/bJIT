@@ -17,6 +17,7 @@ namespace bjit::lower::amd64
     // take the guest address an indirect branch goes to in it, as the direct translator's
     // code gives it. The encoder's scratch otherwise.
     constexpr HostRegister ExitTarget{ RegisterClass::General, 14 };
+    // The host's flags: no part of guest state's home, and no instruction's operand.
     constexpr HostRegister Flags{ RegisterClass::Flags, 0 };
     constexpr HostRegister VectorControl{ RegisterClass::VectorControl, 0 };
     constexpr HostRegister FloatControl{ RegisterClass::FloatControl, 0 };

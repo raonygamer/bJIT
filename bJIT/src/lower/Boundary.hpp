@@ -37,13 +37,10 @@ namespace bjit::lower
         std::vector<bool> Changed;
         // At an exit by a linked jump: where the next block is entered, so as Entry has it.
         std::vector<Location> Linked;
-        // The parts brought to where Within has them as soon as they are elsewhere: plain,
-        // every part. Lazy, only the parts whose registers the block's own instructions
-        // change, the flags; any other stays where it is until something needs it
-        // elsewhere.
-        std::vector<bool> Prompt;
-        // Whether a part may be in its home and in the context at once. Plain, it is in
-        // one: bringing it to either leaves the other stale.
+        // Whether a part stays where it is until something needs it elsewhere, and may be
+        // in its home and in the context at once. Plain, it is in one, brought to where
+        // Within has it as soon as it is elsewhere: bringing it to either leaves the other
+        // stale.
         bool Lazy = false;
     };
 
@@ -76,9 +73,9 @@ namespace bjit::lower
     void bring(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::size_t part, Location to, std::uint32_t operation = NoOperation);
 
     // Every part is where to has it: the homes stored in the host's order, then loaded in
-    // its reverse, the flags first stored and last loaded.
+    // its reverse.
     void bring(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::span<const Location> to, std::uint32_t operation = NoOperation);
 
-    // The contract's prompt parts are where it has them within the block.
+    // Plain, every part is where the contract has it within the block. Lazy, nothing moves.
     void settle(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::uint32_t operation = NoOperation);
 }

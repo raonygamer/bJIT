@@ -18,13 +18,12 @@ namespace bjit::lower
         }
 
         // The part is where to says, the copy made: and nowhere else, where the contract
-        // has a part in one place, as it has a prompt one, whose register does not keep it.
+        // has a part in one place.
         void arrive(const Boundary& edge, Residence& held, std::size_t part, Location to)
         {
             const bool home = to == Location::Home;
-            const bool both = edge.Lazy && !edge.Prompt[part];
-            held.Home[part] = home || (both && held.Home[part]);
-            held.Slot[part] = !home || (both && held.Slot[part]);
+            held.Home[part] = home || (edge.Lazy && held.Home[part]);
+            held.Slot[part] = !home || (edge.Lazy && held.Slot[part]);
         }
     }
 
@@ -35,7 +34,6 @@ namespace bjit::lower
         const std::vector<Location> slots(count, Location::Slot);
         std::vector<Location> within = slots;
         std::vector<bool> changed(count, false);
-        std::vector<bool> prompt(count, !lazy);
         for (std::size_t i = 0; i < count; i++)
         {
             const HostRegister reg = host.Homes[i].Register;
@@ -44,11 +42,8 @@ namespace bjit::lower
                 within[i] = Location::Home;
             }
             changed[i] = host.Clobbered(reg);
-            // Every instruction of the host's may change the flags: within a block they
-            // are in the context from the start.
-            prompt[i] = prompt[i] || reg.Class == RegisterClass::Flags;
         }
-        return { .Entry = homes, .Within = within, .Seen = homes, .Dispatched = slots, .Changed = changed, .Linked = homes, .Prompt = prompt, .Lazy = lazy };
+        return { .Entry = homes, .Within = within, .Seen = homes, .Dispatched = slots, .Changed = changed, .Linked = homes, .Lazy = lazy };
     }
 
     std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size)
@@ -113,19 +108,9 @@ namespace bjit::lower
 
     void settle(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::uint32_t operation)
     {
-        for (std::size_t i = 0; i < host.Homes.size(); i++)
+        if (!edge.Lazy)
         {
-            if (edge.Prompt[i] && edge.Within[i] == Location::Slot)
-            {
-                bring(out, host, edge, held, i, Location::Slot, operation);
-            }
-        }
-        for (std::size_t i = host.Homes.size(); i-- > 0;)
-        {
-            if (edge.Prompt[i] && edge.Within[i] == Location::Home)
-            {
-                bring(out, host, edge, held, i, Location::Home, operation);
-            }
+            bring(out, host, edge, held, edge.Within, operation);
         }
     }
 }

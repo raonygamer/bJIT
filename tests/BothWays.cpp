@@ -78,7 +78,7 @@ namespace bjit::tests
 
     BothWays::BothWays()
     {
-        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns);
+        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Context);
         BJIT_CHECK(stubs);
         if (stubs)
         {

@@ -261,11 +261,14 @@ namespace bjit::tests
             {
                 BJIT_CHECK(code.Calls[i].Run == sample.Prepared.Instructions[i].Run && code.Calls[i].Source == sample.Code.Operations[i].Source);
             }
-            // The homes stored at entry, flags first; loaded before the watched instruction,
-            // flags last; and stored again after it.
+            // The homes stored at entry; loaded before the watched instruction; and stored
+            // again after it. The flags are none of them: they stay in the context.
             const std::size_t homes = host.Homes.size();
             BJIT_CHECK(code.Instructions.size() > homes && std::all_of(code.Instructions.begin(), code.Instructions.begin() + static_cast<std::ptrdiff_t>(homes), isStore));
-            BJIT_CHECK(code.Instructions[0].Operands[1].Host == amd64::Flags);
+            BJIT_CHECK(std::ranges::none_of(host.Homes, [](const Home& home)
+            {
+                return home.Register.Class == RegisterClass::Flags;
+            }));
             const auto watched = std::ranges::find_if(code.Instructions, [&](const Instruction& instruction)
             {
                 return instruction.Kind == InstructionKind::Marker && code.Markers[instruction.Detail].Watched;
@@ -277,7 +280,6 @@ namespace bjit::tests
             }
             const auto distance = static_cast<std::size_t>(watched - code.Instructions.begin());
             BJIT_CHECK(distance >= homes && std::all_of(watched - static_cast<std::ptrdiff_t>(homes), watched, isLoad));
-            BJIT_CHECK((watched - 1)->Operands[0].Host == amd64::Flags);
             BJIT_CHECK(std::all_of(watched + 1, watched + 1 + static_cast<std::ptrdiff_t>(homes), isStore));
             // After the watched instruction's copies, only its jump: the terminator's call
             // and the exit always taken.
@@ -382,8 +384,8 @@ namespace bjit::tests
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
-                    "cover 0x00011000: 5 operations, 5 generic, 65 instructions",
-                    "schedule 0x00011000: 65 groups, 0 moved",
+                    "cover 0x00011000: 5 operations, 5 generic, 62 instructions",
+                    "schedule 0x00011000: 62 groups, 0 moved",
                     "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
                     "placement 0x00011000: 3 registers, 3 slots, 0 copies"
@@ -1410,17 +1412,16 @@ namespace bjit::tests
             {
                 return { static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isStore)), static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isLoad)) };
             };
-            // By forms, only the flags, which the block's own instructions change: stored
-            // where it is entered and loaded where it leaves by a linked jump. The vector
-            // registers and the control registers stay where they are.
+            // By forms, nothing: the registers stay where they are, and the flags are in
+            // the context at the block's edges.
             const Sample sample;
             const auto covered = cover(sample.source(), {}, edge, amd64::forms());
             BJIT_CHECK(covered && verify(covered->Code, host));
             if (covered)
             {
                 const std::string text = print(covered->Code, host);
-                BJIT_CHECK(copies(covered->Code) == std::pair(std::size_t{ 1 }, std::size_t{ 1 }));
-                BJIT_CHECK(text.starts_with("  copy [r15+0x24]:8, rflags\n") && text.ends_with("  copy rflags, [r15+0x24]:8\n  exit linked 0x00012000\n"));
+                BJIT_CHECK(copies(covered->Code) == std::pair(std::size_t{ 0 }, std::size_t{ 0 }));
+                BJIT_CHECK(!text.contains("rflags") && text.ends_with("  exit linked 0x00012000\n"));
             }
             // By handlers: the first that touches guest state finds all of it in the
             // context, stored once, and nothing is loaded again, as the block leaves as
@@ -1439,7 +1440,7 @@ namespace bjit::tests
                 BJIT_CHECK(verify(code, host) && code.Instructions.size() == before + 2 * 4);
             }
             // An access that may fault goes on at a landing that stores what is not in
-            // the context where the access is: here every part but the flags.
+            // the context where the access is: here every part, and nothing is loaded.
             const bil::Block block = loadingBlock();
             const auto prepared = bil::Interpreter::prepare(block);
             BJIT_CHECK(bil::verify(block) && prepared);
@@ -1451,7 +1452,7 @@ namespace bjit::tests
             BJIT_CHECK(loading && verify(loading->Code, host));
             if (loading)
             {
-                BJIT_CHECK(copies(loading->Code) == std::pair(host.Homes.size(), std::size_t{ 1 }));
+                BJIT_CHECK(copies(loading->Code) == std::pair(host.Homes.size(), std::size_t{ 0 }));
                 BJIT_CHECK(print(loading->Code, host).ends_with("  copy [r15+0x30]:2, fcw\n  exit stopped\n"));
             }
         });

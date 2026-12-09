@@ -17,16 +17,15 @@ namespace bjit::lower::amd64
         // ESP's number among the guest's registers.
         constexpr std::size_t ESP = 4;
 
-        // What the execution stubs carry, see amd64/ExecutionStubTable.cpp: EFLAGS in
-        // RFLAGS, first, as storing the rest leaves the flags and so does loading it; the
-        // guest's registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and
-        // the guest's MXCSR and x87 control word in the host's.
-        constexpr std::array<Home, 1 + GuestRegisterCount + 8 + 2> makeHomes() noexcept
+        // What the execution stubs carry, see amd64/ExecutionStubTable.cpp: the guest's
+        // registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and the
+        // guest's MXCSR and x87 control word in the host's. EFLAGS has no home: a lowered
+        // block's edges have it in the context (EdgeFlags::Context), and the host's flags
+        // are its instructions' own.
+        constexpr std::array<Home, GuestRegisterCount + 8 + 2> makeHomes() noexcept
         {
-            std::array<Home, 1 + GuestRegisterCount + 8 + 2> homes{};
+            std::array<Home, GuestRegisterCount + 8 + 2> homes{};
             std::size_t count = 0;
-            // With EFLAGSHigh, the quadword that the flags are pushed and popped as.
-            homes[count++] = { Flags, offsetof(ThreadContext, EFLAGS), 8, true };
             for (std::size_t i = 0; i < GuestRegisterCount; i++)
             {
                 const HostRegister reg = i == ESP ? StackPointer : HostRegister{ RegisterClass::General, static_cast<std::uint8_t>(i) };

@@ -124,8 +124,10 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags)
     {
+        // Nothing lowers for aarch64 yet: the stubs carry the flags as the direct
+        // translator's code has them.
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;

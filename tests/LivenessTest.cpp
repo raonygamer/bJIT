@@ -20,10 +20,10 @@ namespace bjit::tests
         constexpr std::uint16_t Jump = amd64::codeOf(amd64::Code::JumpIf);
         constexpr std::uint8_t Equal = amd64::conditionOf(amd64::Condition::Equal);
 
-        // EAX's home and EBX's among amd64's, after the flags': a call of the host's
-        // functions changes the first by either platform's convention, and not the second.
-        constexpr std::size_t First = 1;
-        constexpr std::size_t Kept = 4;
+        // EAX's home and EBX's among amd64's: a call of the host's functions changes the
+        // first by either platform's convention, and not the second.
+        constexpr std::size_t First = 0;
+        constexpr std::size_t Kept = 3;
         constexpr HostRegister FirstRegister{ RegisterClass::General, 0 };
         constexpr HostRegister KeptRegister{ RegisterClass::General, 3 };
 

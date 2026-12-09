@@ -116,8 +116,8 @@ namespace bjit::lower
         // and no temporary. A copy leaves it there, and it holds until an instruction
         // that is not a copy.
         HostRegister ExitTarget;
-        // In the order they are stored to the context, and loaded from it in reverse: the
-        // flags last to load, as loading the others leaves them.
+        // In the order they are stored to the context, and loaded from it in reverse. The
+        // guest's flags are none of them: they are in the context at a block's edges.
         std::span<const Home> Homes;
         // The control registers, and where the context has the values host code runs with,
         // rather than the guest's.

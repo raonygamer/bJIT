@@ -244,23 +244,6 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // The flags are the guest's until stored, and the host's code's after: the
-            // host's ABIs have the direction flag clear.
-            Problem storeFlags(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                m_Assembler.pushfq();
-                m_Assembler.pop(memory);
-                m_Assembler.cld();
-                return std::nullopt;
-            }
-
-            Problem loadFlags(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                m_Assembler.push(memory);
-                m_Assembler.popfq();
-                return std::nullopt;
-            }
-
             Problem storeVectorControl(HostRegister, const x86::Mem& memory, std::uint8_t)
             {
                 m_Assembler.stmxcsr(memory);
@@ -288,9 +271,10 @@ namespace bjit::lower::amd64
             using CopyEncoder = Problem (Encoder::*)(HostRegister, const x86::Mem&, std::uint8_t);
 
             // A register's copy to memory and from it, in RegisterClass's order. An x87
-            // register has none: Stacking will place those.
-            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, &Encoder::storeFlags, &Encoder::storeVectorControl, &Encoder::storeFloatControl };
-            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, &Encoder::loadFlags, &Encoder::loadVectorControl, &Encoder::loadFloatControl };
+            // register has none: Stacking will place those. Nor have the flags, which are
+            // no part's home: the guest's are in the context.
+            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl };
+            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl };
 
             // The bytes of a spill slot that a register of each class is, in RegisterClass's
             // order: a cell's Low, or the whole cell. None where the class has no slot.
@@ -415,8 +399,18 @@ namespace bjit::lower::amd64
                 }
                 if (marker.Watched)
                 {
+                    // What is written over a patch point finds the guest's flags in the
+                    // host's, see Recompiler::watchInstruction, and may change them: the
+                    // one place lowered code has them there, loaded from the context and
+                    // stored back. The host's direction flag is clear after, as it was.
+                    const x86::Mem flags = contextField(offsetof(ThreadContext, EFLAGS), 8);
+                    m_Assembler.push(flags);
+                    m_Assembler.popfq();
                     m_Out.PatchPoints.emplace_back(offset(), marker.At);
                     m_Assembler.embed(PatchPoint, sizeof(PatchPoint));
+                    m_Assembler.pushfq();
+                    m_Assembler.pop(flags);
+                    m_Assembler.cld();
                 }
                 return std::nullopt;
             }

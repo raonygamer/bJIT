@@ -232,7 +232,7 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Context : EdgeFlags::Host);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));

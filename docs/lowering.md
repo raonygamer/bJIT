@@ -334,8 +334,9 @@ what is known of it (x87 depth, whether flags are live).
 
 The stubs fix part of it. A block is entered as the direct translator's are, from the enter
 stub, the indirect table or a linked jump, with what the stubs carry at its home: the
-guest's registers in the host's 32-bit ones, ESP in R9, EFLAGS in RFLAGS, XMM0 to XMM7,
-MXCSR and the x87 control word in the host's, R15 the context. A hook's stub and the code
+guest's registers in the host's 32-bit ones, ESP in R9, XMM0 to XMM7, MXCSR and the x87
+control word in the host's, R15 the context. The flags are not among them, see "The
+flags" below. A hook's stub and the code
 written over a patch point find them there too. What no stub carries stays in the context's
 slots between blocks, as when the guest is interpreted: the x87 registers with their top,
 tags and condition bits, and the MMX registers, which bIL keeps apart from them.
@@ -383,10 +384,7 @@ in its home, in the context, or in both (`Residence`). A form says where it need
 (`residentPart`, `contextPart`, `bring`) and what it changes, and a copy is made only
 where the part is not there yet:
 
-- at entry nothing moves but the flags: every instruction of the host's may change them,
-  so they are prompt, stored at once, and loaded again where the block leaves by a
-  linked jump. They are the one part the lazy contract still moves in every block, and
-  the next thing to go: see below;
+- at entry nothing moves;
 - a `getstate` of a part that stays in its home loads the home only where a call left it
   stale, and a `setstate` leaves the context's copy stale; a form that reads or writes
   the context has the parts those bytes are of stored first;
@@ -406,17 +404,30 @@ where the part is not there yet:
 leaves a part in one place at a time, brought to where the block has it at once: the
 contracts above, copy for copy.
 
-The flags are what is left. They are in the host's at a block's edges and the block's
-own instructions change them, so today a block stores them where it is entered
-(`pushfq`) and loads them where it leaves (`popfq`), which is the slowest thing a block
-of forms does. They go in two parts, after this: a block that writes every arithmetic
-flag before it leaves has no need of the ones it was entered with, and the ones it
-leaves with are made in the host's flags from their values (`sahf`, and the overflow
-flag by an add) with no `popfq`; and the direction flag and the rest, which no
-instruction of a block's own changes, stay in the host's untouched.
+**The flags.** The guest's flags have no home. Every instruction of the host's may change
+the host's flags, so a block could keep the guest's there only by storing them where it
+is entered (`pushfq`) and loading them where it leaves (`popfq`), and those two are the
+slowest instructions a block of forms would run. So at a lowered block's edges the
+guest's flags are in the context, whole, the direction flag and the system's bits with
+them, and the host's flags are no one's: within a block they are its instructions' own,
+and its direction flag is clear throughout, as the host's ABIs have it. The stubs that
+serve lowered code are made so (`EdgeFlags::Context`): they neither load nor store the
+flags, and a handler, a hook or the interpreter finds them where it always did. One place
+has them in the host's still: a watched instruction's patch point, where what host code
+writes over it is promised them there (`Recompiler::watchInstruction`). The encoder
+loads them right before the patch point and stores them right after, and nowhere else.
+This is the contract in every mode, not an optimization with a switch: there is nothing under it
+to fall back to that would be simpler.
+
+What it leaves is the cost of each flag a guest instruction writes: bIL has one
+`setstate` a flag, each an `and` and an `or` on the context's byte, and the parity flag a
+count of bits by a handler. Most are never read: the next arithmetic instruction writes
+them again. Step 2f takes those: a flag's write that another write follows before
+anything may read it is not made, and what is left is made from the host's flags where
+the instruction that computed it left them.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
-form that leaves so has the homes loaded first (`synchronize`, the flags last), then the
+form that leaves so has the homes loaded first (`bring`), then the
 exit, whose code drops the frame and has the jump `BlockLinker` links: a jump to the code
 right after it, which leaves by the exit stub with the jump's address for the dispatcher,
 until the dispatcher has found the block it leads to. The exit stub stores the homes, which
@@ -643,7 +654,8 @@ translator, warm-up included, and the time to Press Start.
 | 2c | Boundary's home registers |
 | 2d-1 | the host's calling convention, Boundary's `Called`, bIL's effects |
 | 2d-2 | Liveness, allocation with spilling, values kept across calls |
-| 2e | lazy transitions: guest state brought only where needed; then the flags without `pushfq` and `popfq` |
+| 2e | lazy transitions: guest state brought only where needed; the flags in the context at a block's edges, with no `pushfq` and `popfq` |
+| 2f | flags: no write that nothing reads, the rest made from the host's flags |
 | 2d-3 | HookStub and ContextLayout |
 | 3 | richer integer forms, costs |
 | 4a | SSE forms, FloatControl for MXCSR |
