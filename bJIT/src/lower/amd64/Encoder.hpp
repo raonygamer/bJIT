@@ -1,0 +1,53 @@
+#pragma once
+
+#include "bil/Interpreter.hpp"
+#include "lower/Failure.hpp"
+#include "lower/Lowering.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <asmjit/x86.h>
+
+#include <cstdint>
+#include <expected>
+#include <utility>
+#include <vector>
+
+namespace bjit::lower::amd64
+{
+    // What a block's code needs of where it runs: the execution stubs it goes to, and
+    // whether guest addressing is based.
+    struct EncoderEnvironment
+    {
+        // Where code leaves for the dispatcher with the guest's state in the context.
+        void* LeaveStub = nullptr;
+        // Where a hooked instruction goes first, as the direct translator's does.
+        void* HookStub = nullptr;
+        bool Based = false;
+    };
+
+    // What the encoder tells of the code it wrote. Offsets are from where the code starts.
+    struct Encoding
+    {
+        // Each guest instruction's code, and its address.
+        std::vector<std::pair<std::uint32_t, Address>> Instructions;
+        // Each watched instruction's patch point, and its address.
+        std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
+        // The operations the code's calls give their handlers, which the code points at:
+        // they stay where they are for as long as the code may run.
+        std::vector<bil::Instruction> Operations;
+    };
+
+    // Writes a lowered block's code with assembler, from where it is.
+    //
+    // The code keeps a frame on the host's stack from its first call on: the interpreter's
+    // frame, the exit a handler records, and a cell for each spill slot, 16-byte aligned.
+    // A call passes its handler the operation and that frame, as the interpreter's loop
+    // does; an exit as recorded has leaveAsRecorded make the record the thread's and goes
+    // to the stubs' leave, which drops the frame with the return frames.
+    //
+    // A marker stores its instruction's address in EIP, for a fault in a handler to be
+    // told at; a hooked one then goes to the hook stub and a watched one has a patch
+    // point, as in the direct translator's code.
+    std::expected<Encoding, Failure> encode(asmjit::x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment);
+}

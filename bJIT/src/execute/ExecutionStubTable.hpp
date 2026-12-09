@@ -75,6 +75,15 @@ namespace bjit
             return m_Call;
         }
 
+        // Where code goes that has left the guest's state in the context, with EIP where it
+        // goes on: the host's state is put back as enter found it, whatever the code left
+        // on the host's stack, and enter returns. The host's control values are loaded
+        // already.
+        void* leaveAddress() const noexcept
+        {
+            return m_Leave;
+        }
+
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -92,6 +101,7 @@ namespace bjit
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
         void* m_Call = nullptr;
+        void* m_Leave = nullptr;
         void* m_Sentinel = nullptr;
         // Where the stubs' code ends.
         void* m_End = nullptr;

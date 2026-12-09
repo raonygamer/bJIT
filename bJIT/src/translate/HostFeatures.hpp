@@ -12,6 +12,12 @@ namespace bjit
 #else
         static constexpr bool Optimizes = true;
 #endif
+        // Whether this host has a lowering, see docs/lowering.md: amd64 only.
+#if defined(__aarch64__) || defined(_M_ARM64)
+        static constexpr bool Lowers = false;
+#else
+        static constexpr bool Lowers = true;
+#endif
 
         // amd64: BMI2, whose SHRX and RORX shift without changing the flags.
         bool BMI2 = false;

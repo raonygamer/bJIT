@@ -88,6 +88,9 @@ namespace bjit
         // The block in bIL, where it is interpreted; HostStart and HostSize are zero then,
         // and Instructions' host code offsets too.
         std::optional<InterpretedBlock> Interpreted;
+        // Where it is lowered, the operations its host code gives the interpreter's
+        // handlers: the code points at them, and they stay where they are with the block.
+        std::vector<bil::Instruction> Operations;
     };
 
     class WatchTable;

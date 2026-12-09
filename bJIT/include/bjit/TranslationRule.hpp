@@ -309,9 +309,10 @@ namespace bjit
         }
 
         // The same translation as bIL, which runs on every host and wherever the translator
-        // lifts guest code: on amd64, where translate has none, and wherever guest code is
-        // interpreted. Returns false, having emitted nothing, where it has none; the
-        // default. A rule has at least one of the two.
+        // lifts guest code: lowered (ExecutionMode::Lowered) or interpreted. Code translated
+        // directly takes only translate's, and leaves the instructions of a rule that has
+        // only this one as they are. Returns false, having emitted nothing, where it has
+        // none; the default. A rule has at least one of the two.
         virtual bool translateIR(IREmitter& emitter, std::uint32_t count) const
         {
             static_cast<void>(emitter);

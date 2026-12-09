@@ -47,8 +47,9 @@ namespace bjit
     };
 
     // How guest code runs. Translated: as host code, block by block. Lowered: as host code
-    // lowered from each block's bIL, see docs/lowering.md; not built yet, so a guest set to
-    // run in it does not run, and its run fails with ErrorCode::Unsupported.
+    // lowered from each block's bIL, see docs/lowering.md, on the hosts that have a
+    // lowering, amd64 only; elsewhere a guest set to run in it does not run, and its run
+    // fails with ErrorCode::Unsupported. A block the lowering fails on fails the run too.
     // Interpreted: lifted to bIL and interpreted block by block, many times slower, for
     // checking the lifter against whole games. Interpreted code is no translation: watched
     // instructions get no patch points, and translation rules are not asked.
@@ -87,6 +88,10 @@ namespace bjit
     // How many checked runs of blocks, in the whole process, left state or memory that
     // differed from the reference's.
     BJIT_API std::uint64_t coherenceDifferences() noexcept;
+
+    // How many runs of blocks, in the whole process, were checked against the reference:
+    // none where nothing was checked, which no difference then tells of.
+    BJIT_API std::uint64_t coherenceChecks() noexcept;
 
     // Where blocks whose checked runs differ from the reference's are captured, for the
     // lowering's tests to run again: a file for each block, its first run that differs, of

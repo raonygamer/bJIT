@@ -6,16 +6,31 @@ each decided, emitted and changed shared state at once and broke one another.
 
 ## Status
 
-Step 0 of the order below is done, and nothing of the first lowering is left: the block
+Steps 0 and 1 of the order below are done. Nothing of the first lowering is left: the block
 selector, the lowering of one instruction at a time under it, and what only they used (the
 lifter's string, x87 and wide-arithmetic matchers, the flag matcher, barriers naming slots,
-the stubs' helper and x87 conversion, the context's value cells). Step 1 starts from the
-direct translator and the interpreter alone. Until it is in:
+the stubs' helper and x87 conversion, the context's value cells).
 
-- `ExecutionMode::Lowered` does not run: a guest's run fails with `ErrorCode::Unsupported`,
-  and the tests' `--lowered` and `--coherence` refuse to start, which fails the gate;
-- a translation rule that has only bIL is not applied to translated code on amd64, so
-  RuleTest's three tests of such rules fail in the translated modes.
+`ExecutionMode::Lowered` runs on amd64: every block is lowered at its first translation,
+through the plain version of each stage, and every operation by its generic form. A lowered
+guest leaves what an interpreted one does, slot for slot, and runs about as fast: the gate
+below passes, and from here each step replaces generic forms or plain decisions with better
+ones.
+
+- Stages with code: Boundary, Cover, FloatControl, Placement, Verifier, the amd64 Encoder.
+  Schedule, Settle and Stacking have nothing to do yet: bIL's order stands, flags are values
+  in their slots, and no x87 value is in a host register. Demand, Dependence and Liveness
+  come with the steps that first use them.
+- Exits leave through the dispatcher; blocks are not linked. Hooked and watched instructions
+  go through the direct translator's hook stub and patch points, with the state at its homes
+  around them.
+- A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
+  translated directly takes only a rule's amd64 form: the two keep the x87's registers in
+  different places, so a lowered block cannot stand among directly translated ones, and a
+  rule of bIL alone leaves its instructions as they are there until the lowering replaces the
+  direct translator. RuleTest's tests of such rules run in the lifted modes only.
+- The regression corpus is captured but not replayed yet: with generic forms alone a replay
+  compares the interpreter with itself. The replay comes with step 2a's first forms.
 
 ## The rule
 
@@ -130,8 +145,9 @@ which runs the operation's interpreter handler as the interpreter's loop does: a
 the operation as the interpreter prepares it and a frame whose cells are the spill slots of
 the operation's virtual registers, then an exit taken where the handler ended the block. The
 handler records how it ended, so terminators, conditional exits and faults have their
-generic form too: the exit leaves through the dispatcher, for where the record says. A test
-proves every opcode and type has one. The census counts generic forms chosen; the goal for
+generic form too: the exit leaves through the dispatcher, for where the record says. It
+takes whatever the interpreter prepares, so an operation without one is a block the
+interpreter cannot run either. The census counts generic forms chosen; the goal for
 BLACK is zero, but a block with generic forms is a correct block.
 
 ## Boundary
@@ -201,8 +217,9 @@ Every phase step passes, before it is pushed:
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
    is listed and not compared. The same holds with each optimization switched off.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
-   the interpreter, and a test whose blocks differ fails (`coherenceDifferences`). BLACK
-   boots the same way, with no difference up to Press Start.
+   the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
+   blocks differ fails (`coherenceDifferences`), as does a run that checked nothing
+   (`coherenceChecks`). BLACK boots the same way, with no difference up to Press Start.
 4. **The regression corpus.** Blocks where the block selector diverged from bIL, each its
    bIL, the guest state it was entered with and the memory the interpreter read or stored,
    replayed lowered against the interpreter. Coherence captures them where

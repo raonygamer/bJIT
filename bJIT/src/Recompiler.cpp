@@ -193,10 +193,9 @@ namespace bjit
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         const ExecutionMode mode = executionMode();
-        // Nothing lowers yet: see docs/lowering.md.
-        if (mode == ExecutionMode::Lowered)
+        if (mode == ExecutionMode::Lowered && !Translator::lowers())
         {
-            return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering yet");
+            return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
         auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
@@ -211,7 +210,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), GuestArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based());
         if (Cache.describing())
         {
             describeCode();

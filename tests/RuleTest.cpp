@@ -13,9 +13,10 @@
 #include <span>
 #include <string_view>
 
-// Translation rules in their bIL form, which every execution mode runs: the direct
-// translator lowers it operation by operation, the block lowering between its segments, and the
-// interpreter interprets it.
+// Translation rules in their bIL form, which runs wherever guest code is lifted: lowered
+// blocks have it in their bIL, and the interpreter interprets it. The direct translator
+// takes only a rule's amd64 form, so a rule of bIL alone leaves its instructions as they
+// are there.
 //
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
@@ -89,7 +90,7 @@ namespace bjit::tests
             0xC3,                               // ret
         };
 
-        const TestCase s_Registers("A rule's bIL reads and writes the guest's registers in place of its instructions", []
+        const LiftedTestCase s_Registers("A rule's bIL reads and writes the guest's registers in place of its instructions", []
         {
             Recompiler recompiler = loadCode(s_Add);
             recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)
@@ -115,7 +116,7 @@ namespace bjit::tests
             0xC3,                               // ret
         };
 
-        const TestCase s_X87("A rule's bIL pops the x87 stack and stores to its instruction's memory operand", []
+        const LiftedTestCase s_X87("A rule's bIL pops the x87 stack and stores to its instruction's memory operand", []
         {
             Recompiler recompiler = loadCode(s_Store);
             recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 8, 1, [](IREmitter& emitter)
@@ -148,7 +149,7 @@ namespace bjit::tests
             0xC3,                               // ret (ruled)
         };
 
-        const TestCase s_Ending("A rule's bIL ends the block its last instruction ends, or is not used", []
+        const LiftedTestCase s_Ending("A rule's bIL ends the block its last instruction ends, or is not used", []
         {
             Recompiler recompiler = loadCode(s_Return);
             const TranslationRuleID returns = recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)

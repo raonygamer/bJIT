@@ -354,11 +354,5 @@ int main(int argc, char** argv)
         }
         index++;
     }
-    // Nothing lowers yet, see docs/lowering.md: no guest would run.
-    if (bjit::executionMode() == bjit::ExecutionMode::Lowered)
-    {
-        std::println(stderr, "--lowered: no lowering yet");
-        return 1;
-    }
     return bjit::benchmarks::runAll(options);
 }

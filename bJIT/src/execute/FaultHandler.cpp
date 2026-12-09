@@ -19,6 +19,20 @@ namespace bjit
         s_Recovery = m_Outer;
     }
 
+    FaultRecovery::Suspension::Suspension() noexcept :
+        m_Recovery(s_Recovery),
+        m_Armed(m_Recovery != nullptr && std::exchange(m_Recovery->Armed, false))
+    {
+    }
+
+    FaultRecovery::Suspension::~Suspension()
+    {
+        if (m_Recovery != nullptr)
+        {
+            m_Recovery->Armed = m_Armed;
+        }
+    }
+
     FaultRecovery* FaultRecovery::current() noexcept
     {
         return s_Recovery;

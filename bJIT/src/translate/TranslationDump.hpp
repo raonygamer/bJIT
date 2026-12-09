@@ -38,8 +38,16 @@ namespace bjit
         bil::Block Optimized;
     };
 
-    // What one translation was made of: the guest's instructions, the bIL, and the host code
-    // as it was placed, before links patched its exits.
+    // A lowered block as one of the lowering's stages left it, in lower::Printer's text.
+    struct DumpedStage
+    {
+        std::string Name;
+        std::string Text;
+    };
+
+    // What one translation was made of: the guest's instructions, the bIL, the block after
+    // each of the lowering's stages where it was lowered, and the host code as it was
+    // placed, before links patched its exits.
     struct DumpedBlock
     {
         Address Entry = 0;
@@ -53,6 +61,7 @@ namespace bjit
         std::vector<CodeSpan> Spans;
         std::vector<DumpedInstruction> Guest;
         std::vector<DumpedSegment> Segments;
+        std::vector<DumpedStage> Stages;
         // Run by the interpreter, without host code; or translated again for Magnum.
         bool Interpreted = false;
         bool Again = false;
@@ -72,8 +81,10 @@ namespace bjit
     // Writes translations to a folder as they are made, each in a folder of its own named
     // after its entry (0x00011370, and 0x00011370.2 for its next translation): source.asm,
     // the guest's code; lifted.bil and optimized.bil, its bIL before and after Magnum's
-    // passes, where it was lifted; and target.asm, the host's code, where it has some. Each
-    // instruction names its lines in the other files (file:line). A translation another
+    // passes, where it was lifted; a file for each of the lowering's stages that changed
+    // the block, named after it (cover.lowered), where it was lowered; and target.asm, the
+    // host's code, where it has some. Each instruction names its lines in the other files
+    // but the stages' (file:line). A translation another
     // thread made first is written too, though never run. linkings.json lists every
     // translation, the guest addresses its code exits to, and the exits linked to other
     // translations as the guest ran; it is written again a second at most after it changes.

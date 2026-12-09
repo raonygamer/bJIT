@@ -22,10 +22,11 @@ namespace bjit::tests
         {
             std::string Name;
             std::function<void()> Body;
-            // Whether it runs only where guest code is translated, and only where its
-            // instructions are re-encoded.
+            // Whether it runs only where guest code is translated, only where its
+            // instructions are re-encoded, and only where it is lifted to bIL.
             bool TranslationOnly;
             bool ReencodingOnly;
+            bool LiftedOnly;
         };
 
         std::vector<Registered>& registry()
@@ -106,17 +107,22 @@ namespace bjit::tests
 
     TestCase::TestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body), false, false });
+        registry().push_back({ std::string(name), std::move(body), false, false, false });
     }
 
     TranslationTestCase::TranslationTestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body), true, false });
+        registry().push_back({ std::string(name), std::move(body), true, false, false });
     }
 
     ReencodingTestCase::ReencodingTestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body), true, true });
+        registry().push_back({ std::string(name), std::move(body), true, true, false });
+    }
+
+    LiftedTestCase::LiftedTestCase(std::string_view name, std::function<void()> body)
+    {
+        registry().push_back({ std::string(name), std::move(body), false, false, true });
     }
 }
 
@@ -176,12 +182,6 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    // Nothing lowers yet, see docs/lowering.md: no guest would run.
-    if (bjit::executionMode() == bjit::ExecutionMode::Lowered)
-    {
-        std::println(stderr, "--lowered: no lowering yet");
-        return 1;
-    }
     for (const auto& test : bjit::tests::registry())
     {
         if (!only.empty() && std::string_view(test.Name).find(only) == std::string_view::npos)
@@ -189,7 +189,7 @@ int main(int argc, char** argv)
             continue;
         }
         const bjit::ExecutionMode mode = bjit::executionMode();
-        if ((test.TranslationOnly && mode == bjit::ExecutionMode::Interpreted) || (test.ReencodingOnly && mode == bjit::ExecutionMode::Lowered))
+        if ((test.TranslationOnly && mode == bjit::ExecutionMode::Interpreted) || (test.ReencodingOnly && mode == bjit::ExecutionMode::Lowered) || (test.LiftedOnly && mode == bjit::ExecutionMode::Translated))
         {
             std::println("skip {}", test.Name);
             continue;
@@ -209,6 +209,12 @@ int main(int argc, char** argv)
             std::println("checksum {:016x} {}", bjit::tests::s_Checksum, test.Name);
         }
         std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);
+    }
+    // Checked against the interpreter, a run that checked nothing has shown nothing.
+    if (only.empty() && bjit::coherenceReference() == bjit::CoherenceReference::Interpreted && bjit::coherenceChecks() == 0)
+    {
+        bjit::tests::s_Failures++;
+        std::println(stderr, "--coherence: no block run was checked");
     }
     return bjit::tests::s_Failures == 0 ? 0 : 1;
 }

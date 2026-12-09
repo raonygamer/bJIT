@@ -61,7 +61,7 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
@@ -73,6 +73,7 @@ namespace bjit
         m_ExitStub(exitStub),
         m_HookStub(hookStub),
         m_CallStub(callStub),
+        m_LeaveStub(leaveStub),
         m_Based(based),
         m_Features(HostFeatures::detect())
     {
@@ -108,14 +109,14 @@ namespace bjit
         }
     }
 
-    void Translator::dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    void Translator::dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::vector<DumpedStage> stages, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
     {
         TranslationDump* dump = m_Dump.load(std::memory_order_acquire);
         if (!dump)
         {
             return;
         }
-        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .Segments = std::move(segments), .Interpreted = block.Interpreted.has_value(), .Again = again };
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .Segments = std::move(segments), .Stages = std::move(stages), .Interpreted = block.Interpreted.has_value(), .Again = again };
         const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
         dumped.Code.assign(code, code + codeSize);
         dumped.Guest.reserve(instructions.size());
@@ -217,18 +218,12 @@ namespace bjit
         return std::nullopt;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass, bil::Block* kept) const
+    Result<Translator::LiftedBlock> Translator::liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst) const
     {
-        if (m_Mapping.readableBytes(entry) == 0)
-        {
-            return std::nullopt;
-        }
-        thread_local std::vector<DecodedInstruction> s_Lifted;
-        std::vector<DecodedInstruction>& decoded = s_Lifted;
-        static_cast<void>(decode(entry, decoded, true));
-        bil::Block block{ .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} };
+        static_cast<void>(decode(entry, decoded, hookedFirst));
+        LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0 };
+        bil::Block& block = lifted.Code;
         lift::Lifter lifter(block);
-        std::uint32_t count = 0;
         if (decoded.empty())
         {
             lifter.undecodable(entry);
@@ -250,13 +245,12 @@ namespace bjit
                     runs.push_back({ .Index = ruling.Index, .Count = ruling.Count, .Rule = ruling.Rule, .Context = &context });
                 }
             }
-            count = lifter.lift(decoded, runs);
+            lifted.InstructionCount = lifter.lift(decoded, runs);
         }
-        const std::size_t liftedOperations = block.Operations.size();
-        std::optional<bil::Block> unoptimized;
+        lifted.LiftedOperationCount = block.Operations.size();
         if (dumping())
         {
-            unoptimized = block;
+            lifted.Unoptimized = block;
         }
         magnum::optimize(block);
         auto prepared = bil::Interpreter::prepare(block);
@@ -264,11 +258,31 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("cannot interpret the block at {:#x}: {}\n{}", entry, prepared.error().Message, bil::print(block)));
         }
+        lifted.Prepared = std::move(*prepared);
+        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, lifted.InstructionCount, lifted.LiftedOperationCount);
+        m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, lifted.LiftedOperationCount, block.Operations.size());
+        return lifted;
+    }
+
+    Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass, bil::Block* kept) const
+    {
+        if (m_Mapping.readableBytes(entry) == 0)
+        {
+            return std::nullopt;
+        }
+        thread_local std::vector<DecodedInstruction> s_Lifted;
+        std::vector<DecodedInstruction>& decoded = s_Lifted;
+        auto made = liftBlock(entry, decoded, true);
+        if (!made)
+        {
+            return std::unexpected(std::move(made.error()));
+        }
         if (kept != nullptr)
         {
-            *kept = block;
+            *kept = made->Code;
         }
-        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {} };
+        const std::uint32_t count = made->InstructionCount;
+        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = {} };
         lifted.Instructions.reserve(std::max<std::uint32_t>(count, 1));
         for (std::uint32_t i = 0; i < count; i++)
         {
@@ -278,14 +292,12 @@ namespace bjit
         {
             lifted.Instructions.emplace_back(0, entry);
         }
-        lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
-        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, count, liftedOperations);
-        m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, liftedOperations, block.Operations.size());
+        lifted.Interpreted = InterpretedBlock{ .Code = std::move(made->Prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
         if (dumping())
         {
             std::vector<DumpedSegment> segments;
-            segments.push_back({ .Lifted = std::move(*unoptimized), .Optimized = std::move(block) });
-            dump(lifted, std::span(decoded).first(count), std::move(segments), 0, 0, false);
+            segments.push_back({ .Lifted = std::move(*made->Unoptimized), .Optimized = std::move(made->Code) });
+            dump(lifted, std::span(decoded).first(count), std::move(segments), {}, 0, 0, false);
         }
         return lifted;
     }

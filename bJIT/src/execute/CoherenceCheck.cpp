@@ -30,6 +30,7 @@ namespace bjit
         constexpr std::uint32_t ReportedRuns = 4;
 
         std::atomic<std::uint64_t> s_Differences{ 0 };
+        std::atomic<std::uint64_t> s_Checks{ 0 };
 
         // The blocks captured, by every thread's check, by fingerprint: each once.
         std::mutex s_CapturedMutex;
@@ -50,6 +51,11 @@ namespace bjit
     std::uint64_t coherenceDifferences() noexcept
     {
         return s_Differences.load(std::memory_order_relaxed);
+    }
+
+    std::uint64_t coherenceChecks() noexcept
+    {
+        return s_Checks.load(std::memory_order_relaxed);
     }
 
     CoherenceCheck::CoherenceCheck(const ExecutionEnvironment& environment) :
@@ -160,6 +166,7 @@ namespace bjit
         {
             return;
         }
+        s_Checks.fetch_add(1, std::memory_order_relaxed);
         const bool slots = slotsDiffer(context, *reference, address);
         const bool memory = memoryDiffers(*reference, address);
         if (slots || memory)
@@ -179,26 +186,11 @@ namespace bjit
         auto* const actual = reinterpret_cast<std::byte*>(&context);
         const auto* const expected = reinterpret_cast<const std::byte*>(m_Expected.get());
         bool differs = false;
-        const auto [live, unseen] = m_FlagsLive.try_emplace(address, false);
-        if (unseen)
-        {
-            live->second = m_Environment.BlockTranslator.flagsLiveAt(address);
-        }
-        // The x87 registers tagged empty in both, whose bits nothing reads as a value.
-        const std::uint32_t tagsAt = layout.slot(lift::slots::FPUTags).Home.Offset;
-        const auto valid = static_cast<std::uint8_t>(actual[tagsAt] | expected[tagsAt]);
+        // Every slot, whatever reads it next: the flags the i386 leaves undefined and the
+        // x87 registers tagged empty are bIL's too.
         for (std::uint32_t number = 0; number < layout.size(); number++)
         {
             const bil::Slot& slot = layout.slot(number);
-            const bool arithmeticFlag = number >= lift::slots::CF && number <= lift::slots::OF && number != lift::slots::DF;
-            if (arithmeticFlag && !live->second)
-            {
-                continue;
-            }
-            if (number >= lift::slots::FPR && number < lift::slots::FPR + 8 && ((valid >> (number - lift::slots::FPR)) & 1) == 0)
-            {
-                continue;
-            }
             const std::uint32_t offset = slot.Home.Offset;
             // MXCSR's exception flags, which bIL does not keep: the host's stand.
             if (number == lift::slots::MXCSR)

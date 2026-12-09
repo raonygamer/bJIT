@@ -217,16 +217,21 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
-        // Interpreted, a fault in guest memory comes back here, from any block this loop
-        // runs; a nested loop's own come back to it.
+        // Interpreted or lowered, a fault in guest memory that the interpreter or one of its
+        // handlers took comes back here, from any block this loop runs; a nested loop's own
+        // come back to it. Lowered code has stored the instruction's address in EIP.
         const bool interpreted = m_Environment.Mode == ExecutionMode::Interpreted;
+        const bool lowered = m_Environment.Mode == ExecutionMode::Lowered;
         FaultRecovery recovery;
         const FaultRecovery::Scope recovering(recovery);
-        if (interpreted)
+        if (interpreted || lowered)
         {
             if (setjmp(recovery.Point) != 0)
             {
-                context.EIP = m_Interpreter.source();
+                if (interpreted)
+                {
+                    context.EIP = m_Interpreter.source();
+                }
                 context.Fault = recovery.Kind;
                 context.FaultAddress = recovery.FaultAddress;
                 stop(StopReason::Fault);
@@ -336,7 +341,9 @@ namespace bjit
             context.CallStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.callAddress());
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
+            recovery.Armed = lowered;
             m_Environment.Stubs.enter(context);
+            recovery.Armed = false;
             if (context.Stop != StopReason::None)
             {
                 stop(context.Stop);
@@ -351,6 +358,7 @@ namespace bjit
 
     std::uint32_t Dispatcher::callHost(ThreadContext* context)
     {
+        const FaultRecovery::Suspension suspended;
         return static_cast<Dispatcher*>(context->Owner)->callBound();
     }
 
@@ -540,6 +548,7 @@ namespace bjit
 
     std::uint32_t Dispatcher::runHooks(ThreadContext* context)
     {
+        const FaultRecovery::Suspension suspended;
         return static_cast<Dispatcher*>(context->Owner)->runInstructionHooks();
     }
 
@@ -588,7 +597,10 @@ namespace bjit
         TranslationOptions options;
         options.Bypass = bypass;
         magnum::Optimizer* optimizer = m_Environment.Optimizer;
-        switch (magnum::mode())
+        const bool lowered = m_Environment.Mode == ExecutionMode::Lowered;
+        // Magnum's rewrites of translations are the direct translator's: a lowered block
+        // has Magnum's passes over its bIL, always.
+        switch (lowered ? magnum::Mode::Off : magnum::mode())
         {
         case magnum::Mode::AtTranslation:
             options.Optimize = true;
@@ -603,7 +615,7 @@ namespace bjit
         case magnum::Mode::Off:
             break;
         }
-        auto translated = m_Environment.BlockTranslator.translate(address, options);
+        auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass) : m_Environment.BlockTranslator.translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));

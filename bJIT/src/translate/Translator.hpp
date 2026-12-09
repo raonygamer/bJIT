@@ -1,5 +1,7 @@
 #pragma once
 
+#include "bil/Block.hpp"
+#include "bil/Interpreter.hpp"
 #include "magnum/EntryCounterTable.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
@@ -27,6 +29,7 @@ namespace bjit
     class Log;
     class TranslationDump;
     struct DumpedSegment;
+    struct DumpedStage;
 
     // How a block is translated.
     struct TranslationOptions
@@ -62,12 +65,20 @@ namespace bjit
     {
     public:
         // based translates for based guest addressing; see ExecutionStubTable.
-        // Hooked instructions' translations go to hookStub first; see ExecutionStubTable.
+        // Hooked instructions' translations go to hookStub first, and lowered blocks leave
+        // through leaveStub; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
+
+        // Lowers the block at entry from its bIL, the guest's own code at a bound address
+        // where bypass; empty when entry is not loaded guest code. See docs/lowering.md. A
+        // bound address's block is the call to what is bound, as translate's. A block the
+        // lowering fails on fails here: nothing translates it in another way. Unsupported
+        // where the host has no lowering; see lowers.
+        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
@@ -98,6 +109,12 @@ namespace bjit
         static constexpr bool optimizes() noexcept
         {
             return HostFeatures::Optimizes;
+        }
+
+        // Whether this host has a lowering: amd64 only.
+        static constexpr bool lowers() noexcept
+        {
+            return HostFeatures::Lowers;
         }
 
         // Records the spans of translations from now on, for a code map.
@@ -140,6 +157,24 @@ namespace bjit
             const TranslationRule* Rule;
         };
 
+        // A block in bIL: as lifted and after Magnum's passes, as the interpreter prepares
+        // it, and how many of the decoded instructions it is.
+        struct LiftedBlock
+        {
+            bil::Block Code;
+            bil::PreparedBlock Prepared;
+            // As lifted, where translations are dumped.
+            std::optional<bil::Block> Unoptimized;
+            std::uint32_t InstructionCount = 0;
+            // How many operations it was before Magnum's passes.
+            std::size_t LiftedOperationCount = 0;
+        };
+
+        // Decodes the block at entry into decoded and lifts it, the rules' bIL in place of
+        // the instructions they take, with Magnum's passes over it. A hooked instruction
+        // but the first ends the block before it where hookedFirst.
+        Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst) const;
+
         // Asks rules about each of block's instructions, and marks those they take.
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 
@@ -151,9 +186,10 @@ namespace bjit
         // where hookedFirst, before a hooked instruction but the first.
         BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst = false) const;
 
-        // Tells the dump, if any, of block, translated from instructions and segments, its
-        // host code codeSize bytes at codeStart.
-        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+        // Tells the dump, if any, of block, translated from instructions and segments, as
+        // the lowering's stages left it in stages, its host code codeSize bytes at
+        // codeStart.
+        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::vector<DumpedStage> stages, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
         // Follows the flags through block, depth calls in, with written those already
         // written: true where one of the rest is read first, false where all are written
@@ -171,6 +207,7 @@ namespace bjit
         void* m_ExitStub;
         void* m_HookStub;
         void* m_CallStub;
+        void* m_LeaveStub;
         bool m_Based;
         HostFeatures m_Features;
         ZydisFormatter m_Formatter{};

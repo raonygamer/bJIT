@@ -21,6 +21,7 @@ namespace bjit
         constexpr std::string_view LiftedFile = "lifted.bil";
         constexpr std::string_view OptimizedFile = "optimized.bil";
         constexpr std::string_view TargetFile = "target.asm";
+        constexpr std::string_view StageExtension = ".lowered";
         constexpr std::string_view LinkingsFile = "linkings.json";
         constexpr std::string_view DroppedFile = "dropped.txt";
 #if defined(__x86_64__) || defined(_M_X64)
@@ -191,6 +192,10 @@ namespace bjit
         for (const DumpedSegment& segment : block.Segments)
         {
             size += (segment.Lifted.Operations.size() + segment.Optimized.Operations.size()) * sizeof(bil::Operation);
+        }
+        for (const DumpedStage& stage : block.Stages)
+        {
+            size += sizeof(DumpedStage) + stage.Name.size() + stage.Text.size();
         }
         return size;
     }
@@ -398,6 +403,17 @@ namespace bjit
                 }
                 std::fprintf(file, "%s%s\n", lines->Text[i].c_str(), suffix.c_str());
             }
+            std::fclose(file);
+        }
+        // The block after each of the lowering's stages, as the stage's printer wrote it.
+        for (const DumpedStage& stage : block.Stages)
+        {
+            std::FILE* file = std::fopen((path / (stage.Name + std::string(StageExtension))).string().c_str(), "w");
+            if (!file)
+            {
+                continue;
+            }
+            std::fprintf(file, "%s\n%s", heading.c_str(), stage.Text.c_str());
             std::fclose(file);
         }
 

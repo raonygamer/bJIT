@@ -9,11 +9,12 @@ namespace bjit
 {
     class CodeCache;
 
-    // Where a fault in guest memory goes when host code, the interpreter, made the access
-    // for the guest: back to Point, set with setjmp, with Kind and FaultAddress recorded. A
-    // thread's innermost one is current while it lives, and catches faults only while armed,
-    // around the interpreter's run and nothing else, so that host code's own faults still
-    // crash as they would.
+    // Where a fault in guest memory goes when host code, the interpreter or one of its
+    // handlers that lowered code calls, made the access for the guest: back to Point, set
+    // with setjmp, with Kind and FaultAddress recorded. A thread's innermost one is current
+    // while it lives, and catches faults only while armed, around the interpreter's run or
+    // lowered code and nothing else, so that host code's own faults still crash as they
+    // would.
     struct FaultRecovery
     {
         std::jmp_buf Point;
@@ -32,6 +33,22 @@ namespace bjit
 
         private:
             FaultRecovery* m_Outer;
+        };
+
+        // Disarms the thread's current one while it lives, and arms it again where it was:
+        // for the host functions and hooks that code run under it calls, whose own faults
+        // crash as they would.
+        class Suspension
+        {
+        public:
+            Suspension() noexcept;
+            ~Suspension();
+            Suspension(const Suspension&) = delete;
+            Suspension& operator=(const Suspension&) = delete;
+
+        private:
+            FaultRecovery* m_Recovery;
+            bool m_Armed;
         };
 
         // The calling thread's, or null.

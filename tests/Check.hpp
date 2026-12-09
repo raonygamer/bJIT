@@ -36,6 +36,13 @@ namespace bjit::tests
     {
         ReencodingTestCase(std::string_view name, std::function<void()> body);
     };
+
+    // Registers a test case of what only bIL gives, such as a translation rule that has
+    // no other form. main skips it where guest code is translated directly.
+    struct LiftedTestCase
+    {
+        LiftedTestCase(std::string_view name, std::function<void()> body);
+    };
 }
 
 #define BJIT_CHECK(condition) ::bjit::tests::check(static_cast<bool>(condition), #condition)
