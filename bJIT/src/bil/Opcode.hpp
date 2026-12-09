@@ -115,7 +115,8 @@ namespace bjit::bil
         FSqrt,
         FNeg,
         FAbs,
-        // 1 / x and 1 / sqrt(x), at least 12 bits precise.
+        // 1 / x and 1 / sqrt(x): of f32, the estimates SSE gives (bil/Estimate.hpp);
+        // of other types, exact.
         FRecip,
         FRSqrt,
         FSin,
@@ -193,6 +194,7 @@ namespace bjit::bil
         // lanes; up to eight lanes.
         VShuffle,
         VSqrt,
+        // As FRecip and FRSqrt, a lane at a time.
         VRecip,
         VRSqrt,
         // i32 lanes as f32, and f32 lanes rounded by the i32 operand 1, as FRound, to i32,

@@ -16,6 +16,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 set(BJIT_SOURCES
     src/Recompiler.cpp
     src/bil/Builder.cpp
+    src/bil/Estimate.cpp
     src/bil/FlagIdiom.cpp
     src/bil/Float80.cpp
     src/bil/FloatUnit.cpp

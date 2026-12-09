@@ -282,6 +282,29 @@ namespace bjit::tests
             BJIT_CHECK(state.R[3] == (32 | 0x08000000));
         });
 
+        const TestCase s_Estimates("bIL's single reciprocals are the estimates Intel's SSE gives", []
+        {
+            State state{};
+            run(state, [](Builder& b, const TestLayout& l)
+            {
+                const auto estimate = [&](Opcode code, std::uint32_t bits)
+                {
+                    return b.convert(Opcode::Bitcast, Type::I32, b.unary(code, b.constant(Type::F32, bits)));
+                };
+                b.setState(l.R[0], estimate(Opcode::FRecip, 0x3F800000));
+                b.setState(l.R[1], estimate(Opcode::FRecip, 0x40400000));
+                b.setState(l.R[2], estimate(Opcode::FRSqrt, 0x3F800000));
+                b.setState(l.R[3], estimate(Opcode::FRSqrt, 0x40000000));
+                b.jump(0);
+            });
+            // 1 / 1, 1 / 3, 1 / sqrt(1) and 1 / sqrt(2), at 12 bits: not 1, 0x3EAAAAAB, 1 and
+            // 0x3F3504F3.
+            BJIT_CHECK(state.R[0] == 0x3F7FF000);
+            BJIT_CHECK(state.R[1] == 0x3EAAA000);
+            BJIT_CHECK(state.R[2] == 0x3F7FF000);
+            BJIT_CHECK(state.R[3] == 0x3F34F800);
+        });
+
         const TestCase s_State("bIL's slots, bits and slot arrays read and write their homes", []
         {
             State state{};

@@ -72,7 +72,7 @@ namespace bjit::lower::amd64
         void runOperation(ThreadContext* context, const bil::Instruction* instruction)
         {
             bil::BlockExit exit;
-            bil::Frame frame{ .Values = reinterpret_cast<bil::Cell*>(context->LoweredValue), .State = reinterpret_cast<std::byte*>(context), .Exit = &exit, .Current = instruction };
+            bil::Frame frame{ .Values = reinterpret_cast<bil::Cell*>(context->LoweredValue), .State = reinterpret_cast<std::byte*>(context), .Exit = &exit, .Current = instruction, .Journal = nullptr };
             if (instruction->Run(instruction, frame) == nullptr)
             {
                 context->Stop = exit.Reason;

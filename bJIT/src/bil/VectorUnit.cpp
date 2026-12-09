@@ -1,3 +1,4 @@
+#include "bil/Estimate.hpp"
 #include "bil/HandlerTable.hpp"
 
 #include <algorithm>
@@ -248,12 +249,20 @@ namespace bjit::bil::handlers
             }
         };
 
+        // Single lanes' as SSE's estimates, others' exact.
         struct VRecip
         {
             template <typename L>
             static L apply(L value) noexcept
             {
-                return L(1) / value;
+                if constexpr (std::is_same_v<L, float>)
+                {
+                    return std::bit_cast<float>(reciprocalEstimate(std::bit_cast<std::uint32_t>(value)));
+                }
+                else
+                {
+                    return L(1) / value;
+                }
             }
         };
 
@@ -262,7 +271,14 @@ namespace bjit::bil::handlers
             template <typename L>
             static L apply(L value) noexcept
             {
-                return L(1) / std::sqrt(value);
+                if constexpr (std::is_same_v<L, float>)
+                {
+                    return std::bit_cast<float>(reciprocalSqrtEstimate(std::bit_cast<std::uint32_t>(value)));
+                }
+                else
+                {
+                    return L(1) / std::sqrt(value);
+                }
             }
         };
 

@@ -1,3 +1,4 @@
+#include "bil/Estimate.hpp"
 #include "bil/HandlerTable.hpp"
 
 #include <array>
@@ -130,12 +131,20 @@ namespace bjit::bil::handlers
             }
         };
 
+        // Singles' as SSE's estimates, others' exact.
         struct FRecip
         {
             template <typename F>
             static F apply(F value) noexcept
             {
-                return F(1) / value;
+                if constexpr (std::is_same_v<F, float>)
+                {
+                    return std::bit_cast<float>(reciprocalEstimate(std::bit_cast<std::uint32_t>(value)));
+                }
+                else
+                {
+                    return F(1) / value;
+                }
             }
         };
 
@@ -144,7 +153,14 @@ namespace bjit::bil::handlers
             template <typename F>
             static F apply(F value) noexcept
             {
-                return F(1) / std::sqrt(value);
+                if constexpr (std::is_same_v<F, float>)
+                {
+                    return std::bit_cast<float>(reciprocalSqrtEstimate(std::bit_cast<std::uint32_t>(value)));
+                }
+                else
+                {
+                    return F(1) / std::sqrt(value);
+                }
             }
         };
 
