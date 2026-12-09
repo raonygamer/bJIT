@@ -336,7 +336,10 @@ Every phase step passes, before it is pushed:
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing
-   (`coherenceChecks`). BLACK boots the same way, with no difference up to Press Start.
+   (`coherenceChecks`). A run that is checked comes back to the dispatcher wherever it
+   leaves for: its linked exits are not linked yet, and it runs with a table of indirect
+   entries that has no block, so that what is compared is what the block left and nothing
+   a block after it did. BLACK boots the same way, with no difference up to Press Start.
 4. **The regression corpus.** Blocks where the block selector diverged from bIL, each its
    bIL, the guest state it was entered with and the memory the interpreter read or stored,
    replayed lowered against the interpreter. Coherence captures them where

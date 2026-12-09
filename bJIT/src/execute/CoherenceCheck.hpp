@@ -40,6 +40,12 @@ namespace bjit
         // they are, and run on unchecked.
         bool linkable(Address address, const TranslatedBlock& next) const;
 
+        // The table of indirect entries the block prepare saw runs with: the linker's, but
+        // where its run is checked, one with no block in it. A checked block then comes
+        // back to the dispatcher wherever it leaves for, a computed address too, and
+        // verify sees what it left and nothing a block after it did.
+        std::uintptr_t indirectTable() const noexcept;
+
     private:
         // The interpreter's form of a block, lifted for the translation it checks.
         struct Reference
@@ -75,6 +81,9 @@ namespace bjit
         bil::Interpreter m_Interpreter;
         bil::MemoryJournal m_Journal;
         std::unordered_map<Address, Reference> m_References;
+        // A table of indirect entries as the linker's is with no block in it: every
+        // address leads to the code that leaves for the dispatcher.
+        std::vector<std::uintptr_t> m_NoBlocks;
         // The block the thread entered last, and its translation.
         Address m_Last = 0;
         std::uintptr_t m_LastChecked = 0;

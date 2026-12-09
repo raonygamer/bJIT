@@ -334,7 +334,7 @@ namespace bjit
                 m_Coherence->prepare(context, address, next, !bypass && !m_Environment.Bindings.contains(address) && !hooked);
             }
             context.Target = next.HostStart;
-            context.IndirectTable = m_Environment.Links.table();
+            context.IndirectTable = m_Coherence ? m_Coherence->indirectTable() : m_Environment.Links.table();
             context.IndirectMiss = m_Environment.Links.missTarget();
             context.ExitStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.exitAddress());
             context.HookStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.hookAddress());

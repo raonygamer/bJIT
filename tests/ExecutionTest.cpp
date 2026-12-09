@@ -1,9 +1,12 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
+#include <bjit/Execution.hpp>
 #include <bjit/Recompiler.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 
@@ -221,6 +224,48 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 1);
             BJIT_CHECK(stop->Instruction.starts_with("mov eax"));
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
+        });
+
+        const TestCase s_ChecksComputedExits("Coherence checks a block's first runs where the block leaves for a computed address too", []
+        {
+            // A function called often enough that its block and those around its call run
+            // unchecked, linked and in the table of indirect entries; then blocks that
+            // run for the first time, and call it through a register.
+            std::uint8_t code[] = {
+                0x31, 0xD2,                   // xor edx, edx
+                0xB9, 0x28, 0x00, 0x00, 0x00, // mov ecx, 40
+                0xE8, 0x13, 0x00, 0x00, 0x00, // often: call count
+                0x49,                         // dec ecx
+                0x75, 0xF8,                   // jnz often
+                0xBB, 0x03, 0x00, 0x00, 0x00, // mov ebx, 3
+                0xB8, 0x00, 0x00, 0x00, 0x00, // late: mov eax, count
+                0xFF, 0xD0,                   // call eax
+                0x4B,                         // dec ebx
+                0x75, 0xF6,                   // jnz late
+                0xC3,                         // ret
+                0x42,                         // count: inc edx
+                0xC3,                         // ret
+            };
+            constexpr std::size_t CountOffset = 0x1F;
+            constexpr std::size_t CountOperand = 0x15;
+            const Address count = SyntheticXBE::TextAddress + CountOffset;
+            std::memcpy(code + CountOperand, &count, sizeof(count));
+            const std::uint64_t before = coherenceChecks();
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EDX == 43);
+            // Each block's runs up to the sixteenth: the entry's 1, the 3 blocks of the
+            // first loop's 16 each, then every run of the blocks after it, 1 for the one
+            // the second loop is entered by, 2 and 3 for its two, and the return's 1. The
+            // late calls reach a block the table has, and are checked as the others are.
+            if (executionMode() == ExecutionMode::Lowered && coherenceReference() == CoherenceReference::Interpreted)
+            {
+                BJIT_CHECK(coherenceChecks() - before == 1 + 3 * 16 + 1 + 2 + 3 + 1);
+            }
         });
 
         const TestCase s_StoreFault("A store that faults stops at its instruction", []

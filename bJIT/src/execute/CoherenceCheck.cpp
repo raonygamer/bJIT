@@ -60,6 +60,7 @@ namespace bjit
 
     CoherenceCheck::CoherenceCheck(const ExecutionEnvironment& environment) :
         m_Environment(environment),
+        m_NoBlocks(BlockLinker::IndirectEntries, environment.Links.missTarget()),
         m_Expected(std::make_unique<ThreadContext>()),
         m_Capture(environment.CoherenceCapture)
     {
@@ -142,6 +143,11 @@ namespace bjit
     bool CoherenceCheck::linkable(Address address, const TranslatedBlock& next) const
     {
         return settled(m_Last, m_LastChecked) && settled(address, next.HostStart);
+    }
+
+    std::uintptr_t CoherenceCheck::indirectTable() const noexcept
+    {
+        return m_Pending != nullptr ? reinterpret_cast<std::uintptr_t>(m_NoBlocks.data()) : m_Environment.Links.table();
     }
 
     bool CoherenceCheck::interpret(const bil::PreparedBlock& code, bil::BlockExit& exit)
