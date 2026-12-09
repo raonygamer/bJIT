@@ -2201,6 +2201,11 @@ namespace bjit
                 }
                 magnum::isolateInstructions(s_Lifted, genericLowering);
                 const auto lifted = static_cast<std::uint32_t>(s_Lifted.Ops.size());
+                thread_local bil::Block s_Unoptimized;
+                if (dumped)
+                {
+                    s_Unoptimized = s_Lifted;
+                }
                 magnum::optimize(s_Lifted);
                 std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.features(), s_Code);
                 if (!failed)
@@ -2212,7 +2217,7 @@ namespace bjit
                     {
                         if (dumped)
                         {
-                            dumped->push_back({ .Code = s_Lifted, .GenericLowering = genericLowering });
+                            dumped->push_back({ .Lifted = s_Unoptimized, .Optimized = s_Lifted, .GenericLowering = genericLowering });
                         }
                         counts.Lifted += lifted;
                         counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Ops.size());

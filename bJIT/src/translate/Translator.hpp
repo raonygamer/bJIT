@@ -122,6 +122,10 @@ namespace bjit
             return m_Dump.load(std::memory_order_relaxed) != nullptr;
         }
 
+        // Tells the dump, if any, that the exit at host address jump was linked to target's
+        // code, or left to the dispatcher where it could not be.
+        void dumpLink(std::uintptr_t jump, const TranslatedBlock& target, bool linked) const;
+
     private:
         // Where decoding stopped: the address the block goes on at, or the undecodable
         // instruction there.

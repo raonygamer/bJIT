@@ -195,7 +195,7 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 
-`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes every block translated to `i386.asm`, `bil.txt` and `amd64.asm` (or `aarch64.asm`), each block under the same heading in all three and each instruction linked to its lines in the others by `file:line`. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted rather than make translation wait for the disk.
+`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes each translation to a folder of its own, named after its entry (`0x00011370`, `0x00011370.2` for the next): `source.asm`, the title's code; `lifted.bil` and `optimized.bil`, its bIL before and after Magnum's passes; and `target.asm`, the host's code. Each instruction names its lines in the other files by `file:line`. `linkings.json` lists every translation with the title addresses it exits to, and every exit linked to another translation as the title ran. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted in `dropped.txt` rather than make translation wait for the disk.
 
 ## Building
 

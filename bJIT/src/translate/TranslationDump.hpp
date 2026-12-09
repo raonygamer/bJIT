@@ -12,9 +12,12 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -28,11 +31,12 @@ namespace bjit
         std::array<std::uint8_t, 15> Bytes{};
     };
 
-    // bIL a block's instructions were lowered from, after Magnum's passes, and the
-    // instructions among them that got the generic lowering.
+    // bIL a block's instructions were lowered from, as lifted and after Magnum's passes, and
+    // the instructions among them that got the generic lowering.
     struct DumpedSegment
     {
-        bil::Block Code;
+        bil::Block Lifted;
+        bil::Block Optimized;
         std::vector<Address> GenericLowering;
     };
 
@@ -56,14 +60,29 @@ namespace bjit
         bool Again = false;
     };
 
-    // Writes translations to a folder as they are made, in three files whose blocks have the
-    // same heading and whose instructions name each other's lines (file:line): i386.asm, the
-    // title's code; bil.txt, the bIL lowered; and the host's code, amd64.asm or aarch64.asm.
-    // A translation another thread made first is written too, though never run.
+    // An exit of one translated block linked to another's code, or left to the dispatcher
+    // where the jump could not reach it: the host address of its jump, and the code it leads
+    // to.
+    struct DumpedLink
+    {
+        std::uintptr_t Jump = 0;
+        Address Target = 0;
+        std::uintptr_t TargetHostStart = 0;
+        bool Linked = false;
+    };
+
+    // Writes translations to a folder as they are made, each in a folder of its own named
+    // after its entry (0x00011370, and 0x00011370.2 for its next translation): source.asm,
+    // the title's code; lifted.bil and optimized.bil, its bIL before and after Magnum's
+    // passes, where it was lifted; and target.asm, the host's code, where it has some. Each
+    // instruction names its lines in the other files (file:line). A translation another
+    // thread made first is written too, though never run. linkings.json lists every
+    // translation, the title addresses its code exits to, and the exits linked to other
+    // translations as the title ran; it is written again a second at most after it changes.
     //
     // Translation threads never wait for it: submit queues what a block was made of, and a
     // thread of its own formats and writes it. Past Backlog bytes queued, blocks are left out,
-    // and their count written where they would have been.
+    // and their count written to dropped.txt.
     class TranslationDump
     {
     public:
@@ -75,11 +94,12 @@ namespace bjit
         // Writes what is queued, then stops.
         ~TranslationDump();
 
-        // Starts writing to folder, made if missing, replacing earlier dumps; false where its
-        // files cannot be written. Once only.
+        // Starts writing to folder, made if missing, removing the block folders of earlier
+        // dumps; false where it cannot be written. Once only.
         bool open(const std::filesystem::path& folder);
 
         void submit(DumpedBlock block);
+        void submit(const DumpedLink& link);
 
     private:
         struct FileCloser
@@ -92,23 +112,36 @@ namespace bjit
 
         using File = std::unique_ptr<std::FILE, FileCloser>;
 
-        // Where a file's next line is, counted from 1.
-        struct Output
+        // What the writer keeps of a translation for linkings.json.
+        struct Written
         {
-            File Stream;
-            std::uint64_t Line = 1;
+            Address Entry = 0;
+            std::string Folder;
+            std::uintptr_t CodeStart = 0;
+            std::size_t CodeSize = 0;
+            std::uintptr_t HostStart = 0;
+            std::vector<std::pair<std::uint32_t, Address>> Instructions;
+            std::vector<Address> Exits;
+            bool Interpreted = false;
         };
 
         void run();
         void write(const DumpedBlock& block);
+        void writeLinkings() const;
         static std::size_t sizeOf(const DumpedBlock& block) noexcept;
 
-        Output m_Title;
-        Output m_IL;
-        Output m_Host;
+        std::filesystem::path m_Folder;
+        // The writer's: how many translations of each entry it wrote, what it wrote, by
+        // where their code starts and where they are entered, and the links made.
+        std::unordered_map<Address, std::uint32_t> m_Count;
+        std::vector<Written> m_Written;
+        std::map<std::uintptr_t, std::size_t> m_ByCode;
+        std::unordered_map<std::uintptr_t, std::size_t> m_ByHostStart;
+        std::vector<DumpedLink> m_Linked;
         std::mutex m_Mutex;
         std::condition_variable m_Ready;
         std::deque<DumpedBlock> m_Queue;
+        std::vector<DumpedLink> m_Links;
         std::size_t m_Queued = 0;
         std::uint64_t m_Dropped = 0;
         bool m_Stopping = false;

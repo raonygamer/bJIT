@@ -304,7 +304,8 @@ namespace bjit
             // Checked, each block comes back here until it has been checked enough.
             else if (exitLink != 0 && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
-                if (m_Environment.Links.link(exitLink, next))
+                const bool linked = m_Environment.Links.link(exitLink, next);
+                if (linked)
                 {
                     m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
                 }
@@ -312,6 +313,7 @@ namespace bjit
                 {
                     m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
+                m_Environment.BlockTranslator.dumpLink(exitLink, next, linked);
             }
             if (!bypass && (!m_Coherence || m_Coherence->linkable(address, next)))
             {

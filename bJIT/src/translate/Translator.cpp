@@ -134,6 +134,14 @@ namespace bjit
         dump->submit(std::move(dumped));
     }
 
+    void Translator::dumpLink(std::uintptr_t jump, const TranslatedBlock& target, bool linked) const
+    {
+        if (TranslationDump* dump = m_Dump.load(std::memory_order_acquire))
+        {
+            dump->submit(DumpedLink{ .Jump = jump, .Target = target.Entry, .TargetHostStart = target.HostStart, .Linked = linked });
+        }
+    }
+
     bool Translator::flagsLiveAt(Address entry) const
     {
         // What is bound is the kernel's or the host's, which reads none of the title's
@@ -250,6 +258,11 @@ namespace bjit
             count = lifter.lift(decoded, runs);
         }
         const std::size_t liftedOps = block.Ops.size();
+        std::optional<bil::Block> unoptimized;
+        if (dumping())
+        {
+            unoptimized = block;
+        }
         magnum::optimize(block);
         auto prepared = bil::Interpreter::prepare(block);
         if (!prepared)
@@ -272,7 +285,7 @@ namespace bjit
         if (dumping())
         {
             std::vector<DumpedSegment> segments;
-            segments.push_back({ .Code = block, .GenericLowering = {} });
+            segments.push_back({ .Lifted = std::move(*unoptimized), .Optimized = std::move(block), .GenericLowering = {} });
             dump(lifted, std::span(decoded).first(count), std::move(segments), 0, 0, false);
         }
         return lifted;
