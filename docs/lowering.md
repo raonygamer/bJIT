@@ -70,7 +70,7 @@ or plain decisions with better ones.
   dispatcher links each to the next block's code, as it links directly translated blocks.
   Returns and indirect branches find their block in the table of indirect entries. The
   other ways out of a block (`exit`, `stop`, a fault) leave through the dispatcher, by
-  code of the block's own: every terminator has a form. Hooked and watched instructions go through the direct translator's hook stub
+  code of the block's own: every terminator has a form. Hooked and watched instructions go through the execution stubs' hook stub
   and patch points, with the state at its homes around them.
 - A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
   translated directly takes only a rule's amd64 form: the two keep the x87's registers in
@@ -138,11 +138,11 @@ written against a host description. A host's folder has only what is its own.
 | `FloatControl` | stage | control-word and MXCSR writes where the needed value changes |
 | `Liveness` | analysis | where each virtual register is live |
 | `Placement`, `Spill` | stage | host registers for virtual ones, and the spills that make it fit |
-| `ContextLayout` | data | where each value of a hook's InstructionContext is at its address |
 
 `src/lower/amd64/`: the host description (register file, flag conditions, mode registers,
 calling convention, instruction effects), the form entries, `Stacking` (x86 hosts only) and
-`Encoder`. The hook's entry stub, `HookStub`, is with the other stubs in `execute/`.
+`Encoder`. The hook's entry stub is with the other stubs in `execute/`, one for every way
+code is made.
 
 ## Pipeline
 
@@ -647,11 +647,20 @@ A host call is an instruction with a clobber mask: allocation saves only live va
 clobbered registers, and FloatControl switches the control word and MXCSR to the host's only
 where it cannot prove they already are. A hook adds such a call at its address when its
 block is retranslated (HookManager's `retranslate`), so code without hooks pays nothing. The
-call goes through `HookStub`, which saves what it touches, and `ContextLayout` tells it where
-each register of the InstructionContext is, so the stub builds the context and writes back
-what the hook changed. Until step 2d, a hooked instruction goes to the direct translator's
-hook stub, and a watched one has its patch point, with the state at its homes as Boundary
-has it there.
+call goes through the execution stubs' hook stub (`ExecutionStubTable`, `bjit_hook_stub`),
+the one the direct translator's code goes through: it stores the homes to the context,
+runs the hooks on that, and loads the homes back with what a hook changed. A hooked
+instruction has the state at its homes as Boundary has it there, and nothing of the
+block's in any register across it; a watched one has its patch point, the same way.
+
+The stub was to be the lowering's own (2d-3), with a `ContextLayout` telling it where each
+register of the hook's InstructionContext is within the block, so that a block need not
+bring the state to its homes first. It is not built. Measured at 2d-2c, a hooked
+instruction costs 96 ns lowered against 85 ns directly translated, and what it costs is
+the stub's own work, which any stub has: the x87 and vector state saved and restored
+around host code that may run anywhere, and the hooks' dispatch. Bringing the state to
+its homes is a few stores a hook, and a second stub with a layout of its own would be more
+to keep right than those are worth. The context is the layout.
 
 ## Floating point
 
@@ -730,7 +739,7 @@ translator, warm-up included, and the time to Press Start.
 | 2d-2 | Liveness, allocation with spilling, values kept across calls |
 | 2e | lazy transitions: guest state brought only where needed; the flags in the context at a block's edges, with no `pushfq` and `popfq` |
 | 2f | flags: parity by the processor's count of bits, a byte's bits written at once |
-| 2d-3 | HookStub and ContextLayout |
+| 2d-3 | hooks through the execution stubs' hook stub, shared with the direct translator; no stub or layout of the lowering's own, see Host calls and hooks |
 | 3 | richer integer forms, costs |
 | 4a | SSE forms, FloatControl for MXCSR |
 | 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
