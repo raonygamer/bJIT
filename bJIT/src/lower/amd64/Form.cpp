@@ -142,17 +142,25 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), value > UINT32_MAX ? FullWidth : HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(static_cast<std::int64_t>(value)) }, index);
         }
 
-        // The bytes of the slot's home: of an i1's, the byte its bit is in.
-        Memory homeOf(const CoverSource& source, const bil::Slot& slot)
+        // How many bytes the slot is: an i1's, the byte its bit is in.
+        std::uint8_t sizeOf(const bil::Slot& slot)
         {
-            return hostMemory(source.Target.Context, static_cast<std::int32_t>(slot.Home.Offset), static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8));
+            return static_cast<std::uint8_t>((bil::bitWidth(slot.DataType) + 7) / 8);
+        }
+
+        // The bytes of the slot's home, for the operation at index to read, or to write
+        // too: guest state is there from here.
+        Memory homeOf(const CoverSource& source, const bil::Slot& slot, CoverTarget& target, bool written, std::uint32_t index)
+        {
+            contextPart(source, target, slot.Home.Offset, sizeOf(slot), written, index);
+            return hostMemory(source.Target.Context, static_cast<std::int32_t>(slot.Home.Offset), sizeOf(slot));
         }
 
         // The register the slot is in within the block, where it is a part of guest state
-        // that stays in its home there.
-        std::optional<HostRegister> residentOf(const CoverSource& source, const bil::Slot& slot, const CoverTarget& target)
+        // that stays in its home there, for the operation at index to read, or to write.
+        std::optional<HostRegister> residentOf(const CoverSource& source, const bil::Slot& slot, CoverTarget& target, bool written, std::uint32_t index)
         {
-            return lower::residentOf(source.Target, target.Edge.Within, slot.Home.Offset, (bil::bitWidth(slot.DataType) + 7) / 8);
+            return residentPart(source, target, slot.Home.Offset, sizeOf(slot), written, index);
         }
 
         // A copy from the register the slot is in; else mov from the slot's home, or
@@ -162,12 +170,13 @@ namespace bjit::lower::amd64
             const bil::Slot& slot = slotOf(source, index);
             const unsigned width = bil::bitWidth(slot.DataType);
             const std::uint32_t result = define(source, index, target);
-            if (const std::optional<HostRegister> resident = residentOf(source, slot, target))
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target, false, index))
             {
                 target.Out.copy(virtualOperand(result, Access::Write), hostOperand(*resident, Access::Read), index);
                 return;
             }
-            target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(homeOf(source, slot), Access::Read) }, index);
+            const Memory home = homeOf(source, slot, target, false, index);
+            target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(home, Access::Read) }, index);
         }
 
         // A copy to the register the slot is in; else mov to the slot's home, of the
@@ -175,12 +184,13 @@ namespace bjit::lower::amd64
         void expandSetState(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
-            if (const std::optional<HostRegister> resident = residentOf(source, slot, target))
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target, true, index))
             {
                 target.Out.copy(hostOperand(*resident, Access::Write), operandOf(source, index, 0, target), index);
                 return;
             }
-            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(homeOf(source, slot), Access::Write), operandOf(source, index, 0, target) }, index);
+            const Memory home = homeOf(source, slot, target, true, index);
+            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(home, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
         // Whether the operation is an integer's access to the guest's memory, ordered as
@@ -291,7 +301,8 @@ namespace bjit::lower::amd64
         {
             const bil::Slot& slot = slotOf(source, index);
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Code::MovZeroExtend), ByteWidth, { virtualOperand(result, Access::Write), memoryOperand(homeOf(source, slot), Access::Read) }, index);
+            const Memory home = homeOf(source, slot, target, false, index);
+            target.Out.host(codeOf(Code::MovZeroExtend), ByteWidth, { virtualOperand(result, Access::Write), memoryOperand(home, Access::Read) }, index);
             if (slot.Home.Bit != 0)
             {
                 target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(slot.Home.Bit) }, index);
@@ -304,7 +315,7 @@ namespace bjit::lower::amd64
         void expandSetStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
-            const Memory home = homeOf(source, slot);
+            const Memory home = homeOf(source, slot, target, true, index);
             const std::int64_t others = 0xFF & ~(1 << slot.Home.Bit);
             target.Out.host(codeOf(Code::And), ByteWidth, { memoryOperand(home, Access::ReadWrite), immediateOperand(others) }, index);
             Operand bit = operandOf(source, index, 0, target);

@@ -31,25 +31,54 @@ namespace bjit::lower
         std::vector<Location> Seen;
         // At an exit through the dispatcher.
         std::vector<Location> Dispatched;
-        // Across a call of a host function that touches no guest state: as within, but a
-        // part whose home the call may change, which is in the context.
-        std::vector<Location> Called;
+        // The parts whose homes a call of the host's functions may change: across a call
+        // that touches no guest state, those are in the context, and the others stay
+        // where they are.
+        std::vector<bool> Changed;
         // At an exit by a linked jump: where the next block is entered, so as Entry has it.
         std::vector<Location> Linked;
+        // The parts brought to where Within has them as soon as they are elsewhere: plain,
+        // every part. Lazy, only the parts whose registers the block's own instructions
+        // change, the flags; any other stays where it is until something needs it
+        // elsewhere.
+        std::vector<bool> Prompt;
+        // Whether a part may be in its home and in the context at once. Plain, it is in
+        // one: bringing it to either leaves the other stale.
+        bool Lazy = false;
     };
 
     // The contract: the stubs' at entry, where a hook or a watch sees and at a linked exit,
     // and all of it in the context where the block leaves through the dispatcher. Within
     // the block, plain, all of it is in the context too; resident, the general registers
-    // stay in their homes.
-    Boundary boundary(const Host& host, bool resident = false);
+    // stay in their homes. Lazy, a part is brought only where something needs it.
+    Boundary boundary(const Host& host, bool resident = false, bool lazy = false);
 
     // The register that the size bytes of guest state at offset in the context are in
     // where at has them, if they are a part that is in its home there.
     std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size);
 
-    // Brings each part of guest state from where from has it to where to has it, for the
-    // bIL operation, if one asks: the homes stored in the host's order, then loaded in its
-    // reverse, the flags first stored and last loaded.
-    void synchronize(Builder& out, const Host& host, std::span<const Location> from, std::span<const Location> to, std::uint32_t operation = NoOperation);
+    // Where each part of guest state is at a place in a block as Cover builds it, by the
+    // host's homes: in its home, in the context, or in both, which then hold the same.
+    // Cover's forms say where they need a part, and what they change.
+    struct Residence
+    {
+        std::vector<bool> Home;
+        std::vector<bool> Slot;
+
+        friend bool operator==(const Residence&, const Residence&) = default;
+    };
+
+    // As a block is entered: every part where the contract has it at entry.
+    Residence entered(const Boundary& edge);
+
+    // The part is where to says from here: stored to the context or loaded from it where
+    // it was not there, for the bIL operation, if one asks.
+    void bring(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::size_t part, Location to, std::uint32_t operation = NoOperation);
+
+    // Every part is where to has it: the homes stored in the host's order, then loaded in
+    // its reverse, the flags first stored and last loaded.
+    void bring(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::span<const Location> to, std::uint32_t operation = NoOperation);
+
+    // The contract's prompt parts are where it has them within the block.
+    void settle(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::uint32_t operation = NoOperation);
 }

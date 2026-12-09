@@ -313,6 +313,10 @@ namespace bjit::lower
         std::uint64_t Immediate = 0;
         std::uint32_t Auxiliary = 0;
         Address Source = 0;
+        // Whether the handler runs with the host's own values in the control registers,
+        // which FloatControl loads before the call. One that does not computes integers
+        // alone, whatever the registers hold.
+        bool HostControls = true;
     };
 
     // A stop of the thread's that an exit of the block's makes: why, which fault where it

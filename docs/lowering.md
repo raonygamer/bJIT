@@ -28,6 +28,10 @@ or plain decisions with better ones.
   brings them to the context around a generic form's call and at the landing;
   `LoweringOptimization::Homes` switches that off (`--without=homes`), which leaves all of
   guest state in the context between a block's edges.
+- Boundary is lazy (2e): a part of guest state moves between its home and the context
+  only where something needs it on the other side, and the host's control values are
+  loaded only for a handler that may compute by them;
+  `LoweringOptimization::Transitions` switches that off (`--without=transitions`).
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
@@ -356,9 +360,9 @@ the registers are brought there, by the same `synchronize`:
 - a generic form's handler that touches guest state, may end the block or may fault finds
   the state in the context and leaves it there, so the registers are stored before its
   call and loaded after it, past the exit taken where the handler ended the block. A
-  handler with none of those effects only computes: around its call the contract is
-  `Called`, which has in the context only the parts whose homes a call of the host's
-  functions may change, by the platform's convention (`Host::Clobbered`);
+  handler with none of those effects only computes: around its call only the parts
+  whose homes a call of the host's functions may change are in the context, by the
+  platform's convention (`Host::Clobbered`, `Boundary::Changed`);
 - the landing stores them, so that a faulting access stops the thread with its state in
   the context, as an exit through the dispatcher and a stop do.
 
@@ -368,6 +372,48 @@ and R13), so an instruction's operands never take a register a part is in. The f
 vector registers and the control registers stay in the context within a block for now.
 `LoweringOptimization::Homes` switches residency off (`--without=homes`), which leaves the
 plain Boundary.
+
+**Transitions.** Both of those bring every part to where the block has it as soon as it
+is elsewhere: at entry, after every call, around every hooked instruction. Most of that
+is for nothing: a block that calls no handler never needs the vector registers or the
+control registers in the context, and a handler that computes integers needs neither the
+host's control values nor the guest's stored. The lazy Boundary
+(`boundary(host, resident, true)`) keeps, as Cover builds the block, where each part is:
+in its home, in the context, or in both (`Residence`). A form says where it needs a part
+(`residentPart`, `contextPart`, `bring`) and what it changes, and a copy is made only
+where the part is not there yet:
+
+- at entry nothing moves but the flags: every instruction of the host's may change them,
+  so they are prompt, stored at once, and loaded again where the block leaves by a
+  linked jump. They are the one part the lazy contract still moves in every block, and
+  the next thing to go: see below;
+- a `getstate` of a part that stays in its home loads the home only where a call left it
+  stale, and a `setstate` leaves the context's copy stale; a form that reads or writes
+  the context has the parts those bytes are of stored first;
+- before a call that only computes, the homes the call may change are stored where the
+  context does not have them already, and none is loaded after: the next form that
+  needs one loads that one. A handler that touches guest state finds all of it in the
+  context, stored the same way;
+- the host's control values are loaded (FloatControl) only for a call whose handler may
+  compute by them, `GenericCall::HostControls`: every handler but one with no effects
+  that makes an integer of integers. Only around such a call are the guest's stored;
+- a way out of the block that is jumped over (an `exitif`, a branch's first way, a
+  `faultif`) brings the parts on that way alone, and the block goes on as it was;
+- an access that may fault names a landing for where the parts are at that access, one
+  for each way they are, which stores what the context lacks there.
+
+`LoweringOptimization::Transitions` switches it off (`--without=transitions`), which
+leaves a part in one place at a time, brought to where the block has it at once: the
+contracts above, copy for copy.
+
+The flags are what is left. They are in the host's at a block's edges and the block's
+own instructions change them, so today a block stores them where it is entered
+(`pushfq`) and loads them where it leaves (`popfq`), which is the slowest thing a block
+of forms does. They go in two parts, after this: a block that writes every arithmetic
+flag before it leaves has no need of the ones it was entered with, and the ones it
+leaves with are made in the host's flags from their values (`sahf`, and the overflow
+flag by an add) with no `popfq`; and the direction flag and the rest, which no
+instruction of a block's own changes, stay in the host's untouched.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
 form that leaves so has the homes loaded first (`synchronize`, the flags last), then the
@@ -551,9 +597,9 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
    script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
-   `plain-demand`, `plain-schedule`, `plain-homes` and `plain-registers`
-   `--without=flags`, `--without=demand`, `--without=schedule`, `--without=homes` and
-   `--without=registers`, with coherence.
+   `plain-demand`, `plain-schedule`, `plain-homes`, `plain-registers` and
+   `plain-transitions` `--without=flags`, `--without=demand`, `--without=schedule`,
+   `--without=homes`, `--without=registers` and `--without=transitions`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing
@@ -597,6 +643,7 @@ translator, warm-up included, and the time to Press Start.
 | 2c | Boundary's home registers |
 | 2d-1 | the host's calling convention, Boundary's `Called`, bIL's effects |
 | 2d-2 | Liveness, allocation with spilling, values kept across calls |
+| 2e | lazy transitions: guest state brought only where needed; then the flags without `pushfq` and `popfq` |
 | 2d-3 | HookStub and ContextLayout |
 | 3 | richer integer forms, costs |
 | 4a | SSE forms, FloatControl for MXCSR |

@@ -11,14 +11,15 @@ namespace bjit::lower
 {
     namespace
     {
-        bool never(const Instruction&)
+        bool never(const Block&, const Instruction&)
         {
             return false;
         }
 
-        bool always(const Instruction&)
+        // A call whose handler needs them, as Cover has it.
+        bool whereCalled(const Block& block, const Instruction& instruction)
         {
-            return true;
+            return block.Calls[instruction.Detail].HostControls;
         }
 
         // Whether an exit of each code leaves by the stubs' leave, which takes the host's
@@ -28,7 +29,7 @@ namespace bjit::lower
         constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false, true, true };
 
         // An exit taken where a call ended the block has the values the call was given.
-        bool whereLeft(const Instruction& instruction)
+        bool whereLeft(const Block&, const Instruction& instruction)
         {
             return instruction.Condition == ExitCondition::Always && LeavesTable[static_cast<std::size_t>(instruction.Exit)];
         }
@@ -36,7 +37,7 @@ namespace bjit::lower
         // Whether an instruction of each kind runs host code that needs the host's own
         // control values, in InstructionKind's order. An instruction of the host's that a
         // form expands to does not: the forms so far are of integers.
-        constexpr std::array<bool (*)(const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &always, &whereLeft, &never, &never };
+        constexpr std::array<bool (*)(const Block&, const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &whereCalled, &whereLeft, &never, &never };
 
         Operand ownValue(const Host& host, const Home& control)
         {
@@ -51,7 +52,7 @@ namespace bjit::lower
         Builder out(block);
         for (const Instruction& instruction : instructions)
         {
-            if (NeedsHostTable[static_cast<std::size_t>(instruction.Kind)](instruction))
+            if (NeedsHostTable[static_cast<std::size_t>(instruction.Kind)](block, instruction))
             {
                 out.copy(hostOperand(host.VectorControl.Register, Access::Write), ownValue(host, host.VectorControl), instruction.Operation);
                 out.copy(hostOperand(host.FloatControl.Register, Access::Write), ownValue(host, host.FloatControl), instruction.Operation);

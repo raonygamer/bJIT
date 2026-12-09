@@ -10,7 +10,8 @@ namespace bjit::lower
     // exit always taken, run the host's code, which needs the host's own.
     //
     // The plain version loads the host's own before every instruction that needs them,
-    // whatever the registers held. An exit taken where a call ended the block leaves with
+    // whatever the registers held: a call whose handler Cover has need them, which is
+    // every call but one that computes integers alone under a lazy contract. An exit taken where a call ended the block leaves with
     // its call's.
     void writeControls(Block& block, const Host& host);
 }

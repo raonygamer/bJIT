@@ -107,7 +107,7 @@ namespace bjit::tests
 
         // Every optimization but Homes: what the texts here expect of a block's edges is
         // the plain boundary's copies.
-        constexpr LoweringOptimizations PlainBoundary = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes);
+        constexpr LoweringOptimizations PlainBoundary = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
         // And without Registers too: what the texts expect of a placed block is the plain
         // placement's slots. AllocationTest has what Allocation leaves.
         constexpr LoweringOptimizations PlainPlaced = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
@@ -1401,6 +1401,61 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_BringsLazily("A lazy boundary brings a part of guest state between its home and the context only where something needs it there", []
+        {
+            const Host& host = amd64::host();
+            const Boundary edge = boundary(host, true, true);
+            // The copies between a home and the context: stores and loads.
+            const auto copies = [](const Block& block) -> std::pair<std::size_t, std::size_t>
+            {
+                return { static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isStore)), static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isLoad)) };
+            };
+            // By forms, only the flags, which the block's own instructions change: stored
+            // where it is entered and loaded where it leaves by a linked jump. The vector
+            // registers and the control registers stay where they are.
+            const Sample sample;
+            const auto covered = cover(sample.source(), {}, edge, amd64::forms());
+            BJIT_CHECK(covered && verify(covered->Code, host));
+            if (covered)
+            {
+                const std::string text = print(covered->Code, host);
+                BJIT_CHECK(copies(covered->Code) == std::pair(std::size_t{ 1 }, std::size_t{ 1 }));
+                BJIT_CHECK(text.starts_with("  copy [r15+0x24]:8, rflags\n") && text.ends_with("  copy rflags, [r15+0x24]:8\n  exit linked 0x00012000\n"));
+            }
+            // By handlers: the first that touches guest state finds all of it in the
+            // context, stored once, and nothing is loaded again, as the block leaves as
+            // its last handler recorded. A handler that computes integers alone has no
+            // need of the host's control values: FloatControl loads them for the three
+            // that touch guest state, and for the exit.
+            const auto generic = cover(sample.source(), {}, edge, {});
+            BJIT_CHECK(generic && verify(generic->Code, host) && generic->GenericForms == 5);
+            if (generic)
+            {
+                Block code = generic->Code;
+                BJIT_CHECK(copies(code) == std::pair(host.Homes.size(), std::size_t{ 0 }));
+                BJIT_CHECK(std::ranges::count(code.Calls, true, &GenericCall::HostControls) == 3);
+                const std::size_t before = code.Instructions.size();
+                writeControls(code, host);
+                BJIT_CHECK(verify(code, host) && code.Instructions.size() == before + 2 * 4);
+            }
+            // An access that may fault goes on at a landing that stores what is not in
+            // the context where the access is: here every part but the flags.
+            const bil::Block block = loadingBlock();
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const auto loading = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, edge, amd64::forms());
+            BJIT_CHECK(loading && verify(loading->Code, host));
+            if (loading)
+            {
+                BJIT_CHECK(copies(loading->Code) == std::pair(host.Homes.size(), std::size_t{ 1 }));
+                BJIT_CHECK(print(loading->Code, host).ends_with("  copy [r15+0x30]:2, fcw\n  exit stopped\n"));
+            }
+        });
+
         const TestCase s_CoversLoads("A load's form names the block's landing, where Cover has the block leave with the stop the thread's", []
         {
             const bil::Block block = loadingBlock();
@@ -1603,8 +1658,8 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
-            // and the lowered block's with every optimization and with each of five plain.
-            BJIT_CHECK(changed == cases * 7 && marked == cases * 7);
+            // and the lowered block's with every optimization and with each of six plain.
+            BJIT_CHECK(changed == cases * 8 && marked == cases * 8);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);

@@ -16,6 +16,31 @@ namespace bjit::lower
             return true;
         }
 
+        bool isControl(HostRegister reg) noexcept
+        {
+            return reg.Class == RegisterClass::VectorControl || reg.Class == RegisterClass::FloatControl;
+        }
+
+        // Whether the operation touches no guest state and computes an integer from
+        // integers: its handler has no arithmetic that the control registers govern.
+        bool computesIntegers(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bil::OpcodeInfo& shape = bil::info(operation.Code);
+            if (bil::effects(operation.Code) != 0 || !bil::isIn(operation.DataType, bil::BitTypeMask))
+            {
+                return false;
+            }
+            for (std::uint32_t i = 0; i < shape.OperandCount; i++)
+            {
+                if (!bil::isIn(source.Code.Operations[operation.Operands[i]].DataType, bil::BitTypeMask))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void expandGeneric(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Operation& operation = source.Code.Operations[index];
@@ -35,20 +60,41 @@ namespace bjit::lower
             // the state in the context, and leaves it there: as where the block leaves
             // through the dispatcher, which it does where the handler ended it. Any
             // other only computes, and has in the context what its call may change.
+            // A handler that only computes integers runs with whatever the control
+            // registers hold, where the contract is lazy; any other needs the host's own
+            // values there, which FloatControl loads, so the guest's are in the context.
+            const Host& host = source.Target;
+            const Boundary& edge = target.Edge;
             const bil::Effects effects = bil::effects(operation.Code);
-            const std::vector<Location>& across = effects != 0 ? target.Edge.Dispatched : target.Edge.Called;
-            synchronize(target.Out, source.Target, target.Edge.Within, across, index);
+            const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                if (effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register)))
+                {
+                    bring(target.Out, host, edge, target.Held, part, Location::Slot, index);
+                }
+            }
             const bil::Instruction& prepared = source.Prepared.Instructions[index];
-            target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source }, result, std::span(operands).first(shape.OperandCount), index);
+            target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source, .HostControls = controls }, result, std::span(operands).first(shape.OperandCount), index);
             // The last operation is the terminator, whose handler always ends the block.
             const bool last = index + 1 == source.Code.Operations.size();
             if (bil::has(effects, bil::Effect::Leaves))
             {
                 target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
             }
+            // What the call may have changed is in the context alone from here: a home
+            // the convention does not keep, the control registers with the host's values,
+            // and all of it where the handler touches guest state.
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                if (effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register)))
+                {
+                    target.Held.Home[part] = false;
+                }
+            }
             if (!last)
             {
-                synchronize(target.Out, source.Target, across, target.Edge.Within, index);
+                settle(target.Out, host, edge, target.Held, index);
             }
         }
 
@@ -79,10 +125,56 @@ namespace bjit::lower
         return true;
     }
 
+    std::optional<HostRegister> residentPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation)
+    {
+        const Host& host = source.Target;
+        for (std::size_t part = 0; part < host.Homes.size(); part++)
+        {
+            const Home& home = host.Homes[part];
+            if (target.Edge.Within[part] != Location::Home || home.Offset != offset || home.Size != size)
+            {
+                continue;
+            }
+            if (written)
+            {
+                target.Held.Home[part] = true;
+                target.Held.Slot[part] = false;
+            }
+            else
+            {
+                bring(target.Out, host, target.Edge, target.Held, part, Location::Home, operation);
+            }
+            return home.Register;
+        }
+        return std::nullopt;
+    }
+
+    void contextPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation)
+    {
+        const Host& host = source.Target;
+        for (std::size_t part = 0; part < host.Homes.size(); part++)
+        {
+            const Home& home = host.Homes[part];
+            if (home.Offset >= offset + size || offset >= home.Offset + home.Size)
+            {
+                continue;
+            }
+            bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, operation);
+            if (written)
+            {
+                target.Held.Home[part] = false;
+            }
+        }
+    }
+
     void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to)
     {
-        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Linked, index);
+        // Where the exit is jumped over, the block goes on with guest state where it
+        // was before the way out brought it elsewhere.
+        const Residence before = target.Held;
+        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Linked, index);
         target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, to);
+        target.Held = before;
     }
 
     void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -96,19 +188,21 @@ namespace bjit::lower
         // Before the homes are loaded: until then one may hold a register of the block's.
         const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
         target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
-        synchronize(target.Out, host, target.Edge.Within, target.Edge.Linked, index);
+        bring(target.Out, host, target.Edge, target.Held, target.Edge.Linked, index);
         target.Out.exit(ExitCode::Indirect, ExitCondition::Always, index);
     }
 
     void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
     {
-        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
+        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
         target.Out.exit(ExitCode::Dispatched, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
     }
 
     void exitStopping(const CoverSource& source, std::uint32_t index, CoverTarget& target, StopReason reason, FaultKind fault)
     {
-        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
+        const Residence before = target.Held;
+        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
+        target.Held = before;
         target.Out.stop({ .Reason = reason, .Fault = fault, .Source = source.Code.Operations[index].Source }, index);
     }
 
@@ -142,10 +236,11 @@ namespace bjit::lower
             }
         }
         const Demand wanted = demand(source, chosen, !demanded);
-        std::uint32_t landing = NoLabel;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landing = landing, .Edge = boundary };
+        std::vector<Landing> landings;
+        Residence held = entered(boundary);
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held };
         const Host& host = source.Target;
-        synchronize(out, host, boundary.Entry, boundary.Within);
+        settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
         const auto mark = [&](Address address)
@@ -156,12 +251,15 @@ namespace bjit::lower
                 const bool seen = marker.Hooked || marker.Watched;
                 if (seen)
                 {
-                    synchronize(out, host, boundary.Within, boundary.Seen);
+                    bring(out, host, boundary, held, boundary.Seen);
                 }
                 out.marker(marker);
+                // What sees the instruction may change guest state, and leaves it where
+                // it found it: the context's copies are stale.
                 if (seen)
                 {
-                    synchronize(out, host, boundary.Seen, boundary.Within);
+                    held = entered(boundary);
+                    settle(out, host, boundary, held);
                 }
             }
         };
@@ -177,12 +275,13 @@ namespace bjit::lower
             }
         }
         // Where the forms' accesses to the guest's memory go on if they fault, after the
-        // terminator: the state is brought to the context there as where the block leaves
-        // through the dispatcher, and the fault is the thread's stop.
-        if (landing != NoLabel)
+        // terminator: the state is brought to the context there, from where it is at the
+        // accesses, as where the block leaves through the dispatcher, and the fault is
+        // the thread's stop.
+        for (Landing& landing : landings)
         {
-            out.bind(landing);
-            synchronize(out, host, boundary.Within, boundary.Dispatched);
+            out.bind(landing.Label);
+            bring(out, host, boundary, landing.Held, boundary.Dispatched);
             out.exit(ExitCode::Stopped, ExitCondition::Always);
         }
         return covered;

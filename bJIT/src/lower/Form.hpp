@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -35,29 +36,55 @@ namespace bjit::lower
     // Where a form's expansion goes: the block being built, the virtual register of each
     // of the bIL block's values that has one so far, NoRegister of the others, the flags
     // each i1 value is in where the form that made it left it so, what the users of each
-    // value need of it, the label of the block's landing, NoLabel until a form asks for
-    // it, and the contract at the block's edges, which a form that leaves the block brings
-    // guest state to.
+    // value need of it, and the contract at the block's edges, which a form that leaves
+    // the block brings guest state to.
+    // Where a block goes on if an access to the guest's memory faults: its label, and where
+    // guest state is at the accesses that name it.
+    struct Landing
+    {
+        Residence Held;
+        std::uint32_t Label = NoLabel;
+    };
+
     struct CoverTarget
     {
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
         std::vector<FlagRead>& ConditionOf;
         const Demand& Wanted;
-        std::uint32_t& Landing;
+        // The block's landings so far: one for each way guest state is at an access.
+        std::vector<Landing>& Landings;
         const Boundary& Edge;
+        // Where guest state is at the place the next instruction goes.
+        Residence& Held;
     };
 
     // The label a form's access to the guest's memory names, where the block goes on if
-    // the access faults: Cover has the block leave there, with the fault the thread's stop.
+    // the access faults: Cover has the block leave there, with guest state brought to the
+    // context from where it is at the access, and the fault the thread's stop.
     inline std::uint32_t landingOf(CoverTarget& target)
     {
-        if (target.Landing == NoLabel)
+        for (const Landing& landing : target.Landings)
         {
-            target.Landing = target.Out.label();
+            if (landing.Held == target.Held)
+            {
+                return landing.Label;
+            }
         }
-        return target.Landing;
+        target.Landings.push_back({ .Held = target.Held, .Label = target.Out.label() });
+        return target.Landings.back().Label;
     }
+
+    // The register of the part of guest state that the size bytes at offset in the
+    // context are, where the part stays in its home within the block: its value is there
+    // from here, loaded if it was not. Where the form writes the register, the context's
+    // copy is stale after. None where they are no such part: contextPart then.
+    std::optional<HostRegister> residentPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation);
+
+    // The size bytes at offset in the context hold guest state from here: a part with a
+    // home that has any of them is stored there if it was not. Where the form writes
+    // them, such a part's home is stale after.
+    void contextPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation);
 
     // Whether a form leaves its i1 result in the host's flags: never, as a condition of
     // its own instruction's, or as operand 0's where that one is in them.

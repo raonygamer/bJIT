@@ -129,11 +129,16 @@ namespace bjit
         // next, and stored to the frame only where a register is needed for another or
         // the block's ways meet. Without it, each is in the frame between instructions.
         Registers = 1u << 5,
+        // Guest state brought between the host's registers and the context only where
+        // something needs it on the other side, and the host's control values loaded
+        // only for a call that computes by them. Without it, every part is brought to
+        // where the block has it as soon as it is elsewhere.
+        Transitions = 1u << 6,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3F;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7F;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

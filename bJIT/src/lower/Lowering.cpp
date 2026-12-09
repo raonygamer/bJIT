@@ -55,7 +55,7 @@ namespace bjit::lower
     std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
     {
         const Address start = source.Code.Start;
-        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes));
+        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions));
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand));
         if (!covered)
         {
