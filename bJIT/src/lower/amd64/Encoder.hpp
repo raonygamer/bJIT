@@ -40,11 +40,16 @@ namespace bjit::lower::amd64
 
     // Writes a lowered block's code with assembler, from where it is.
     //
-    // The code keeps a frame on the host's stack from its first call on: the interpreter's
-    // frame, the exit a handler records, and a cell for each spill slot, 16-byte aligned.
-    // A call passes its handler the operation and that frame, as the interpreter's loop
-    // does; an exit as recorded has leaveAsRecorded make the record the thread's and goes
-    // to the stubs' leave, which drops the frame with the return frames.
+    // The code keeps a frame on the host's stack from its first call or its first use of a
+    // spill slot on: the interpreter's frame, the exit a handler records, and a cell for
+    // each spill slot, 16-byte aligned. A general register is a cell's Low in its slot, a
+    // vector one the whole cell. A call passes its handler the operation and that frame,
+    // as the interpreter's loop does; an exit as recorded has leaveAsRecorded make the
+    // record the thread's and goes to the stubs' leave, which drops the frame with the
+    // return frames.
+    //
+    // An instruction of the host's is the one Instruction.hpp names, on its operands as
+    // Width and the host description's widths size them.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch

@@ -63,11 +63,12 @@ namespace bjit::lower
             }
         }
 
-        // The cheapest of forms and the generic form that takes the operation at index.
-        const Form* choose(const CoverSource& source, std::uint32_t index, std::span<const Form> forms)
+        // The cheapest of its opcode's forms that takes the operation at index, or else the
+        // generic form.
+        const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms)
         {
             const Form* chosen = nullptr;
-            for (const Form& form : forms)
+            for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
                 if ((chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
@@ -84,7 +85,7 @@ namespace bjit::lower
 
     const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric };
 
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, std::span<const Form> forms)
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)
     {
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)

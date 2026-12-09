@@ -33,8 +33,18 @@ namespace bjit::lower
             return std::format("[{}{:+#x}]:{}", host.RegisterName(operand.Memory.Base), operand.Memory.Displacement, operand.Memory.Size);
         }
 
+        std::string printImmediate(const Operand& operand, const Host&)
+        {
+            return operand.Immediate < 0 ? std::format("-{:#x}", -static_cast<std::uint64_t>(operand.Immediate)) : std::format("{:#x}", operand.Immediate);
+        }
+
+        std::string printSlot(const Operand& operand, const Host&)
+        {
+            return std::format("s{}", operand.Slot);
+        }
+
         // In OperandKind's order.
-        constexpr std::array<std::string (*)(const Operand&, const Host&), 4> OperandTable = { &printNone, &printVirtual, &printHost, &printMemory };
+        constexpr std::array<std::string (*)(const Operand&, const Host&), 6> OperandTable = { &printNone, &printVirtual, &printHost, &printMemory, &printImmediate, &printSlot };
 
         std::string printOperand(const Operand& operand, const Host& host)
         {
@@ -75,8 +85,19 @@ namespace bjit::lower
             return std::format("exit {}{}", ExitNameTable[static_cast<std::size_t>(instruction.Exit)], instruction.Condition == ExitCondition::Ended ? " if ended" : "");
         }
 
+        std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)
+        {
+            std::string text = instruction.Code < host.Instructions.size() ? std::format("{}.{}", host.Instructions[instruction.Code].Name, instruction.Width) : std::format("unknown{}.{}", instruction.Code, instruction.Width);
+            for (std::uint32_t i = 0; i < instruction.OperandCount && i < MaxOperandCount; i++)
+            {
+                text += i == 0 ? " " : ", ";
+                text += printOperand(instruction.Operands[i], host);
+            }
+            return text;
+        }
+
         // In InstructionKind's order.
-        constexpr std::array<std::string (*)(const Block&, const Instruction&, const Host&), 4> KindTable = { &printCopy, &printMarker, &printCall, &printExit };
+        constexpr std::array<std::string (*)(const Block&, const Instruction&, const Host&), InstructionKindCount> KindTable = { &printCopy, &printMarker, &printCall, &printExit, &printHostInstruction };
     }
 
     std::string printInstruction(const Block& block, const Host& host, std::uint32_t index, const bil::Block* source)

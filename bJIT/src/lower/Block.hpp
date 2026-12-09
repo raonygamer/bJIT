@@ -62,7 +62,9 @@ namespace bjit::lower
     };
 
     // A register of the block's own, numbered in Block::Registers, which allocation gives
-    // a place.
+    // a place. A general one holds its value zero-extended from its type's width to the
+    // register's 64 bits, as the interpreter's cells do, so that a spill slot is a cell
+    // whichever instruction wrote it.
     struct VirtualRegister
     {
         RegisterClass Class = RegisterClass::General;
@@ -75,16 +77,33 @@ namespace bjit::lower
         None,
         Virtual,
         Host,
-        Memory
+        Memory,
+        // A constant, in the instruction itself.
+        Immediate,
+        // A spill slot of the block's frame, by its number: where Placement has a virtual
+        // register that is in no register of the host's.
+        Slot
     };
 
-    // Whether an instruction reads its operand or writes it. A memory operand's is of the
-    // memory, not of the register that addresses it, which is read.
+    // Whether an instruction reads its operand, writes it, or reads it and then writes it.
+    // A memory operand's is of the memory, not of the register that addresses it, which is
+    // read.
     enum class Access : std::uint8_t
     {
         Read,
-        Write
+        Write,
+        ReadWrite
     };
+
+    constexpr bool reads(Access access) noexcept
+    {
+        return access != Access::Write;
+    }
+
+    constexpr bool writes(Access access) noexcept
+    {
+        return access != Access::Read;
+    }
 
     // Size bytes at Displacement from the host register Base.
     struct Memory
@@ -102,21 +121,34 @@ namespace bjit::lower
         std::uint32_t Virtual = 0;
         HostRegister Host;
         lower::Memory Memory;
+        std::int64_t Immediate = 0;
+        // Slot: its number.
+        std::uint32_t Slot = 0;
     };
 
     constexpr Operand virtualOperand(std::uint32_t number, Access access) noexcept
     {
-        return { .Kind = OperandKind::Virtual, .Access = access, .Virtual = number, .Host = {}, .Memory = {} };
+        return { .Kind = OperandKind::Virtual, .Access = access, .Virtual = number, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = 0 };
     }
 
     constexpr Operand hostOperand(HostRegister host, Access access) noexcept
     {
-        return { .Kind = OperandKind::Host, .Access = access, .Virtual = 0, .Host = host, .Memory = {} };
+        return { .Kind = OperandKind::Host, .Access = access, .Virtual = 0, .Host = host, .Memory = {}, .Immediate = 0, .Slot = 0 };
     }
 
     constexpr Operand memoryOperand(Memory memory, Access access) noexcept
     {
-        return { .Kind = OperandKind::Memory, .Access = access, .Virtual = 0, .Host = {}, .Memory = memory };
+        return { .Kind = OperandKind::Memory, .Access = access, .Virtual = 0, .Host = {}, .Memory = memory, .Immediate = 0, .Slot = 0 };
+    }
+
+    constexpr Operand immediateOperand(std::int64_t value) noexcept
+    {
+        return { .Kind = OperandKind::Immediate, .Access = Access::Read, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = value, .Slot = 0 };
+    }
+
+    constexpr Operand slotOperand(std::uint32_t slot, Access access) noexcept
+    {
+        return { .Kind = OperandKind::Slot, .Access = access, .Virtual = 0, .Host = {}, .Memory = {}, .Immediate = 0, .Slot = slot };
     }
 
     enum class InstructionKind : std::uint8_t
@@ -127,11 +159,17 @@ namespace bjit::lower
         Marker,
         // The generic form: runs an operation's interpreter handler. Detail is its entry in
         // Block::Calls; its operands are the operation's result, if it has one, then its
-        // operands, all virtual.
+        // operands, all virtual, or once placed, all spill slots.
         Call,
         // Leaves the block.
-        Exit
+        Exit,
+        // An instruction of the host's: Code is the host's code for it, by which the host
+        // description tells its name and what it does with its operands, and Width the bits
+        // it works on.
+        Host
     };
+
+    constexpr std::size_t InstructionKindCount = 5;
 
     // How an exit leaves.
     enum class ExitCode : std::uint8_t
@@ -158,6 +196,9 @@ namespace bjit::lower
         ExitCode Exit = ExitCode::Recorded;
         ExitCondition Condition = ExitCondition::Always;
         std::uint8_t OperandCount = 0;
+        // Of a host instruction.
+        std::uint8_t Width = 0;
+        std::uint16_t Code = 0;
         std::array<Operand, MaxOperandCount> Operands{};
         std::uint32_t Detail = 0;
         // The bIL operation it came from: for logs and dumps, never what a stage decides by.

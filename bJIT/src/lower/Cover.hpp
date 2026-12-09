@@ -17,11 +17,11 @@ namespace bjit::lower
         std::uint32_t GenericForms = 0;
     };
 
-    // Covers source's operations with forms, each by the cheapest of forms and the generic
-    // form that takes it, in bIL's order, and expands them into a block. The block starts
-    // by bringing guest state from where boundary has it at entry to where it has it
-    // within, and has a marker for each of markers before the first operation of its
-    // instruction or of a later one, with the state where a hook or a watch sees it around
-    // one that is hooked or watched.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, std::span<const Form> forms);
+    // Covers source's operations with forms, each by the cheapest of its opcode's in forms
+    // that takes it, or else by the generic form, in bIL's order, and expands them into a
+    // block. The block starts by bringing guest state from where boundary has it at entry
+    // to where it has it within, and has a marker for each of markers before the first
+    // operation of its instruction or of a later one, with the state where a hook or a
+    // watch sees it around one that is hooked or watched.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms);
 }

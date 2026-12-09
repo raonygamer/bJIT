@@ -61,7 +61,7 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based, LoweringOptimizations optimizations) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
@@ -75,6 +75,7 @@ namespace bjit
         m_CallStub(callStub),
         m_LeaveStub(leaveStub),
         m_Based(based),
+        m_Optimizations(optimizations),
         m_Features(HostFeatures::detect())
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);

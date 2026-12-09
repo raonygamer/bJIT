@@ -6,6 +6,9 @@
 #   lowered, lowered + coherence   lowered from bIL; must agree with interpreted exactly,
 #                                  undefined flags included, and coherence fails a test whose
 #                                  blocks differ from the interpreter's.
+#   generic, generic + coherence   lowered with each of the lowering's optimizations off
+#                                  (--without): what the lowered modes stand on, which must
+#                                  agree with interpreted as they do.
 #
 # The directly translated modes are not compared with interpreted: they leave the flags the
 # i386 leaves undefined as the host's instructions do, where bIL defines them.
@@ -35,8 +38,10 @@ declare -A modes=(
     [interpreted]="--interpreted"
     [lowered]="--lowered"
     [coherence]="--lowered --coherence"
+    [generic]="--lowered --without=forms"
+    [generic-coherence]="--lowered --without=forms --coherence"
 )
-order=(default based magnum interpreted lowered coherence)
+order=(default based magnum interpreted lowered coherence generic generic-coherence)
 status=0
 
 sums() {
@@ -51,7 +56,7 @@ for mode in "${order[@]}"; do
         codes[run]=$?
     done
     out="$work/$mode.1.out"
-    printf '%-12s pass %3d  skip %3d  fail %3d\n' "$mode" \
+    printf '%-18s pass %3d  skip %3d  fail %3d\n' "$mode" \
         "$(grep -c '^pass ' "$out")" "$(grep -c '^skip ' "$out")" "$(grep -c '^FAIL ' "$out")"
     for run in 1 2; do
         if [[ ${codes[run]} != 0 ]]; then
@@ -91,6 +96,8 @@ compare based default
 compare magnum default
 compare lowered interpreted
 compare coherence interpreted
+compare generic interpreted
+compare generic-coherence interpreted
 
 [[ $status == 0 ]] && echo "all modes agree"
 exit $status

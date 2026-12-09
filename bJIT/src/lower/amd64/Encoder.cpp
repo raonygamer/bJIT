@@ -4,10 +4,12 @@
 #include "execute/amd64/HostCall.hpp"
 #include "lower/RecordedExit.hpp"
 #include "lower/amd64/Host.hpp"
+#include "lower/amd64/Instruction.hpp"
 
 #include <bjit/Recompiler.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <format>
 #include <optional>
@@ -45,6 +47,27 @@ namespace bjit::lower::amd64
         // As the direct translator's: a five-byte no-op, which a watch's jump replaces
         // whole.
         constexpr std::uint8_t PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+
+        // asmjit's instruction for each of Code's, in its order.
+        constexpr std::array<InstId, CodeCount> InstructionTable = {
+            x86::Inst::kIdMov,
+            x86::Inst::kIdMovzx,
+            x86::Inst::kIdAdd,
+            x86::Inst::kIdSub,
+            x86::Inst::kIdAnd,
+            x86::Inst::kIdOr,
+            x86::Inst::kIdXor,
+            x86::Inst::kIdNot,
+            x86::Inst::kIdNeg
+        };
+
+        // The general register number as width bits of it: 8, 16, 32 or 64.
+        x86::Gp general(std::uint8_t number, std::uint8_t width)
+        {
+            // By the width's power of two, from 8.
+            constexpr std::array<x86::Gp (*)(std::uint32_t) noexcept, 4> WidthTable = { &x86::Gp::make_r8, &x86::Gp::make_r16, &x86::Gp::make_r32, &x86::Gp::make_r64 };
+            return WidthTable[static_cast<std::size_t>(std::countr_zero(width)) - 3](number);
+        }
 
         x86::Mem contextField(std::size_t offset, std::uint32_t size)
         {
@@ -178,28 +201,67 @@ namespace bjit::lower::amd64
             static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, &Encoder::storeFlags, &Encoder::storeVectorControl, &Encoder::storeFloatControl };
             static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, &Encoder::loadFlags, &Encoder::loadVectorControl, &Encoder::loadFloatControl };
 
+            // The bytes of a spill slot that a register of each class is, in RegisterClass's
+            // order: a cell's Low, or the whole cell. None where the class has no slot.
+            static constexpr std::array<std::uint8_t, RegisterClassCount> SlotSizeTable = { 8, 16, 0, 0, 0, 0 };
+
+            // Where a copy's operand that is not its register is, of a register of reg's
+            // class: memory as it says, or a spill slot's cell in the frame, which is made
+            // if it has not been.
+            Problem placeOf(const Operand& operand, HostRegister reg, x86::Mem& memory)
+            {
+                if (operand.Kind == OperandKind::Slot)
+                {
+                    const std::uint8_t size = SlotSizeTable[static_cast<std::size_t>(reg.Class)];
+                    if (size == 0)
+                    {
+                        return "a register of this class has no spill slot";
+                    }
+                    if (operand.Slot >= m_Lowering.SlotCount)
+                    {
+                        return std::format("s{} is not in the frame", operand.Slot);
+                    }
+                    if (!m_Framed)
+                    {
+                        frame();
+                    }
+                    memory = x86::ptr(x86::rsp, CellsOffset + CellSize * static_cast<std::int32_t>(operand.Slot), size);
+                    return std::nullopt;
+                }
+                if (operand.Memory.Base.Class != RegisterClass::General)
+                {
+                    return "memory is not addressed by a general register";
+                }
+                memory = x86::ptr(x86::gpq(operand.Memory.Base.Number), operand.Memory.Displacement, operand.Memory.Size);
+                return std::nullopt;
+            }
+
             Problem copy(const Instruction& instruction)
             {
                 const Operand& to = instruction.Operands[0];
                 const Operand& from = instruction.Operands[1];
-                const bool store = to.Kind == OperandKind::Memory && from.Kind == OperandKind::Host;
-                const bool load = to.Kind == OperandKind::Host && from.Kind == OperandKind::Memory;
+                const auto placed = [](const Operand& operand)
+                {
+                    return operand.Kind == OperandKind::Memory || operand.Kind == OperandKind::Slot;
+                };
+                const bool store = placed(to) && from.Kind == OperandKind::Host;
+                const bool load = to.Kind == OperandKind::Host && placed(from);
                 if (!store && !load)
                 {
-                    return "a copy that is not between a host register and memory has no encoding";
+                    return "a copy that is not between a host register and memory or a spill slot has no encoding";
                 }
                 const HostRegister reg = store ? from.Host : to.Host;
-                const Memory& place = store ? to.Memory : from.Memory;
-                if (place.Base.Class != RegisterClass::General)
-                {
-                    return "memory is not addressed by a general register";
-                }
                 const CopyEncoder encoder = (store ? StoreTable : LoadTable)[static_cast<std::size_t>(reg.Class)];
                 if (encoder == nullptr)
                 {
                     return "a register of this class has no copy";
                 }
-                return (this->*encoder)(reg, x86::ptr(x86::gpq(place.Base.Number), place.Displacement, place.Size), place.Size);
+                x86::Mem memory;
+                if (Problem problem = placeOf(store ? to : from, reg, memory))
+                {
+                    return problem;
+                }
+                return (this->*encoder)(reg, memory, static_cast<std::uint8_t>(memory.size()));
             }
 
             Problem marker(const Instruction& instruction)
@@ -231,7 +293,7 @@ namespace bjit::lower::amd64
             // down, for hosts whose stacks grow a page at a time.
             void frame()
             {
-                const std::int32_t size = aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.Places.SlotCount + 1));
+                const std::int32_t size = aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
                 for (std::int32_t page = PageSize; page < size; page += PageSize)
                 {
                     m_Assembler.test(x86::byte_ptr(x86::rsp, -page), 0);
@@ -255,17 +317,20 @@ namespace bjit::lower::amd64
                     frame();
                 }
                 const GenericCall& generic = m_Lowering.Code.Calls[instruction.Detail];
-                const Placement& places = m_Lowering.Places;
                 // An operation without a result has the spare cell as its own, which no
                 // handler writes and nothing reads.
-                bil::Instruction& operation = m_Out.Operations.emplace_back(bil::Instruction{ .Run = generic.Run, .Result = places.SlotCount, .Operands = {}, .Immediate = generic.Immediate, .Auxiliary = generic.Auxiliary, .Source = generic.Source });
+                bil::Instruction& operation = m_Out.Operations.emplace_back(bil::Instruction{ .Run = generic.Run, .Result = m_Lowering.SlotCount, .Operands = {}, .Immediate = generic.Immediate, .Auxiliary = generic.Auxiliary, .Source = generic.Source });
                 std::uint32_t read = 0;
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
                 {
                     const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind != OperandKind::Slot || operand.Slot >= m_Lowering.SlotCount)
+                    {
+                        return std::format("a call's operand {} is no spill slot of the frame", i);
+                    }
                     if (operand.Access == Access::Write)
                     {
-                        operation.Result = places.Slot[operand.Virtual];
+                        operation.Result = operand.Slot;
                     }
                     else if (read == operation.Operands.size())
                     {
@@ -273,7 +338,7 @@ namespace bjit::lower::amd64
                     }
                     else
                     {
-                        operation.Operands[read++] = places.Slot[operand.Virtual];
+                        operation.Operands[read++] = operand.Slot;
                     }
                 }
                 m_Assembler.mov(bjit::amd64::hostArgument(0), reinterpret_cast<std::uint64_t>(&operation));
@@ -310,10 +375,76 @@ namespace bjit::lower::amd64
                 m_Assembler.jmp(imm(m_Environment.LeaveStub));
             }
 
+            Problem unplaced(const Operand&, std::uint8_t, asmjit::Operand&)
+            {
+                return "it is no register, memory or immediate";
+            }
+
+            Problem encodeRegister(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
+            {
+                if (operand.Host.Class != RegisterClass::General)
+                {
+                    return "its register is not a general one";
+                }
+                out = general(operand.Host.Number, width);
+                return std::nullopt;
+            }
+
+            Problem encodeMemory(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
+            {
+                if (operand.Memory.Base.Class != RegisterClass::General)
+                {
+                    return "its memory is not addressed by a general register";
+                }
+                if (operand.Memory.Size * 8 != width)
+                {
+                    return std::format("its memory is {} bytes, not {} bits", operand.Memory.Size, width);
+                }
+                out = x86::ptr(x86::gpq(operand.Memory.Base.Number), operand.Memory.Displacement, operand.Memory.Size);
+                return std::nullopt;
+            }
+
+            // The immediate's low width bits, as the instruction's encoding extends them.
+            Problem encodeImmediate(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
+            {
+                const unsigned unused = 64u - width;
+                out = imm(static_cast<std::int64_t>(static_cast<std::uint64_t>(operand.Immediate) << unused) >> unused);
+                return std::nullopt;
+            }
+
+            using OperandEncoder = Problem (Encoder::*)(const Operand&, std::uint8_t, asmjit::Operand&);
+
+            // In OperandKind's order.
+            static constexpr std::array<OperandEncoder, 6> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::unplaced };
+
+            Problem host(const Instruction& instruction)
+            {
+                const lower::Host& description = amd64::host();
+                if (instruction.Code >= description.Instructions.size() || instruction.OperandCount > MaxOperandCount)
+                {
+                    return std::format("instruction {} is not amd64's", instruction.Code);
+                }
+                const HostInstruction& known = description.Instructions[instruction.Code];
+                std::array<asmjit::Operand, MaxOperandCount> operands{};
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, known.widthOf(i, instruction.Width), operands[i]))
+                    {
+                        return std::format("{}'s operand {}: {}", known.Name, i, *problem);
+                    }
+                }
+                if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), instruction.OperandCount) != asmjit::Error::kOk)
+                {
+                    return std::format("{} has no encoding with its operands", known.Name);
+                }
+                return std::nullopt;
+            }
+
             using KindEncoder = Problem (Encoder::*)(const Instruction&);
 
             // In InstructionKind's order.
-            static constexpr std::array<KindEncoder, 4> KindTable = { &Encoder::copy, &Encoder::marker, &Encoder::call, &Encoder::exit };
+            static constexpr std::array<KindEncoder, InstructionKindCount> KindTable = { &Encoder::copy, &Encoder::marker, &Encoder::call, &Encoder::exit, &Encoder::host };
 
             x86::Assembler& m_Assembler;
             const Lowering& m_Lowering;

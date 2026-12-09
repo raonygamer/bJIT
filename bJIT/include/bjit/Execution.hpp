@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace bjit
 {
@@ -100,6 +101,31 @@ namespace bjit
     // nowhere. For the whole process: a Recompiler takes it when its guest first runs.
     BJIT_API void setCoherenceCapture(std::filesystem::path folder);
     BJIT_API std::filesystem::path coherenceCapture();
+
+    // What the lowering does beyond what a block needs to run right, each a bit of a
+    // LoweringOptimizations mask. Without one, lowered code is as right and slower: each
+    // has under it what runs without it, for telling which of them a difference comes
+    // from.
+    enum class LoweringOptimization : std::uint32_t
+    {
+        // The host's own instructions for the bIL operations it has forms of. Without it,
+        // every operation is a call of its interpreter handler.
+        Forms = 1u << 0,
+    };
+
+    using LoweringOptimizations = std::uint32_t;
+
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1;
+
+    // The name an optimization is chosen by, as "forms"; and the one of that name, or
+    // zero where there is none.
+    BJIT_API std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept;
+    BJIT_API LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept;
+
+    // Chooses the optimizations, for the whole process: a Recompiler takes them when its
+    // guest first runs. All of them, as it starts.
+    BJIT_API void setLoweringOptimizations(LoweringOptimizations optimizations) noexcept;
+    BJIT_API LoweringOptimizations loweringOptimizations() noexcept;
 
     // The guest's registers at the point execution stopped.
     struct RegisterState

@@ -1,6 +1,7 @@
 #include "lower/amd64/Host.hpp"
 
 #include "execute/ThreadContext.hpp"
+#include "lower/amd64/Instruction.hpp"
 
 #include <array>
 #include <cstddef>
@@ -62,8 +63,33 @@ namespace bjit::lower::amd64
             return reg.Number < names.size() ? names[reg.Number] : std::string_view("unknown");
         }
 
+        constexpr Access R = Access::Read;
+        constexpr Access W = Access::Write;
+        constexpr Access RW = Access::ReadWrite;
+
+        // In Code's order.
+        constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
+            { "mov", 2, { W, R }, {} },
+            { "movzx", 2, { W, R }, { 32 } },
+            { "add", 2, { RW, R }, {} },
+            { "sub", 2, { RW, R }, {} },
+            { "and", 2, { RW, R }, {} },
+            { "or", 2, { RW, R }, {} },
+            { "xor", 2, { RW, R }, {} },
+            { "not", 1, { RW }, {} },
+            { "neg", 1, { RW }, {} },
+        } };
+
+        // Registers no edge has guest state in but as a home, which holds nothing between
+        // two instructions where its part of guest state is in the context: RAX, RCX, RDX
+        // and R8, and XMM8 to XMM11.
+        constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 0 }, { RegisterClass::General, 1 }, { RegisterClass::General, 2 }, { RegisterClass::General, 8 } } };
+        constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 8 }, { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 } } };
+
         constexpr Host Description{
             .Name = "amd64",
+            .Instructions = InstructionTable,
+            .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
             .Homes = HomeTable,
             .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4 },

@@ -9,6 +9,7 @@
 #include "translate/RuleTable.hpp"
 
 #include <bjit/Error.hpp>
+#include <bjit/Execution.hpp>
 
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
@@ -68,7 +69,8 @@ namespace bjit
         // Hooked instructions' translations go to hookStub first, and lowered blocks leave
         // through leaveStub; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based);
+        // optimizations are the lowering's; see LoweringOptimization.
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, void* leaveStub, bool based, LoweringOptimizations optimizations);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -209,6 +211,7 @@ namespace bjit
         void* m_CallStub;
         void* m_LeaveStub;
         bool m_Based;
+        LoweringOptimizations m_Optimizations;
         HostFeatures m_Features;
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;

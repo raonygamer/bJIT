@@ -3,6 +3,7 @@
 #include "lower/Boundary.hpp"
 #include "lower/Cover.hpp"
 #include "lower/FloatControl.hpp"
+#include "lower/Placement.hpp"
 #include "lower/Printer.hpp"
 #include "lower/Verifier.hpp"
 #include "support/Log.hpp"
@@ -19,15 +20,15 @@ namespace bjit::lower
         constexpr std::string_view FloatControlStage = "floatcontrol";
         constexpr std::string_view PlacementStage = "placement";
 
-        // Checks the block stage left, and keeps its text where staged: the failure where
-        // it does not hold.
-        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, bool staged, std::vector<StageText>& stages)
+        // Checks the block stage left, placed or not yet, and keeps its text where staged:
+        // the failure where it does not hold.
+        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, bool placed, bool staged, std::vector<StageText>& stages)
         {
             if (staged)
             {
                 stages.push_back({ .Stage = stage, .Text = print(code, source.Target, &source.Code) });
             }
-            const auto verified = verify(code);
+            const auto verified = verify(code, source.Target, placed);
             if (verified)
             {
                 return std::nullopt;
@@ -38,7 +39,7 @@ namespace bjit::lower
         }
     }
 
-    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, std::span<const Form> forms, const Log& log, bool staged)
+    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, const Log& log, bool staged)
     {
         const Address start = source.Code.Start;
         const Boundary edges = boundary(source.Target);
@@ -47,23 +48,35 @@ namespace bjit::lower
         {
             return std::unexpected(std::move(covered.error()));
         }
-        Lowering lowering{ .Code = std::move(covered->Code), .Places = {}, .GenericForms = covered->GenericForms, .Stages = {} };
-        if (auto failure = finish(CoverStage, lowering.Code, source, staged, lowering.Stages))
+        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stages = {} };
+        if (auto failure = finish(CoverStage, lowering.Code, source, false, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} operations, {} generic, {} instructions", CoverStage, start, source.Code.Operations.size(), lowering.GenericForms, lowering.Code.Instructions.size());
 
-        const std::size_t before = lowering.Code.Instructions.size();
+        const std::size_t covering = lowering.Code.Instructions.size();
         writeControls(lowering.Code, source.Target);
-        if (auto failure = finish(FloatControlStage, lowering.Code, source, staged, lowering.Stages))
+        if (auto failure = finish(FloatControlStage, lowering.Code, source, false, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
-        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - before);
+        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - covering);
 
-        lowering.Places = place(lowering.Code);
-        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots", PlacementStage, start, lowering.Code.Registers.size(), lowering.Places.SlotCount);
+        auto placed = place(lowering.Code, source.Target);
+        if (!placed)
+        {
+            return std::unexpected(std::move(placed.error()));
+        }
+        const std::size_t registers = lowering.Code.Registers.size();
+        const std::size_t unplaced = lowering.Code.Instructions.size();
+        lowering.Code = std::move(placed->Code);
+        lowering.SlotCount = placed->SlotCount;
+        if (auto failure = finish(PlacementStage, lowering.Code, source, true, staged, lowering.Stages))
+        {
+            return std::unexpected(std::move(*failure));
+        }
+        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, lowering.Code.Instructions.size() - unplaced);
         return lowering;
     }
 }

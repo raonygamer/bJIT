@@ -25,7 +25,10 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <array>
 #include <atomic>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -91,6 +94,38 @@ namespace bjit
         std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
         std::mutex s_CoherenceCaptureMutex;
         std::filesystem::path s_CoherenceCapture;
+        std::atomic<LoweringOptimizations> s_LoweringOptimizations = AllLoweringOptimizations;
+
+        // In the order of LoweringOptimization's bits.
+        constexpr std::array<std::string_view, 1> LoweringOptimizationNameTable = { "forms" };
+    }
+
+    std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
+    {
+        const auto bit = static_cast<std::size_t>(std::countr_zero(static_cast<LoweringOptimizations>(optimization)));
+        return bit < LoweringOptimizationNameTable.size() ? LoweringOptimizationNameTable[bit] : std::string_view();
+    }
+
+    LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept
+    {
+        for (std::size_t bit = 0; bit < LoweringOptimizationNameTable.size(); bit++)
+        {
+            if (LoweringOptimizationNameTable[bit] == name)
+            {
+                return LoweringOptimizations{ 1 } << bit;
+            }
+        }
+        return 0;
+    }
+
+    void setLoweringOptimizations(LoweringOptimizations optimizations) noexcept
+    {
+        s_LoweringOptimizations.store(optimizations & AllLoweringOptimizations, std::memory_order_relaxed);
+    }
+
+    LoweringOptimizations loweringOptimizations() noexcept
+    {
+        return s_LoweringOptimizations.load(std::memory_order_relaxed);
     }
 
     void setExecutionMode(ExecutionMode mode) noexcept
@@ -210,7 +245,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based(), loweringOptimizations());
         if (Cache.describing())
         {
             describeCode();

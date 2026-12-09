@@ -53,4 +53,22 @@ namespace bjit::lower
         instruction.Condition = condition;
         instruction.Operation = operation;
     }
+
+    void Builder::host(std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation)
+    {
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Host;
+        instruction.Code = code;
+        instruction.Width = width;
+        instruction.Operation = operation;
+        for (const Operand& operand : operands)
+        {
+            // More than an instruction holds are counted, for Verifier to tell.
+            if (instruction.OperandCount < MaxOperandCount)
+            {
+                instruction.Operands[instruction.OperandCount] = operand;
+            }
+            instruction.OperandCount++;
+        }
+    }
 }

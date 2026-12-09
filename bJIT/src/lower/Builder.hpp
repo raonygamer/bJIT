@@ -3,6 +3,7 @@
 #include "lower/Block.hpp"
 
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <span>
 
@@ -31,6 +32,9 @@ namespace bjit::lower
         void call(const GenericCall& call, std::optional<std::uint32_t> result, std::span<const std::uint32_t> operands, std::uint32_t operation);
 
         void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation);
+
+        // An instruction of the host's, by its code there, on operands of width bits.
+        void host(std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation);
 
     private:
         Block& m_Block;

@@ -5,7 +5,9 @@
 #include "lower/Builder.hpp"
 #include "lower/Host.hpp"
 
+#include <array>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -41,6 +43,10 @@ namespace bjit::lower
         bool (*Matches)(const CoverSource& source, std::uint32_t index) = nullptr;
         void (*Expand)(const CoverSource& source, std::uint32_t index, CoverTarget& target) = nullptr;
     };
+
+    // The forms a host has, by the opcode of the operation each takes: Cover asks only an
+    // operation's own of it. An empty table has every operation take the generic form.
+    using FormTable = std::array<std::span<const Form>, bil::OpcodeCount>;
 
     // The form every operation has, whatever the host: its interpreter handler's call, on
     // the operation as prepared and the spill slots of its values, then an exit taken where

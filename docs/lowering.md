@@ -6,21 +6,27 @@ each decided, emitted and changed shared state at once and broke one another.
 
 ## Status
 
-Steps 0 and 1 of the order below are done. Nothing of the first lowering is left: the block
-selector, the lowering of one instruction at a time under it, and what only they used (the
-lifter's string, x87 and wide-arithmetic matchers, the flag matcher, barriers naming slots,
-the stubs' helper and x87 conversion, the context's value cells).
+Steps 0 and 1 of the order below are done, and step 2a is under way. Nothing of the first
+lowering is left: the block selector, the lowering of one instruction at a time under it,
+and what only they used (the lifter's string, x87 and wide-arithmetic matchers, the flag
+matcher, barriers naming slots, the stubs' helper and x87 conversion, the context's value
+cells).
 
 `ExecutionMode::Lowered` runs on amd64: every block is lowered at its first translation,
-through the plain version of each stage, and every operation by its generic form. A lowered
-guest leaves what an interpreted one does, slot for slot, and runs about as fast: the gate
-below passes, and from here each step replaces generic forms or plain decisions with better
-ones.
+through the plain version of each stage. A lowered guest leaves what an interpreted one
+does, slot for slot: the gate below passes, and from here each step replaces generic forms
+or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, FloatControl, Placement, Verifier, the amd64 Encoder.
   Schedule, Settle and Stacking have nothing to do yet: bIL's order stands, flags are values
   in their slots, and no x87 value is in a host register. Demand, Dependence and Liveness
   come with the steps that first use them.
+- Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
+  slots of the integer types; `add`, `sub`, `and`, `or`, `xor`, `not` and `neg`. Every other
+  operation has its generic form. `LoweringOptimization::Forms` switches them off
+  (`--without=forms` in the tests and benchmarks), which leaves step 1's code.
+- Placement is the plain one: every virtual register in a spill slot, and an instruction's
+  operands in the host's temporaries while it runs.
 - Exits leave through the dispatcher; blocks are not linked. Hooked and watched instructions
   go through the direct translator's hook stub and patch points, with the state at its homes
   around them.
@@ -129,11 +135,29 @@ operands and its effects:
 **Virtual registers** have a class: general (32 or 64 bits), vector, x87 value. Stacking
 turns x87 values into stack positions; allocation the others into host registers.
 
+A general register holds its value zero-extended from its type's bits to the register's 64,
+as an interpreter's cell does, so a spill slot is a cell whichever instruction wrote it, a
+form's or a handler's. An i1 is 0 or 1. The verifier holds host instructions to it: none
+writes fewer than 32 bits of a register, which would leave the rest. Only a cell's low half
+is a general register's; what a handler leaves in the high half is nothing's value.
+
+**Host instructions** are named by the host's codes (`amd64/Instruction.hpp`). The host
+description says, for each, its name, how many operands it has, which it reads and writes,
+and the bits of each where they are not the instruction's width; the stages that are not
+the host's own know an instruction by that alone.
+
+**Placed**, a block names no virtual register: each operand is a host register, memory, an
+immediate or a spill slot. The plain Placement gives every virtual register a slot of its
+own; around a host instruction it copies the operands read from their slots into the host's
+temporaries, which hold nothing between two instructions, and the operands written back
+after it. Calls take the slots themselves.
+
 ## Forms
 
 A form is data: the bIL shape it matches (a root operation and operand subtrees it folds),
 a predicate over bIL and Demand, a cost, and an expansion through Builder into instructions.
-Matching never emits and never touches resources.
+Matching never emits and never touches resources. A host's forms are a table by the root
+operation's opcode (`amd64/Form.cpp`), so Cover asks an operation only of its own.
 
 Cover tiles each tree of the block: operations whose value has more than one user, or that
 must happen where they are (state, memory, exits), are roots; others may be folded into their
@@ -172,9 +196,11 @@ through the block and its linked exits (2c), x87 values on the host's stack (5b)
 
 ## Frame and faults
 
-A block that calls handlers has a frame on the host's stack, below the return frames and
-16-byte aligned: the interpreter's frame, the exit a handler records, and the spill slots.
-An exit through the dispatcher drops it with the return frames.
+A block that calls handlers or has spill slots has a frame on the host's stack, below the
+return frames and 16-byte aligned: the interpreter's frame, the exit a handler records, and
+the spill slots, a cell each. It is made at the first call or use of a slot, once the flags
+the block was entered with are stored. An exit through the dispatcher drops it with the
+return frames.
 
 A handler's fault in guest memory is host code's fault. The dispatcher's loop recovers it as
 it does when interpreting, armed while lowered code runs and not while a binding or a hook
@@ -207,15 +233,18 @@ it.
 
 Every phase step passes, before it is pushed:
 
-1. **Unit tests.** bJIT's suite in all six modes, and tests of each stage on hand-built bIL:
+1. **Unit tests.** bJIT's suite in all its modes, and tests of each stage on hand-built bIL:
    Cover's choices, Schedule against Dependence, allocation under pressure, Stacking, edge
    contracts at links, Verifier rejecting broken blocks, every operation having its form.
+   Forms run against the interpreter on bIL the tests build, over each type they take and
+   the values at each width's ends (LowerTest's `BothWays`).
 2. **Differential checksums**, `tools/check-modes.sh`. Each test's guest runs are hashed as
    they stop: the stop, the registers, and the image's loaded sections. Lowered must equal
    interpreted exactly, undefined flags included; the directly translated modes must equal
    one another, and are not compared with interpreted, as they leave undefined flags as the
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
-   is listed and not compared. The same holds with each optimization switched off.
+   is listed and not compared. The same holds with each optimization switched off: the
+   script's `generic` modes run lowered `--without=forms`.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing
