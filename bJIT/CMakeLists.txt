@@ -72,6 +72,7 @@ set(BJIT_SOURCES
     src/translate/MarkPlan.cpp
     src/translate/HostFeatures.cpp
     src/translate/RuleTable.cpp
+    src/translate/TranslationDump.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
     src/xbe/ImageMapping.cpp

@@ -5,6 +5,7 @@
 #include <exception>
 #include <print>
 #include <string>
+#include <string_view>
 
 namespace
 {
@@ -132,7 +133,7 @@ int main(int argc, char** argv)
         if (argc < 2)
         {
             std::println("bJIT {}", bjit::version());
-            std::println("usage: bJITRunner <default.xbe>");
+            std::println("usage: bJITRunner <default.xbe> [--dump-translation FOLDER]");
             return EXIT_SUCCESS;
         }
         if (auto result = recompiler.loadXBE(argv[1]); !result)
@@ -141,6 +142,19 @@ int main(int argc, char** argv)
             return EXIT_FAILURE;
         }
         printImage(*recompiler.image());
+        if (argc == 4 && std::string_view(argv[2]) == "--dump-translation")
+        {
+            if (auto dumping = recompiler.setTranslationDump(argv[3]); !dumping)
+            {
+                std::println(stderr, "bJITRunner: {}", dumping.error().Message);
+                return EXIT_FAILURE;
+            }
+        }
+        else if (argc != 2)
+        {
+            std::println(stderr, "bJITRunner: unknown options");
+            return EXIT_FAILURE;
+        }
 
         auto stop = recompiler.run();
         if (!stop)

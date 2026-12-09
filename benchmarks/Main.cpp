@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <print>
 #include <string>
@@ -38,6 +39,8 @@ namespace bjit::benchmarks
             std::string Only;
             // Logs where lowered blocks differ from the interpreter, in builds with the log.
             bool Coherence = false;
+            // Where translations are dumped, where not empty; see setTranslationDump.
+            std::filesystem::path Dump;
         };
 
         struct Micro
@@ -195,6 +198,14 @@ namespace bjit::benchmarks
                 return 1;
             }
             addHooks(recompiler, program);
+            if (!options.Dump.empty())
+            {
+                if (auto dumping = recompiler.setTranslationDump(options.Dump); !dumping)
+                {
+                    std::println(stderr, "{}", dumping.error().Message);
+                    return 1;
+                }
+            }
             if (options.Coherence)
             {
                 recompiler.setLog([](LogCategory, std::string_view line)
@@ -262,7 +273,8 @@ namespace bjit::benchmarks
 // --only NAME for the micro kernels whose names contain NAME,
 // --based for based title addressing, --lowered for every instruction lowered from bIL,
 // --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
-// against the interpreter and log where they differ.
+// against the interpreter and log where they differ, --dump-translation FOLDER to write each
+// translation's title code, bIL and host code there.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -317,6 +329,11 @@ int main(int argc, char** argv)
         {
             parsed = bjit::benchmarks::parse(value, options.Scale);
         }
+        else if (argument == "--dump-translation")
+        {
+            options.Dump = value;
+            parsed = !value.empty();
+        }
         else if (argument == "--only")
         {
             options.Only = value;
@@ -332,7 +349,7 @@ int main(int argc, char** argv)
         }
         if (!parsed)
         {
-            std::println(stderr, "{} takes a number", argument);
+            std::println(stderr, "{} takes a value", argument);
             return 1;
         }
         index++;

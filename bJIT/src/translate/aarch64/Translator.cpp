@@ -6,6 +6,7 @@
 #include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/aarch64/BlockBuilder.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -152,6 +153,7 @@ namespace bjit
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + check;
         block.HostSize = code.code_size() - IndirectEntrySize;
         m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+        dump(block, decoded, {}, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
 }

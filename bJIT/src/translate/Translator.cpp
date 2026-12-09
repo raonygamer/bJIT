@@ -11,6 +11,7 @@
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
 
 #include "xbe/ImageMapping.hpp"
@@ -110,6 +111,27 @@ namespace bjit
                 return { address, false };
             }
         }
+    }
+
+    void Translator::dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    {
+        TranslationDump* dump = m_Dump.load(std::memory_order_acquire);
+        if (!dump)
+        {
+            return;
+        }
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Title = {}, .Segments = std::move(segments), .Interpreted = block.Interpreted.has_value(), .Again = again };
+        const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
+        dumped.Code.assign(code, code + codeSize);
+        dumped.Title.reserve(instructions.size());
+        for (const DecodedInstruction& instruction : instructions)
+        {
+            DumpedInstruction& title = dumped.Title.emplace_back();
+            title.Address = instruction.Address;
+            title.Length = instruction.Instruction.length;
+            std::copy_n(toPointer<const std::uint8_t>(instruction.Address), title.Length, title.Bytes.begin());
+        }
+        dump->submit(std::move(dumped));
     }
 
     bool Translator::flagsLiveAt(Address entry) const
@@ -247,6 +269,12 @@ namespace bjit
         lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
         m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, count, liftedOps);
         m_Log.print(LogCategory::Optimization, "0x{:08X}: {} ops, {} after", entry, liftedOps, block.Ops.size());
+        if (dumping())
+        {
+            std::vector<DumpedSegment> segments;
+            segments.push_back({ .Code = block, .GenericLowering = {} });
+            dump(lifted, std::span(decoded).first(count), std::move(segments), 0, 0, false);
+        }
         return lifted;
     }
 

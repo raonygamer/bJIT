@@ -25,6 +25,8 @@ namespace bjit
     class ImageMapping;
     class WatchTable;
     class Log;
+    class TranslationDump;
+    struct DumpedSegment;
 
     // How a block is translated.
     struct TranslationOptions
@@ -107,6 +109,19 @@ namespace bjit
             m_RecordSpans.store(true, std::memory_order_relaxed);
         }
 
+        // Has dump told of each translation from now on, with its spans.
+        void dumpTo(TranslationDump& dump) noexcept
+        {
+            m_Dump.store(&dump, std::memory_order_release);
+            recordSpans();
+        }
+
+        // Whether translations are dumped, for them to keep their bIL.
+        bool dumping() const noexcept
+        {
+            return m_Dump.load(std::memory_order_relaxed) != nullptr;
+        }
+
     private:
         // Where decoding stopped: the address the block goes on at, or the undecodable
         // instruction there.
@@ -138,6 +153,10 @@ namespace bjit
         // Follows the flags through block, depth calls in, with written those already
         // written: true where one of the rest is read first, false where all are written
         // first, none where the block ends first, with written then those it wrote too.
+        // Tells the dump, if any, of block, translated from instructions and segments, its
+        // host code codeSize bytes at codeStart.
+        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+
         std::optional<bool> followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
         const ZydisDecoder& m_Decoder;
@@ -155,5 +174,6 @@ namespace bjit
         HostFeatures m_Features;
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;
+        std::atomic<TranslationDump*> m_Dump = nullptr;
     };
 }

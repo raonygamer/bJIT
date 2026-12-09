@@ -189,11 +189,13 @@ bJIT's own tests pass on AArch64, with title addressing at fixed addresses and b
 | Path | Contents |
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
-| [runner/](runner/) | `bJITRunner <default.xbe>`, linked statically against the library |
+| [runner/](runner/) | `bJITRunner <default.xbe> [--dump-translation FOLDER]`, linked statically against the library |
 | [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted`, `--lowered` and `--coherence` rerun them with based addressing, with Magnum, interpreted, with every instruction lowered from bIL, and with lowered blocks checked against the interpreter, skipping those that check what that mode does not emit |
-| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--coherence` (lowered blocks checked against the interpreter, logged to stderr), `--functions`, `--seed`, `--scale`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
+| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of title code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--coherence` (lowered blocks checked against the interpreter, logged to stderr), `--functions`, `--seed`, `--scale`, `--dump-translation FOLDER`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
+
+`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes every block translated to `i386.asm`, `bil.txt` and `amd64.asm` (or `aarch64.asm`), each block under the same heading in all three and each instruction linked to its lines in the others by `file:line`. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted rather than make translation wait for the disk.
 
 ## Building
 

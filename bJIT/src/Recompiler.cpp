@@ -15,6 +15,7 @@
 #include "translate/CodeCache.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
 #include "translate/Translator.hpp"
 #include "translate/WatchTable.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -135,6 +136,9 @@ namespace bjit
         HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
         HookManager Hooks{ HookParts };
         ZydisFormatter Formatter{};
+        // Outlives the translator, which tells it of blocks.
+        TranslationDump Dump;
+        bool Dumping = false;
         std::optional<Translator> BlockTranslator;
         std::optional<FaultHandler> Faults;
         // Stopped once the title threads have, which tell it of their blocks.
@@ -191,6 +195,10 @@ namespace bjit
         if (Cache.describing())
         {
             describeCode();
+        }
+        if (Dumping)
+        {
+            BlockTranslator->dumpTo(Dump);
         }
         const ExecutionMode mode = executionMode();
         if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground && mode == ExecutionMode::Translated)
@@ -620,6 +628,22 @@ namespace bjit
         if (state.Environment)
         {
             state.describeCode();
+        }
+        return {};
+    }
+
+    Result<void> Recompiler::setTranslationDump(const std::filesystem::path& folder)
+    {
+        State& state = *m_State;
+        std::scoped_lock lock(state.EnvironmentMutex);
+        if (state.Dumping || !state.Dump.open(folder))
+        {
+            return fail(ErrorCode::FileNotWritable, std::format("cannot dump translations to {}", folder.string()));
+        }
+        state.Dumping = true;
+        if (state.BlockTranslator)
+        {
+            state.BlockTranslator->dumpTo(state.Dump);
         }
         return {};
     }

@@ -21,6 +21,7 @@
 #include "translate/MarkPlan.hpp"
 #include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -2134,8 +2135,8 @@ namespace bjit
         // The block's instructions from index up to the first that ends a bIL block, or up to
         // end, lifted, optimized by Magnum and lowered whole, with those the block selector
         // does not take run by segment as the per-instruction lowering runs them. count is
-        // how many it took.
-        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, LoweringCounts& counts)
+        // how many it took. The bIL lowered goes to dumped where it is given.
+        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, LoweringCounts& counts, std::vector<DumpedSegment>* dumped)
         {
             const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
             thread_local bil::Block s_Lifted;
@@ -2209,6 +2210,10 @@ namespace bjit
                     const std::expected<lower::amd64::Outcome, std::uint32_t> emitted = lower::amd64::emitBlock(translation, s_Code, builder.based(), last.next(), !endsBlock(last.Instruction) || last.Instruction.meta.category == ZYDIS_CATEGORY_CALL);
                     if (emitted)
                     {
+                        if (dumped)
+                        {
+                            dumped->push_back({ .Code = s_Lifted, .GenericLowering = genericLowering });
+                        }
                         counts.Lifted += lifted;
                         counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Ops.size());
                         counts.Generic += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
@@ -2446,6 +2451,8 @@ namespace bjit
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
             }
         };
+        std::vector<DumpedSegment> segments;
+        std::vector<DumpedSegment>* dumped = dumping() ? &segments : nullptr;
         bool ended = false;
         std::uint32_t loweredCount = 0;
         std::uint32_t selectedCount = 0;
@@ -2481,7 +2488,7 @@ namespace bjit
                 const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
                 InstructionSegment segment(beginAt, genericLoweringAt, index);
                 std::uint32_t count = 0;
-                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, counts) == lower::amd64::Outcome::EndBlock;
+                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, counts, dumped) == lower::amd64::Outcome::EndBlock;
                 index += count - 1;
                 loweredCount += count;
                 continue;
@@ -2568,6 +2575,7 @@ namespace bjit
         {
             magnum::countRewrites(stashed, rebuilt);
         }
+        dump(block, decoded, std::move(segments), reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
 
