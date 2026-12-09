@@ -17,12 +17,14 @@
 namespace bjit::lower
 {
     // What Cover covers: the bIL block, and its operations as the interpreter prepares
-    // them, one for each.
+    // them, one for each; and the block's markers, of the guest instructions a hook or a
+    // watch may see, which may change guest state there.
     struct CoverSource
     {
         const bil::Block& Code;
         const bil::PreparedBlock& Prepared;
         const Host& Target;
+        std::span<const Marker> Markers{};
     };
 
     // An i1 value as the host's flags have it: set where the flags register says so by
@@ -103,6 +105,16 @@ namespace bjit::lower
     // from here, loaded if it was not. Where the form writes the register, the context's
     // copy is stale after. None where they are no such part: contextPart then.
     std::optional<HostRegister> residentPart(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint32_t size, bool written, std::uint32_t operation);
+
+    // The guest's value of the control register is in the register from here, loaded from
+    // the context if it was not: for a form whose instruction computes by it. Whether the
+    // host has the register a home of guest state: without, nothing is loaded.
+    bool controlHome(const CoverSource& source, CoverTarget& target, HostRegister control, std::uint32_t operation);
+
+    // Whether the value is the part of guest state whose home the control register is, as
+    // it is where the operation at index runs: a getstate of the part, with no setstate
+    // of it and no guest instruction that a hook or a watch may see between the two.
+    bool isControlAt(const CoverSource& source, HostRegister control, std::uint32_t value, std::uint32_t index);
 
     // The size bytes at offset in the context hold guest state from here: a part with a
     // home that has any of them is stored there if it was not. Where the form writes

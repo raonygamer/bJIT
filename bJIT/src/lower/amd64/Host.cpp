@@ -115,6 +115,12 @@ namespace bjit::lower::amd64
             { "sarx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "movss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "pshufd", 3, { W, R, R }, { 0, 0, 8 }, Leaves, { Reg, Place, Imm }, false, { Vector, Vector } },
+            { "addss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "subss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "mulss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "divss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            // What the rest of operand 0 held stays, and is no f32's: written, not read.
+            { "sqrtss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

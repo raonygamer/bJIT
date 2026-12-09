@@ -304,6 +304,35 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::MoveLowSingle), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
+        // Whether it is an f32's arithmetic rounded in the guest's MXCSR as it is there,
+        // the operand at Environment: the host's instruction computes by the host's
+        // MXCSR, which then holds the guest's. In any other environment, the handler's.
+        template <std::uint32_t Environment>
+        bool roundsSingle(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.DataType == bil::Type::F32 && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[Environment], index);
+        }
+
+        // The result becomes operand 0, then itself and operand 1 by Instruction, with
+        // the guest's MXCSR in the host's. The instruction has the NaN of its first
+        // operand where both are one, as bIL has: the operands keep their order.
+        template <Code Instruction>
+        void expandRoundedBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.VectorControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+        }
+
+        void expandSquareRoot(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.VectorControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::SquareRootSingle), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
         // Whether the operation is an integer's access to the guest's memory, ordered as
         // amd64 orders every access of its own: a device's order needs more.
         bool accessesGuestInteger(const CoverSource& source, std::uint32_t index)
@@ -961,6 +990,11 @@ namespace bjit::lower::amd64
         };
         constexpr Form ExtractLaneFormTable[] = { { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle } };
         constexpr Form InsertLaneFormTable[] = { { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle } };
+        constexpr Form FAddFormTable[] = { { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> } };
+        constexpr Form FSubFormTable[] = { { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> } };
+        constexpr Form FMulFormTable[] = { { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> } };
+        constexpr Form FDivFormTable[] = { { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> } };
+        constexpr Form FSqrtFormTable[] = { { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot } };
         constexpr Form SetStateFormTable[] = {
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
@@ -1066,6 +1100,11 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Insert) = InsertFormTable;
             at(bil::Opcode::ExtractLane) = ExtractLaneFormTable;
             at(bil::Opcode::InsertLane) = InsertLaneFormTable;
+            at(bil::Opcode::FAdd) = FAddFormTable;
+            at(bil::Opcode::FSub) = FSubFormTable;
+            at(bil::Opcode::FMul) = FMulFormTable;
+            at(bil::Opcode::FDiv) = FDivFormTable;
+            at(bil::Opcode::FSqrt) = FSqrtFormTable;
             at(bil::Opcode::Add) = AddFormTable;
             at(bil::Opcode::Sub) = SubFormTable;
             at(bil::Opcode::And) = AndFormTable;

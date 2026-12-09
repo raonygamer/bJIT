@@ -78,7 +78,9 @@ or plain decisions with better ones.
   register itself for the lowest and `pshufd` for another, and `insertlane` of the lowest,
   `movss` between registers (4a-1: an f32 is a vector register's low 32 bits, whatever the
   rest holds, and a host instruction says the class of register each operand is, which
-  the Verifier holds it to); `zext`, `sext` and `trunc`;
+  the Verifier holds it to); `fadd`, `fsub`, `fmul`, `fdiv` and `fsqrt` of f32s, the host's
+  `addss` and so on, where the environment the operation rounds in is the guest's MXCSR as
+  it is there (4a-2, see Floating point); `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two
@@ -703,6 +705,23 @@ MIN, MAX and CMP are never commuted, RCP and RSQRT are the host's instructions, 
 set, FMA never fused. MMX is lowered to SSE2's integer instructions, its effect on the x87
 state (TOP zero, tags valid, EMMS) modelled in bIL and produced only where something reads
 it.
+
+A bIL float operation names the environment it rounds in, a value. The host's instruction
+rounds by the host's MXCSR, so a form of one takes the operation only where that value is
+the guest's MXCSR as it is there (`isControlAt`): a `getstate` of it, with no `setstate` of
+it, nothing else that writes guest state but a slot's or an array's `setstate`, and no
+guest instruction a hook or a watch may see between the two. Any other environment, a
+constant or the register's value from before a write, is the handler's. The form has the
+guest's value in the host's register from there (`controlHome`), by the boundary's own
+bookkeeping: it is there from the block's entry, a handler's call that runs with the
+host's own leaves it in the context alone, and the next form that rounds by it loads it
+again. The copy that loads it is an ordering point, as a call is, so Schedule moves no
+instruction that rounds across either.
+
+Two things differ from the interpreter, and are the direct translator's too. The host's
+instruction sets MXCSR's exception flags, which the interpreter's handlers leave: the
+gate compares every slot but those. And a guest that unmasks an exception has the host's
+instruction raise it; BLACK masks them all.
 
 ## Verification
 

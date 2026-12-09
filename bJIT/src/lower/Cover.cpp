@@ -1,5 +1,6 @@
 #include "lower/Cover.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -149,6 +150,65 @@ namespace bjit::lower
         return std::nullopt;
     }
 
+    bool controlHome(const CoverSource& source, CoverTarget& target, HostRegister control, std::uint32_t operation)
+    {
+        const Host& host = source.Target;
+        for (std::size_t part = 0; part < host.Homes.size(); part++)
+        {
+            if (host.Homes[part].Register == control)
+            {
+                bring(target.Out, host, target.Edge, target.Held, part, Location::Home, operation);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool isControlAt(const CoverSource& source, HostRegister reg, std::uint32_t value, std::uint32_t index)
+    {
+        const std::span<const bil::Operation> operations = source.Code.Operations;
+        const auto home = std::ranges::find(source.Target.Homes, reg, &Home::Register);
+        if (home == source.Target.Homes.end())
+        {
+            return false;
+        }
+        const Home& control = *home;
+        const auto accesses = [&](const bil::Operation& operation, bil::Opcode code)
+        {
+            if (operation.Code != code)
+            {
+                return false;
+            }
+            const bil::Slot& slot = source.Code.Layout->slot(static_cast<std::uint32_t>(operation.Immediate));
+            return slot.Home.Offset == control.Offset && (bil::bitWidth(slot.DataType) + 7) / 8 == control.Size;
+        };
+        if (value >= index || !accesses(operations[value], bil::Opcode::GetState))
+        {
+            return false;
+        }
+        for (std::uint32_t between = value + 1; between < index; between++)
+        {
+            // A write of the part's bytes is a setstate of its slot: the layout has them
+            // in no other, and in no array. Whatever else writes guest state may.
+            const bil::Opcode code = operations[between].Code;
+            const bool writes = bil::has(bil::effects(code), bil::Effect::WritesState);
+            if (accesses(operations[between], bil::Opcode::SetState) || (writes && code != bil::Opcode::SetState && code != bil::Opcode::SetStateAt))
+            {
+                return false;
+            }
+        }
+        // A marker is before its instruction's first operation: one after the value's
+        // instruction, up to the operation's own, is between the two.
+        for (const Marker& marker : source.Markers)
+        {
+            if ((marker.Hooked || marker.Watched) && marker.At > operations[value].Source && marker.At <= operations[index].Source)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool deferBit(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint8_t bit, std::uint32_t value)
     {
         if (!target.Defers)
@@ -287,8 +347,11 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused)
     {
+        // With the markers, for the forms that ask what may change guest state between
+        // two operations.
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers };
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
         {

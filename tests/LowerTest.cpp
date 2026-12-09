@@ -39,6 +39,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -1220,6 +1221,97 @@ namespace bjit::tests
             const std::string third = textOf(blockOf(2));
             BJIT_CHECK(third.find("  pshufd.128 ") != std::string::npos && third.find(", 0x2\n") != std::string::npos && third.find("  movss.128 ") != std::string::npos);
             BJIT_CHECK(textOf(blockOf(0)).find("pshufd") == std::string::npos);
+        });
+
+        // XMM0's two lowest lanes as the f32s left and right.
+        void setSingles(ThreadContext& context, float left, float right)
+        {
+            std::memcpy(&context.XMM[0][0], &left, sizeof(left));
+            std::memcpy(&context.XMM[0][4], &right, sizeof(right));
+        }
+
+        const TestCase s_SingleFormsAgree("amd64's forms of f32 arithmetic leave what the interpreter leaves, in every rounding the guest's MXCSR asks for", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            const float denormal = std::numeric_limits<float>::denorm_min() * 3;
+            const std::array<float, 12> valueTable = { 0.0f, -0.0f, 1.0f, 1.5f, 3.0f, -2.0f, 16777217.0f, denormal, std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::signaling_NaN() };
+            // To nearest, down, up and toward zero; then with results that underflow
+            // flushed to zero, and with denormal operands read as zero.
+            constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
+            constexpr std::array<bil::Opcode, 4> BinaryTable = { bil::Opcode::FAdd, bil::Opcode::FSub, bil::Opcode::FMul, bil::Opcode::FDiv };
+            // XMM1's lowest lane becomes what the operation makes of XMM0's two lowest.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                const bil::Value left = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 0);
+                const bil::Value right = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 1);
+                const bil::Value control = b.getState(lift::slots::MXCSR);
+                const bil::Value made = code == bil::Opcode::FSqrt ? b.emit(code, bil::Type::F32, { left, control }) : b.emit(code, bil::Type::F32, { left, right, control });
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), made }, 0));
+                b.jump(0x12000);
+                return block;
+            };
+            std::uint32_t failures = 0;
+            for (const std::uint32_t control : ControlTable)
+            {
+                start.MXCSR = control;
+                for (const float left : valueTable)
+                {
+                    setSingles(start, left, left);
+                    const bil::Block root = blockOf(bil::Opcode::FSqrt);
+                    failures += bil::verify(root) && both.agree(root, start, amd64::forms(), AllFormed) ? 0 : 1;
+                    for (const float right : valueTable)
+                    {
+                        setSingles(start, left, right);
+                        for (const bil::Opcode code : BinaryTable)
+                        {
+                            const bil::Block block = blockOf(code);
+                            failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+
+            // Around a handler's call, which runs with the host's own MXCSR, the guest's
+            // is back before the next instruction that rounds by it: a third, toward
+            // zero, before the call and after.
+            start.MXCSR = 0x7F80;
+            setSingles(start, 1.0f, 3.0f);
+            bil::Block around{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(around);
+            b.setSource(0x11000);
+            const bil::Value whole = b.getState(lift::slots::XMM);
+            const bil::Value one = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 0);
+            const bil::Value three = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 1);
+            const bil::Value control = b.getState(lift::slots::MXCSR);
+            const bil::Value third = b.emit(bil::Opcode::FDiv, bil::Type::F32, { one, three, control });
+            const bil::Value least = b.emit(bil::Opcode::FMin, bil::Type::F32, { third, three });
+            const bil::Value again = b.emit(bil::Opcode::FDiv, bil::Type::F32, { least, three, control });
+            b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), again }, 0));
+            b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 2), third }, 0));
+            b.jump(0x12000);
+            BJIT_CHECK(bil::verify(around) && both.agree(around, start, amd64::forms(), AllFormed + 1));
+
+            // An environment that is not the guest's MXCSR as it is there is the
+            // handler's: a constant, and the register's value from before a write of it.
+            bil::Block other{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder o(other);
+            o.setSource(0x11000);
+            const bil::Value held = o.getState(lift::slots::XMM);
+            const bil::Value single = o.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { held }, 0);
+            const bil::Value divisor = o.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { held }, 1);
+            const bil::Value before = o.getState(lift::slots::MXCSR);
+            o.setState(lift::slots::MXCSR, o.constant(bil::Type::I32, 0x1F80));
+            const bil::Value stale = o.emit(bil::Opcode::FDiv, bil::Type::F32, { single, divisor, before });
+            const bil::Value fixed = o.emit(bil::Opcode::FDiv, bil::Type::F32, { stale, divisor, o.constant(bil::Type::I32, 0x5F80) });
+            o.setState(lift::slots::XMM + 1, o.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { o.getState(lift::slots::XMM + 1), fixed }, 0));
+            o.jump(0x12000);
+            BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), AllFormed + 2));
         });
 
         // The value of type the guest's ECX is, cut or widened to it: no constant.

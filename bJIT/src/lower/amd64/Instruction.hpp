@@ -69,6 +69,13 @@ namespace bjit::lower::amd64
         // Operand 0's four 32-bit lanes become those of operand 1 that the immediate
         // operand 2 picks, two bits a lane from the lowest.
         ShuffleDoublewords,
+        // Operand 0's low 32 bits, an f32, become it and operand 1's added and so on, and
+        // operand 1's square root, rounded as MXCSR says; the rest of operand 0 stays.
+        AddSingle,
+        SubtractSingle,
+        MultiplySingle,
+        DivideSingle,
+        SquareRootSingle,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
