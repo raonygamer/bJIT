@@ -261,6 +261,26 @@ namespace bjit::tests
             {
                 a.shr(x86::eax, x86::cl);
             }, { { 0x40000001, 0, 0x21, 0 }, 0x801, AllFlags, 0 });
+            // Shifts by CL of a value shifted by CL before CL changed, as BLACK's bit reader
+            // does: each shift's count goes to CL after the value it shifts is computed. The
+            // last shift's flags read, then none.
+            expect("shr; mov cl; sub cl, ch; shl; shr", { 0x12345678, 0, 0x0305, 0 }, 0, [](A& a)
+            {
+                a.shr(x86::eax, x86::cl);
+                a.mov(x86::cl, 0x20);
+                a.sub(x86::cl, x86::ch);
+                a.shl(x86::eax, x86::cl);
+                a.shr(x86::eax, x86::cl);
+            }, { { 3, 0, 0x031D, 0 }, 0x04, ShiftFlags, 0 });
+            expect("shr; mov cl; sub cl, ch; shl; shr; and", { 0x12345678, 0, 0x0305, 0 }, 0, [](A& a)
+            {
+                a.shr(x86::eax, x86::cl);
+                a.mov(x86::cl, 0x20);
+                a.sub(x86::cl, x86::ch);
+                a.shl(x86::eax, x86::cl);
+                a.shr(x86::eax, x86::cl);
+                a.and_(x86::ecx, 0xFFFF);
+            }, { { 3, 0, 0x031D, 0 }, 0x04, AllFlags, 0 });
             expect("sar ax, 3", { 0x8008, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sar(x86::ax, 3);

@@ -7525,6 +7525,10 @@ namespace bjit::lower::amd64
                 std::optional<Operand> right = Imm(static_cast<std::int64_t>(shape.Count));
                 if (shape.Counted != Nothing)
                 {
+                    if (!computeBeforeCount(shape.Left))
+                    {
+                        return std::nullopt;
+                    }
                     right = countInCL(shape.Counted);
                     if (!right)
                     {
@@ -7840,6 +7844,10 @@ namespace bjit::lower::amd64
                 {
                     // By CL, which leaves the flags where it is zero: they must hold what
                     // the title's do as it starts, once the count's code has run.
+                    if (!computeBeforeCount(group.Left))
+                    {
+                        return failed(m_Instruction);
+                    }
                     right = countInCL(group.Counted);
                     if (!right)
                     {
@@ -7888,8 +7896,17 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // The value a shift or rotate by CL takes, computed before its count goes to CL:
+            // its own code may shift by CL too. A load folded into the instruction reads
+            // memory there instead.
+            bool computeBeforeCount(std::uint32_t left)
+            {
+                return (opOf(left).Code == Opcode::Load && m_Foldable[left]) || compute(left).has_value();
+            }
+
             // A count in a register, in CL for the host's shift or rotate, which masks it to
-            // five bits itself: a byte's masked so, the byte.
+            // five bits itself: a byte's masked so, the byte. Computed last before the
+            // instruction, as code computing anything else may use CL.
             std::optional<Operand> countInCL(std::uint32_t count)
             {
                 const Op& masked = opOf(count);
