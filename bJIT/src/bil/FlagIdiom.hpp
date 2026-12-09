@@ -28,9 +28,9 @@ namespace bjit::bil
         // extract(xor(xor(Left, Right), Root), 4, 1): the carry out of bit 3 of an add or
         // subtract of Left and Right whose result is Root.
         Adjust,
-        // addcarry or subborrow (Left, Right, Carry), whose op is Root and Code.
+        // addcarry or subborrow (Left, Right, Carry), whose operation is Root and Code.
         Carry,
-        // addoverflow or suboverflow (Left, Right, Carry), whose op is Root and Code.
+        // addoverflow or suboverflow (Left, Right, Carry), whose operation is Root and Code.
         Overflow,
         // ne(sext(Root), Wide): whether Root, a product's low half, is not all of Wide.
         Truncated,

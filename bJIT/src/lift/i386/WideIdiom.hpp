@@ -9,7 +9,7 @@
 
 // The shapes Lifter::widen and Lifter::divide write at 32 bits, by a register or memory,
 // recognized whole: MUL and IMUL of EAX into EDX:EAX, and DIV and IDIV of EDX:EAX. A lowering
-// that has the host's own runs it in place of the lifted ops; a division's #DE fault is the
+// that has the host's own runs it in place of the lifted operations; a division's #DE fault is the
 // host's.
 namespace bjit::lift
 {

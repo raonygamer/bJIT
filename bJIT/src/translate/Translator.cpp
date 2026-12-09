@@ -231,7 +231,7 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Lifted;
         std::vector<DecodedInstruction>& decoded = s_Lifted;
         static_cast<void>(decode(entry, decoded, true));
-        bil::Block block{ .Layout = &lift::guestLayout(), .Start = entry, .Ops = {} };
+        bil::Block block{ .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} };
         lift::Lifter lifter(block);
         std::uint32_t count = 0;
         if (decoded.empty())
@@ -257,7 +257,7 @@ namespace bjit
             }
             count = lifter.lift(decoded, runs);
         }
-        const std::size_t liftedOps = block.Ops.size();
+        const std::size_t liftedOperations = block.Operations.size();
         std::optional<bil::Block> unoptimized;
         if (dumping())
         {
@@ -280,8 +280,8 @@ namespace bjit
             lifted.Instructions.emplace_back(0, entry);
         }
         lifted.Interpreted = InterpretedBlock{ .Code = std::move(*prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
-        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, count, liftedOps);
-        m_Log.print(LogCategory::Optimization, "0x{:08X}: {} ops, {} after", entry, liftedOps, block.Ops.size());
+        m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, count, liftedOperations);
+        m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, liftedOperations, block.Operations.size());
         if (dumping())
         {
             std::vector<DumpedSegment> segments;

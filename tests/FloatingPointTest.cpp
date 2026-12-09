@@ -172,7 +172,7 @@ namespace bjit::tests
         });
 
         // An x87 result stored as a single and read back by SSE arithmetic in one block: the
-        // lowering keeps the read memory where its x87 conversion keeps the op off the vector
+        // lowering keeps the read memory where its x87 conversion keeps the operation off the vector
         // path.
         const TestCase s_ScalarAfterX87("SSE scalar arithmetic reads memory an x87 store just wrote", []
         {

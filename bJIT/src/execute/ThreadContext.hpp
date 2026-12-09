@@ -15,7 +15,7 @@ namespace bjit
         ReadTimeStampCounter
     };
 
-    // How many values one lowered instruction's ops may have.
+    // How many values one lowered instruction's operations may have.
     inline constexpr std::size_t LoweredValueCount = 256;
     // How many f80 values a selected block may keep: see FloatSpill.
     inline constexpr std::size_t FloatSpillCount = 32;
@@ -95,7 +95,7 @@ namespace bjit
         // runs host functions through; the guest's flags while the instruction being run
         // computes with the host's; its floating state as FXSAVE writes it, where it reads or
         // writes any, with the x87 registers in FPR where it reads or writes those or TOP;
-        // and its ops' values, as bil::Cell.
+        // and its operations' values, as bil::Cell.
         std::uint64_t HelperStub;
         std::uint64_t FlagsImage;
         alignas(16) std::uint8_t FloatImage[512];

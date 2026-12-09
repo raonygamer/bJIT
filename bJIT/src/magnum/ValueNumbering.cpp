@@ -10,10 +10,10 @@ namespace bjit::magnum
 {
     namespace
     {
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
 
-        // What an op computes from: two ops of one key compute the same value.
+        // What an operation computes from: two operations of one key compute the same value.
         struct Key
         {
             Opcode Code = Opcode::Const;
@@ -39,8 +39,8 @@ namespace bjit::magnum
             }
         };
 
-        // Ops whose value is not theirs alone to compute from their operands: guest state
-        // and memory as they are where the op is, atomic accesses, and divisions, which
+        // Operations whose value is not theirs alone to compute from their operands: guest state
+        // and memory as they are where the operation is, atomic accesses, and divisions, which
         // fault where the guest's instruction does.
         constexpr Opcode ImpureTable[] = {
             Opcode::GetState,
@@ -54,7 +54,7 @@ namespace bjit::magnum
             Opcode::RemSigned,
         };
 
-        // Ops whose operands may swap: their key takes them in order.
+        // Operations whose operands may swap: their key takes them in order.
         constexpr Opcode CommutativeTable[] = {
             Opcode::Add,
             Opcode::Mul,
@@ -75,29 +75,29 @@ namespace bjit::magnum
         std::unordered_map<Key, std::uint32_t, KeyHash>& first = s_First;
         std::vector<std::uint32_t>& same = s_Same;
         first.clear();
-        same.resize(block.Ops.size());
-        for (std::uint32_t at = 0; at < block.Ops.size(); at++)
+        same.resize(block.Operations.size());
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
-            Op& op = block.Ops[at];
+            Operation& operation = block.Operations[at];
             same[at] = at;
-            const bil::OpcodeInfo& info = bil::info(op.Code);
+            const bil::OpcodeInfo& info = bil::info(operation.Code);
             for (std::uint32_t i = 0; i < info.OperandCount; i++)
             {
-                op.Operands[i] = same[op.Operands[i]];
+                operation.Operands[i] = same[operation.Operands[i]];
             }
-            // A barrier's ops are run apart from those around them.
-            if (op.Code == Opcode::Barrier)
+            // A barrier's operations are run apart from those around them.
+            if (operation.Code == Opcode::Barrier)
             {
                 first.clear();
                 continue;
             }
-            if (!info.HasResult || std::ranges::find(ImpureTable, op.Code) != std::end(ImpureTable))
+            if (!info.HasResult || std::ranges::find(ImpureTable, operation.Code) != std::end(ImpureTable))
             {
                 continue;
             }
-            Key key{ .Code = op.Code, .DataType = op.DataType, .Immediate = op.Immediate, .Auxiliary = op.Auxiliary };
-            std::copy_n(op.Operands.begin(), info.OperandCount, key.Operands.begin());
-            if (std::ranges::find(CommutativeTable, op.Code) != std::end(CommutativeTable) && key.Operands[0] > key.Operands[1])
+            Key key{ .Code = operation.Code, .DataType = operation.DataType, .Immediate = operation.Immediate, .Auxiliary = operation.Auxiliary };
+            std::copy_n(operation.Operands.begin(), info.OperandCount, key.Operands.begin());
+            if (std::ranges::find(CommutativeTable, operation.Code) != std::end(CommutativeTable) && key.Operands[0] > key.Operands[1])
             {
                 std::swap(key.Operands[0], key.Operands[1]);
             }

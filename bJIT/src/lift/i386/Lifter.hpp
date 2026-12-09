@@ -159,7 +159,7 @@ namespace bjit::lift
         bil::Value parity(bil::Value result);
         // ZF, SF and PF from a result.
         void setResultFlags(bil::Value result);
-        // AF: the carry out of bit 3 of left op right = result.
+        // AF: the carry out of bit 3 of left operation right = result.
         void setAdjustFlag(bil::Value left, bil::Value right, bil::Value result);
         // Whether the i386 condition code holds, as Jcc, SETcc and CMOVcc encode it.
         bil::Value condition(std::uint32_t code);

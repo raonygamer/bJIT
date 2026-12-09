@@ -163,7 +163,7 @@ namespace bjit::a64translation
         const ZydisDecodedOperand& second = m_Operands[1];
         const ZydisMnemonic mnemonic = m_Instruction->mnemonic;
 
-        // dest op= source, lane by lane.
+        // dest operation= source, lane by lane.
         const auto packed = [&](asmjit::InstId id, std::uint32_t element, bool narrow)
         {
             const Vec d = vectorRegister(first.reg.value);
@@ -178,7 +178,7 @@ namespace bjit::a64translation
         {
             packed(id, element, true);
         };
-        // The low lane of dest op= source; the others stay.
+        // The low lane of dest operation= source; the others stay.
         const auto scalar = [&](asmjit::InstId id)
         {
             const Vec d = vectorRegister(first.reg.value);

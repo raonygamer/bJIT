@@ -31,18 +31,18 @@ namespace bjit::magnum
     // plus constants; those of different values may overlap.
     void forwardMemory(bil::Block& block);
 
-    // Values an op already computes, used in place of the op that recomputes them: the low
+    // Values an operation already computes, used in place of the operation that recomputes them: the low
     // bits of an extension, truncation or insert; an extension's operand where it is
     // already that wide; a select's operand where its condition is a constant; and the bits
     // an extract takes, from where they came through extracts and inserts, and within such
     // a packed word through ors, shifts and extensions, as SAHF reads FNSTSW's codes. Integer
-    // ops of constants become the constants they compute, but for those a flag's
+    // operations of constants become the constants they compute, but for those a flag's
     // computation reads, whose idioms name them.
     void simplify(bil::Block& block);
 
-    // An op that computes what an op before it computes from the same operands, a pure
-    // one, is that op: its uses become the first's, up to a barrier. Leaves the second for
-    // eliminateDeadOps.
+    // An operation that computes what an operation before it computes from the same operands, a pure
+    // one, is that operation: its uses become the first's, up to a barrier. Leaves the second for
+    // eliminateDeadOperations.
     void numberValues(bil::Block& block);
 
     // Removes setstates whose value nothing reads: those of a slot written again before any
@@ -51,13 +51,13 @@ namespace bjit::magnum
     // before anything reads the array.
     void eliminateDeadState(bil::Block& block);
 
-    // Removes ops whose value is unused and that do nothing else, and numbers the rest
+    // Removes operations whose value is unused and that do nothing else, and numbers the rest
     // again in order.
-    void eliminateDeadOps(bil::Block& block);
+    void eliminateDeadOperations(bil::Block& block);
 
-    // Puts a barrier before and after the ops of each guest instruction at the addresses in
+    // Puts a barrier before and after the operations of each guest instruction at the addresses in
     // isolated, so that no pass forwards anything into them or out of them: those a
-    // lowering runs as they are, rather than from their ops. The one before names the
+    // lowering runs as they are, rather than from their operations. The one before names the
     // slots the instruction reads, the one after those it reads or writes, and both every
     // slot where it may leave the block partway.
     void isolateInstructions(bil::Block& block, std::span<const Address> isolated);

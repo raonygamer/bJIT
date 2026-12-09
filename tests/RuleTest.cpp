@@ -14,7 +14,7 @@
 #include <string_view>
 
 // Translation rules in their bIL form, which every execution mode runs: the direct
-// translator lowers it op by op, the block lowering between its segments, and the
+// translator lowers it operation by operation, the block lowering between its segments, and the
 // interpreter interprets it.
 //
 // Machine code is laid out one instruction per line, which the formatter would reflow.

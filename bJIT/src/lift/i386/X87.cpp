@@ -386,7 +386,7 @@ namespace bjit::lift
         const std::uint32_t visible = instruction().operand_count_visible;
         const bool memory = visible >= 1 && first.type == ZYDIS_OPERAND_TYPE_MEMORY;
 
-        // FADD and the others: ST(0) op= memory, or the first register op= the second;
+        // FADD and the others: ST(0) operation= memory, or the first register operation= the second;
         // reversed, the other way round.
         const auto arithmetic = [&](Opcode code, bool reversed, bool integer, bool popAfter)
         {
@@ -436,14 +436,14 @@ namespace bjit::lift
                 popStack(top, static_cast<std::uint32_t>(pops));
             }
         };
-        // ST(0) = op(ST(0)), and C0 to C3 cleared, as the transcendentals leave them.
+        // ST(0) = operation(ST(0)), and C0 to C3 cleared, as the transcendentals leave them.
         const auto transcendental = [&](Opcode code)
         {
             const Value top = stackTop();
             writeStack(top, 0, b().unary(code, readStack(top, 0)));
             setConditions(false, false, false, false);
         };
-        // ST(1) = op(ST(1), ST(0)), popped.
+        // ST(1) = operation(ST(1), ST(0)), popped.
         const auto intoSecond = [&](const auto& operation)
         {
             const Value top = stackTop();

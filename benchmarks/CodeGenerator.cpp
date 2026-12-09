@@ -243,7 +243,7 @@ namespace bjit::benchmarks
 
             void alu(std::uint32_t count)
             {
-                for (std::uint32_t op = 0; op < count; op++)
+                for (std::uint32_t operation = 0; operation < count; operation++)
                 {
                     const x86::Gp& left = work();
                     const x86::Gp& right = work();

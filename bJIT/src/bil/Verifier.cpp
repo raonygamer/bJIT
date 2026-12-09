@@ -28,32 +28,32 @@ namespace bjit::bil
             return std::nullopt;
         }
 
-        Problem checkArray(const Block& block, const Op& op)
+        Problem checkArray(const Block& block, const Operation& operation)
         {
-            if (op.Immediate > UINT32_MAX || block.Layout->arrayAt(static_cast<std::uint32_t>(op.Immediate)) == nullptr)
+            if (operation.Immediate > UINT32_MAX || block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate)) == nullptr)
             {
-                return std::format("s{} starts no slot array", op.Immediate);
+                return std::format("s{} starts no slot array", operation.Immediate);
             }
             return std::nullopt;
         }
 
         // What the vector shapes require.
-        Problem checkVector(const Block& block, const Op& op)
+        Problem checkVector(const Block& block, const Operation& operation)
         {
             const auto operand = [&](std::uint32_t i)
             {
-                return block.Ops[op.Operands[i]].DataType;
+                return block.Operations[operation.Operands[i]].DataType;
             };
-            if (op.Auxiliary >= LaneFormatCount)
+            if (operation.Auxiliary >= LaneFormatCount)
             {
-                return std::format("lanes {} are unknown", op.Auxiliary);
+                return std::format("lanes {} are unknown", operation.Auxiliary);
             }
-            const LaneFormat lanes = static_cast<LaneFormat>(op.Auxiliary);
+            const LaneFormat lanes = static_cast<LaneFormat>(operation.Auxiliary);
             if (auto problem = expectType(operand(0), Type::V128, "operand 0"))
             {
                 return problem;
             }
-            switch (info(op.Code).Shape)
+            switch (info(operation.Code).Shape)
             {
             case Shape::VectorUnary:
             case Shape::SignMask:
@@ -65,15 +65,15 @@ namespace bjit::bil
             case Shape::VectorShift:
                 return expectType(operand(1), Type::I64, "the count");
             case Shape::ExtractLane:
-                if (op.Immediate >= laneCount(lanes))
+                if (operation.Immediate >= laneCount(lanes))
                 {
-                    return std::format("lane {} is not of {}", op.Immediate, laneFormatName(lanes));
+                    return std::format("lane {} is not of {}", operation.Immediate, laneFormatName(lanes));
                 }
-                return expectType(op.DataType, laneType(lanes), "the result");
+                return expectType(operation.DataType, laneType(lanes), "the result");
             case Shape::InsertLane:
-                if (op.Immediate >= laneCount(lanes))
+                if (operation.Immediate >= laneCount(lanes))
                 {
-                    return std::format("lane {} is not of {}", op.Immediate, laneFormatName(lanes));
+                    return std::format("lane {} is not of {}", operation.Immediate, laneFormatName(lanes));
                 }
                 return expectType(operand(1), laneType(lanes), "the lane");
             default:
@@ -81,41 +81,41 @@ namespace bjit::bil
             }
         }
 
-        // What op's shape requires of its operands and immediates.
-        Problem checkShape(const Block& block, const Op& op)
+        // What operation's shape requires of its operands and immediates.
+        Problem checkShape(const Block& block, const Operation& operation)
         {
             const auto operand = [&](std::uint32_t i)
             {
-                return block.Ops[op.Operands[i]].DataType;
+                return block.Operations[operation.Operands[i]].DataType;
             };
-            const unsigned width = bitWidth(op.DataType);
-            switch (info(op.Code).Shape)
+            const unsigned width = bitWidth(operation.DataType);
+            switch (info(operation.Code).Shape)
             {
             case Shape::Constant:
-                if (width < 64 && (op.Immediate >> width) != 0)
+                if (width < 64 && (operation.Immediate >> width) != 0)
                 {
-                    return std::format("constant 0x{:X} does not fit {}", op.Immediate, typeName(op.DataType));
+                    return std::format("constant 0x{:X} does not fit {}", operation.Immediate, typeName(operation.DataType));
                 }
                 // An f80's sign and exponent are in Auxiliary.
-                if (op.DataType == Type::F80 && op.Auxiliary > 0xFFFF)
+                if (operation.DataType == Type::F80 && operation.Auxiliary > 0xFFFF)
                 {
-                    return std::format("sign and exponent 0x{:X} do not fit f80", op.Auxiliary);
+                    return std::format("sign and exponent 0x{:X} do not fit f80", operation.Auxiliary);
                 }
                 return std::nullopt;
             case Shape::GetState:
-                if (auto problem = checkSlot(block, op.Immediate))
+                if (auto problem = checkSlot(block, operation.Immediate))
                 {
                     return problem;
                 }
-                return expectType(op.DataType, block.Layout->slot(static_cast<std::uint32_t>(op.Immediate)).DataType, "the result");
+                return expectType(operation.DataType, block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the result");
             case Shape::SetState:
-                if (auto problem = checkSlot(block, op.Immediate))
+                if (auto problem = checkSlot(block, operation.Immediate))
                 {
                     return problem;
                 }
-                return expectType(operand(0), block.Layout->slot(static_cast<std::uint32_t>(op.Immediate)).DataType, "the value");
+                return expectType(operand(0), block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the value");
             case Shape::GetStateAt:
-                if (auto problem = checkArray(block, op))
+                if (auto problem = checkArray(block, operation))
                 {
                     return problem;
                 }
@@ -123,9 +123,9 @@ namespace bjit::bil
                 {
                     return problem;
                 }
-                return expectType(op.DataType, block.Layout->slot(static_cast<std::uint32_t>(op.Immediate)).DataType, "the result");
+                return expectType(operation.DataType, block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the result");
             case Shape::SetStateAt:
-                if (auto problem = checkArray(block, op))
+                if (auto problem = checkArray(block, operation))
                 {
                     return problem;
                 }
@@ -133,41 +133,41 @@ namespace bjit::bil
                 {
                     return problem;
                 }
-                return expectType(operand(1), block.Layout->slot(static_cast<std::uint32_t>(op.Immediate)).DataType, "the value");
+                return expectType(operand(1), block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the value");
             case Shape::Extract:
-                if (!isIn(operand(0), BitTypeMask) || op.Auxiliary == 0 || op.Auxiliary > width || op.Immediate + op.Auxiliary > bitWidth(operand(0)))
+                if (!isIn(operand(0), BitTypeMask) || operation.Auxiliary == 0 || operation.Auxiliary > width || operation.Immediate + operation.Auxiliary > bitWidth(operand(0)))
                 {
-                    return std::format("bits {}+{} of {} do not fit {}", op.Immediate, op.Auxiliary, typeName(operand(0)), typeName(op.DataType));
+                    return std::format("bits {}+{} of {} do not fit {}", operation.Immediate, operation.Auxiliary, typeName(operand(0)), typeName(operation.DataType));
                 }
                 return std::nullopt;
             case Shape::Insert:
-                if (auto problem = expectType(operand(0), op.DataType, "the value"))
+                if (auto problem = expectType(operand(0), operation.DataType, "the value"))
                 {
                     return problem;
                 }
-                if (!isIn(operand(1), BitTypeMask) || op.Auxiliary == 0 || op.Auxiliary > bitWidth(operand(1)) || op.Immediate + op.Auxiliary > width)
+                if (!isIn(operand(1), BitTypeMask) || operation.Auxiliary == 0 || operation.Auxiliary > bitWidth(operand(1)) || operation.Immediate + operation.Auxiliary > width)
                 {
-                    return std::format("bits {}+{} of {} do not fit {}", op.Immediate, op.Auxiliary, typeName(operand(1)), typeName(op.DataType));
+                    return std::format("bits {}+{} of {} do not fit {}", operation.Immediate, operation.Auxiliary, typeName(operand(1)), typeName(operation.DataType));
                 }
                 return std::nullopt;
             case Shape::Unary:
-                return expectType(operand(0), op.DataType, "the operand");
+                return expectType(operand(0), operation.DataType, "the operand");
             case Shape::Binary:
-                if (auto problem = expectType(operand(0), op.DataType, "operand 0"))
+                if (auto problem = expectType(operand(0), operation.DataType, "operand 0"))
                 {
                     return problem;
                 }
-                return expectType(operand(1), op.DataType, "operand 1");
+                return expectType(operand(1), operation.DataType, "operand 1");
             case Shape::Extend:
                 if (!isIn(operand(0), BitTypeMask) || bitWidth(operand(0)) >= width)
                 {
-                    return std::format("{} does not extend to {}", typeName(operand(0)), typeName(op.DataType));
+                    return std::format("{} does not extend to {}", typeName(operand(0)), typeName(operation.DataType));
                 }
                 return std::nullopt;
             case Shape::Truncate:
                 if (!isIn(operand(0), IntegerTypeMask) || bitWidth(operand(0)) <= width)
                 {
-                    return std::format("{} does not truncate to {}", typeName(operand(0)), typeName(op.DataType));
+                    return std::format("{} does not truncate to {}", typeName(operand(0)), typeName(operation.DataType));
                 }
                 return std::nullopt;
             case Shape::Compare:
@@ -183,46 +183,46 @@ namespace bjit::bil
                 {
                     return problem;
                 }
-                if (auto problem = expectType(operand(1), op.DataType, "operand 1"))
+                if (auto problem = expectType(operand(1), operation.DataType, "operand 1"))
                 {
                     return problem;
                 }
-                return expectType(operand(2), op.DataType, "operand 2");
+                return expectType(operand(2), operation.DataType, "operand 2");
             case Shape::Load:
             case Shape::Store:
-                if (op.Auxiliary > static_cast<std::uint32_t>(Ordering::Device))
+                if (operation.Auxiliary > static_cast<std::uint32_t>(Ordering::Device))
                 {
-                    return std::format("ordering {} is unknown", op.Auxiliary);
+                    return std::format("ordering {} is unknown", operation.Auxiliary);
                 }
                 if (auto problem = expectType(operand(0), Type::I32, "the address"))
                 {
                     return problem;
                 }
-                if (info(op.Code).Shape == Shape::Store)
+                if (info(operation.Code).Shape == Shape::Store)
                 {
-                    return expectType(operand(1), op.DataType, "the value");
+                    return expectType(operand(1), operation.DataType, "the value");
                 }
                 return std::nullopt;
             case Shape::AtomicRMW:
-                if (op.Immediate >= static_cast<std::uint64_t>(AtomicOperation::Count))
+                if (operation.Immediate >= static_cast<std::uint64_t>(AtomicOperation::Count))
                 {
-                    return std::format("atomic operation {} is unknown", op.Immediate);
+                    return std::format("atomic operation {} is unknown", operation.Immediate);
                 }
                 if (auto problem = expectType(operand(0), Type::I32, "the address"))
                 {
                     return problem;
                 }
-                return expectType(operand(1), op.DataType, "the value");
+                return expectType(operand(1), operation.DataType, "the value");
             case Shape::CmpXchg:
                 if (auto problem = expectType(operand(0), Type::I32, "the address"))
                 {
                     return problem;
                 }
-                if (auto problem = expectType(operand(1), op.DataType, "the expected value"))
+                if (auto problem = expectType(operand(1), operation.DataType, "the expected value"))
                 {
                     return problem;
                 }
-                return expectType(operand(2), op.DataType, "the desired value");
+                return expectType(operand(2), operation.DataType, "the desired value");
             case Shape::Plain:
                 return std::nullopt;
             case Shape::Conditional:
@@ -230,31 +230,31 @@ namespace bjit::bil
             case Shape::Target:
                 return expectType(operand(0), Type::I32, "the target");
             case Shape::FloatUnary:
-                return expectType(operand(0), op.DataType, "the operand");
+                return expectType(operand(0), operation.DataType, "the operand");
             case Shape::FloatBinary:
-                if (auto problem = expectType(operand(0), op.DataType, "operand 0"))
+                if (auto problem = expectType(operand(0), operation.DataType, "operand 0"))
                 {
                     return problem;
                 }
-                return expectType(operand(1), op.DataType, "operand 1");
+                return expectType(operand(1), operation.DataType, "operand 1");
             case Shape::RoundedUnary:
-                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
+                if (auto problem = expectType(operand(0), operation.DataType, "the operand"))
                 {
                     return problem;
                 }
-                return expectType(operand(1), environmentType(op.DataType, op.DataType), "the environment");
+                return expectType(operand(1), environmentType(operation.DataType, operation.DataType), "the environment");
             case Shape::RoundedBinary:
-                if (auto problem = expectType(operand(0), op.DataType, "operand 0"))
+                if (auto problem = expectType(operand(0), operation.DataType, "operand 0"))
                 {
                     return problem;
                 }
-                if (auto problem = expectType(operand(1), op.DataType, "operand 1"))
+                if (auto problem = expectType(operand(1), operation.DataType, "operand 1"))
                 {
                     return problem;
                 }
-                return expectType(operand(2), environmentType(op.DataType, op.DataType), "the environment");
+                return expectType(operand(2), environmentType(operation.DataType, operation.DataType), "the environment");
             case Shape::FloatRound:
-                if (auto problem = expectType(operand(0), op.DataType, "the operand"))
+                if (auto problem = expectType(operand(0), operation.DataType, "the operand"))
                 {
                     return problem;
                 }
@@ -267,13 +267,13 @@ namespace bjit::bil
                 return expectType(operand(1), operand(0), "operand 1");
             case Shape::FloatToInt:
             case Shape::FloatConvert:
-                if (!isIn(operand(0), FloatTypeMask) || operand(0) == op.DataType)
+                if (!isIn(operand(0), FloatTypeMask) || operand(0) == operation.DataType)
                 {
-                    return std::format("{} does not convert to {}", typeName(operand(0)), typeName(op.DataType));
+                    return std::format("{} does not convert to {}", typeName(operand(0)), typeName(operation.DataType));
                 }
-                if (op.Code == Opcode::FConvert)
+                if (operation.Code == Opcode::FConvert)
                 {
-                    return expectType(operand(1), environmentType(operand(0), op.DataType), "the environment");
+                    return expectType(operand(1), environmentType(operand(0), operation.DataType), "the environment");
                 }
                 return std::nullopt;
             case Shape::IntToFloat:
@@ -283,9 +283,9 @@ namespace bjit::bil
                 }
                 return expectType(operand(1), Type::I32, "the rounding mode");
             case Shape::Bitcast:
-                if (bitWidth(operand(0)) != width || operand(0) == op.DataType)
+                if (bitWidth(operand(0)) != width || operand(0) == operation.DataType)
                 {
-                    return std::format("{} does not bitcast to {}", typeName(operand(0)), typeName(op.DataType));
+                    return std::format("{} does not bitcast to {}", typeName(operand(0)), typeName(operation.DataType));
                 }
                 return std::nullopt;
             case Shape::UnpackF80:
@@ -297,42 +297,42 @@ namespace bjit::bil
             case Shape::PackF80:
                 return expectType(operand(0), Type::F80, "the operand");
             default:
-                return checkVector(block, op);
+                return checkVector(block, operation);
             }
         }
 
-        Problem checkOp(const Block& block, std::uint32_t index)
+        Problem checkOperation(const Block& block, std::uint32_t index)
         {
-            const Op& op = block.Ops[index];
-            if (op.Code >= Opcode::Count)
+            const Operation& operation = block.Operations[index];
+            if (operation.Code >= Opcode::Count)
             {
-                return std::format("opcode {} is unknown", static_cast<unsigned>(op.Code));
+                return std::format("opcode {} is unknown", static_cast<unsigned>(operation.Code));
             }
-            const OpcodeInfo& opcode = info(op.Code);
+            const OpcodeInfo& opcode = info(operation.Code);
             for (std::uint32_t i = 0; i < opcode.OperandCount; i++)
             {
-                const std::uint32_t operand = op.Operands[i];
-                if (operand >= index || !info(block.Ops[operand].Code).HasResult)
+                const std::uint32_t operand = operation.Operands[i];
+                if (operand >= index || !info(block.Operations[operand].Code).HasResult)
                 {
-                    return std::format("operand {} %{} is no earlier op's result", i, operand);
+                    return std::format("operand {} %{} is no earlier operation's result", i, operand);
                 }
             }
             // Comparisons and flags compute in their operands' type, and give an i1.
             const bool byOperand = opcode.Shape == Shape::Compare || opcode.Shape == Shape::Flag || opcode.Shape == Shape::FloatCompare;
-            const Type computed = byOperand ? block.Ops[op.Operands[0]].DataType : op.DataType;
+            const Type computed = byOperand ? block.Operations[operation.Operands[0]].DataType : operation.DataType;
             if (opcode.Types != 0 && !isIn(computed, opcode.Types))
             {
                 return std::format("{} does not take {}", opcode.Name, typeName(computed));
             }
-            if (byOperand && op.DataType != Type::I1)
+            if (byOperand && operation.DataType != Type::I1)
             {
-                return std::format("the result is {}, not i1", typeName(op.DataType));
+                return std::format("the result is {}, not i1", typeName(operation.DataType));
             }
-            if (opcode.Terminator != (index + 1 == block.Ops.size()))
+            if (opcode.Terminator != (index + 1 == block.Operations.size()))
             {
-                return opcode.Terminator ? "a terminator is not last" : "the last op is no terminator";
+                return opcode.Terminator ? "a terminator is not last" : "the last operation is no terminator";
             }
-            return checkShape(block, op);
+            return checkShape(block, operation);
         }
     }
 
@@ -342,15 +342,15 @@ namespace bjit::bil
         {
             return fail(ErrorCode::InvalidArgument, std::format("bil: block 0x{:08X}: no state layout", block.Start));
         }
-        if (block.Ops.empty())
+        if (block.Operations.empty())
         {
             return fail(ErrorCode::InvalidArgument, std::format("bil: block 0x{:08X}: empty", block.Start));
         }
-        for (std::uint32_t index = 0; index < block.Ops.size(); index++)
+        for (std::uint32_t index = 0; index < block.Operations.size(); index++)
         {
-            if (auto problem = checkOp(block, index))
+            if (auto problem = checkOperation(block, index))
             {
-                return fail(ErrorCode::InvalidArgument, std::format("bil: block 0x{:08X}: op %{}: {}", block.Start, index, *problem));
+                return fail(ErrorCode::InvalidArgument, std::format("bil: block 0x{:08X}: operation %{}: {}", block.Start, index, *problem));
             }
         }
         return {};

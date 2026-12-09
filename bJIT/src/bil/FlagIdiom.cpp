@@ -4,20 +4,20 @@ namespace bjit::bil
 {
     namespace
     {
-        const Op& opAt(const Block& block, std::uint32_t value)
+        const Operation& opAt(const Block& block, std::uint32_t value)
         {
-            return block.Ops[value];
+            return block.Operations[value];
         }
 
         // Parity's inner part: popcount(trunc(root, 8)), or popcount(root) of an i8.
         bool matchCount(const Block& block, std::uint32_t value, FlagMatch& match)
         {
-            const Op& count = opAt(block, value);
+            const Operation& count = opAt(block, value);
             if (count.Code != Opcode::PopCount)
             {
                 return false;
             }
-            const Op& byte = opAt(block, count.Operands[0]);
+            const Operation& byte = opAt(block, count.Operands[0]);
             if (byte.Code == Opcode::Truncate && byte.DataType == Type::I8)
             {
                 match.Root = byte.Operands[0];
@@ -34,46 +34,46 @@ namespace bjit::bil
 
     bool isConstant(const Block& block, std::uint32_t value, std::uint64_t constant)
     {
-        const Op& op = opAt(block, value);
-        return op.Code == Opcode::Const && op.Immediate == constant;
+        const Operation& operation = opAt(block, value);
+        return operation.Code == Opcode::Const && operation.Immediate == constant;
     }
 
     FlagMatch matchFlag(const Block& block, std::uint32_t value)
     {
         FlagMatch match;
-        const Op& op = opAt(block, value);
-        switch (op.Code)
+        const Operation& operation = opAt(block, value);
+        switch (operation.Code)
         {
         case Opcode::Const:
             match.Idiom = FlagIdiom::Constant;
-            match.Index = op.Immediate;
+            match.Index = operation.Immediate;
             return match;
         case Opcode::Equal:
         case Opcode::NotEqual: {
-            if (isConstant(block, op.Operands[1], 0))
+            if (isConstant(block, operation.Operands[1], 0))
             {
-                match.Idiom = op.Code == Opcode::Equal ? FlagIdiom::Zero : FlagIdiom::NonZero;
-                match.Root = op.Operands[0];
+                match.Idiom = operation.Code == Opcode::Equal ? FlagIdiom::Zero : FlagIdiom::NonZero;
+                match.Root = operation.Operands[0];
                 return match;
             }
-            const Op& extended = opAt(block, op.Operands[0]);
-            if (op.Code == Opcode::NotEqual && extended.Code == Opcode::SignExtend)
+            const Operation& extended = opAt(block, operation.Operands[0]);
+            if (operation.Code == Opcode::NotEqual && extended.Code == Opcode::SignExtend)
             {
                 match.Idiom = FlagIdiom::Truncated;
                 match.Root = extended.Operands[0];
-                match.Wide = op.Operands[1];
+                match.Wide = operation.Operands[1];
             }
             return match;
         }
         case Opcode::Extract: {
-            if (op.Auxiliary != 1)
+            if (operation.Auxiliary != 1)
             {
                 return match;
             }
-            const Op& source = opAt(block, op.Operands[0]);
-            if (op.Immediate == 4 && source.Code == Opcode::Xor && opAt(block, source.Operands[0]).Code == Opcode::Xor)
+            const Operation& source = opAt(block, operation.Operands[0]);
+            if (operation.Immediate == 4 && source.Code == Opcode::Xor && opAt(block, source.Operands[0]).Code == Opcode::Xor)
             {
-                const Op& inner = opAt(block, source.Operands[0]);
+                const Operation& inner = opAt(block, source.Operands[0]);
                 match.Idiom = FlagIdiom::Adjust;
                 match.Left = inner.Operands[0];
                 match.Right = inner.Operands[1];
@@ -81,12 +81,12 @@ namespace bjit::bil
                 return match;
             }
             match.Idiom = FlagIdiom::Bit;
-            match.Root = op.Operands[0];
-            match.Index = op.Immediate;
+            match.Root = operation.Operands[0];
+            match.Index = operation.Immediate;
             return match;
         }
         case Opcode::Not: {
-            const Op& low = opAt(block, op.Operands[0]);
+            const Operation& low = opAt(block, operation.Operands[0]);
             if (low.Code == Opcode::Truncate && low.DataType == Type::I1 && matchCount(block, low.Operands[0], match))
             {
                 match.Idiom = FlagIdiom::Parity;
@@ -97,19 +97,19 @@ namespace bjit::bil
         case Opcode::SubBorrow:
         case Opcode::AddOverflow:
         case Opcode::SubOverflow:
-            match.Idiom = op.Code == Opcode::AddCarry || op.Code == Opcode::SubBorrow ? FlagIdiom::Carry : FlagIdiom::Overflow;
+            match.Idiom = operation.Code == Opcode::AddCarry || operation.Code == Opcode::SubBorrow ? FlagIdiom::Carry : FlagIdiom::Overflow;
             match.Root = value;
-            match.Left = op.Operands[0];
-            match.Right = op.Operands[1];
-            match.Carry = op.Operands[2];
-            match.Code = op.Code;
+            match.Left = operation.Operands[0];
+            match.Right = operation.Operands[1];
+            match.Carry = operation.Operands[2];
+            match.Code = operation.Code;
             return match;
         case Opcode::Xor:
-            if (op.DataType == Type::I1)
+            if (operation.DataType == Type::I1)
             {
                 match.Idiom = FlagIdiom::Difference;
-                match.Left = op.Operands[0];
-                match.Right = op.Operands[1];
+                match.Left = operation.Operands[0];
+                match.Right = operation.Operands[1];
             }
             return match;
         default:

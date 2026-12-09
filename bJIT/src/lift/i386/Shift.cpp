@@ -21,16 +21,16 @@ namespace bjit::lift
 
     bool Lifter::isZeroCount(Value count) const
     {
-        const bil::Op& op = m_Block.Ops[count.Index];
-        return op.Code == Opcode::Const && op.Immediate == 0;
+        const bil::Operation& operation = m_Block.Operations[count.Index];
+        return operation.Code == Opcode::Const && operation.Immediate == 0;
     }
 
     void Lifter::setFlagUnlessZero(std::uint32_t slot, Value count, Value value)
     {
-        const bil::Op& op = m_Block.Ops[count.Index];
-        if (op.Code == Opcode::Const)
+        const bil::Operation& operation = m_Block.Operations[count.Index];
+        if (operation.Code == Opcode::Const)
         {
-            if (op.Immediate != 0)
+            if (operation.Immediate != 0)
             {
                 setFlag(slot, value);
             }

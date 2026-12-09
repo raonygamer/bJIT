@@ -10,38 +10,38 @@ namespace bjit::magnum
 {
     namespace
     {
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
         using bil::Type;
 
         constexpr std::uint32_t Unchanged = 0xFFFFFFFF;
 
-        std::uint32_t widthOf(const Op& op)
+        std::uint32_t widthOf(const Operation& operation)
         {
-            return bil::bitWidth(op.DataType);
+            return bil::bitWidth(operation.DataType);
         }
 
-        // Each rule gives the value op at is the same as, or Unchanged, and may rewrite op
+        // Each rule gives the value operation at is the same as, or Unchanged, and may rewrite operation
         // into a simpler one of the same value.
         using Rule = std::uint32_t (*)(bil::Block& block, std::uint32_t at);
 
-        // trunc(x): x's low bits where an op already has them. A truncation of a wider
+        // trunc(x): x's low bits where an operation already has them. A truncation of a wider
         // one stays as it is: flag idioms, parity's among them, name the value they
         // describe through it.
         std::uint32_t truncate(bil::Block& block, std::uint32_t at)
         {
-            const Op& op = block.Ops[at];
-            return bil::lowBits(block, op.Operands[0], widthOf(op));
+            const Operation& operation = block.Operations[at];
+            return bil::lowBits(block, operation.Operands[0], widthOf(operation));
         }
 
         bool isConstant(const bil::Block& block, std::uint32_t value)
         {
-            return block.Ops[value].Code == Opcode::Const;
+            return block.Operations[value].Code == Opcode::Const;
         }
 
         std::uint64_t constantOf(const bil::Block& block, std::uint32_t value)
         {
-            return block.Ops[value].Immediate;
+            return block.Operations[value].Immediate;
         }
 
         // Whether the bits of value from offset, count of them, are known to be zero: a
@@ -49,36 +49,36 @@ namespace bjit::magnum
         // a constant or of the bits shifted up that are, or both of an or's.
         bool zeroAt(const bil::Block& block, std::uint32_t value, std::uint32_t offset, std::uint32_t count)
         {
-            const Op& op = block.Ops[value];
-            if (op.Code == Opcode::Const)
+            const Operation& operation = block.Operations[value];
+            if (operation.Code == Opcode::Const)
             {
                 const std::uint64_t mask = count >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << count) - 1;
-                return offset >= 64 || ((op.Immediate >> offset) & mask) == 0;
+                return offset >= 64 || ((operation.Immediate >> offset) & mask) == 0;
             }
-            if (op.Code == Opcode::ZeroExtend)
+            if (operation.Code == Opcode::ZeroExtend)
             {
-                return offset >= widthOf(block.Ops[op.Operands[0]]) || zeroAt(block, op.Operands[0], offset, count);
+                return offset >= widthOf(block.Operations[operation.Operands[0]]) || zeroAt(block, operation.Operands[0], offset, count);
             }
-            if (op.Code == Opcode::Truncate)
+            if (operation.Code == Opcode::Truncate)
             {
-                return zeroAt(block, op.Operands[0], offset, count);
+                return zeroAt(block, operation.Operands[0], offset, count);
             }
-            if (op.Code == Opcode::And)
+            if (operation.Code == Opcode::And)
             {
-                return zeroAt(block, op.Operands[0], offset, count) || zeroAt(block, op.Operands[1], offset, count);
+                return zeroAt(block, operation.Operands[0], offset, count) || zeroAt(block, operation.Operands[1], offset, count);
             }
-            if (op.Code == Opcode::ShiftLeft && isConstant(block, op.Operands[1]) && constantOf(block, op.Operands[1]) < widthOf(op))
+            if (operation.Code == Opcode::ShiftLeft && isConstant(block, operation.Operands[1]) && constantOf(block, operation.Operands[1]) < widthOf(operation))
             {
-                const auto shift = static_cast<std::uint32_t>(constantOf(block, op.Operands[1]));
+                const auto shift = static_cast<std::uint32_t>(constantOf(block, operation.Operands[1]));
                 if (offset + count <= shift)
                 {
                     return true;
                 }
-                return offset >= shift && zeroAt(block, op.Operands[0], offset - shift, count);
+                return offset >= shift && zeroAt(block, operation.Operands[0], offset - shift, count);
             }
-            if (op.Code == Opcode::Or)
+            if (operation.Code == Opcode::Or)
             {
-                return zeroAt(block, op.Operands[0], offset, count) && zeroAt(block, op.Operands[1], offset, count);
+                return zeroAt(block, operation.Operands[0], offset, count) && zeroAt(block, operation.Operands[1], offset, count);
             }
             return false;
         }
@@ -88,21 +88,21 @@ namespace bjit::magnum
         // FNSTSW packs the status word and SAHF unpacks it, of an or's operand where the
         // other's are zero, of what a shift left by a constant or a zero extension moved
         // there. An or that is no packing's, such as an instruction's whose flags read its
-        // bits, is left as it is: the flags' idioms name it. Then, of the op's own width,
+        // bits, is left as it is: the flags' idioms name it. Then, of the operation's own width,
         // as trunc.
         std::uint32_t extract(bil::Block& block, std::uint32_t at)
         {
-            Op& op = block.Ops[at];
+            Operation& operation = block.Operations[at];
             bool packed = false;
             for (;;)
             {
-                const Op& from = block.Ops[op.Operands[0]];
-                const auto offset = static_cast<std::uint32_t>(op.Immediate);
-                const auto count = static_cast<std::uint32_t>(op.Auxiliary);
+                const Operation& from = block.Operations[operation.Operands[0]];
+                const auto offset = static_cast<std::uint32_t>(operation.Immediate);
+                const auto count = static_cast<std::uint32_t>(operation.Auxiliary);
                 if (from.Code == Opcode::Extract)
                 {
-                    op.Operands[0] = from.Operands[0];
-                    op.Immediate += from.Immediate;
+                    operation.Operands[0] = from.Operands[0];
+                    operation.Immediate += from.Immediate;
                     packed = true;
                     continue;
                 }
@@ -112,12 +112,12 @@ namespace bjit::magnum
                     const auto high = low + static_cast<std::uint32_t>(from.Auxiliary);
                     if (offset >= low && offset + count <= high)
                     {
-                        op.Operands[0] = from.Operands[1];
-                        op.Immediate = offset - low;
+                        operation.Operands[0] = from.Operands[1];
+                        operation.Immediate = offset - low;
                     }
                     else if (offset + count <= low || offset >= high)
                     {
-                        op.Operands[0] = from.Operands[0];
+                        operation.Operands[0] = from.Operands[0];
                     }
                     else
                     {
@@ -132,32 +132,32 @@ namespace bjit::magnum
                 }
                 if (from.Code == Opcode::Or && zeroAt(block, from.Operands[0], offset, count))
                 {
-                    op.Operands[0] = from.Operands[1];
+                    operation.Operands[0] = from.Operands[1];
                     continue;
                 }
                 if (from.Code == Opcode::Or && zeroAt(block, from.Operands[1], offset, count))
                 {
-                    op.Operands[0] = from.Operands[0];
+                    operation.Operands[0] = from.Operands[0];
                     continue;
                 }
                 if (from.Code == Opcode::ShiftLeft && isConstant(block, from.Operands[1]) && constantOf(block, from.Operands[1]) <= offset)
                 {
-                    op.Immediate = offset - constantOf(block, from.Operands[1]);
-                    op.Operands[0] = from.Operands[0];
+                    operation.Immediate = offset - constantOf(block, from.Operands[1]);
+                    operation.Operands[0] = from.Operands[0];
                     continue;
                 }
-                if (from.Code == Opcode::ZeroExtend && offset + count <= widthOf(block.Ops[from.Operands[0]]))
+                if (from.Code == Opcode::ZeroExtend && offset + count <= widthOf(block.Operations[from.Operands[0]]))
                 {
-                    op.Operands[0] = from.Operands[0];
+                    operation.Operands[0] = from.Operands[0];
                     continue;
                 }
                 break;
             }
-            if (op.Immediate != 0 || op.Auxiliary != widthOf(op))
+            if (operation.Immediate != 0 || operation.Auxiliary != widthOf(operation))
             {
                 return Unchanged;
             }
-            return bil::lowBits(block, op.Operands[0], widthOf(op));
+            return bil::lowBits(block, operation.Operands[0], widthOf(operation));
         }
 
         // An extension to the width its operand already has: the operand. An extension of
@@ -165,17 +165,17 @@ namespace bjit::magnum
         // name the value at the instruction's own width through them.
         std::uint32_t extend(bil::Block& block, std::uint32_t at)
         {
-            const Op& op = block.Ops[at];
-            return widthOf(block.Ops[op.Operands[0]]) == widthOf(op) ? op.Operands[0] : Unchanged;
+            const Operation& operation = block.Operations[at];
+            return widthOf(block.Operations[operation.Operands[0]]) == widthOf(operation) ? operation.Operands[0] : Unchanged;
         }
 
-        std::uint64_t maskOf(const Op& op)
+        std::uint64_t maskOf(const Operation& operation)
         {
-            const std::uint32_t width = widthOf(op);
+            const std::uint32_t width = widthOf(operation);
             return width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
         }
 
-        // The operation on constants that an integer op is, folded into a constant of its
+        // The operation on constants that an integer operation is, folded into a constant of its
         // type.
         using Fold = std::uint64_t (*)(std::uint64_t left, std::uint64_t right, std::uint32_t width);
 
@@ -232,80 +232,80 @@ namespace bjit::magnum
         } },
         };
 
-        // An integer op of constants as the constant it computes, in place, where nothing
-        // that describes a flag reads it: flag idioms name the op whose flags they are.
+        // An integer operation of constants as the constant it computes, in place, where nothing
+        // that describes a flag reads it: flag idioms name the operation whose flags they are.
         void fold(bil::Block& block, std::uint32_t at)
         {
-            Op& op = block.Ops[at];
-            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
-            if (!bil::isIn(op.DataType, bil::IntegerTypeMask) || operandCount == 0)
+            Operation& operation = block.Operations[at];
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
+            if (!bil::isIn(operation.DataType, bil::IntegerTypeMask) || operandCount == 0)
             {
                 return;
             }
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
-                if (!isConstant(block, op.Operands[i]))
+                if (!isConstant(block, operation.Operands[i]))
                 {
                     return;
                 }
             }
-            const std::uint64_t left = constantOf(block, op.Operands[0]);
+            const std::uint64_t left = constantOf(block, operation.Operands[0]);
             std::uint64_t result = 0;
-            if (op.Code == Opcode::ZeroExtend || op.Code == Opcode::Truncate)
+            if (operation.Code == Opcode::ZeroExtend || operation.Code == Opcode::Truncate)
             {
                 result = left;
             }
-            else if (op.Code == Opcode::SignExtend)
+            else if (operation.Code == Opcode::SignExtend)
             {
-                result = static_cast<std::uint64_t>(signedOf(left, widthOf(block.Ops[op.Operands[0]])));
+                result = static_cast<std::uint64_t>(signedOf(left, widthOf(block.Operations[operation.Operands[0]])));
             }
             else
             {
                 const auto found = std::ranges::find_if(FoldTable, [&](const auto& entry)
                 {
-                    return entry.first == op.Code;
+                    return entry.first == operation.Code;
                 });
                 if (found == std::end(FoldTable))
                 {
                     return;
                 }
-                result = found->second(left, operandCount > 1 ? constantOf(block, op.Operands[1]) : 0, widthOf(op));
+                result = found->second(left, operandCount > 1 ? constantOf(block, operation.Operands[1]) : 0, widthOf(operation));
             }
-            op = { .Code = Opcode::Const, .DataType = op.DataType, .Operands = {}, .Immediate = result & maskOf(op), .Auxiliary = 0, .Source = op.Source };
+            operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = result & maskOf(operation), .Auxiliary = 0, .Source = operation.Source };
         }
 
         // select(c, a, b) of a constant c: a or b.
         std::uint32_t select(bil::Block& block, std::uint32_t at)
         {
-            const Op& op = block.Ops[at];
-            if (!isConstant(block, op.Operands[0]))
+            const Operation& operation = block.Operations[at];
+            if (!isConstant(block, operation.Operands[0]))
             {
                 return Unchanged;
             }
-            return constantOf(block, op.Operands[0]) != 0 ? op.Operands[1] : op.Operands[2];
+            return constantOf(block, operation.Operands[0]) != 0 ? operation.Operands[1] : operation.Operands[2];
         }
 
         // and(and(x, a), b) where b keeps every bit of a: and(x, a). The x87's register
         // indices are masked so at each read.
         std::uint32_t mask(bil::Block& block, std::uint32_t at)
         {
-            const Op& op = block.Ops[at];
-            const std::uint32_t inner = op.Operands[0];
-            const Op& innerOp = block.Ops[inner];
-            if (!isConstant(block, op.Operands[1]) || innerOp.Code != Opcode::And || !isConstant(block, innerOp.Operands[1]))
+            const Operation& operation = block.Operations[at];
+            const std::uint32_t inner = operation.Operands[0];
+            const Operation& innerOperation = block.Operations[inner];
+            if (!isConstant(block, operation.Operands[1]) || innerOperation.Code != Opcode::And || !isConstant(block, innerOperation.Operands[1]))
             {
                 return Unchanged;
             }
-            const std::uint64_t kept = constantOf(block, innerOp.Operands[1]);
-            return (kept & constantOf(block, op.Operands[1])) == kept ? inner : Unchanged;
+            const std::uint64_t kept = constantOf(block, innerOperation.Operands[1]);
+            return (kept & constantOf(block, operation.Operands[1])) == kept ? inner : Unchanged;
         }
 
         // unpackf80(packf80lo(x), packf80hi(x)): x, as FRSTOR reads what FNSAVE wrote.
         std::uint32_t unpack(bil::Block& block, std::uint32_t at)
         {
-            const Op& op = block.Ops[at];
-            const Op& low = block.Ops[op.Operands[0]];
-            const Op& high = block.Ops[op.Operands[1]];
+            const Operation& operation = block.Operations[at];
+            const Operation& low = block.Operations[operation.Operands[0]];
+            const Operation& high = block.Operations[operation.Operands[1]];
             if (low.Code != Opcode::PackF80Low || high.Code != Opcode::PackF80High || low.Operands[0] != high.Operands[0])
             {
                 return Unchanged;
@@ -318,7 +318,7 @@ namespace bjit::magnum
             Opcode Code;
             Rule Apply;
             // Whether it applies to values a flag's computation reads, whose idioms name
-            // the op they describe.
+            // the operation they describe.
             bool Described;
         };
 
@@ -351,39 +351,39 @@ namespace bjit::magnum
         thread_local std::vector<bool> s_Described;
         std::vector<std::uint32_t>& replacement = s_Replacement;
         std::vector<bool>& described = s_Described;
-        replacement.resize(block.Ops.size());
-        // The values a flag's computation reads, from the i1s back: those that stay ops.
-        described.assign(block.Ops.size(), false);
-        for (std::uint32_t at = static_cast<std::uint32_t>(block.Ops.size()); at-- > 0;)
+        replacement.resize(block.Operations.size());
+        // The values a flag's computation reads, from the i1s back: those that stay operations.
+        described.assign(block.Operations.size(), false);
+        for (std::uint32_t at = static_cast<std::uint32_t>(block.Operations.size()); at-- > 0;)
         {
-            const Op& op = block.Ops[at];
-            if (op.DataType != Type::I1 && !described[at])
+            const Operation& operation = block.Operations[at];
+            if (operation.DataType != Type::I1 && !described[at])
             {
                 continue;
             }
-            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
-                described[op.Operands[i]] = true;
+                described[operation.Operands[i]] = true;
             }
         }
-        for (std::uint32_t at = 0; at < block.Ops.size(); at++)
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
-            Op& op = block.Ops[at];
+            Operation& operation = block.Operations[at];
             replacement[at] = at;
-            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
-                op.Operands[i] = replacement[op.Operands[i]];
+                operation.Operands[i] = replacement[operation.Operands[i]];
             }
-            if (!described[at] && op.Code != Opcode::Store && op.Code != Opcode::SetState)
+            if (!described[at] && operation.Code != Opcode::Store && operation.Code != Opcode::SetState)
             {
                 fold(block, at);
             }
-            if (const Rule rule = ruleOf(op.Code, described[at]))
+            if (const Rule rule = ruleOf(operation.Code, described[at]))
             {
                 const std::uint32_t same = rule(block, at);
-                if (same != Unchanged && block.Ops[same].DataType == op.DataType)
+                if (same != Unchanged && block.Operations[same].DataType == operation.DataType)
                 {
                     replacement[at] = same;
                 }

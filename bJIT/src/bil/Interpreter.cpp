@@ -1004,93 +1004,93 @@ namespace bjit::bil
         // How each opcode's handler is chosen, and its immediates made ready for it: a
         // selector per opcode, from a table as the handlers are.
 
-        using Selector = Handler (*)(const Block&, const Op&, Instruction&);
+        using Selector = Handler (*)(const Block&, const Operation&, Instruction&);
 
-        Handler byResultType(const Block&, const Op& op, Instruction&)
+        Handler byResultType(const Block&, const Operation& operation, Instruction&)
         {
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
-        Handler byOperandType(const Block& block, const Op& op, Instruction&)
+        Handler byOperandType(const Block& block, const Operation& operation, Instruction&)
         {
-            return s_HandlerTable[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
+            return s_HandlerTable[at(operation.Code)][at(block.Operations[operation.Operands[0]].DataType)];
         }
 
-        Handler slotAccess(const Block& block, const Op& op, Instruction& instruction)
+        Handler slotAccess(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            const Slot& slot = block.Layout->slot(static_cast<std::uint32_t>(op.Immediate));
+            const Slot& slot = block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate));
             instruction.Immediate = slot.Home.Offset;
             instruction.Auxiliary = slot.Home.Bit;
-            return s_HandlerTable[at(op.Code)][at(slot.DataType)];
+            return s_HandlerTable[at(operation.Code)][at(slot.DataType)];
         }
 
-        Handler slotArrayAccess(const Block& block, const Op& op, Instruction& instruction)
+        Handler slotArrayAccess(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            const SlotArray& array = *block.Layout->arrayAt(static_cast<std::uint32_t>(op.Immediate));
+            const SlotArray& array = *block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
             const Slot& first = block.Layout->slot(array.First);
             instruction.Immediate = first.Home.Offset | (std::uint64_t{ array.Stride } << 32);
             instruction.Auxiliary = array.Length;
-            return s_HandlerTable[at(op.Code)][at(first.DataType)];
+            return s_HandlerTable[at(operation.Code)][at(first.DataType)];
         }
 
-        Handler bitField(const Block&, const Op& op, Instruction& instruction)
+        Handler bitField(const Block&, const Operation& operation, Instruction& instruction)
         {
-            instruction.Immediate = lowBits(op.Auxiliary);
-            instruction.Auxiliary = static_cast<std::uint32_t>(op.Immediate);
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            instruction.Immediate = lowBits(operation.Auxiliary);
+            instruction.Auxiliary = static_cast<std::uint32_t>(operation.Immediate);
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
-        Handler truncation(const Block&, const Op& op, Instruction& instruction)
+        Handler truncation(const Block&, const Operation& operation, Instruction& instruction)
         {
-            instruction.Immediate = lowBits(bitWidth(op.DataType));
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            instruction.Immediate = lowBits(bitWidth(operation.DataType));
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
-        Handler signExtension(const Block& block, const Op& op, Instruction& instruction)
+        Handler signExtension(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            instruction.Auxiliary = 64 - bitWidth(block.Ops[op.Operands[0]].DataType);
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            instruction.Auxiliary = 64 - bitWidth(block.Operations[operation.Operands[0]].DataType);
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
-        Handler load(const Block&, const Op& op, Instruction&)
+        Handler load(const Block&, const Operation& operation, Instruction&)
         {
-            return LoadTable[op.Auxiliary][at(op.DataType)];
+            return LoadTable[operation.Auxiliary][at(operation.DataType)];
         }
 
-        Handler store(const Block&, const Op& op, Instruction&)
+        Handler store(const Block&, const Operation& operation, Instruction&)
         {
-            return StoreTable[op.Auxiliary][at(op.DataType)];
+            return StoreTable[operation.Auxiliary][at(operation.DataType)];
         }
 
-        Handler atomic(const Block&, const Op& op, Instruction&)
+        Handler atomic(const Block&, const Operation& operation, Instruction&)
         {
-            return AtomicTable[op.Immediate][at(op.DataType)];
+            return AtomicTable[operation.Immediate][at(operation.DataType)];
         }
 
         // ftoi: Auxiliary is the result's width.
-        Handler floatToInt(const Block& block, const Op& op, Instruction& instruction)
+        Handler floatToInt(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            instruction.Auxiliary = bitWidth(op.DataType);
-            return s_HandlerTable[at(op.Code)][at(block.Ops[op.Operands[0]].DataType)];
+            instruction.Auxiliary = bitWidth(operation.DataType);
+            return s_HandlerTable[at(operation.Code)][at(block.Operations[operation.Operands[0]].DataType)];
         }
 
         // itof: Auxiliary is the operand's width.
-        Handler intToFloat(const Block& block, const Op& op, Instruction& instruction)
+        Handler intToFloat(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            instruction.Auxiliary = bitWidth(block.Ops[op.Operands[0]].DataType);
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            instruction.Auxiliary = bitWidth(block.Operations[operation.Operands[0]].DataType);
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
         // fconvert: Auxiliary is the operand's type.
-        Handler floatConversion(const Block& block, const Op& op, Instruction& instruction)
+        Handler floatConversion(const Block& block, const Operation& operation, Instruction& instruction)
         {
-            instruction.Auxiliary = static_cast<std::uint32_t>(block.Ops[op.Operands[0]].DataType);
-            return s_HandlerTable[at(op.Code)][at(op.DataType)];
+            instruction.Auxiliary = static_cast<std::uint32_t>(block.Operations[operation.Operands[0]].DataType);
+            return s_HandlerTable[at(operation.Code)][at(operation.DataType)];
         }
 
-        Handler byLaneFormat(const Block&, const Op& op, Instruction&)
+        Handler byLaneFormat(const Block&, const Operation& operation, Instruction&)
         {
-            return vectorUnit()[at(op.Code)][op.Auxiliary];
+            return vectorUnit()[at(operation.Code)][operation.Auxiliary];
         }
 
         std::array<Selector, OpcodeCount> makeSelectors() noexcept
@@ -1149,22 +1149,22 @@ namespace bjit::bil
             return std::unexpected(verified.error());
         }
         PreparedBlock prepared{ .Start = block.Start, .Instructions = {} };
-        prepared.Instructions.reserve(block.Ops.size());
-        for (std::uint32_t index = 0; index < block.Ops.size(); index++)
+        prepared.Instructions.reserve(block.Operations.size());
+        for (std::uint32_t index = 0; index < block.Operations.size(); index++)
         {
-            const Op& op = block.Ops[index];
+            const Operation& operation = block.Operations[index];
             Instruction instruction{
                 .Run = nullptr,
                 .Result = index,
-                .Operands = op.Operands,
-                .Immediate = op.Immediate,
-                .Auxiliary = op.Auxiliary,
-                .Source = op.Source
+                .Operands = operation.Operands,
+                .Immediate = operation.Immediate,
+                .Auxiliary = operation.Auxiliary,
+                .Source = operation.Source
             };
-            instruction.Run = s_SelectorTable[at(op.Code)](block, op, instruction);
+            instruction.Run = s_SelectorTable[at(operation.Code)](block, operation, instruction);
             if (instruction.Run == nullptr)
             {
-                return fail(ErrorCode::Unsupported, std::format("bil: block 0x{:08X}: op %{}: no handler for {}.{}", block.Start, index, info(op.Code).Name, typeName(op.DataType)));
+                return fail(ErrorCode::Unsupported, std::format("bil: block 0x{:08X}: operation %{}: no handler for {}.{}", block.Start, index, info(operation.Code).Name, typeName(operation.DataType)));
             }
             prepared.Instructions.push_back(instruction);
         }

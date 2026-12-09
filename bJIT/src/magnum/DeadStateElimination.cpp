@@ -12,8 +12,8 @@ namespace bjit::magnum
 {
     namespace
     {
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
 
         // A slot of an array a later write covers, before anything reads the array: at an
         // index of the form At, by a value of Width bits.
@@ -35,7 +35,7 @@ namespace bjit::magnum
             return bil::indexOf(block, index, array.Length);
         }
 
-        // The ops where every slot is seen at its home: side exits, faults raised and the
+        // The operations where every slot is seen at its home: side exits, faults raised and the
         // ways out of the block. A barrier sees those it names.
         bool seesAllState(Opcode code)
         {
@@ -73,36 +73,36 @@ namespace bjit::magnum
             }
             return found;
         };
-        const auto dead = [&](Op& op)
+        const auto dead = [&](Operation& operation)
         {
-            // A constant nothing uses takes its place, for eliminateDeadOps to remove.
-            op = { .Code = Opcode::Const, .DataType = bil::Type::I1, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = op.Source };
+            // A constant nothing uses takes its place, for eliminateDeadOperations to remove.
+            operation = { .Code = Opcode::Const, .DataType = bil::Type::I1, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = operation.Source };
         };
-        for (std::uint32_t at = static_cast<std::uint32_t>(block.Ops.size()); at-- > 0;)
+        for (std::uint32_t at = static_cast<std::uint32_t>(block.Operations.size()); at-- > 0;)
         {
-            Op& op = block.Ops[at];
-            const auto slot = static_cast<std::uint32_t>(op.Immediate);
-            if (op.Code == Opcode::SetState)
+            Operation& operation = block.Operations[at];
+            const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+            if (operation.Code == Opcode::SetState)
             {
-                const unsigned width = bil::bitWidth(op.DataType);
+                const unsigned width = bil::bitWidth(operation.DataType);
                 const bil::SlotArray* array = block.Layout->arrayOf(slot);
                 // A slot of an array, written at its number, covers the indexes that reach it.
                 const bool covers = array && std::has_single_bit(array->Length) && cover(array->First, { .Base = bil::Offset::Absolute, .Constant = slot - array->First }, width);
                 if (!read[slot] || covers)
                 {
-                    dead(op);
+                    dead(operation);
                 }
                 read[slot] = false;
             }
-            else if (op.Code == Opcode::SetStateAt)
+            else if (operation.Code == Opcode::SetStateAt)
             {
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
-                if (const std::optional<bil::Offset> at = coverable(block, *array, op.Operands[0]); at && cover(array->First, *at, bil::bitWidth(op.DataType)))
+                if (const std::optional<bil::Offset> at = coverable(block, *array, operation.Operands[0]); at && cover(array->First, *at, bil::bitWidth(operation.DataType)))
                 {
-                    dead(op);
+                    dead(operation);
                 }
             }
-            else if (op.Code == Opcode::GetState)
+            else if (operation.Code == Opcode::GetState)
             {
                 read[slot] = true;
                 if (const bil::SlotArray* array = block.Layout->arrayOf(slot))
@@ -110,17 +110,17 @@ namespace bjit::magnum
                     uncover(array->First);
                 }
             }
-            else if (op.Code == Opcode::GetStateAt)
+            else if (operation.Code == Opcode::GetStateAt)
             {
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
                 std::fill_n(read.begin() + array->First, array->Length, true);
                 uncover(array->First);
             }
-            else if (op.Code == Opcode::Barrier)
+            else if (operation.Code == Opcode::Barrier)
             {
                 for (std::uint32_t named = 0; named < slotCount; named++)
                 {
-                    if (bil::namesSlot(op, named))
+                    if (bil::namesSlot(operation, named))
                     {
                         read[named] = true;
                         if (const bil::SlotArray* array = block.Layout->arrayOf(named))
@@ -130,7 +130,7 @@ namespace bjit::magnum
                     }
                 }
             }
-            else if (seesAllState(op.Code))
+            else if (seesAllState(operation.Code))
             {
                 std::fill(read.begin(), read.end(), true);
                 covered.clear();

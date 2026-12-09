@@ -1316,7 +1316,7 @@ namespace bjit::tests
             });
             // Instructions the host runs as its own, between selected ones that read and write
             // what they do: shifts and IMUL whose flags the next instruction overwrites, a
-            // register their ops read, FNSTSW AX's half of EAX, and a string instruction.
+            // register their operations read, FNSTSW AX's half of EAX, and a string instruction.
             expectSame("cvttss2si; shl, shr, imul with dead flags; fnstsw ax; stosd", [](A& a)
             {
                 ssePrologue(a);

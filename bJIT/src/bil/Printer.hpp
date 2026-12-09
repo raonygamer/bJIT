@@ -7,8 +7,8 @@
 
 namespace bjit::bil
 {
-    // A block as text, for logs and code maps: a line per op, each guest instruction's
-    // ops after a line with its address, slots by number and by the layout's name:
+    // A block as text, for logs and code maps: a line per operation, each guest instruction's
+    // operations after a line with its address, slots by number and by the layout's name:
     //
     //   ; 0x00011000
     //   %0 = getstate s3 (EBX)
@@ -17,6 +17,6 @@ namespace bjit::bil
     //   setstate s3 (EBX), %2
     std::string print(const Block& block);
 
-    // The op at index, as print writes it, without indent.
-    std::string printOp(const Block& block, std::uint32_t index);
+    // The operation at index, as print writes it, without indent.
+    std::string printOperation(const Block& block, std::uint32_t index);
 }

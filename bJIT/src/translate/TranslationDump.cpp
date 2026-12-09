@@ -63,7 +63,7 @@ namespace bjit
             return text;
         }
 
-        // bIL's lines, each instruction's ops after a line naming its address.
+        // bIL's lines, each instruction's operations after a line naming its address.
         void printIL(Lines& lines, const bil::Block& block)
         {
             const std::string printed = bil::print(block);
@@ -190,7 +190,7 @@ namespace bjit
         std::size_t size = sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
         for (const DumpedSegment& segment : block.Segments)
         {
-            size += (segment.Lifted.Ops.size() + segment.Optimized.Ops.size()) * sizeof(bil::Op) + segment.GenericLowering.size() * sizeof(Address);
+            size += (segment.Lifted.Operations.size() + segment.Optimized.Operations.size()) * sizeof(bil::Operation) + segment.GenericLowering.size() * sizeof(Address);
         }
         return size;
     }

@@ -9,7 +9,7 @@
 
 namespace bjit::bil
 {
-    // Appends ops to a block. It checks nothing: Verifier does, once the block is written.
+    // Appends operations to a block. It checks nothing: Verifier does, once the block is written.
     class Builder
     {
     public:
@@ -18,7 +18,7 @@ namespace bjit::bil
         {
         }
 
-        // The guest instruction the ops appended next are lifted from.
+        // The guest instruction the operations appended next are lifted from.
         void setSource(Address source) noexcept
         {
             m_Source = source;
@@ -28,10 +28,10 @@ namespace bjit::bil
         // An f80: its significand, and its sign and exponent.
         Value constant80(std::uint64_t significand, std::uint16_t top);
 
-        // Any op, of a result type, operands, and immediates as Opcode describes; for the
-        // ops that have no method of their own.
+        // Any operation, of a result type, operands, and immediates as Opcode describes; for the
+        // operations that have no method of their own.
         Value emit(Opcode code, Type type, std::initializer_list<Value> operands, std::uint64_t immediate = 0, std::uint32_t auxiliary = 0);
-        // A v128 op of lanes.
+        // A v128 operation of lanes.
         Value vector(Opcode code, LaneFormat lanes, std::initializer_list<Value> operands, std::uint64_t immediate = 0);
 
         Value getState(std::uint32_t slot);
@@ -73,7 +73,7 @@ namespace bjit::bil
         void stop(StopReason reason);
 
     private:
-        Value append(Op op);
+        Value append(Operation operation);
 
         Block& m_Block;
         Address m_Source = 0;

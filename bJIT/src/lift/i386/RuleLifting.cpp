@@ -147,7 +147,7 @@ namespace bjit::lift
         RuleLifting(Lifter& lifter, const TranslationContext& context) noexcept :
             m_Lifter(lifter),
             m_Context(context),
-            m_First(static_cast<std::uint32_t>(lifter.m_Block.Ops.size()))
+            m_First(static_cast<std::uint32_t>(lifter.m_Block.Operations.size()))
         {
         }
 
@@ -171,7 +171,7 @@ namespace bjit::lift
             return m_Context.flagsLiveAfter(count);
         }
 
-        // The guest's environment a float op of these types rounds in: the x87's control
+        // The guest's environment a float operation of these types rounds in: the x87's control
         // word or MXCSR.
         Value environment(Type operand, Type result)
         {
@@ -392,13 +392,13 @@ namespace bjit::lift
 
         Type typeOf(IRValue value) const
         {
-            return m_Lifter.m_Block.Ops[value.Index].DataType;
+            return m_Lifter.m_Block.Operations[value.Index].DataType;
         }
 
         // Whether value is one the rule computed.
         bool owns(IRValue value) const
         {
-            return value.Index >= m_First && value.Index < m_Lifter.m_Block.Ops.size();
+            return value.Index >= m_First && value.Index < m_Lifter.m_Block.Operations.size();
         }
 
         IRValue invalid()
@@ -426,7 +426,7 @@ namespace bjit::lift
 
     std::optional<Outcome> Lifter::liftRule(std::span<const DecodedInstruction> instructions, const RuleRun& run)
     {
-        const std::size_t mark = m_Block.Ops.size();
+        const std::size_t mark = m_Block.Operations.size();
         m_Decoded = &instructions[run.Index];
         m_Builder.setSource(address());
         RuleLifting emitter(*this, *run.Context);
@@ -434,7 +434,7 @@ namespace bjit::lift
         const bool lastEnds = endsBlock(instructions[run.Index + run.Count - 1].Instruction);
         if (!emitted || !emitter.valid() || (lastEnds && !emitter.ended()))
         {
-            m_Block.Ops.resize(mark);
+            m_Block.Operations.resize(mark);
             return std::nullopt;
         }
         return emitter.ended() ? Outcome::EndBlock : Outcome::Continue;
@@ -452,7 +452,7 @@ namespace bjit::lift
         const std::optional<Outcome> outcome = liftRule(instructions, run);
         if (!outcome)
         {
-            m_Block.Ops.clear();
+            m_Block.Operations.clear();
             return false;
         }
         if (*outcome == Outcome::Continue)

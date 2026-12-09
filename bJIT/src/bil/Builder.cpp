@@ -2,11 +2,11 @@
 
 namespace bjit::bil
 {
-    Value Builder::append(Op op)
+    Value Builder::append(Operation operation)
     {
-        op.Source = m_Source;
-        m_Block.Ops.push_back(op);
-        return { static_cast<std::uint32_t>(m_Block.Ops.size() - 1) };
+        operation.Source = m_Source;
+        m_Block.Operations.push_back(operation);
+        return { static_cast<std::uint32_t>(m_Block.Operations.size() - 1) };
     }
 
     Value Builder::constant(Type type, std::uint64_t value)
@@ -21,13 +21,13 @@ namespace bjit::bil
 
     Value Builder::emit(Opcode code, Type type, std::initializer_list<Value> operands, std::uint64_t immediate, std::uint32_t auxiliary)
     {
-        Op op{ .Code = code, .DataType = type, .Immediate = immediate, .Auxiliary = auxiliary };
+        Operation operation{ .Code = code, .DataType = type, .Immediate = immediate, .Auxiliary = auxiliary };
         std::uint32_t i = 0;
         for (const Value operand : operands)
         {
-            op.Operands[i++] = operand.Index;
+            operation.Operands[i++] = operand.Index;
         }
-        return append(op);
+        return append(operation);
     }
 
     Value Builder::vector(Opcode code, LaneFormat lanes, std::initializer_list<Value> operands, std::uint64_t immediate)

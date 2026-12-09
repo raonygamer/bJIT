@@ -8,7 +8,7 @@
 #include <optional>
 
 // The shapes Lifter::x87 writes, recognized whole: a lowering that has the host's own x87
-// runs the instruction on it in place of the lifted ops, its stack and tags where the
+// runs the instruction on it in place of the lifted operations, its stack and tags where the
 // guest's are. What it does to the tags must be what the instruction does.
 namespace bjit::lift
 {
@@ -20,12 +20,12 @@ namespace bjit::lift
         // toward zero.
         Store,
         StoreTruncated,
-        // ST(Target) becomes ST(Target) op Place, or reversed Place op ST(Target).
+        // ST(Target) becomes ST(Target) operation Place, or reversed Place operation ST(Target).
         Add,
         Subtract,
         Multiply,
         Divide,
-        // ST(0) becomes op ST(0).
+        // ST(0) becomes operation ST(0).
         Negate,
         Absolute,
         SquareRoot,

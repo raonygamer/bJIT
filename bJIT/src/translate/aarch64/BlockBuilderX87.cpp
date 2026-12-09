@@ -563,7 +563,7 @@ namespace bjit::a64translation
             loadTop();
             pushValue();
         };
-        // FADD and the others: ST(0) op= memory, or the first register op= the second;
+        // FADD and the others: ST(0) operation= memory, or the first register operation= the second;
         // reversed, the other way round.
         const auto arithmetic = [&](asmjit::InstId id, bool reversed, bool integer, bool popAfter)
         {

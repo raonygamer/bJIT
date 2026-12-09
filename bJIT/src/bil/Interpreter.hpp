@@ -69,10 +69,10 @@ namespace bjit::bil
     struct Frame;
     struct Instruction;
 
-    // Runs one op and returns the next, or null where the block ends.
+    // Runs one operation and returns the next, or null where the block ends.
     using Handler = const Instruction* (*)(const Instruction*, Frame&);
 
-    // An op as the interpreter runs it: its handler, chosen for its opcode and types when
+    // An operation as the interpreter runs it: its handler, chosen for its opcode and types when
     // the block is prepared, with its slots resolved to their homes.
     struct Instruction
     {
@@ -103,12 +103,12 @@ namespace bjit::bil
         std::vector<Instruction> Instructions;
     };
 
-    // Runs bIL blocks without generating code: each op by a handler from a table, chosen
+    // Runs bIL blocks without generating code: each operation by a handler from a table, chosen
     // for it once when its block is prepared, each handler handing on to the next as an
     // execution unit dispatches, never through one switch over all opcodes.
     //
     // Guest state lives at its homes throughout: getstate reads it there and setstate
-    // writes it there, so that at every op, and at a barrier, a host function sees it as
+    // writes it there, so that at every operation, and at a barrier, a host function sees it as
     // the guest left it.
     //
     // One Interpreter runs blocks on one thread at a time.
@@ -121,11 +121,11 @@ namespace bjit::bil
         // Runs block against state, the base of the layout's homes.
         //
         // An access to guest memory that faults does not return here: the host's fault
-        // handling takes the thread elsewhere, with guest state as the ops before it left it.
+        // handling takes the thread elsewhere, with guest state as the operations before it left it.
         // With a journal, each store to guest memory is noted there first.
         BlockExit run(const PreparedBlock& block, void* state, StoreJournal* journal = nullptr);
 
-        // The guest instruction of the op that ran last: after a fault, the faulting one's.
+        // The guest instruction of the operation that ran last: after a fault, the faulting one's.
         Address source() const noexcept
         {
             return m_Frame.Current != nullptr ? m_Frame.Current->Source : 0;

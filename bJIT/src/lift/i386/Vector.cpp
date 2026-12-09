@@ -164,12 +164,12 @@ namespace bjit::lift
             writeXMM(first.reg.value, b().vector(Opcode::InsertLane, lanes, { d, value }, 0));
         };
 
-        // dest op= source, lane by lane.
+        // dest operation= source, lane by lane.
         const auto packed = [&](Opcode code, LaneFormat lanes)
         {
             writeXMM(first.reg.value, b().vector(code, lanes, { readXMM(first.reg.value), vectorOperand(second, 16) }));
         };
-        // The low lane of dest op= source; arithmetic that rounds, in MXCSR.
+        // The low lane of dest operation= source; arithmetic that rounds, in MXCSR.
         const auto scalar = [&](Opcode code)
         {
             setLane0(b().binary(code, lane0(readXMM(first.reg.value)), floatOperand(second)));
@@ -186,7 +186,7 @@ namespace bjit::lift
         {
             writeXMM(first.reg.value, b().vector(code, LaneFormat::F32x4, { vectorOperand(second, 16) }));
         };
-        // MMX: dest op= source, in the low half.
+        // MMX: dest operation= source, in the low half.
         const auto mmx = [&](Opcode code, LaneFormat lanes)
         {
             const Value result = b().vector(code, lanes, { toVector(readMM(first.reg.value)), vectorOperand(second, 8) });

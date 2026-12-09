@@ -13,13 +13,13 @@ namespace bjit::lower::amd64
     namespace
     {
         using namespace asmjit;
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
         using bil::Type;
         namespace slots = lift::slots;
 
         constexpr x86::Gp s_Context = x86::r15;
-        // What values are computed in. R8 saves what an op borrows: RAX for CMPXCHG, RCX
+        // What values are computed in. R8 saves what an operation borrows: RAX for CMPXCHG, RCX
         // for counts, and is the second page in write marks.
         constexpr x86::Gp s_A = x86::r14;
         constexpr x86::Gp s_B = x86::r13;
@@ -66,8 +66,8 @@ namespace bjit::lower::amd64
             return x86::ptr(s_Context, index.r64(), 0, static_cast<std::int32_t>(offsetof(ThreadContext, FloatImage) + at), size);
         }
 
-        // Runs one op by its interpreter handler, over the context's values: what the helper
-        // stub calls, for ops with no code of their own. A handler that stops the thread
+        // Runs one operation by its interpreter handler, over the context's values: what the helper
+        // stub calls, for operations with no code of their own. A handler that stops the thread
         // leaves why in the context.
         void runOperation(ThreadContext* context, const bil::Instruction* instruction)
         {
@@ -125,13 +125,13 @@ namespace bjit::lower::amd64
                 m_Continues(continues),
                 m_Based(translation.based())
             {
-                for (const Op& op : block.Ops)
+                for (const Operation& operation : block.Operations)
                 {
-                    const bool state = op.Code == Opcode::GetState || op.Code == Opcode::SetState || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt;
-                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                    const bool state = operation.Code == Opcode::GetState || operation.Code == Opcode::SetState || operation.Code == Opcode::GetStateAt || operation.Code == Opcode::SetStateAt;
+                    const auto slot = static_cast<std::uint32_t>(operation.Immediate);
                     m_Floating = m_Floating || (state && isFloating(slot));
                     const bool array = slot >= slots::FPR && slot < slots::FPUTags;
-                    const bool registers = state && slot != slots::XMM && (array ? arrayOf(slot) != slots::XMM : slot == slots::FPUTop && op.Code == Opcode::SetState);
+                    const bool registers = state && slot != slots::XMM && (array ? arrayOf(slot) != slots::XMM : slot == slots::FPUTop && operation.Code == Opcode::SetState);
                     m_Registers = m_Registers || registers;
                 }
             }
@@ -151,21 +151,21 @@ namespace bjit::lower::amd64
                 {
                     moveRegisters(true);
                 }
-                for (std::uint32_t index = 0; index < m_Block.Ops.size(); index++)
+                for (std::uint32_t index = 0; index < m_Block.Operations.size(); index++)
                 {
-                    const Op& op = m_Block.Ops[index];
-                    if (bil::info(op.Code).Terminator)
+                    const Operation& operation = m_Block.Operations[index];
+                    if (bil::info(operation.Code).Terminator)
                     {
-                        return terminate(op);
+                        return terminate(operation);
                     }
-                    const Emit emit = emitTable()[static_cast<std::size_t>(op.Code)];
+                    const Emit emit = emitTable()[static_cast<std::size_t>(operation.Code)];
                     if (emit != nullptr)
                     {
-                        (this->*emit)(index, op);
+                        (this->*emit)(index, operation);
                     }
                     else
                     {
-                        helper(index, op);
+                        helper(index, operation);
                     }
                 }
                 // A verified block ends with a terminator.
@@ -174,7 +174,7 @@ namespace bjit::lower::amd64
             }
 
         private:
-            using Emit = void (InstructionLowerer::*)(std::uint32_t, const Op&);
+            using Emit = void (InstructionLowerer::*)(std::uint32_t, const Operation&);
             using EmitTable = std::array<Emit, bil::OpcodeCount>;
 
             static const EmitTable& emitTable()
@@ -232,7 +232,7 @@ namespace bjit::lower::amd64
 
             Type typeOf(std::uint32_t value) const
             {
-                return m_Block.Ops[value].DataType;
+                return m_Block.Operations[value].DataType;
             }
 
             // Copies the x87 registers from the image's ST order into FPR's
@@ -352,51 +352,51 @@ namespace bjit::lower::amd64
                 m_Assembler.movdqu(cell(to, 16), s_Vector);
             }
 
-            void nothing(std::uint32_t, const Op&)
+            void nothing(std::uint32_t, const Operation&)
             {
             }
 
-            void constant(std::uint32_t index, const Op& op)
+            void constant(std::uint32_t index, const Operation& operation)
             {
-                m_Assembler.mov(s_A, op.Immediate);
+                m_Assembler.mov(s_A, operation.Immediate);
                 m_Assembler.mov(cell(index), s_A);
                 // An f80's sign and exponent, in the high half.
-                m_Assembler.mov(cellHigh(index), op.DataType == Type::F80 ? op.Auxiliary : 0);
+                m_Assembler.mov(cellHigh(index), operation.DataType == Type::F80 ? operation.Auxiliary : 0);
             }
 
-            void copy(std::uint32_t index, const Op& op)
+            void copy(std::uint32_t index, const Operation& operation)
             {
-                if (op.DataType == Type::V128)
+                if (operation.DataType == Type::V128)
                 {
-                    copyCell(index, op.Operands[0]);
+                    copyCell(index, operation.Operands[0]);
                     return;
                 }
-                loadValue(s_A, op.Operands[0]);
+                loadValue(s_A, operation.Operands[0]);
                 m_Assembler.mov(cell(index), s_A);
             }
 
-            void signExtend(std::uint32_t index, const Op& op)
+            void signExtend(std::uint32_t index, const Operation& operation)
             {
-                loadValue(s_A, op.Operands[0]);
-                widenSigned(s_A, typeOf(op.Operands[0]));
-                storeResult(index, s_A, op.DataType);
+                loadValue(s_A, operation.Operands[0]);
+                widenSigned(s_A, typeOf(operation.Operands[0]));
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void truncate(std::uint32_t index, const Op& op)
+            void truncate(std::uint32_t index, const Operation& operation)
             {
-                loadValue(s_A, op.Operands[0]);
-                storeResult(index, s_A, op.DataType);
+                loadValue(s_A, operation.Operands[0]);
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void extract(std::uint32_t index, const Op& op)
+            void extract(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                loadValue(s_A, op.Operands[0]);
-                if (op.Immediate != 0)
+                loadValue(s_A, operation.Operands[0]);
+                if (operation.Immediate != 0)
                 {
-                    a.shr(s_A, static_cast<std::uint32_t>(op.Immediate));
+                    a.shr(s_A, static_cast<std::uint32_t>(operation.Immediate));
                 }
-                const std::uint32_t width = op.Auxiliary;
+                const std::uint32_t width = operation.Auxiliary;
                 if (width < 32)
                 {
                     a.and_(s_A.r32(), static_cast<std::uint32_t>((std::uint64_t{ 1 } << width) - 1));
@@ -410,17 +410,17 @@ namespace bjit::lower::amd64
                     a.mov(s_B, (std::uint64_t{ 1 } << width) - 1);
                     a.and_(s_A, s_B);
                 }
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void insert(std::uint32_t index, const Op& op)
+            void insert(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const std::uint32_t width = op.Auxiliary;
-                const auto bit = static_cast<std::uint32_t>(op.Immediate);
+                const std::uint32_t width = operation.Auxiliary;
+                const auto bit = static_cast<std::uint32_t>(operation.Immediate);
                 const std::uint64_t low = width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
-                loadValue(s_A, op.Operands[0]);
-                loadValue(s_B, op.Operands[1]);
+                loadValue(s_A, operation.Operands[0]);
+                loadValue(s_B, operation.Operands[1]);
                 if (width < 64)
                 {
                     a.mov(s_C, low);
@@ -433,17 +433,17 @@ namespace bjit::lower::amd64
                 a.mov(s_C, ~(low << bit));
                 a.and_(s_A, s_C);
                 a.or_(s_A, s_B);
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
             // Integers.
 
-            void binary(std::uint32_t index, const Op& op)
+            void binary(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                loadValue(s_A, op.Operands[0]);
-                loadValue(s_B, op.Operands[1]);
-                switch (op.Code)
+                loadValue(s_A, operation.Operands[0]);
+                loadValue(s_B, operation.Operands[1]);
+                switch (operation.Code)
                 {
                 case Opcode::Add:
                     a.add(s_A, s_B);
@@ -464,18 +464,18 @@ namespace bjit::lower::amd64
                     a.xor_(s_A, s_B);
                     break;
                 }
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
             // By CL, borrowed from the guest's ECX.
-            void shift(std::uint32_t index, const Op& op)
+            void shift(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
                 a.mov(s_Saved, x86::rcx);
-                a.mov(x86::ecx, cell(op.Operands[1], 4));
-                a.and_(x86::ecx, bil::bitWidth(op.DataType) - 1);
-                loadValue(s_A, op.Operands[0]);
-                switch (op.Code)
+                a.mov(x86::ecx, cell(operation.Operands[1], 4));
+                a.and_(x86::ecx, bil::bitWidth(operation.DataType) - 1);
+                loadValue(s_A, operation.Operands[0]);
+                switch (operation.Code)
                 {
                 case Opcode::ShiftLeft:
                     a.shl(s_A, x86::cl);
@@ -484,24 +484,24 @@ namespace bjit::lower::amd64
                     a.shr(s_A, x86::cl);
                     break;
                 case Opcode::ShiftRightArithmetic:
-                    widenSigned(s_A, op.DataType);
+                    widenSigned(s_A, operation.DataType);
                     a.sar(s_A, x86::cl);
                     break;
                 case Opcode::RotateLeft:
-                    a.rol(sized(s_A, op.DataType), x86::cl);
+                    a.rol(sized(s_A, operation.DataType), x86::cl);
                     break;
                 default:
-                    a.ror(sized(s_A, op.DataType), x86::cl);
+                    a.ror(sized(s_A, operation.DataType), x86::cl);
                     break;
                 }
                 a.mov(x86::rcx, s_Saved);
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void unary(std::uint32_t index, const Op& op)
+            void unary(std::uint32_t index, const Operation& operation)
             {
-                loadValue(s_A, op.Operands[0]);
-                if (op.Code == Opcode::Neg)
+                loadValue(s_A, operation.Operands[0]);
+                if (operation.Code == Opcode::Neg)
                 {
                     m_Assembler.neg(s_A);
                 }
@@ -509,31 +509,31 @@ namespace bjit::lower::amd64
                 {
                     m_Assembler.not_(s_A);
                 }
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void byteSwap(std::uint32_t index, const Op& op)
+            void byteSwap(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                loadValue(s_A, op.Operands[0]);
-                if (op.DataType == Type::I16)
+                loadValue(s_A, operation.Operands[0]);
+                if (operation.DataType == Type::I16)
                 {
                     a.rol(s_A.r16(), 8);
                 }
                 else
                 {
-                    a.bswap(sized(s_A, op.DataType));
+                    a.bswap(sized(s_A, operation.DataType));
                 }
-                storeResult(index, s_A, op.DataType);
+                storeResult(index, s_A, operation.DataType);
             }
 
-            void compare(std::uint32_t index, const Op& op)
+            void compare(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const Type type = typeOf(op.Operands[0]);
-                loadValue(s_A, op.Operands[0]);
-                loadValue(s_B, op.Operands[1]);
-                const bool isSigned = op.Code == Opcode::LessSigned || op.Code == Opcode::LessEqualSigned;
+                const Type type = typeOf(operation.Operands[0]);
+                loadValue(s_A, operation.Operands[0]);
+                loadValue(s_B, operation.Operands[1]);
+                const bool isSigned = operation.Code == Opcode::LessSigned || operation.Code == Opcode::LessEqualSigned;
                 if (isSigned)
                 {
                     widenSigned(s_A, type);
@@ -541,7 +541,7 @@ namespace bjit::lower::amd64
                 }
                 a.cmp(s_A, s_B);
                 x86::CondCode condition = x86::CondCode::kE;
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::NotEqual:
                     condition = x86::CondCode::kNE;
@@ -565,30 +565,30 @@ namespace bjit::lower::amd64
                 storeResult(index, s_A, Type::I1);
             }
 
-            void select(std::uint32_t index, const Op& op)
+            void select(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
                 Label second = a.new_label();
                 Label done = a.new_label();
-                a.cmp(cell(op.Operands[0], 1), 0);
+                a.cmp(cell(operation.Operands[0], 1), 0);
                 a.je(second);
-                a.movdqu(s_Vector, cell(op.Operands[1], 16));
+                a.movdqu(s_Vector, cell(operation.Operands[1], 16));
                 a.jmp(done);
                 a.bind(second);
-                a.movdqu(s_Vector, cell(op.Operands[2], 16));
+                a.movdqu(s_Vector, cell(operation.Operands[2], 16));
                 a.bind(done);
                 a.movdqu(cell(index, 16), s_Vector);
             }
 
             // The carry and overflow of the host's own add and subtract with carry in.
-            void flag(std::uint32_t index, const Op& op)
+            void flag(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const Type type = typeOf(op.Operands[0]);
-                loadValue(s_A, op.Operands[0]);
-                loadValue(s_B, op.Operands[1]);
-                a.bt(cell(op.Operands[2], 4), 0);
-                if (op.Code == Opcode::AddCarry || op.Code == Opcode::AddOverflow)
+                const Type type = typeOf(operation.Operands[0]);
+                loadValue(s_A, operation.Operands[0]);
+                loadValue(s_B, operation.Operands[1]);
+                a.bt(cell(operation.Operands[2], 4), 0);
+                if (operation.Code == Opcode::AddCarry || operation.Code == Opcode::AddOverflow)
                 {
                     a.adc(sized(s_A, type), sized(s_B, type));
                 }
@@ -596,7 +596,7 @@ namespace bjit::lower::amd64
                 {
                     a.sbb(sized(s_A, type), sized(s_B, type));
                 }
-                const bool overflow = op.Code == Opcode::AddOverflow || op.Code == Opcode::SubOverflow;
+                const bool overflow = operation.Code == Opcode::AddOverflow || operation.Code == Opcode::SubOverflow;
                 a.set(overflow ? x86::CondCode::kO : x86::CondCode::kC, s_A.r8());
                 storeResult(index, s_A, Type::I1);
             }
@@ -627,11 +627,11 @@ namespace bjit::lower::amd64
                 a.mov(x86::byte_ptr(marks::Map.r64(), s_Saved.r64()), GuestWrites::Written);
             }
 
-            void load(std::uint32_t index, const Op& op)
+            void load(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const std::uint32_t size = bil::bitWidth(op.DataType) / 8;
-                const x86::Mem memory = guestMemory(op.Operands[0], size);
+                const std::uint32_t size = bil::bitWidth(operation.DataType) / 8;
+                const x86::Mem memory = guestMemory(operation.Operands[0], size);
                 switch (size)
                 {
                 case 1:
@@ -652,20 +652,20 @@ namespace bjit::lower::amd64
                 a.mov(cell(index), s_A);
             }
 
-            void store(std::uint32_t, const Op& op)
+            void store(std::uint32_t, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const Type type = typeOf(op.Operands[1]);
+                const Type type = typeOf(operation.Operands[1]);
                 const std::uint32_t size = bil::bitWidth(type) / 8;
                 if (size == 16)
                 {
-                    a.movdqu(s_Vector, cell(op.Operands[1], 16));
+                    a.movdqu(s_Vector, cell(operation.Operands[1], 16));
                 }
                 else
                 {
-                    loadValue(s_A, op.Operands[1]);
+                    loadValue(s_A, operation.Operands[1]);
                 }
-                const x86::Mem memory = guestMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(operation.Operands[0], size);
                 if (size == 16)
                 {
                     a.movdqu(memory, s_Vector);
@@ -678,17 +678,17 @@ namespace bjit::lower::amd64
             }
 
             // RAX is the guest's EAX, and is borrowed where the access compares with it.
-            void atomic(std::uint32_t index, const Op& op)
+            void atomic(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const Type type = op.DataType;
+                const Type type = operation.DataType;
                 const std::uint32_t size = bil::bitWidth(type) / 8;
-                const auto operation = static_cast<bil::AtomicOperation>(op.Immediate);
-                if (operation == bil::AtomicOperation::Add || operation == bil::AtomicOperation::Exchange)
+                const auto atomic = static_cast<bil::AtomicOperation>(operation.Immediate);
+                if (atomic == bil::AtomicOperation::Add || atomic == bil::AtomicOperation::Exchange)
                 {
-                    loadValue(s_A, op.Operands[1]);
-                    const x86::Mem memory = guestMemory(op.Operands[0], size);
-                    if (operation == bil::AtomicOperation::Add)
+                    loadValue(s_A, operation.Operands[1]);
+                    const x86::Mem memory = guestMemory(operation.Operands[0], size);
+                    if (atomic == bil::AtomicOperation::Add)
                     {
                         a.lock().xadd(memory, sized(s_A, type));
                     }
@@ -701,7 +701,7 @@ namespace bjit::lower::amd64
                     return;
                 }
                 a.mov(s_Saved, x86::rax);
-                const x86::Mem memory = guestMemory(op.Operands[0], size);
+                const x86::Mem memory = guestMemory(operation.Operands[0], size);
                 if (size < 4)
                 {
                     a.movzx(x86::eax, memory);
@@ -713,16 +713,16 @@ namespace bjit::lower::amd64
                 Label retry = a.new_label();
                 a.bind(retry);
                 a.mov(s_A, x86::rax);
-                switch (operation)
+                switch (atomic)
                 {
                 case bil::AtomicOperation::And:
-                    a.and_(s_A, cell(op.Operands[1]));
+                    a.and_(s_A, cell(operation.Operands[1]));
                     break;
                 case bil::AtomicOperation::Or:
-                    a.or_(s_A, cell(op.Operands[1]));
+                    a.or_(s_A, cell(operation.Operands[1]));
                     break;
                 default:
-                    a.xor_(s_A, cell(op.Operands[1]));
+                    a.xor_(s_A, cell(operation.Operands[1]));
                     break;
                 }
                 a.lock().cmpxchg(memory, sized(s_A, type), sized(x86::rax, type));
@@ -733,15 +733,15 @@ namespace bjit::lower::amd64
                 markWritten(size);
             }
 
-            void compareExchange(std::uint32_t index, const Op& op)
+            void compareExchange(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const Type type = op.DataType;
+                const Type type = operation.DataType;
                 const std::uint32_t size = bil::bitWidth(type) / 8;
                 a.mov(s_Saved, x86::rax);
-                a.mov(x86::rax, cell(op.Operands[1]));
-                loadValue(s_A, op.Operands[2]);
-                const x86::Mem memory = guestMemory(op.Operands[0], size);
+                a.mov(x86::rax, cell(operation.Operands[1]));
+                loadValue(s_A, operation.Operands[2]);
+                const x86::Mem memory = guestMemory(operation.Operands[0], size);
                 a.lock().cmpxchg(memory, sized(s_A, type), sized(x86::rax, type));
                 a.mov(s_A, x86::rax);
                 a.mov(x86::rax, s_Saved);
@@ -749,7 +749,7 @@ namespace bjit::lower::amd64
                 markWritten(size);
             }
 
-            void fence(std::uint32_t, const Op&)
+            void fence(std::uint32_t, const Operation&)
             {
                 m_Assembler.mfence();
             }
@@ -959,10 +959,10 @@ namespace bjit::lower::amd64
                 a.mov(image(ImageStatus, 2), s_B.r16());
             }
 
-            void getState(std::uint32_t index, const Op& op)
+            void getState(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
                 if (slot <= slots::EDI)
                 {
                     readRegister(slot, s_A);
@@ -982,11 +982,11 @@ namespace bjit::lower::amd64
                 {
                     // At its home in the context.
                     const std::uint32_t offset = lift::guestLayout().slot(slot).Home.Offset;
-                    switch (bil::bitWidth(op.DataType))
+                    switch (bil::bitWidth(operation.DataType))
                     {
                     case 8:
                     case 16:
-                        a.movzx(s_A.r32(), field(offset, bil::bitWidth(op.DataType) / 8));
+                        a.movzx(s_A.r32(), field(offset, bil::bitWidth(operation.DataType) / 8));
                         break;
                     case 32:
                         a.mov(s_A.r32(), field(offset, 4));
@@ -999,11 +999,11 @@ namespace bjit::lower::amd64
                 a.mov(cell(index), s_A);
             }
 
-            void setState(std::uint32_t, const Op& op)
+            void setState(std::uint32_t, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                const std::uint32_t value = op.Operands[0];
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                const std::uint32_t value = operation.Operands[0];
                 if (slot <= slots::EDI)
                 {
                     writeRegister(slot, value);
@@ -1032,22 +1032,22 @@ namespace bjit::lower::amd64
             }
 
             // The index operand, modulo the array's eight, into C.
-            void elementIndex(const Op& op)
+            void elementIndex(const Operation& operation)
             {
-                m_Assembler.mov(s_C.r32(), cell(op.Operands[0], 4));
+                m_Assembler.mov(s_C.r32(), cell(operation.Operands[0], 4));
                 m_Assembler.and_(s_C.r32(), 7);
             }
 
-            void getStateAt(std::uint32_t index, const Op& op)
+            void getStateAt(std::uint32_t index, const Operation& operation)
             {
-                elementIndex(op);
-                readElement(index, static_cast<std::uint32_t>(op.Immediate));
+                elementIndex(operation);
+                readElement(index, static_cast<std::uint32_t>(operation.Immediate));
             }
 
-            void setStateAt(std::uint32_t, const Op& op)
+            void setStateAt(std::uint32_t, const Operation& operation)
             {
-                elementIndex(op);
-                writeElement(static_cast<std::uint32_t>(op.Immediate), op.Operands[1]);
+                elementIndex(operation);
+                writeElement(static_cast<std::uint32_t>(operation.Immediate), operation.Operands[1]);
             }
 
             // Leaving.
@@ -1061,29 +1061,29 @@ namespace bjit::lower::amd64
                 return skip;
             }
 
-            void faultIf(std::uint32_t, const Op& op)
+            void faultIf(std::uint32_t, const Operation& operation)
             {
-                const Label skip = unless(op.Operands[0]);
+                const Label skip = unless(operation.Operands[0]);
                 restore();
                 m_Assembler.mov(field(offsetof(ThreadContext, Stop), 4), static_cast<std::uint32_t>(StopReason::Fault));
-                m_Assembler.mov(field(offsetof(ThreadContext, Fault), 4), static_cast<std::uint32_t>(op.Immediate));
-                m_Translation.exit(op.Source);
+                m_Assembler.mov(field(offsetof(ThreadContext, Fault), 4), static_cast<std::uint32_t>(operation.Immediate));
+                m_Translation.exit(operation.Source);
                 m_Assembler.bind(skip);
             }
 
-            void exitIf(std::uint32_t, const Op& op)
+            void exitIf(std::uint32_t, const Operation& operation)
             {
-                const Label skip = unless(op.Operands[0]);
+                const Label skip = unless(operation.Operands[0]);
                 restore();
-                m_Translation.jump(static_cast<Address>(op.Immediate));
+                m_Translation.jump(static_cast<Address>(operation.Immediate));
                 m_Assembler.bind(skip);
             }
 
-            Outcome terminate(const Op& op)
+            Outcome terminate(const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
-                const auto target = static_cast<Address>(op.Immediate);
-                switch (op.Code)
+                const auto target = static_cast<Address>(operation.Immediate);
+                switch (operation.Code)
                 {
                 case Opcode::Jump:
                     restore();
@@ -1094,12 +1094,12 @@ namespace bjit::lower::amd64
                     m_Translation.jump(target);
                     return Outcome::EndBlock;
                 case Opcode::Branch: {
-                    const Label notTaken = unless(op.Operands[0]);
+                    const Label notTaken = unless(operation.Operands[0]);
                     restore();
                     m_Translation.jump(target);
                     a.bind(notTaken);
                     restore();
-                    m_Translation.jump(static_cast<Address>(op.Auxiliary));
+                    m_Translation.jump(static_cast<Address>(operation.Auxiliary));
                     return Outcome::EndBlock;
                 }
                 case Opcode::Exit:
@@ -1108,33 +1108,33 @@ namespace bjit::lower::amd64
                     return Outcome::EndBlock;
                 case Opcode::Indirect:
                     restore();
-                    a.mov(x86::r14d, cell(op.Operands[0], 4));
+                    a.mov(x86::r14d, cell(operation.Operands[0], 4));
                     m_Translation.indirect();
                     return Outcome::EndBlock;
                 case Opcode::Call:
                     restore();
-                    m_Translation.call(target, static_cast<Address>(op.Auxiliary));
+                    m_Translation.call(target, static_cast<Address>(operation.Auxiliary));
                     return Outcome::Continue;
                 case Opcode::CallIndirect:
                     restore();
-                    a.mov(x86::r14d, cell(op.Operands[0], 4));
-                    m_Translation.call(std::nullopt, static_cast<Address>(op.Auxiliary));
+                    a.mov(x86::r14d, cell(operation.Operands[0], 4));
+                    m_Translation.call(std::nullopt, static_cast<Address>(operation.Auxiliary));
                     return Outcome::Continue;
                 case Opcode::Return:
                     restore();
-                    a.mov(x86::r14d, cell(op.Operands[0], 4));
+                    a.mov(x86::r14d, cell(operation.Operands[0], 4));
                     m_Translation.returnTo();
                     return Outcome::EndBlock;
                 default:
                     restore();
-                    m_Translation.stop(static_cast<StopReason>(op.Immediate), op.Source);
+                    m_Translation.stop(static_cast<StopReason>(operation.Immediate), operation.Source);
                     return Outcome::EndBlock;
                 }
             }
 
-            // The op's interpreter handler, through the helper stub. Division may stop the
+            // The operation's interpreter handler, through the helper stub. Division may stop the
             // thread, which leaves as the handler says.
-            void helper(std::uint32_t index, const Op& op)
+            void helper(std::uint32_t index, const Operation& operation)
             {
                 x86::Assembler& a = m_Assembler;
                 const bil::Instruction& instruction = m_Prepared.Instructions[index];
@@ -1142,14 +1142,14 @@ namespace bjit::lower::amd64
                 a.lea(s_A, data);
                 a.mov(s_C, reinterpret_cast<std::uint64_t>(&runOperation));
                 a.call(field(offsetof(ThreadContext, HelperStub), 8));
-                const bool stops = op.Code == Opcode::DivUnsigned || op.Code == Opcode::DivSigned || op.Code == Opcode::RemUnsigned || op.Code == Opcode::RemSigned;
+                const bool stops = operation.Code == Opcode::DivUnsigned || operation.Code == Opcode::DivSigned || operation.Code == Opcode::RemUnsigned || operation.Code == Opcode::RemSigned;
                 if (stops)
                 {
                     Label going = a.new_label();
                     a.cmp(field(offsetof(ThreadContext, Stop), 4), static_cast<std::uint32_t>(StopReason::None));
                     a.je(going);
                     restore();
-                    m_Translation.exit(op.Source);
+                    m_Translation.exit(operation.Source);
                     a.bind(going);
                 }
             }
@@ -1170,13 +1170,13 @@ namespace bjit::lower::amd64
 
     bool lowerable(const bil::Block& block) noexcept
     {
-        if (block.Ops.size() > LoweredValueCount)
+        if (block.Operations.size() > LoweredValueCount)
         {
             return false;
         }
-        for (const Op& op : block.Ops)
+        for (const Operation& operation : block.Operations)
         {
-            if (op.Code == Opcode::Stop && (static_cast<StopReason>(op.Immediate) == StopReason::UnsupportedInstruction || static_cast<StopReason>(op.Immediate) == StopReason::UndecodableInstruction))
+            if (operation.Code == Opcode::Stop && (static_cast<StopReason>(operation.Immediate) == StopReason::UnsupportedInstruction || static_cast<StopReason>(operation.Immediate) == StopReason::UndecodableInstruction))
             {
                 return false;
             }

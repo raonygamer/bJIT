@@ -79,7 +79,7 @@ namespace bjit::tests
             return interpreter.run(*prepared, &state);
         }
 
-        // What op leaves of left and right, of type, through R0.
+        // What operation leaves of left and right, of type, through R0.
         std::uint64_t binary(Opcode code, Type type, std::uint64_t left, std::uint64_t right)
         {
             State state{};
@@ -114,7 +114,7 @@ namespace bjit::tests
             return (state.Flags & 1) != 0;
         }
 
-        const TestCase s_Prints("bIL prints ops by bIL's names and the layout's", []
+        const TestCase s_Prints("bIL prints operations by bIL's names and the layout's", []
         {
             Block block{ .Layout = &layout().Layout, .Start = 0x11000 };
             Builder b(block);
@@ -200,7 +200,7 @@ namespace bjit::tests
             // An operand that is no earlier result.
             {
                 Block block{ .Layout = &layout().Layout };
-                block.Ops.push_back({ .Code = Opcode::Not, .Operands = { 1 } });
+                block.Operations.push_back({ .Code = Opcode::Not, .Operands = { 1 } });
                 Builder b(block);
                 b.constant(Type::I32, 0);
                 b.jump(0);

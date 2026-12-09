@@ -8,7 +8,7 @@
 #include <cstdint>
 
 // The host's string instructions, by the operation lift::matchString finds in a guest
-// instruction's ops.
+// instruction's operations.
 namespace bjit::lower::amd64
 {
     // A string instruction's operands, in the host instruction's order.

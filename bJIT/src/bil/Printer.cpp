@@ -40,14 +40,14 @@ namespace bjit::bil
         }
     }
 
-    std::string printOp(const Block& block, std::uint32_t index)
+    std::string printOperation(const Block& block, std::uint32_t index)
     {
-        const Op& op = block.Ops[index];
-        if (op.Code >= Opcode::Count)
+        const Operation& operation = block.Operations[index];
+        if (operation.Code >= Opcode::Count)
         {
-            return std::format("unknown {}", static_cast<unsigned>(op.Code));
+            return std::format("unknown {}", static_cast<unsigned>(operation.Code));
         }
-        const OpcodeInfo& opcode = info(op.Code);
+        const OpcodeInfo& opcode = info(operation.Code);
         std::string line;
         auto out = std::back_inserter(line);
         if (opcode.HasResult)
@@ -56,7 +56,7 @@ namespace bjit::bil
         }
         const auto operand = [&](std::uint32_t i)
         {
-            return std::format("%{}", op.Operands[i]);
+            return std::format("%{}", operation.Operands[i]);
         };
         // The type it computes in, where the slot or the operands do not already say it.
         const auto typed = [&](Type type)
@@ -66,70 +66,70 @@ namespace bjit::bil
         switch (opcode.Shape)
         {
         case Shape::Constant:
-            typed(op.DataType);
-            if (op.DataType == Type::F80)
+            typed(operation.DataType);
+            if (operation.DataType == Type::F80)
             {
-                std::format_to(out, " 0x{:04X}:{:016X}", op.Auxiliary, op.Immediate);
+                std::format_to(out, " 0x{:04X}:{:016X}", operation.Auxiliary, operation.Immediate);
             }
             else
             {
-                std::format_to(out, " 0x{:X}", op.Immediate);
+                std::format_to(out, " 0x{:X}", operation.Immediate);
             }
             break;
         case Shape::GetState:
-            std::format_to(out, "{} {}", opcode.Name, slotName(block, op.Immediate));
+            std::format_to(out, "{} {}", opcode.Name, slotName(block, operation.Immediate));
             break;
         case Shape::SetState:
-            std::format_to(out, "{} {}, {}", opcode.Name, slotName(block, op.Immediate), operand(0));
+            std::format_to(out, "{} {}, {}", opcode.Name, slotName(block, operation.Immediate), operand(0));
             break;
         case Shape::GetStateAt:
-            std::format_to(out, "{} {}[{}]", opcode.Name, arrayName(block, op.Immediate), operand(0));
+            std::format_to(out, "{} {}[{}]", opcode.Name, arrayName(block, operation.Immediate), operand(0));
             break;
         case Shape::SetStateAt:
-            std::format_to(out, "{} {}[{}], {}", opcode.Name, arrayName(block, op.Immediate), operand(0), operand(1));
+            std::format_to(out, "{} {}[{}], {}", opcode.Name, arrayName(block, operation.Immediate), operand(0), operand(1));
             break;
         case Shape::Extract:
-            typed(op.DataType);
-            std::format_to(out, " {}, {}, {}", operand(0), op.Immediate, op.Auxiliary);
+            typed(operation.DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), operation.Immediate, operation.Auxiliary);
             break;
         case Shape::Insert:
-            typed(op.DataType);
-            std::format_to(out, " {}, {}, {}, {}", operand(0), operand(1), op.Immediate, op.Auxiliary);
+            typed(operation.DataType);
+            std::format_to(out, " {}, {}, {}, {}", operand(0), operand(1), operation.Immediate, operation.Auxiliary);
             break;
         case Shape::Unary:
         case Shape::Extend:
         case Shape::Truncate:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}", operand(0));
             break;
         case Shape::Binary:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}, {}", operand(0), operand(1));
             break;
         case Shape::Compare:
-            typed(block.Ops[op.Operands[0]].DataType);
+            typed(block.Operations[operation.Operands[0]].DataType);
             std::format_to(out, " {}, {}", operand(0), operand(1));
             break;
         case Shape::Flag:
-            typed(block.Ops[op.Operands[0]].DataType);
+            typed(block.Operations[operation.Operands[0]].DataType);
             std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
             break;
         case Shape::Select:
         case Shape::CmpXchg:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
             break;
         case Shape::Load:
-            typed(op.DataType);
-            std::format_to(out, " {}, {}", operand(0), orderingName(static_cast<Ordering>(op.Auxiliary)));
+            typed(operation.DataType);
+            std::format_to(out, " {}, {}", operand(0), orderingName(static_cast<Ordering>(operation.Auxiliary)));
             break;
         case Shape::Store:
-            typed(op.DataType);
-            std::format_to(out, " {}, {}, {}", operand(0), operand(1), orderingName(static_cast<Ordering>(op.Auxiliary)));
+            typed(operation.DataType);
+            std::format_to(out, " {}, {}, {}", operand(0), operand(1), orderingName(static_cast<Ordering>(operation.Auxiliary)));
             break;
         case Shape::AtomicRMW:
-            typed(op.DataType);
-            std::format_to(out, " {} {}, {}", atomicOperationName(static_cast<AtomicOperation>(op.Immediate)), operand(0), operand(1));
+            typed(operation.DataType);
+            std::format_to(out, " {} {}, {}", atomicOperationName(static_cast<AtomicOperation>(operation.Immediate)), operand(0), operand(1));
             break;
         case Shape::Plain:
         case Shape::Conditional:
@@ -140,7 +140,7 @@ namespace bjit::bil
         case Shape::FloatToInt:
         case Shape::Bitcast:
         case Shape::PackF80:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}", operand(0));
             break;
         case Shape::FloatBinary:
@@ -149,65 +149,65 @@ namespace bjit::bil
         case Shape::UnpackF80:
         case Shape::RoundedUnary:
         case Shape::FloatConvert:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}, {}", operand(0), operand(1));
             break;
         case Shape::RoundedBinary:
-            typed(op.DataType);
+            typed(operation.DataType);
             std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
             break;
         case Shape::FloatCompare:
-            typed(block.Ops[op.Operands[0]].DataType);
+            typed(block.Operations[operation.Operands[0]].DataType);
             std::format_to(out, " {}, {}", operand(0), operand(1));
             break;
         case Shape::VectorUnary:
         case Shape::SignMask:
-            std::format_to(out, "{}.{} {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0));
+            std::format_to(out, "{}.{} {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(operation.Auxiliary)), operand(0));
             break;
         case Shape::VectorBinary:
         case Shape::VectorRound:
         case Shape::VectorShift:
-            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), operand(1));
-            if (op.Code == Opcode::VFCmp || op.Code == Opcode::VShuffle)
+            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(operation.Auxiliary)), operand(0), operand(1));
+            if (operation.Code == Opcode::VFCmp || operation.Code == Opcode::VShuffle)
             {
-                std::format_to(out, ", 0x{:X}", op.Immediate);
+                std::format_to(out, ", 0x{:X}", operation.Immediate);
             }
             break;
         case Shape::ExtractLane:
-            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), op.Immediate);
+            std::format_to(out, "{}.{} {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(operation.Auxiliary)), operand(0), operation.Immediate);
             break;
         case Shape::InsertLane:
-            std::format_to(out, "{}.{} {}, {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(op.Auxiliary)), operand(0), operand(1), op.Immediate);
+            std::format_to(out, "{}.{} {}, {}, {}", opcode.Name, laneFormatName(static_cast<LaneFormat>(operation.Auxiliary)), operand(0), operand(1), operation.Immediate);
             break;
         }
-        // What the control ops carry besides their shape's operands.
-        switch (op.Code)
+        // What the control operations carry besides their shape's operands.
+        switch (operation.Code)
         {
         case Opcode::FaultIf:
-            std::format_to(out, " {}, {}", operand(0), faultName(op.Immediate));
+            std::format_to(out, " {}, {}", operand(0), faultName(operation.Immediate));
             break;
         case Opcode::ExitIf:
-            std::format_to(out, " {}, 0x{:08X}", operand(0), op.Immediate);
+            std::format_to(out, " {}, 0x{:08X}", operand(0), operation.Immediate);
             break;
         case Opcode::Jump:
         case Opcode::Exit:
-            std::format_to(out, " 0x{:08X}", op.Immediate);
+            std::format_to(out, " 0x{:08X}", operation.Immediate);
             break;
         case Opcode::Branch:
-            std::format_to(out, " {}, 0x{:08X}, 0x{:08X}", operand(0), op.Immediate, op.Auxiliary);
+            std::format_to(out, " {}, 0x{:08X}, 0x{:08X}", operand(0), operation.Immediate, operation.Auxiliary);
             break;
         case Opcode::Indirect:
         case Opcode::Return:
             std::format_to(out, " {}", operand(0));
             break;
         case Opcode::Call:
-            std::format_to(out, " 0x{:08X}, next 0x{:08X}", op.Immediate, op.Auxiliary);
+            std::format_to(out, " 0x{:08X}, next 0x{:08X}", operation.Immediate, operation.Auxiliary);
             break;
         case Opcode::CallIndirect:
-            std::format_to(out, " {}, next 0x{:08X}", operand(0), op.Auxiliary);
+            std::format_to(out, " {}, next 0x{:08X}", operand(0), operation.Auxiliary);
             break;
         case Opcode::Stop:
-            std::format_to(out, " {}", stopName(op.Immediate));
+            std::format_to(out, " {}", stopName(operation.Immediate));
             break;
         default:
             break;
@@ -218,13 +218,13 @@ namespace bjit::bil
     std::string print(const Block& block)
     {
         std::string text = std::format("block 0x{:08X}\n", block.Start);
-        for (std::uint32_t index = 0; index < block.Ops.size(); index++)
+        for (std::uint32_t index = 0; index < block.Operations.size(); index++)
         {
-            if (index == 0 || block.Ops[index].Source != block.Ops[index - 1].Source)
+            if (index == 0 || block.Operations[index].Source != block.Operations[index - 1].Source)
             {
-                std::format_to(std::back_inserter(text), "  ; 0x{:08X}\n", block.Ops[index].Source);
+                std::format_to(std::back_inserter(text), "  ; 0x{:08X}\n", block.Operations[index].Source);
             }
-            std::format_to(std::back_inserter(text), "  {}\n", printOp(block, index));
+            std::format_to(std::back_inserter(text), "  {}\n", printOperation(block, index));
         }
         return text;
     }

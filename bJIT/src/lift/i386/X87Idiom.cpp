@@ -9,8 +9,8 @@
 
 namespace bjit::lift
 {
-    using bil::Op;
     using bil::Opcode;
+    using bil::Operation;
     using bil::Type;
 
     namespace
@@ -65,7 +65,7 @@ namespace bjit::lift
 
             std::optional<X87Match> match()
             {
-                const Op& terminator = m_Block.Ops.back();
+                const Operation& terminator = m_Block.Operations.back();
                 if (terminator.Code != Opcode::Jump || terminator.Immediate != m_Next || !collect())
                 {
                     return std::nullopt;
@@ -125,29 +125,29 @@ namespace bjit::lift
             }
 
         private:
-            const Op& opOf(std::uint32_t value) const
+            const Operation& opOf(std::uint32_t value) const
             {
-                return m_Block.Ops[value];
+                return m_Block.Operations[value];
             }
 
             bool collect()
             {
-                const auto last = static_cast<std::uint32_t>(m_Block.Ops.size() - 1);
+                const auto last = static_cast<std::uint32_t>(m_Block.Operations.size() - 1);
                 for (std::uint32_t i = 0; i < last; i++)
                 {
-                    const Op& op = m_Block.Ops[i];
-                    switch (op.Code)
+                    const Operation& operation = m_Block.Operations[i];
+                    switch (operation.Code)
                     {
                     case Opcode::SetStateAt:
-                        if (op.Immediate != slots::FPR)
+                        if (operation.Immediate != slots::FPR)
                         {
                             return false;
                         }
                         m_FirstWrite = m_FirstWrite == Nothing ? i : m_FirstWrite;
-                        m_Written.push_back({ op.Operands[0], op.Operands[1] });
+                        m_Written.push_back({ operation.Operands[0], operation.Operands[1] });
                         break;
                     case Opcode::SetState:
-                        if (!set(static_cast<std::uint32_t>(op.Immediate), op.Operands[0], i))
+                        if (!set(static_cast<std::uint32_t>(operation.Immediate), operation.Operands[0], i))
                         {
                             return false;
                         }
@@ -156,7 +156,7 @@ namespace bjit::lift
                         m_Stored.push_back(i);
                         break;
                     default:
-                        if (!bil::OpcodeTable[static_cast<std::size_t>(op.Code)].HasResult || op.Code == Opcode::AtomicRMW || op.Code == Opcode::CmpXchg)
+                        if (!bil::OpcodeTable[static_cast<std::size_t>(operation.Code)].HasResult || operation.Code == Opcode::AtomicRMW || operation.Code == Opcode::CmpXchg)
                         {
                             return false;
                         }
@@ -207,8 +207,8 @@ namespace bjit::lift
             // TOP as the instruction found it.
             bool isTop(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::GetState && op.Immediate == slots::FPUTop && (m_Top == Nothing || value < m_TopAt);
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::GetState && operation.Immediate == slots::FPUTop && (m_Top == Nothing || value < m_TopAt);
             }
 
             // An index into the stack, relative to TOP as the instruction found it: TOP, TOP
@@ -219,17 +219,17 @@ namespace bjit::lift
                 {
                     return 0;
                 }
-                const Op* op = &opOf(value);
-                while (op->Code == Opcode::And && isConstant(op->Operands[1], 7))
+                const Operation* operation = &opOf(value);
+                while (operation->Code == Opcode::And && isConstant(operation->Operands[1], 7))
                 {
-                    if (isTop(op->Operands[0]))
+                    if (isTop(operation->Operands[0]))
                     {
                         return 0;
                     }
-                    op = &opOf(op->Operands[0]);
+                    operation = &opOf(operation->Operands[0]);
                 }
-                const Op& by = opOf(op->Operands[1]);
-                if (op->Code != Opcode::Add || !isTop(op->Operands[0]) || by.Code != Opcode::Const)
+                const Operation& by = opOf(operation->Operands[1]);
+                if (operation->Code != Opcode::Add || !isTop(operation->Operands[0]) || by.Code != Opcode::Const)
                 {
                     return std::nullopt;
                 }
@@ -239,12 +239,12 @@ namespace bjit::lift
             // ST(i), as the instruction found it.
             std::optional<std::uint32_t> read(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::GetStateAt || op.Immediate != slots::FPR || (m_FirstWrite != Nothing && value > m_FirstWrite))
+                const Operation& operation = opOf(value);
+                if (operation.Code != Opcode::GetStateAt || operation.Immediate != slots::FPR || (m_FirstWrite != Nothing && value > m_FirstWrite))
                 {
                     return std::nullopt;
                 }
-                const std::optional<std::int32_t> at = position(op.Operands[0]);
+                const std::optional<std::int32_t> at = position(operation.Operands[0]);
                 if (!at || *at < 0 || *at > 7)
                 {
                     return std::nullopt;
@@ -260,12 +260,12 @@ namespace bjit::lift
             // A load at address of type.
             std::optional<std::uint32_t> loadOf(std::uint32_t value, Type type) const
             {
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::Load || op.DataType != type)
+                const Operation& operation = opOf(value);
+                if (operation.Code != Opcode::Load || operation.DataType != type)
                 {
                     return std::nullopt;
                 }
-                return op.Operands[0];
+                return operation.Operands[0];
             }
 
             // Where an f80 the instruction reads comes from.
@@ -275,43 +275,43 @@ namespace bjit::lift
                 {
                     return Source{ .Place = X87Place::Stack, .Index = *index };
                 }
-                const Op& op = opOf(value);
-                if (op.Code == Opcode::FConvert && op.DataType == Type::F80)
+                const Operation& operation = opOf(value);
+                if (operation.Code == Opcode::FConvert && operation.DataType == Type::F80)
                 {
-                    if (const std::optional<std::uint32_t> at = loadOf(op.Operands[0], Type::F64))
+                    if (const std::optional<std::uint32_t> at = loadOf(operation.Operands[0], Type::F64))
                     {
                         return Source{ .Place = X87Place::Real64, .Address = *at };
                     }
-                    if (const std::optional<std::uint32_t> at = loadOf(op.Operands[0], Type::F32))
+                    if (const std::optional<std::uint32_t> at = loadOf(operation.Operands[0], Type::F32))
                     {
                         return Source{ .Place = X87Place::Real32, .Address = *at };
                     }
                 }
-                if (op.Code == Opcode::IntToFloat && op.DataType == Type::F80)
+                if (operation.Code == Opcode::IntToFloat && operation.DataType == Type::F80)
                 {
                     constexpr std::array<std::pair<Type, X87Place>, 3> Integers = { { { Type::I16, X87Place::Integer16 }, { Type::I32, X87Place::Integer32 }, { Type::I64, X87Place::Integer64 } } };
                     for (const auto& [type, place] : Integers)
                     {
-                        if (const std::optional<std::uint32_t> at = loadOf(op.Operands[0], type))
+                        if (const std::optional<std::uint32_t> at = loadOf(operation.Operands[0], type))
                         {
                             return Source{ .Place = place, .Address = *at };
                         }
                     }
                 }
-                if (op.Code == Opcode::UnpackF80)
+                if (operation.Code == Opcode::UnpackF80)
                 {
-                    const std::optional<std::uint32_t> at = loadOf(op.Operands[0], Type::I64);
-                    const std::optional<std::uint32_t> high = loadOf(op.Operands[1], Type::I16);
+                    const std::optional<std::uint32_t> at = loadOf(operation.Operands[0], Type::I64);
+                    const std::optional<std::uint32_t> high = loadOf(operation.Operands[1], Type::I16);
                     if (at && high && isAfter(*high, *at, 8))
                     {
                         return Source{ .Place = X87Place::Real80, .Address = *at };
                     }
                 }
-                if (op.Code == Opcode::Const && op.DataType == Type::F80)
+                if (operation.Code == Opcode::Const && operation.DataType == Type::F80)
                 {
                     for (const ConstantPlace& constant : ConstantPlaceTable)
                     {
-                        if (op.Immediate == constant.Value.Significand && op.Auxiliary == constant.Value.Top)
+                        if (operation.Immediate == constant.Value.Significand && operation.Auxiliary == constant.Value.Top)
                         {
                             return Source{ .Place = constant.Place };
                         }
@@ -323,25 +323,25 @@ namespace bjit::lift
             // Whether address is base plus offset.
             bool isAfter(std::uint32_t address, std::uint32_t base, std::uint32_t offset) const
             {
-                const Op& op = opOf(address);
-                return op.Code == Opcode::Add && op.Operands[0] == base && opOf(op.Operands[1]).Code == Opcode::Const && opOf(op.Operands[1]).Immediate == offset;
+                const Operation& operation = opOf(address);
+                return operation.Code == Opcode::Add && operation.Operands[0] == base && opOf(operation.Operands[1]).Code == Opcode::Const && opOf(operation.Operands[1]).Immediate == offset;
             }
 
             // Whether value is the control word.
             bool isControl(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::GetState && op.Immediate == slots::FPUControl;
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::GetState && operation.Immediate == slots::FPUControl;
             }
 
-            // value, where it is an f80 op that rounds in the control word, as the host's
+            // value, where it is an f80 operation that rounds in the control word, as the host's
             // x87 rounds in the guest's.
             std::optional<std::uint32_t> rounded(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                const std::uint32_t environment = bil::info(op.Code).OperandCount - 1;
-                const bool rounds = bil::info(op.Code).Shape == bil::Shape::RoundedBinary || bil::info(op.Code).Shape == bil::Shape::RoundedUnary;
-                if (!rounds || op.DataType != Type::F80 || !isControl(op.Operands[environment]))
+                const Operation& operation = opOf(value);
+                const std::uint32_t environment = bil::info(operation.Code).OperandCount - 1;
+                const bool rounds = bil::info(operation.Code).Shape == bil::Shape::RoundedBinary || bil::info(operation.Code).Shape == bil::Shape::RoundedUnary;
+                if (!rounds || operation.DataType != Type::F80 || !isControl(operation.Operands[environment]))
                 {
                     return std::nullopt;
                 }
@@ -351,18 +351,18 @@ namespace bjit::lift
             // FRound by the control word's rounding control.
             std::optional<std::uint32_t> roundedAsControl(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::FRound)
+                const Operation& operation = opOf(value);
+                if (operation.Code != Opcode::FRound)
                 {
                     return std::nullopt;
                 }
-                const Op& mode = opOf(op.Operands[1]);
-                const Op& control = opOf(mode.Operands[0]);
+                const Operation& mode = opOf(operation.Operands[1]);
+                const Operation& control = opOf(mode.Operands[0]);
                 if (mode.Code != Opcode::Extract || mode.Immediate != 10 || mode.Auxiliary != 2 || control.Code != Opcode::GetState || control.Immediate != slots::FPUControl)
                 {
                     return std::nullopt;
                 }
-                return op.Operands[0];
+                return operation.Operands[0];
             }
 
             bool conditionsCleared() const
@@ -393,9 +393,9 @@ namespace bjit::lift
             // instruction found it, modulo 8.
             std::optional<std::uint32_t> tagPosition(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                const Op& truncated = opOf(op.Operands[1]);
-                if (op.Code != Opcode::ShiftLeft || !isConstant(op.Operands[0], 1) || truncated.Code != Opcode::Truncate)
+                const Operation& operation = opOf(value);
+                const Operation& truncated = opOf(operation.Operands[1]);
+                if (operation.Code != Opcode::ShiftLeft || !isConstant(operation.Operands[0], 1) || truncated.Code != Opcode::Truncate)
                 {
                     return std::nullopt;
                 }
@@ -420,29 +420,29 @@ namespace bjit::lift
             // cleared on the tags it reads, or all of them.
             bool applyTags(std::uint32_t value, TagEffect& effect) const
             {
-                const Op& op = opOf(value);
-                if (op.Code == Opcode::GetState && op.Immediate == slots::FPUTags)
+                const Operation& operation = opOf(value);
+                if (operation.Code == Opcode::GetState && operation.Immediate == slots::FPUTags)
                 {
                     return true;
                 }
-                if (op.Code == Opcode::Const && (op.Immediate == 0 || op.Immediate == 0xFF))
+                if (operation.Code == Opcode::Const && (operation.Immediate == 0 || operation.Immediate == 0xFF))
                 {
-                    effect.fill(op.Immediate == 0 ? Tag::Empty : Tag::Valid);
+                    effect.fill(operation.Immediate == 0 ? Tag::Empty : Tag::Valid);
                     return true;
                 }
-                std::uint32_t bit = op.Operands[1];
+                std::uint32_t bit = operation.Operands[1];
                 Tag tag = Tag::Valid;
-                if (op.Code == Opcode::And && opOf(bit).Code == Opcode::Not)
+                if (operation.Code == Opcode::And && opOf(bit).Code == Opcode::Not)
                 {
                     bit = opOf(bit).Operands[0];
                     tag = Tag::Empty;
                 }
-                else if (op.Code != Opcode::Or)
+                else if (operation.Code != Opcode::Or)
                 {
                     return false;
                 }
                 const std::optional<std::uint32_t> at = tagPosition(bit);
-                if (!at || !applyTags(op.Operands[0], effect))
+                if (!at || !applyTags(operation.Operands[0], effect))
                 {
                     return false;
                 }
@@ -511,17 +511,17 @@ namespace bjit::lift
             // FFREE and EMMS: a tag, or all of them, emptied, and nothing else.
             bool frees(X87Match& found) const
             {
-                const Op& op = opOf(m_Tagged.front());
-                if (op.Code == Opcode::Const)
+                const Operation& operation = opOf(m_Tagged.front());
+                if (operation.Code == Opcode::Const)
                 {
                     found = { .Operation = X87Operation::FreeAll };
-                    return op.Immediate == 0;
+                    return operation.Immediate == 0;
                 }
-                if (op.Code != Opcode::And || opOf(op.Operands[1]).Code != Opcode::Not)
+                if (operation.Code != Opcode::And || opOf(operation.Operands[1]).Code != Opcode::Not)
                 {
                     return false;
                 }
-                const std::optional<std::uint32_t> at = tagPosition(opOf(op.Operands[1]).Operands[0]);
+                const std::optional<std::uint32_t> at = tagPosition(opOf(operation.Operands[1]).Operands[0]);
                 if (!at)
                 {
                     return false;
@@ -549,14 +549,14 @@ namespace bjit::lift
                 {
                     return false;
                 }
-                const Op& store = opOf(m_Stored.front());
+                const Operation& store = opOf(m_Stored.front());
                 const std::uint32_t at = store.Operands[0];
                 const std::uint32_t value = store.Operands[1];
-                const Op& stored = opOf(value);
+                const Operation& stored = opOf(value);
                 found.Address = at;
                 if (m_Stored.size() == 2)
                 {
-                    const Op& high = opOf(m_Stored.back());
+                    const Operation& high = opOf(m_Stored.back());
                     found.Operation = X87Operation::Store;
                     found.Place = X87Place::Real80;
                     return stored.Code == Opcode::PackF80Low && isRead(stored.Operands[0], 0) && opOf(high.Operands[1]).Code == Opcode::PackF80High && isRead(opOf(high.Operands[1]).Operands[0], 0) && isAfter(high.Operands[0], at, 8);
@@ -612,22 +612,22 @@ namespace bjit::lift
             // ShiftLeft(ZeroExtend(slot), shift), at 16 bits.
             bool isBitAt(std::uint32_t value, std::uint32_t slot, std::uint32_t shift) const
             {
-                const Op& op = opOf(value);
-                const Op& extended = opOf(op.Operands[0]);
-                return op.Code == Opcode::ShiftLeft && op.DataType == Type::I16 && isConstant(op.Operands[1], shift) && extended.Code == Opcode::ZeroExtend && opOf(extended.Operands[0]).Code == Opcode::GetState && opOf(extended.Operands[0]).Immediate == slot;
+                const Operation& operation = opOf(value);
+                const Operation& extended = opOf(operation.Operands[0]);
+                return operation.Code == Opcode::ShiftLeft && operation.DataType == Type::I16 && isConstant(operation.Operands[1], shift) && extended.Code == Opcode::ZeroExtend && opOf(extended.Operands[0]).Code == Opcode::GetState && opOf(extended.Operands[0]).Immediate == slot;
             }
 
             // Lifter::statusWord's: C0, C1, C2, C3 and TOP at their bits.
             bool isStatusWord(std::uint32_t value) const
             {
                 constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 3> Later = { { { slots::C1, 9 }, { slots::C2, 10 }, { slots::C3, 14 } } };
-                const Op& whole = opOf(value);
+                const Operation& whole = opOf(value);
                 if (whole.Code != Opcode::Or)
                 {
                     return false;
                 }
-                const Op& top = opOf(whole.Operands[1]);
-                const Op& truncated = opOf(top.Operands[0]);
+                const Operation& top = opOf(whole.Operands[1]);
+                const Operation& truncated = opOf(top.Operands[0]);
                 if (top.Code != Opcode::ShiftLeft || !isConstant(top.Operands[1], 11) || truncated.Code != Opcode::Truncate || !isTop(truncated.Operands[0]))
                 {
                     return false;
@@ -635,7 +635,7 @@ namespace bjit::lift
                 std::uint32_t rest = whole.Operands[0];
                 for (std::size_t i = Later.size(); i-- > 0;)
                 {
-                    const Op& combined = opOf(rest);
+                    const Operation& combined = opOf(rest);
                     if (combined.Code != Opcode::Or || !isBitAt(combined.Operands[1], Later[i].first, Later[i].second))
                     {
                         return false;
@@ -648,8 +648,8 @@ namespace bjit::lift
             // FNSTSW AX.
             bool storesStatus(X87Match& found) const
             {
-                const Op& written = opOf(m_Accumulator);
-                const Op& accumulator = opOf(written.Operands[0]);
+                const Operation& written = opOf(m_Accumulator);
+                const Operation& accumulator = opOf(written.Operands[0]);
                 if (!m_Written.empty() || m_Top != Nothing || !noConditions() || written.Code != Opcode::Insert || written.Immediate != 0 || written.Auxiliary != 16)
                 {
                     return false;
@@ -672,16 +672,16 @@ namespace bjit::lift
                 {
                     return false;
                 }
-                const Op& unordered = opOf(c2);
-                const Op& less = opOf(c0);
-                const Op& equal = opOf(c3);
+                const Operation& unordered = opOf(c2);
+                const Operation& less = opOf(c0);
+                const Operation& equal = opOf(c3);
                 if (unordered.Code != Opcode::FCmpUnordered || less.Code != Opcode::Or || equal.Code != Opcode::Or || less.Operands[1] != c2 || equal.Operands[1] != c2)
                 {
                     return false;
                 }
                 const std::uint32_t left = unordered.Operands[0];
                 const std::uint32_t right = unordered.Operands[1];
-                const auto ofBoth = [&](const Op& compare, Opcode code)
+                const auto ofBoth = [&](const Operation& compare, Opcode code)
                 {
                     return compare.Code == code && compare.Operands[0] == left && compare.Operands[1] == right;
                 };
@@ -744,7 +744,7 @@ namespace bjit::lift
                 {
                     return arithmetic(found, target, *inner) || (target == 0 && opOf(*inner).Code == Opcode::FSqrt && isRead(opOf(*inner).Operands[0], 0) && unary(found, X87Operation::SquareRoot));
                 }
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 if (target != 0)
                 {
                     return false;
@@ -753,11 +753,11 @@ namespace bjit::lift
                 {
                     return isRead(*inner, 0) && unary(found, X87Operation::Round);
                 }
-                if (!isRead(op.Operands[0], 0))
+                if (!isRead(operation.Operands[0], 0))
                 {
                     return false;
                 }
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::FNeg:
                     return unary(found, X87Operation::Negate);
@@ -798,14 +798,14 @@ namespace bjit::lift
                 return isRead(m_Written[0].second, other) && isRead(m_Written[1].second, 0);
             }
 
-            // ST(target) = ST(target) op source, or reversed.
+            // ST(target) = ST(target) operation source, or reversed.
             bool arithmetic(X87Match& found, std::uint32_t target, std::uint32_t value) const
             {
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 bool known = false;
                 for (const Arithmetic& entry : ArithmeticTable)
                 {
-                    if (entry.Code == op.Code)
+                    if (entry.Code == operation.Code)
                     {
                         found.Operation = entry.Operation;
                         known = true;
@@ -815,8 +815,8 @@ namespace bjit::lift
                 {
                     return false;
                 }
-                const std::uint32_t left = op.Operands[0];
-                const std::uint32_t right = op.Operands[1];
+                const std::uint32_t left = operation.Operands[0];
+                const std::uint32_t right = operation.Operands[1];
                 found.Target = target;
                 found.Reversed = !isRead(left, target);
                 const std::optional<Source> other = source(found.Reversed ? left : right);
@@ -827,7 +827,7 @@ namespace bjit::lift
                 found.Place = other->Place;
                 found.Index = other->Index;
                 found.Address = other->Address;
-                // A register op is between ST(0) and another; one with memory is into ST(0).
+                // A register operation is between ST(0) and another; one with memory is into ST(0).
                 if (other->Place == X87Place::Stack)
                 {
                     return target == 0 || other->Index == 0;

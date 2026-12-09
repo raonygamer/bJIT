@@ -7,8 +7,8 @@
 
 namespace bjit::lift
 {
-    using bil::Op;
     using bil::Opcode;
+    using bil::Operation;
     using bil::Type;
 
     namespace
@@ -26,22 +26,22 @@ namespace bjit::lift
 
             std::optional<WideMatch> match()
             {
-                if (m_Block.Ops.empty() || !collect())
+                if (m_Block.Operations.empty() || !collect())
                 {
                     return std::nullopt;
                 }
-                const Op& terminator = m_Block.Ops.back();
+                const Operation& terminator = m_Block.Operations.back();
                 if (terminator.Code != Opcode::Jump || terminator.Immediate != m_Next || m_Low == Nothing || m_High == Nothing)
                 {
                     return std::nullopt;
                 }
-                const Op& low = m_Block.Ops[m_Low];
-                const Op& high = m_Block.Ops[m_High];
+                const Operation& low = m_Block.Operations[m_Low];
+                const Operation& high = m_Block.Operations[m_High];
                 if (low.Code != Opcode::Truncate || low.DataType != Type::I32 || high.Code != Opcode::Truncate || high.DataType != Type::I32)
                 {
                     return std::nullopt;
                 }
-                const Op& wide = m_Block.Ops[low.Operands[0]];
+                const Operation& wide = m_Block.Operations[low.Operands[0]];
                 if (wide.Code == Opcode::Mul)
                 {
                     return multiply(low.Operands[0]);
@@ -53,12 +53,12 @@ namespace bjit::lift
             // EAX times the source into EDX:EAX, CF and OF where the high half is needed.
             std::optional<WideMatch> multiply(std::uint32_t product)
             {
-                const Op& wide = m_Block.Ops[product];
+                const Operation& wide = m_Block.Operations[product];
                 if (wide.DataType != Type::I64 || m_Fault != Nothing || m_Carry == Nothing || m_Carry != m_Overflow)
                 {
                     return std::nullopt;
                 }
-                const Op& accumulator = m_Block.Ops[wide.Operands[0]];
+                const Operation& accumulator = m_Block.Operations[wide.Operands[0]];
                 WideMatch found{ .Operation = WideOperation::Multiply, .Signed = accumulator.Code == Opcode::SignExtend };
                 const Opcode extension = found.Signed ? Opcode::SignExtend : Opcode::ZeroExtend;
                 if (accumulator.Code != extension || !original(accumulator.Operands[0], slots::EAX) || !source(wide.Operands[1], extension, found))
@@ -66,21 +66,21 @@ namespace bjit::lift
                     return std::nullopt;
                 }
                 // EDX the high half.
-                const Op& shifted = m_Block.Ops[m_Block.Ops[m_High].Operands[0]];
+                const Operation& shifted = m_Block.Operations[m_Block.Operations[m_High].Operands[0]];
                 if (shifted.Code != Opcode::ShiftRight || shifted.Operands[0] != product || !bil::isConstant(m_Block, shifted.Operands[1], 32))
                 {
                     return std::nullopt;
                 }
                 // Signed: the product is not the low half extended; unsigned: the high half
                 // is not zero.
-                const Op& overflow = m_Block.Ops[m_Carry];
+                const Operation& overflow = m_Block.Operations[m_Carry];
                 if (overflow.Code != Opcode::NotEqual)
                 {
                     return std::nullopt;
                 }
                 if (found.Signed)
                 {
-                    const Op& extended = m_Block.Ops[overflow.Operands[0]];
+                    const Operation& extended = m_Block.Operations[overflow.Operands[0]];
                     if (extended.Code != Opcode::SignExtend || extended.Operands[0] != m_Low || overflow.Operands[1] != product)
                     {
                         return std::nullopt;
@@ -97,8 +97,8 @@ namespace bjit::lift
             // #DE fault where the quotient does not fit in 32 bits.
             std::optional<WideMatch> divide(std::uint32_t quotient)
             {
-                const Op& divide = m_Block.Ops[quotient];
-                const Op& remainder = m_Block.Ops[m_Block.Ops[m_High].Operands[0]];
+                const Operation& divide = m_Block.Operations[quotient];
+                const Operation& remainder = m_Block.Operations[m_Block.Operations[m_High].Operands[0]];
                 WideMatch found{ .Operation = WideOperation::Divide, .Signed = divide.Code == Opcode::DivSigned };
                 const Opcode remainderCode = found.Signed ? Opcode::RemSigned : Opcode::RemUnsigned;
                 if ((divide.Code != Opcode::DivUnsigned && !found.Signed) || divide.DataType != Type::I64 || remainder.Code != remainderCode || m_Fault == Nothing || m_Carry != Nothing || m_Overflow != Nothing)
@@ -114,13 +114,13 @@ namespace bjit::lift
                 {
                     return std::nullopt;
                 }
-                const Op& fault = m_Block.Ops[m_Fault];
-                const Op& differs = m_Block.Ops[fault.Operands[0]];
+                const Operation& fault = m_Block.Operations[m_Fault];
+                const Operation& differs = m_Block.Operations[fault.Operands[0]];
                 if (static_cast<FaultKind>(fault.Immediate) != FaultKind::Arithmetic || differs.Code != Opcode::NotEqual || differs.Operands[1] != quotient)
                 {
                     return std::nullopt;
                 }
-                const Op& fits = m_Block.Ops[differs.Operands[0]];
+                const Operation& fits = m_Block.Operations[differs.Operands[0]];
                 if (fits.Code != extension || fits.Operands[0] != m_Low)
                 {
                     return std::nullopt;
@@ -132,9 +132,9 @@ namespace bjit::lift
             // bits.
             bool source(std::uint32_t value, Opcode extension, WideMatch& found) const noexcept
             {
-                const Op& extended = m_Block.Ops[value];
+                const Operation& extended = m_Block.Operations[value];
                 const std::uint32_t read = extended.Operands[0];
-                const Op& state = m_Block.Ops[read];
+                const Operation& state = m_Block.Operations[read];
                 if (extended.Code != extension || state.DataType != Type::I32)
                 {
                     return false;
@@ -156,11 +156,11 @@ namespace bjit::lift
             // values besides.
             bool collect()
             {
-                const std::uint32_t last = static_cast<std::uint32_t>(m_Block.Ops.size() - 1);
+                const std::uint32_t last = static_cast<std::uint32_t>(m_Block.Operations.size() - 1);
                 for (std::uint32_t i = 0; i < last; i++)
                 {
-                    const Op& op = m_Block.Ops[i];
-                    switch (op.Code)
+                    const Operation& operation = m_Block.Operations[i];
+                    switch (operation.Code)
                     {
                     case Opcode::FaultIf:
                         if (m_Fault != Nothing || m_FirstSet != Nothing)
@@ -170,7 +170,7 @@ namespace bjit::lift
                         m_Fault = i;
                         break;
                     case Opcode::SetState:
-                        if (!set(static_cast<std::uint32_t>(op.Immediate), op.Operands[0]))
+                        if (!set(static_cast<std::uint32_t>(operation.Immediate), operation.Operands[0]))
                         {
                             return false;
                         }
@@ -185,7 +185,7 @@ namespace bjit::lift
                         m_Load = i;
                         break;
                     default:
-                        if (!bil::OpcodeTable[static_cast<std::size_t>(op.Code)].HasResult || op.Code == Opcode::AtomicRMW || op.Code == Opcode::CmpXchg)
+                        if (!bil::OpcodeTable[static_cast<std::size_t>(operation.Code)].HasResult || operation.Code == Opcode::AtomicRMW || operation.Code == Opcode::CmpXchg)
                         {
                             return false;
                         }
@@ -226,25 +226,25 @@ namespace bjit::lift
             // A read of slot before the instruction writes anything.
             bool original(std::uint32_t value, std::uint32_t slot) const noexcept
             {
-                const Op& op = m_Block.Ops[value];
-                return op.Code == Opcode::GetState && op.Immediate == slot && (m_FirstSet == Nothing || value < m_FirstSet);
+                const Operation& operation = m_Block.Operations[value];
+                return operation.Code == Opcode::GetState && operation.Immediate == slot && (m_FirstSet == Nothing || value < m_FirstSet);
             }
 
             // EDX:EAX, zero-extended to 64 bits.
             bool dividend(std::uint32_t value) const noexcept
             {
-                const Op& both = m_Block.Ops[value];
+                const Operation& both = m_Block.Operations[value];
                 if (both.Code != Opcode::Or)
                 {
                     return false;
                 }
-                const Op& high = m_Block.Ops[both.Operands[0]];
-                const Op& low = m_Block.Ops[both.Operands[1]];
+                const Operation& high = m_Block.Operations[both.Operands[0]];
+                const Operation& low = m_Block.Operations[both.Operands[1]];
                 if (high.Code != Opcode::ShiftLeft || !bil::isConstant(m_Block, high.Operands[1], 32) || low.Code != Opcode::ZeroExtend)
                 {
                     return false;
                 }
-                const Op& highExtended = m_Block.Ops[high.Operands[0]];
+                const Operation& highExtended = m_Block.Operations[high.Operands[0]];
                 return highExtended.Code == Opcode::ZeroExtend && original(highExtended.Operands[0], slots::EDX) && original(low.Operands[0], slots::EAX);
             }
 

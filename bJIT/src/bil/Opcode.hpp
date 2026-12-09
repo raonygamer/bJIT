@@ -13,7 +13,7 @@ namespace bjit::bil
     // comments here give what it computes.
     enum class Opcode : std::uint8_t
     {
-        // The Immediate, of the op's type.
+        // The Immediate, of the operation's type.
         Const,
         // Slot Immediate's value.
         GetState,
@@ -24,7 +24,7 @@ namespace bjit::bil
         GetStateAt,
         // As GetStateAt, the slot at operand 0 becomes operand 1.
         SetStateAt,
-        // Auxiliary bits of operand 0 from bit Immediate, zero-extended to the op's type.
+        // Auxiliary bits of operand 0 from bit Immediate, zero-extended to the operation's type.
         Extract,
         // Operand 0 with Auxiliary bits from bit Immediate replaced by operand 1's low bits.
         Insert,
@@ -57,7 +57,7 @@ namespace bjit::bil
         LeadingZeros,
         TrailingZeros,
         ByteSwap,
-        // To the op's type, from operand 0's.
+        // To the operation's type, from operand 0's.
         ZeroExtend,
         SignExtend,
         Truncate,
@@ -216,7 +216,7 @@ namespace bjit::bil
         // changed there: bit i names slot i, and slots from 64 on are always named. A hook
         // or watch's names every slot; an instruction a lowering runs as it is, its own.
         Barrier,
-        // Stops with FaultKind Immediate, at this op's source instruction, when the i1
+        // Stops with FaultKind Immediate, at this operation's source instruction, when the i1
         // operand 0 is set.
         FaultIf,
         // Leaves the block for Immediate, as Jump does, when the i1 operand 0 is set; guest
@@ -224,7 +224,7 @@ namespace bjit::bil
         ExitIf,
         // Orders every earlier access before every later one, as MFENCE does.
         Fence,
-        // The ops below end a block, and only they do.
+        // The operations below end a block, and only they do.
         // Goes on at Immediate, through a jump that may be linked.
         Jump,
         // Goes on at Immediate when the i1 operand 0 is set, at Auxiliary otherwise.
@@ -239,7 +239,7 @@ namespace bjit::bil
         CallIndirect,
         // Returns to the i32 operand 0.
         Return,
-        // Stops the thread with StopReason Immediate, at this op's source instruction.
+        // Stops the thread with StopReason Immediate, at this operation's source instruction.
         Stop,
         Count
     };
@@ -373,7 +373,7 @@ namespace bjit::bil
         SignMask
     };
 
-    // The type of the environment a float op rounds in, of the operand and result types:
+    // The type of the environment a float operation rounds in, of the operand and result types:
     // the x87's control word where either is f80, MXCSR otherwise.
     constexpr Type environmentType(Type operand, Type result) noexcept
     {

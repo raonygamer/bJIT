@@ -49,7 +49,7 @@ set(BJIT_SOURCES
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
     src/magnum/BlockPass.cpp
-    src/magnum/DeadOpElimination.cpp
+    src/magnum/DeadOperationElimination.cpp
     src/magnum/DeadStateElimination.cpp
     src/magnum/EntryCounterTable.cpp
     src/magnum/InstructionIsolation.cpp

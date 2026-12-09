@@ -21,8 +21,8 @@ namespace bjit::lower::amd64
         using namespace asmjit;
         using bil::FlagIdiom;
         using bil::FlagMatch;
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
         using bil::Type;
         namespace slots = lift::slots;
 
@@ -65,7 +65,7 @@ namespace bjit::lower::amd64
             InstId Id;
         };
 
-        // Single-precision ops on an XMM register's low lane, as the instruction that
+        // Single-precision operations on an XMM register's low lane, as the instruction that
         // computes them into the register, the lane its first operand.
         constexpr VectorForm ScalarFormTable[] = {
             { Opcode::FAdd, x86::Inst::kIdAddss },
@@ -79,7 +79,7 @@ namespace bjit::lower::amd64
             { Opcode::FRSqrt, x86::Inst::kIdRsqrtss },
         };
 
-        // Ops on all of an XMM register, of single-precision lanes where they are
+        // Operations on all of an XMM register, of single-precision lanes where they are
         // arithmetic.
         constexpr VectorForm PackedFormTable[] = {
             { Opcode::VAdd, x86::Inst::kIdAddps },
@@ -111,7 +111,7 @@ namespace bjit::lower::amd64
             return x86::mm(slot - slots::MM);
         }
 
-        // An MMX instruction: the op on the low quadwords of two vectors that the lifter
+        // An MMX instruction: the operation on the low quadwords of two vectors that the lifter
         // writes it as, in its lanes.
         struct MMXForm
         {
@@ -122,7 +122,7 @@ namespace bjit::lower::amd64
 
         using bil::LaneFormat;
 
-        // dest op= source, lane by lane, the result's low quadword.
+        // dest operation= source, lane by lane, the result's low quadword.
         constexpr MMXForm MMXFormTable[] = {
             { Opcode::VAdd, LaneFormat::I8x16, x86::Inst::kIdPaddb },
             { Opcode::VAdd, LaneFormat::I16x8, x86::Inst::kIdPaddw },
@@ -193,11 +193,11 @@ namespace bjit::lower::amd64
         };
 
         template <std::size_t Count>
-        InstId mmxFormOf(const MMXForm (&table)[Count], const Op& op)
+        InstId mmxFormOf(const MMXForm (&table)[Count], const Operation& operation)
         {
             for (const MMXForm& form : table)
             {
-                if (form.Code == op.Code && form.Lanes == static_cast<LaneFormat>(op.Auxiliary))
+                if (form.Code == operation.Code && form.Lanes == static_cast<LaneFormat>(operation.Auxiliary))
                 {
                     return form.Id;
                 }
@@ -205,7 +205,7 @@ namespace bjit::lower::amd64
             return x86::Inst::kIdNone;
         }
 
-        // The ops of PackedFormTable whose lanes may be of any format.
+        // The operations of PackedFormTable whose lanes may be of any format.
         bool isBitwise(Opcode code)
         {
             return code == Opcode::VAnd || code == Opcode::VOr || code == Opcode::VXor || code == Opcode::VAndNot;
@@ -405,7 +405,7 @@ namespace bjit::lower::amd64
             { x86::Inst::kIdDiv, x86::Inst::kIdIdiv },
         };
 
-        // The status flags' group: the op whose result they describe, the form of host
+        // The status flags' group: the operation whose result they describe, the form of host
         // instruction that computes it and sets them, and what it computes from.
         struct Group
         {
@@ -529,7 +529,7 @@ namespace bjit::lower::amd64
         public:
             Selector(const bil::Block& block, bool based) :
                 m_Block(block),
-                m_Ops(block.Ops),
+                m_Ops(block.Operations),
                 m_Based(based)
             {
             }
@@ -542,21 +542,21 @@ namespace bjit::lower::amd64
                 }
                 for (m_At = 0; m_At < m_Ops.size(); m_At++)
                 {
-                    const Op& op = m_Ops[m_At];
-                    if (bil::info(op.Code).Terminator)
+                    const Operation& operation = m_Ops[m_At];
+                    if (bil::info(operation.Code).Terminator)
                     {
                         // MMX entered by an MMX instruction, and only by one.
                         if ((m_EntersMMX == 2) != m_SelectedMMX)
                         {
                             return false;
                         }
-                        return end(op);
+                        return end(operation);
                     }
                     if (m_Done[m_At] || m_Covered[m_At])
                     {
                         continue;
                     }
-                    if (!statement(op))
+                    if (!statement(operation))
                     {
                         return false;
                     }
@@ -784,13 +784,13 @@ namespace bjit::lower::amd64
                 std::array<std::uint32_t, RegisterCount> version{};
                 for (std::uint32_t i = 0; i < count; i++)
                 {
-                    const Op& op = m_Ops[i];
-                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                    if (op.Code == Opcode::GetState && isRegisterSlot(slot))
+                    const Operation& operation = m_Ops[i];
+                    const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                    if (operation.Code == Opcode::GetState && isRegisterSlot(slot))
                     {
                         m_ReadVersion[i] = version[slot];
                     }
-                    else if (op.Code == Opcode::SetState && isRegisterSlot(slot))
+                    else if (operation.Code == Opcode::SetState && isRegisterSlot(slot))
                     {
                         m_WriteVersion[i] = ++version[slot];
                     }
@@ -814,19 +814,19 @@ namespace bjit::lower::amd64
                     {
                         continue;
                     }
-                    const Op& op = m_Ops[i];
-                    for (std::uint32_t operand = 0; operand < bil::info(op.Code).OperandCount; operand++)
+                    const Operation& operation = m_Ops[i];
+                    for (std::uint32_t operand = 0; operand < bil::info(operation.Code).OperandCount; operand++)
                     {
-                        live[op.Operands[operand]] = true;
-                        m_Remaining[op.Operands[operand]]++;
+                        live[operation.Operands[operand]] = true;
+                        m_Remaining[operation.Operands[operand]]++;
                     }
                 }
                 return true;
             }
 
-            static bool effectful(const Op& op)
+            static bool effectful(const Operation& operation)
             {
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::SetState:
                 case Opcode::SetStateAt:
@@ -839,7 +839,7 @@ namespace bjit::lower::amd64
                 case Opcode::Barrier:
                     return true;
                 default:
-                    return bil::info(op.Code).Terminator;
+                    return bil::info(operation.Code).Terminator;
                 }
             }
 
@@ -853,11 +853,11 @@ namespace bjit::lower::amd64
                 std::uint32_t mask = 0;
                 for (std::uint32_t i = 0; i < m_Ops.size(); i++)
                 {
-                    const Op& op = m_Ops[i];
-                    const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                    if (op.Code == Opcode::SetState && isStatusSlot(slot))
+                    const Operation& operation = m_Ops[i];
+                    const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                    if (operation.Code == Opcode::SetState && isStatusSlot(slot))
                     {
-                        written[slot] = op.Operands[0];
+                        written[slot] = operation.Operands[0];
                         setter[slot] = i;
                         mask |= bitOf(slot);
                     }
@@ -937,7 +937,7 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 const std::uint32_t unordered = written[slots::PF];
-                const Op& compare = opOf(unordered);
+                const Operation& compare = opOf(unordered);
                 if (compare.Code != Opcode::FCmpUnordered || opOf(compare.Operands[0]).DataType != Type::F32)
                 {
                     return false;
@@ -946,12 +946,12 @@ namespace bjit::lower::amd64
                 const std::uint32_t right = compare.Operands[1];
                 const auto orUnordered = [&](std::uint32_t flag, Opcode code)
                 {
-                    const Op& either = opOf(flag);
+                    const Operation& either = opOf(flag);
                     if (either.Code != Opcode::Or || either.Operands[1] != unordered)
                     {
                         return false;
                     }
-                    const Op& test = opOf(either.Operands[0]);
+                    const Operation& test = opOf(either.Operands[0]);
                     return test.Code == code && test.Operands[0] == left && test.Operands[1] == right;
                 };
                 const bool clear = isConstant(written[slots::OF], 0) && isConstant(written[slots::SF], 0) && isConstant(written[slots::AF], 0);
@@ -980,13 +980,13 @@ namespace bjit::lower::amd64
                     {
                         continue;
                     }
-                    const Op& select = opOf(written[slot]);
+                    const Operation& select = opOf(written[slot]);
                     if (select.Code != Opcode::Select)
                     {
                         return Nothing;
                     }
-                    const Op& zero = opOf(select.Operands[0]);
-                    const Op& kept = opOf(select.Operands[1]);
+                    const Operation& zero = opOf(select.Operands[0]);
+                    const Operation& kept = opOf(select.Operands[1]);
                     if (zero.Code != Opcode::Equal || !isConstant(zero.Operands[1], 0) || kept.Code != Opcode::GetState || kept.Immediate != slot || m_ReadVersion[select.Operands[1]] != 0)
                     {
                         return Nothing;
@@ -1009,17 +1009,17 @@ namespace bjit::lower::amd64
             // CL masked to five bits, as the instruction found it.
             bool isCountInCL(std::uint32_t count) const
             {
-                const Op& masked = opOf(count);
+                const Operation& masked = opOf(count);
                 if (masked.Code != Opcode::And || masked.DataType != Type::I32 || !isConstant(masked.Operands[1], 31))
                 {
                     return false;
                 }
-                const Op& extended = opOf(masked.Operands[0]);
+                const Operation& extended = opOf(masked.Operands[0]);
                 if (extended.Code != Opcode::ZeroExtend)
                 {
                     return false;
                 }
-                const Op& low = opOf(extended.Operands[0]);
+                const Operation& low = opOf(extended.Operands[0]);
                 if (low.Code != Opcode::Extract || low.Immediate != 0 || low.Auxiliary != 8)
                 {
                     return false;
@@ -1028,7 +1028,7 @@ namespace bjit::lower::amd64
                 return opOf(read).Code == Opcode::GetState && opOf(read).Immediate == slots::ECX && m_ReadVersion[read] == 0;
             }
 
-            const Op& opOf(std::uint32_t value) const
+            const Operation& opOf(std::uint32_t value) const
             {
                 return m_Ops[value];
             }
@@ -1055,7 +1055,7 @@ namespace bjit::lower::amd64
                 default: {
                     // Parity is of the low byte, which an 8-bit result truncated from a wider
                     // one shares with it.
-                    const Op& result = opOf(root);
+                    const Operation& result = opOf(root);
                     const bool truncated = result.Code == Opcode::Truncate && result.DataType == Type::I8 && match.Root == result.Operands[0];
                     return match.Idiom == FlagIdiom::Parity && (match.Root == root || truncated);
                 }
@@ -1069,8 +1069,8 @@ namespace bjit::lower::amd64
 
             bool classify(std::uint32_t root, const std::array<std::uint32_t, slots::OF + 1>& written, std::uint32_t mask, Group& group, std::uint32_t& defined, std::uint32_t& undefined) const
             {
-                const Op& op = opOf(root);
-                const std::uint32_t width = bil::bitWidth(op.DataType);
+                const Operation& operation = opOf(root);
+                const std::uint32_t width = bil::bitWidth(operation.DataType);
                 if (width != 8 && width != 16 && width != 32)
                 {
                     return false;
@@ -1084,19 +1084,19 @@ namespace bjit::lower::amd64
                     return isResultFlag(slots::ZF, written[slots::ZF], root) && isResultFlag(slots::SF, written[slots::SF], root) && isResultFlag(slots::PF, written[slots::PF], root);
                 };
                 group.Root = root;
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::Add:
                 case Opcode::Sub: {
-                    const bool adds = op.Code == Opcode::Add;
+                    const bool adds = operation.Code == Opcode::Add;
                     const Opcode carryCode = adds ? Opcode::AddCarry : Opcode::SubBorrow;
                     const Opcode overflowCode = adds ? Opcode::AddOverflow : Opcode::SubOverflow;
-                    std::uint32_t left = op.Operands[0];
-                    std::uint32_t right = op.Operands[1];
+                    std::uint32_t left = operation.Operands[0];
+                    std::uint32_t right = operation.Operands[1];
                     std::uint32_t carryIn = Nothing;
-                    // ADC and SBB: (left op right) op zext(CF).
-                    const Op& outer = opOf(right);
-                    if (outer.Code == Opcode::ZeroExtend && opOf(outer.Operands[0]).Code == Opcode::GetState && opOf(outer.Operands[0]).Immediate == slots::CF && opOf(left).Code == op.Code)
+                    // ADC and SBB: (left operation right) operation zext(CF).
+                    const Operation& outer = opOf(right);
+                    if (outer.Code == Opcode::ZeroExtend && opOf(outer.Operands[0]).Code == Opcode::GetState && opOf(outer.Operands[0]).Immediate == slots::CF && opOf(left).Code == operation.Code)
                     {
                         carryIn = outer.Operands[0];
                         right = opOf(left).Operands[1];
@@ -1152,22 +1152,22 @@ namespace bjit::lower::amd64
                     {
                         return false;
                     }
-                    group.Left = op.Operands[0];
-                    group.Right = op.Operands[1];
-                    if (op.Code == Opcode::And)
+                    group.Left = operation.Operands[0];
+                    group.Right = operation.Operands[1];
+                    if (operation.Code == Opcode::And)
                     {
                         group.Kind = Form::And;
                     }
                     else
                     {
-                        group.Kind = op.Code == Opcode::Or ? Form::Or : Form::Xor;
+                        group.Kind = operation.Code == Opcode::Or ? Form::Or : Form::Xor;
                     }
                     defined = AllStatus & ~bitOf(slots::AF);
                     undefined = bitOf(slots::AF);
                     return true;
                 }
                 case Opcode::Neg: {
-                    const std::uint32_t value = op.Operands[0];
+                    const std::uint32_t value = operation.Operands[0];
                     const FlagMatch carry = flagOf(slots::CF);
                     const FlagMatch overflow = flagOf(slots::OF);
                     const FlagMatch adjust = flagOf(slots::AF);
@@ -1203,22 +1203,22 @@ namespace bjit::lower::amd64
             // bits' difference for ROR. They write no other flag.
             bool classifyRotate(std::uint32_t root, const std::array<std::uint32_t, slots::OF + 1>& written, Group& group, std::uint32_t& defined, std::uint32_t& undefined) const
             {
-                const Op& op = opOf(root);
-                const std::uint32_t width = bil::bitWidth(op.DataType);
-                const bool left = op.Code == Opcode::RotateLeft;
+                const Operation& operation = opOf(root);
+                const std::uint32_t width = bil::bitWidth(operation.DataType);
+                const bool left = operation.Code == Opcode::RotateLeft;
                 // The count, truncated to the width when it is narrower than 32 bits.
-                std::uint32_t count = op.Operands[1];
+                std::uint32_t count = operation.Operands[1];
                 if (opOf(count).Code == Opcode::Truncate)
                 {
                     count = opOf(count).Operands[0];
                 }
-                const Op& countOp = opOf(count);
+                const Operation& countOperation = opOf(count);
                 const bool byCL = group.Counted != Nothing;
                 if (written[slots::CF] == Nothing || written[slots::OF] == Nothing)
                 {
                     return false;
                 }
-                if ((byCL && count != group.Counted) || (!byCL && (countOp.Code != Opcode::Const || countOp.Immediate == 0)))
+                if ((byCL && count != group.Counted) || (!byCL && (countOperation.Code != Opcode::Const || countOperation.Immediate == 0)))
                 {
                     return false;
                 }
@@ -1233,8 +1233,8 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 group.Kind = left ? Form::RotateLeft : Form::RotateRight;
-                group.Left = op.Operands[0];
-                group.Count = byCL ? 0 : static_cast<std::uint32_t>(countOp.Immediate);
+                group.Left = operation.Operands[0];
+                group.Count = byCL ? 0 : static_cast<std::uint32_t>(countOperation.Immediate);
                 defined = bitOf(slots::CF);
                 if (byCL || group.Count != 1)
                 {
@@ -1258,18 +1258,18 @@ namespace bjit::lower::amd64
             // IMUL's low half, and shifts by a constant, which the lifter computes wider.
             bool classifyTruncated(std::uint32_t root, const std::array<std::uint32_t, slots::OF + 1>& written, Group& group, std::uint32_t& defined, std::uint32_t& undefined) const
             {
-                const Op& op = opOf(root);
-                const std::uint32_t width = bil::bitWidth(op.DataType);
-                const std::uint32_t wide = op.Operands[0];
-                const Op& inner = opOf(wide);
+                const Operation& operation = opOf(root);
+                const std::uint32_t width = bil::bitWidth(operation.DataType);
+                const std::uint32_t wide = operation.Operands[0];
+                const Operation& inner = opOf(wide);
                 const auto flagOf = [&](std::uint32_t slot)
                 {
                     return written[slot] == Nothing ? FlagMatch{} : bil::matchFlag(m_Block, written[slot]);
                 };
                 if (inner.Code == Opcode::Mul && width != 8)
                 {
-                    const Op& left = opOf(inner.Operands[0]);
-                    const Op& right = opOf(inner.Operands[1]);
+                    const Operation& left = opOf(inner.Operands[0]);
+                    const Operation& right = opOf(inner.Operands[1]);
                     const FlagMatch carry = flagOf(slots::CF);
                     if (left.Code != Opcode::SignExtend || right.Code != Opcode::SignExtend || carry.Idiom != FlagIdiom::Truncated || carry.Root != root || carry.Wide != wide || written[slots::OF] != written[slots::CF])
                     {
@@ -1294,8 +1294,8 @@ namespace bjit::lower::amd64
                 if (inner.Code == Opcode::ShiftLeft)
                 {
                     // trunc(shl(zext(v), zext(c))): CF is bit width of it, OF SF ^ CF.
-                    const Op& extended = opOf(inner.Operands[0]);
-                    const Op& counted = opOf(inner.Operands[1]);
+                    const Operation& extended = opOf(inner.Operands[0]);
+                    const Operation& counted = opOf(inner.Operands[1]);
                     if (extended.Code != Opcode::ZeroExtend || counted.Code != Opcode::ZeroExtend || carry.Idiom != FlagIdiom::Bit || carry.Root != wide || carry.Index != width)
                     {
                         return false;
@@ -1312,13 +1312,13 @@ namespace bjit::lower::amd64
                     // bit 0 of shifted; OF the top of v, or clear for SAR.
                     const bool arithmetic = inner.Code == Opcode::ShiftRightArithmetic;
                     const std::uint32_t shifted = inner.Operands[0];
-                    const Op& shift = opOf(shifted);
+                    const Operation& shift = opOf(shifted);
                     if (shift.Code != inner.Code || carry.Idiom != FlagIdiom::Bit || carry.Root != shifted || carry.Index != 0)
                     {
                         return false;
                     }
-                    const Op& doubled = opOf(shift.Operands[0]);
-                    const Op& counted = opOf(shift.Operands[1]);
+                    const Operation& doubled = opOf(shift.Operands[0]);
+                    const Operation& counted = opOf(shift.Operands[1]);
                     const Opcode extension = arithmetic ? Opcode::SignExtend : Opcode::ZeroExtend;
                     if (doubled.Code != Opcode::ShiftLeft || !isConstant(doubled.Operands[1], 1) || opOf(doubled.Operands[0]).Code != extension || counted.Code != Opcode::ZeroExtend)
                     {
@@ -1348,12 +1348,12 @@ namespace bjit::lower::amd64
                     undefined = bitOf(slots::AF) | bitOf(slots::OF);
                     return count == group.Counted;
                 }
-                const Op& countOp = opOf(count);
-                if (countOp.Code != Opcode::Const || countOp.Immediate == 0)
+                const Operation& countOperation = opOf(count);
+                if (countOperation.Code != Opcode::Const || countOperation.Immediate == 0)
                 {
                     return false;
                 }
-                group.Count = static_cast<std::uint32_t>(countOp.Immediate);
+                group.Count = static_cast<std::uint32_t>(countOperation.Immediate);
                 // OF is defined for a count of one only, AF never.
                 defined = bitOf(slots::CF) | bitOf(slots::PF) | bitOf(slots::ZF) | bitOf(slots::SF);
                 undefined = bitOf(slots::AF);
@@ -1397,9 +1397,9 @@ namespace bjit::lower::amd64
             // Whether value is a getstate of a guest register that still holds what it read.
             bool isCurrent(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                return op.Code == Opcode::GetState && isRegisterSlot(slot) && m_ReadVersion[value] == m_Version[slot];
+                const Operation& operation = opOf(value);
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                return operation.Code == Opcode::GetState && isRegisterSlot(slot) && m_ReadVersion[value] == m_Version[slot];
             }
 
             // The register value is in, at width, without computing anything.
@@ -1409,22 +1409,22 @@ namespace bjit::lower::amd64
                 {
                     return sized(heldRegister(value), width);
                 }
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 if (isCurrent(value))
                 {
-                    return sized(pinned(static_cast<std::uint32_t>(op.Immediate)), width);
+                    return sized(pinned(static_cast<std::uint32_t>(operation.Immediate)), width);
                 }
-                if (op.Code == Opcode::Extract && op.Immediate == 0 && op.Auxiliary >= width && opOf(op.Operands[0]).DataType == Type::I32)
+                if (operation.Code == Opcode::Extract && operation.Immediate == 0 && operation.Auxiliary >= width && opOf(operation.Operands[0]).DataType == Type::I32)
                 {
-                    return registerOf(op.Operands[0], width);
+                    return registerOf(operation.Operands[0], width);
                 }
-                if (op.Code == Opcode::Extract && op.Immediate == 8 && op.Auxiliary == 8 && width == 8 && isCurrent(op.Operands[0]) && opOf(op.Operands[0]).Immediate < 4)
+                if (operation.Code == Opcode::Extract && operation.Immediate == 8 && operation.Auxiliary == 8 && width == 8 && isCurrent(operation.Operands[0]) && opOf(operation.Operands[0]).Immediate < 4)
                 {
-                    return x86::gpb_hi(static_cast<std::uint32_t>(opOf(op.Operands[0]).Immediate));
+                    return x86::gpb_hi(static_cast<std::uint32_t>(opOf(operation.Operands[0]).Immediate));
                 }
-                if (op.Code == Opcode::Truncate && bil::bitWidth(opOf(op.Operands[0]).DataType) <= 32)
+                if (operation.Code == Opcode::Truncate && bil::bitWidth(opOf(operation.Operands[0]).DataType) <= 32)
                 {
-                    return registerOf(op.Operands[0], width);
+                    return registerOf(operation.Operands[0], width);
                 }
                 return std::nullopt;
             }
@@ -1446,22 +1446,22 @@ namespace bjit::lower::amd64
             // allowed, or else computed into a temporary.
             std::optional<Operand> operandOf(std::uint32_t value, std::uint32_t width, bool immediate, bool memory)
             {
-                const Op& op = opOf(value);
-                if (op.DataType == Type::I1)
+                const Operation& operation = opOf(value);
+                if (operation.DataType == Type::I1)
                 {
                     return std::nullopt;
                 }
-                if (immediate && op.Code == Opcode::Const)
+                if (immediate && operation.Code == Opcode::Const)
                 {
-                    return immediateOf(op.Immediate, width);
+                    return immediateOf(operation.Immediate, width);
                 }
                 if (const std::optional<x86::Gp> reg = registerOf(value, width))
                 {
                     return *reg;
                 }
-                if (memory && op.Code == Opcode::Load && m_Remaining[value] == 1 && bil::bitWidth(op.DataType) == width)
+                if (memory && operation.Code == Opcode::Load && m_Remaining[value] == 1 && bil::bitWidth(operation.DataType) == width)
                 {
-                    const std::optional<Memory> place = memoryOf(op.Operands[0], width / 8);
+                    const std::optional<Memory> place = memoryOf(operation.Operands[0], width / 8);
                     if (!place)
                     {
                         return std::nullopt;
@@ -1557,10 +1557,10 @@ namespace bjit::lower::amd64
                 {
                     return;
                 }
-                const Op& op = opOf(value);
-                for (std::uint32_t operand = 0; operand < bil::info(op.Code).OperandCount; operand++)
+                const Operation& operation = opOf(value);
+                for (std::uint32_t operand = 0; operand < bil::info(operation.Code).OperandCount; operand++)
                 {
-                    consume(op.Operands[operand], released);
+                    consume(operation.Operands[operand], released);
                 }
             }
 
@@ -1662,7 +1662,7 @@ namespace bjit::lower::amd64
             // a temporary.
             bool beforeWrite(std::uint32_t slot)
             {
-                // What ops after this one read is the write's own value.
+                // What operations after this one read is the write's own value.
                 for (std::uint32_t value = 0; value < m_At; value++)
                 {
                     if (m_Remaining[value] == 0)
@@ -1698,10 +1698,10 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                const Op& op = opOf(root);
-                for (std::uint32_t operand = 0; operand < bil::info(op.Code).OperandCount; operand++)
+                const Operation& operation = opOf(root);
+                for (std::uint32_t operand = 0; operand < bil::info(operation.Code).OperandCount; operand++)
                 {
-                    if (within(value, op.Operands[operand]))
+                    if (within(value, operation.Operands[operand]))
                     {
                         return true;
                     }
@@ -1742,17 +1742,17 @@ namespace bjit::lower::amd64
                 }
                 for (std::uint32_t i = m_At + 1; i < m_Ops.size(); i++)
                 {
-                    const Op& op = m_Ops[i];
-                    if (op.Code == Opcode::SetState && op.Operands[0] == value && !m_Done[i])
+                    const Operation& operation = m_Ops[i];
+                    if (operation.Code == Opcode::SetState && operation.Operands[0] == value && !m_Done[i])
                     {
-                        const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                        if (!isRegisterSlot(slot) || slot == slots::ESP || op.DataType != Type::I32)
+                        const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                        if (!isRegisterSlot(slot) || slot == slots::ESP || operation.DataType != Type::I32)
                         {
                             return Nothing;
                         }
                         for (std::uint32_t between = m_At + 1; between < i; between++)
                         {
-                            const Op& other = m_Ops[between];
+                            const Operation& other = m_Ops[between];
                             const bool reads = (other.Code == Opcode::GetState || other.Code == Opcode::SetState) && other.Immediate == slot;
                             const bool risky = other.Code == Opcode::Load || other.Code == Opcode::Store || other.Code == Opcode::FaultIf || other.Code == Opcode::ExitIf || other.Code == Opcode::AtomicRMW || other.Code == Opcode::CmpXchg;
                             if (reads || risky)
@@ -1762,7 +1762,7 @@ namespace bjit::lower::amd64
                         }
                         return i;
                     }
-                    if (bil::info(op.Code).Terminator)
+                    if (bil::info(operation.Code).Terminator)
                     {
                         break;
                     }
@@ -1773,7 +1773,7 @@ namespace bjit::lower::amd64
             // Whether value's only use is the operand the block leaves with, which goes in R14.
             bool leavesWith(std::uint32_t value) const
             {
-                const Op& last = m_Ops.back();
+                const Operation& last = m_Ops.back();
                 const bool takes = last.Code == Opcode::Indirect || last.Code == Opcode::CallIndirect || last.Code == Opcode::Return;
                 return takes && last.Operands[0] == value && m_Remaining[value] == 1;
             }
@@ -1839,11 +1839,11 @@ namespace bjit::lower::amd64
                 {
                     return { value };
                 }
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 std::vector<std::uint32_t> uses;
-                for (std::uint32_t operand = 0; operand < bil::info(op.Code).OperandCount; operand++)
+                for (std::uint32_t operand = 0; operand < bil::info(operation.Code).OperandCount; operand++)
                 {
-                    uses.push_back(op.Operands[operand]);
+                    uses.push_back(operation.Operands[operand]);
                 }
                 return uses;
             }
@@ -1882,9 +1882,9 @@ namespace bjit::lower::amd64
                 {
                     return produce(target, kept);
                 }
-                const Op& op = opOf(value);
-                const std::uint32_t width = bil::bitWidth(op.DataType);
-                if (width > 32 || op.DataType == Type::I1)
+                const Operation& operation = opOf(value);
+                const std::uint32_t width = bil::bitWidth(operation.DataType);
+                if (width > 32 || operation.DataType == Type::I1)
                 {
                     return false;
                 }
@@ -1901,13 +1901,13 @@ namespace bjit::lower::amd64
                     }
                     return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, source->r32() }));
                 }
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::Const:
-                    return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, Imm(static_cast<std::int32_t>(op.Immediate)) }));
+                    return last(target, value, kept, instruction(x86::Inst::kIdMov, { wide, Imm(static_cast<std::int32_t>(operation.Immediate)) }));
                 case Opcode::GetState: {
                     // The guest's FS base, the thread's KPCR, from its home in the context.
-                    if (op.Immediate != slots::KPCR)
+                    if (operation.Immediate != slots::KPCR)
                     {
                         return false;
                     }
@@ -1916,11 +1916,11 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::SignMask: {
                     // MOVMSKPS.
-                    if (static_cast<LaneFormat>(op.Auxiliary) != LaneFormat::F32x4 || !isCurrentVector(op.Operands[0]))
+                    if (static_cast<LaneFormat>(operation.Auxiliary) != LaneFormat::F32x4 || !isCurrentVector(operation.Operands[0]))
                     {
                         return false;
                     }
-                    return last(target, value, kept, instruction(x86::Inst::kIdMovmskps, { wide, vectorRegister(static_cast<std::uint32_t>(opOf(op.Operands[0]).Immediate)) }));
+                    return last(target, value, kept, instruction(x86::Inst::kIdMovmskps, { wide, vectorRegister(static_cast<std::uint32_t>(opOf(operation.Operands[0]).Immediate)) }));
                 }
                 case Opcode::Truncate: {
                     // MOVD from an MM register.
@@ -1929,19 +1929,19 @@ namespace bjit::lower::amd64
                         return false;
                     }
                     m_SelectedMMX = true;
-                    return last(target, value, kept, instruction(x86::Inst::kIdMovd, { wide, mmRegister(static_cast<std::uint32_t>(opOf(op.Operands[0]).Immediate)) }));
+                    return last(target, value, kept, instruction(x86::Inst::kIdMovd, { wide, mmRegister(static_cast<std::uint32_t>(opOf(operation.Operands[0]).Immediate)) }));
                 }
                 case Opcode::ShiftRightArithmetic: {
                     // EAX's sign into EDX: CDQ, which keeps the flags.
-                    const std::optional<x86::Gp> source = registerOf(op.Operands[0], 32);
-                    if (width != 32 || !isConstant(op.Operands[1], 31) || target.Register.id() != x86::edx.id() || !source || source->id() != x86::eax.id())
+                    const std::optional<x86::Gp> source = registerOf(operation.Operands[0], 32);
+                    if (width != 32 || !isConstant(operation.Operands[1], 31) || target.Register.id() != x86::edx.id() || !source || source->id() != x86::eax.id())
                     {
                         return false;
                     }
                     return last(target, value, kept, instruction(x86::Inst::kIdCdq, { x86::edx, x86::eax }));
                 }
                 case Opcode::Load: {
-                    const std::optional<Memory> place = memoryOf(op.Operands[0], width / 8);
+                    const std::optional<Memory> place = memoryOf(operation.Operands[0], width / 8);
                     if (!place)
                     {
                         return false;
@@ -1956,10 +1956,10 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::ZeroExtend:
                 case Opcode::SignExtend: {
-                    const std::uint32_t from = bil::bitWidth(opOf(op.Operands[0]).DataType);
-                    if (from == 1 && op.Code == Opcode::ZeroExtend)
+                    const std::uint32_t from = bil::bitWidth(opOf(operation.Operands[0]).DataType);
+                    if (from == 1 && operation.Code == Opcode::ZeroExtend)
                     {
-                        const std::optional<x86::CondCode> condition = conditionOf(op.Operands[0]);
+                        const std::optional<x86::CondCode> condition = conditionOf(operation.Operands[0]);
                         if (!condition)
                         {
                             return false;
@@ -1974,12 +1974,12 @@ namespace bjit::lower::amd64
                     {
                         return false;
                     }
-                    const std::optional<Operand> source = operandOf(op.Operands[0], from, false, true);
+                    const std::optional<Operand> source = operandOf(operation.Operands[0], from, false, true);
                     if (!source)
                     {
                         return false;
                     }
-                    return last(target, value, kept, instruction(op.Code == Opcode::ZeroExtend ? x86::Inst::kIdMovzx : x86::Inst::kIdMovsx, { wide, *source }));
+                    return last(target, value, kept, instruction(operation.Code == Opcode::ZeroExtend ? x86::Inst::kIdMovzx : x86::Inst::kIdMovsx, { wide, *source }));
                 }
                 case Opcode::Add:
                 case Opcode::Sub:
@@ -1993,11 +1993,11 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::Not:
                 case Opcode::ByteSwap: {
-                    if (op.Code == Opcode::ByteSwap && width != 32)
+                    if (operation.Code == Opcode::ByteSwap && width != 32)
                     {
                         return false;
                     }
-                    const std::uint32_t source = op.Operands[0];
+                    const std::uint32_t source = operation.Operands[0];
                     const std::optional<x86::Gp> in = registerOf(source, width);
                     if (!in || in->id() != target.Register.id() || in->is_gp8_hi())
                     {
@@ -2007,14 +2007,14 @@ namespace bjit::lower::amd64
                             return false;
                         }
                     }
-                    const InstId id = op.Code == Opcode::Not ? x86::Inst::kIdNot : x86::Inst::kIdBswap;
+                    const InstId id = operation.Code == Opcode::Not ? x86::Inst::kIdNot : x86::Inst::kIdBswap;
                     return last(target, value, kept, instruction(id, { sized(target.Register, width) }));
                 }
                 case Opcode::FloatToInt: {
                     // CVTTSS2SI, or CVTSS2SI where the single is rounded as MXCSR says.
-                    std::uint32_t source = op.Operands[0];
+                    std::uint32_t source = operation.Operands[0];
                     InstId id = x86::Inst::kIdCvttss2si;
-                    const Op& rounded = opOf(source);
+                    const Operation& rounded = opOf(source);
                     if (rounded.Code == Opcode::FRound)
                     {
                         if (!isVectorRounding(rounded.Operands[1]))
@@ -2037,10 +2037,10 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::Select: {
                     // CMOV, at 32 bits, whose low bits are the value.
-                    const std::optional<x86::CondCode> condition = conditionOf(op.Operands[0]);
-                    const std::optional<x86::Gp> chosen = registerOf(op.Operands[1], 32);
-                    const std::optional<x86::Gp> otherwise = registerOf(op.Operands[2], 32);
-                    const Op& loaded = opOf(op.Operands[1]);
+                    const std::optional<x86::CondCode> condition = conditionOf(operation.Operands[0]);
+                    const std::optional<x86::Gp> chosen = registerOf(operation.Operands[1], 32);
+                    const std::optional<x86::Gp> otherwise = registerOf(operation.Operands[2], 32);
+                    const Operation& loaded = opOf(operation.Operands[1]);
                     const bool fromMemory = !chosen && loaded.Code == Opcode::Load && loaded.DataType == Type::I32;
                     if (!condition || !otherwise || (!chosen && !fromMemory) || (chosen && chosen->id() == target.Register.id()))
                     {
@@ -2055,7 +2055,7 @@ namespace bjit::lower::amd64
                     std::optional<Operand> source = chosen;
                     if (fromMemory)
                     {
-                        source = operandOf(op.Operands[1], 32, false, true);
+                        source = operandOf(operation.Operands[1], 32, false, true);
                         if (!source || !source->is_mem())
                         {
                             return false;
@@ -2179,15 +2179,15 @@ namespace bjit::lower::amd64
                     break;
                 }
                 m_Produced = true;
-                const Op& op = m_Ops[store];
-                return finish({ .Selected = step, .Flags = FlagEffect::Writes, .Stored = place, .StoredSize = static_cast<std::int32_t>(width / 8), .Uses = { op.Operands[0], op.Operands[1] } });
+                const Operation& operation = m_Ops[store];
+                return finish({ .Selected = step, .Flags = FlagEffect::Writes, .Stored = place, .StoredSize = static_cast<std::int32_t>(width / 8), .Uses = { operation.Operands[0], operation.Operands[1] } });
             }
 
-            // Whether value is the load from address that only one op uses.
+            // Whether value is the load from address that only one operation uses.
             bool isLoadFrom(std::uint32_t value, std::uint32_t address) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::Load && op.Operands[0] == address && m_Remaining[value] == 1 && !held(value);
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::Load && operation.Operands[0] == address && m_Remaining[value] == 1 && !held(value);
             }
 
             // The group's flags, where nothing used the root: CMP or TEST, or the root in a
@@ -2269,14 +2269,14 @@ namespace bjit::lower::amd64
             // is not an address's arithmetic.
             bool address(std::uint32_t value, AddressForm& form)
             {
-                const Op& op = opOf(value);
-                if (op.DataType != Type::I32)
+                const Operation& operation = opOf(value);
+                if (operation.DataType != Type::I32)
                 {
                     return false;
                 }
-                if (op.Code == Opcode::Const)
+                if (operation.Code == Opcode::Const)
                 {
-                    form.Displacement += static_cast<std::uint32_t>(op.Immediate);
+                    form.Displacement += static_cast<std::uint32_t>(operation.Immediate);
                     return true;
                 }
                 if (const std::optional<x86::Gp> reg = registerOf(value, 32))
@@ -2288,20 +2288,20 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::Add:
-                    return address(op.Operands[0], form) && address(op.Operands[1], form);
+                    return address(operation.Operands[0], form) && address(operation.Operands[1], form);
                 case Opcode::Sub:
-                    if (opOf(op.Operands[1]).Code != Opcode::Const)
+                    if (opOf(operation.Operands[1]).Code != Opcode::Const)
                     {
                         return false;
                     }
-                    form.Displacement -= static_cast<std::uint32_t>(opOf(op.Operands[1]).Immediate);
-                    return address(op.Operands[0], form);
+                    form.Displacement -= static_cast<std::uint32_t>(opOf(operation.Operands[1]).Immediate);
+                    return address(operation.Operands[0], form);
                 case Opcode::ShiftLeft: {
-                    const Op& count = opOf(op.Operands[1]);
-                    const std::optional<x86::Gp> reg = registerOf(op.Operands[0], 32);
+                    const Operation& count = opOf(operation.Operands[1]);
+                    const std::optional<x86::Gp> reg = registerOf(operation.Operands[0], 32);
                     if (count.Code != Opcode::Const || count.Immediate > 3 || !reg || form.Index)
                     {
                         return false;
@@ -2398,13 +2398,13 @@ namespace bjit::lower::amd64
 
             std::optional<x86::CondCode> conditionOf(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 const auto flag = [&](std::uint32_t operand) -> std::uint32_t
                 {
-                    const Op& read = opOf(operand);
+                    const Operation& read = opOf(operand);
                     return read.Code == Opcode::GetState && isStatusSlot(static_cast<std::uint32_t>(read.Immediate)) ? static_cast<std::uint32_t>(read.Immediate) : Nothing;
                 };
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::GetState:
                     switch (flag(value))
@@ -2423,7 +2423,7 @@ namespace bjit::lower::amd64
                         return std::nullopt;
                     }
                 case Opcode::Not: {
-                    const std::optional<x86::CondCode> inner = conditionOf(op.Operands[0]);
+                    const std::optional<x86::CondCode> inner = conditionOf(operation.Operands[0]);
                     if (!inner)
                     {
                         return std::nullopt;
@@ -2431,8 +2431,8 @@ namespace bjit::lower::amd64
                     return x86::negate_cond(*inner);
                 }
                 case Opcode::Xor: {
-                    const std::uint32_t a = flag(op.Operands[0]);
-                    const std::uint32_t b = flag(op.Operands[1]);
+                    const std::uint32_t a = flag(operation.Operands[0]);
+                    const std::uint32_t b = flag(operation.Operands[1]);
                     if ((a == slots::SF && b == slots::OF) || (a == slots::OF && b == slots::SF))
                     {
                         return x86::CondCode::kL;
@@ -2440,13 +2440,13 @@ namespace bjit::lower::amd64
                     return std::nullopt;
                 }
                 case Opcode::Or: {
-                    const std::uint32_t a = flag(op.Operands[0]);
-                    const std::uint32_t b = flag(op.Operands[1]);
+                    const std::uint32_t a = flag(operation.Operands[0]);
+                    const std::uint32_t b = flag(operation.Operands[1]);
                     if ((a == slots::CF && b == slots::ZF) || (a == slots::ZF && b == slots::CF))
                     {
                         return x86::CondCode::kBE;
                     }
-                    const std::optional<x86::CondCode> other = conditionOf(op.Operands[1]);
+                    const std::optional<x86::CondCode> other = conditionOf(operation.Operands[1]);
                     if (a == slots::ZF && other == x86::CondCode::kL)
                     {
                         return x86::CondCode::kLE;
@@ -2461,12 +2461,12 @@ namespace bjit::lower::amd64
             // Vectors.
 
             // Whether value is a getstate of an XMM register that no setstate has changed
-            // before the op being selected.
+            // before the operation being selected.
             bool isCurrentVector(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                if (op.Code != Opcode::GetState || !isVectorSlot(slot))
+                const Operation& operation = opOf(value);
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                if (operation.Code != Opcode::GetState || !isVectorSlot(slot))
                 {
                     return false;
                 }
@@ -2481,12 +2481,12 @@ namespace bjit::lower::amd64
             }
 
             // Whether value is a getstate of an MM register that no setstate has changed
-            // before the op being selected.
+            // before the operation being selected.
             bool isCurrentMM(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                if (op.Code != Opcode::GetState || !isMMSlot(slot))
+                const Operation& operation = opOf(value);
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                if (operation.Code != Opcode::GetState || !isMMSlot(slot))
                 {
                     return false;
                 }
@@ -2508,20 +2508,20 @@ namespace bjit::lower::amd64
             // Whether value is the low doubleword of a current MM register.
             bool isLowMM(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::Truncate && op.DataType == Type::I32 && isCurrentMM(op.Operands[0]);
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::Truncate && operation.DataType == Type::I32 && isCurrentMM(operation.Operands[0]);
             }
 
             // The quadword value is the low quadword of, where it is a vector the lifter
             // made of one, zero above: Nothing where it is not.
             std::uint32_t quadwordIn(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::InsertLane || op.Immediate != 0 || static_cast<LaneFormat>(op.Auxiliary) != LaneFormat::I64x2 || !isConstant(op.Operands[0], 0))
+                const Operation& operation = opOf(value);
+                if (operation.Code != Opcode::InsertLane || operation.Immediate != 0 || static_cast<LaneFormat>(operation.Auxiliary) != LaneFormat::I64x2 || !isConstant(operation.Operands[0], 0))
                 {
                     return Nothing;
                 }
-                return op.Operands[1];
+                return operation.Operands[1];
             }
 
             // value as the source of an MMX instruction: a current MM register, or memory
@@ -2544,7 +2544,7 @@ namespace bjit::lower::amd64
             bool setMMX(std::uint32_t slot, std::uint32_t value)
             {
                 const x86::Mm target = mmRegister(slot);
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 std::optional<Operand> source;
                 InstId id = x86::Inst::kIdNone;
                 const auto onTarget = [&](std::uint32_t vector)
@@ -2555,20 +2555,20 @@ namespace bjit::lower::amd64
                 {
                     return finish({ .Uses = { value } });
                 }
-                if (isCurrentMM(value) || (op.Code == Opcode::Load && op.DataType == Type::I64))
+                if (isCurrentMM(value) || (operation.Code == Opcode::Load && operation.DataType == Type::I64))
                 {
                     id = x86::Inst::kIdMovq;
                     source = quadwordOperandOf(value);
                 }
-                else if (op.Code == Opcode::ZeroExtend && opOf(op.Operands[0]).DataType == Type::I32)
+                else if (operation.Code == Opcode::ZeroExtend && opOf(operation.Operands[0]).DataType == Type::I32)
                 {
                     id = x86::Inst::kIdMovd;
-                    source = operandOf(op.Operands[0], 32, false, true);
+                    source = operandOf(operation.Operands[0], 32, false, true);
                 }
-                else if (op.Code == Opcode::ExtractLane && static_cast<LaneFormat>(op.Auxiliary) == LaneFormat::I64x2)
+                else if (operation.Code == Opcode::ExtractLane && static_cast<LaneFormat>(operation.Auxiliary) == LaneFormat::I64x2)
                 {
-                    const Op& vector = opOf(op.Operands[0]);
-                    const std::uint32_t lane = static_cast<std::uint32_t>(op.Immediate);
+                    const Operation& vector = opOf(operation.Operands[0]);
+                    const std::uint32_t lane = static_cast<std::uint32_t>(operation.Immediate);
                     if (lane == 0 && vector.Code == Opcode::VFloatToInt && static_cast<LaneFormat>(vector.Auxiliary) == LaneFormat::F32x4)
                     {
                         // CVTTPS2PI, or CVTPS2PI rounding as MXCSR says: two singles from an
@@ -2596,7 +2596,7 @@ namespace bjit::lower::amd64
                     else if (const InstId pack = mmxFormOf(MMXPackTable, vector); pack != x86::Inst::kIdNone)
                     {
                         // Packs: dest's quadword and source's joined.
-                        const Op& joined = opOf(vector.Operands[0]);
+                        const Operation& joined = opOf(vector.Operands[0]);
                         const bool joins = vector.Operands[1] == vector.Operands[0] && joined.Code == Opcode::InsertLane && joined.Immediate == 1 && static_cast<LaneFormat>(joined.Auxiliary) == LaneFormat::I64x2 && onTarget(joined.Operands[0]);
                         if (joins)
                         {
@@ -2609,7 +2609,7 @@ namespace bjit::lower::amd64
                         if (onTarget(vector.Operands[0]))
                         {
                             id = shift;
-                            const Op& count = opOf(vector.Operands[1]);
+                            const Operation& count = opOf(vector.Operands[1]);
                             if (count.Code == Opcode::Const)
                             {
                                 source = Imm(static_cast<std::uint8_t>(count.Immediate));
@@ -2652,10 +2652,10 @@ namespace bjit::lower::amd64
             // MOVQ and MOVD: an MM register, or its low doubleword, stored.
             bool storeMMX(std::uint32_t index)
             {
-                const Op& op = m_Ops[index];
-                const std::uint32_t value = op.Operands[1];
-                const std::uint32_t bytes = bil::bitWidth(op.DataType) / 8;
-                const std::optional<Memory> place = memoryOf(op.Operands[0], bytes);
+                const Operation& operation = m_Ops[index];
+                const std::uint32_t value = operation.Operands[1];
+                const std::uint32_t bytes = bil::bitWidth(operation.DataType) / 8;
+                const std::optional<Memory> place = memoryOf(operation.Operands[0], bytes);
                 if (!place)
                 {
                     return false;
@@ -2663,32 +2663,32 @@ namespace bjit::lower::amd64
                 const std::uint32_t read = bytes == 8 ? value : opOf(value).Operands[0];
                 const InstId id = bytes == 8 ? x86::Inst::kIdMovq : x86::Inst::kIdMovd;
                 m_SelectedMMX = true;
-                return finish({ .Selected = instruction(id, { place->Access, mmRegister(static_cast<std::uint32_t>(opOf(read).Immediate)) }), .Stored = place, .StoredSize = static_cast<std::int32_t>(bytes), .Uses = { op.Operands[0], value } });
+                return finish({ .Selected = instruction(id, { place->Access, mmRegister(static_cast<std::uint32_t>(opOf(read).Immediate)) }), .Stored = place, .StoredSize = static_cast<std::int32_t>(bytes), .Uses = { operation.Operands[0], value } });
             }
 
             // Whether value is the low single of a current XMM register.
             bool isLowLane(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::ExtractLane && op.Immediate == 0 && static_cast<bil::LaneFormat>(op.Auxiliary) == bil::LaneFormat::F32x4 && isCurrentVector(op.Operands[0]);
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::ExtractLane && operation.Immediate == 0 && static_cast<bil::LaneFormat>(operation.Auxiliary) == bil::LaneFormat::F32x4 && isCurrentVector(operation.Operands[0]);
             }
 
             // value as the source of an SSE instruction: of 4 bytes, the low single of an
             // XMM register; of 16, all of one; or memory it is loaded from.
             std::optional<Operand> vectorOperandOf(std::uint32_t value, std::uint32_t bytes)
             {
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 if (bytes == 4 && isLowLane(value))
                 {
-                    return vectorRegister(static_cast<std::uint32_t>(opOf(op.Operands[0]).Immediate));
+                    return vectorRegister(static_cast<std::uint32_t>(opOf(operation.Operands[0]).Immediate));
                 }
                 if (bytes == 16 && isCurrentVector(value))
                 {
-                    return vectorRegister(static_cast<std::uint32_t>(op.Immediate));
+                    return vectorRegister(static_cast<std::uint32_t>(operation.Immediate));
                 }
-                if (op.Code == Opcode::Load && m_Remaining[value] == 1 && bil::bitWidth(op.DataType) == bytes * 8)
+                if (operation.Code == Opcode::Load && m_Remaining[value] == 1 && bil::bitWidth(operation.DataType) == bytes * 8)
                 {
-                    const std::optional<Memory> place = memoryOf(op.Operands[0], bytes);
+                    const std::optional<Memory> place = memoryOf(operation.Operands[0], bytes);
                     if (!place)
                     {
                         return std::nullopt;
@@ -2729,8 +2729,8 @@ namespace bjit::lower::amd64
             // MXCSR's rounding control, as Lifter::vectorRoundingMode reads it.
             bool isVectorRounding(std::uint32_t value) const
             {
-                const Op& mode = opOf(value);
-                const Op& control = opOf(mode.Operands[0]);
+                const Operation& mode = opOf(value);
+                const Operation& control = opOf(mode.Operands[0]);
                 return mode.Code == Opcode::Extract && mode.Immediate == 13 && mode.Auxiliary == 2 && control.Code == Opcode::GetState && control.Immediate == slots::MXCSR;
             }
 
@@ -2738,20 +2738,20 @@ namespace bjit::lower::amd64
             // with something.
             bool isLowMaskOf(std::uint32_t value, std::uint32_t slot) const
             {
-                const Op& lane = opOf(value);
+                const Operation& lane = opOf(value);
                 if (lane.Code != Opcode::ExtractLane || lane.Immediate != 0 || static_cast<LaneFormat>(lane.Auxiliary) != LaneFormat::I32x4)
                 {
                     return false;
                 }
-                const Op& compare = opOf(lane.Operands[0]);
+                const Operation& compare = opOf(lane.Operands[0]);
                 return compare.Code == Opcode::VFCmp && static_cast<LaneFormat>(compare.Auxiliary) == LaneFormat::F32x4 && isVectorIn(compare.Operands[0], slot);
             }
 
             // Whether value is a current XMM register's low or high quadword.
             bool isQuadwordOf(std::uint32_t value) const
             {
-                const Op& op = opOf(value);
-                return op.Code == Opcode::ExtractLane && static_cast<LaneFormat>(op.Auxiliary) == LaneFormat::I64x2 && op.Immediate <= 1 && isCurrentVector(op.Operands[0]);
+                const Operation& operation = opOf(value);
+                return operation.Code == Opcode::ExtractLane && static_cast<LaneFormat>(operation.Auxiliary) == LaneFormat::I64x2 && operation.Immediate <= 1 && isCurrentVector(operation.Operands[0]);
             }
 
             // A scalar SSE instruction's source the lifter made a vector of: an XMM register,
@@ -2762,35 +2762,35 @@ namespace bjit::lower::amd64
                 {
                     return vectorRegister(static_cast<std::uint32_t>(opOf(value).Immediate));
                 }
-                const Op& op = opOf(value);
-                if (op.Code != Opcode::InsertLane || op.Immediate != 0 || static_cast<LaneFormat>(op.Auxiliary) != LaneFormat::I32x4 || !isConstant(op.Operands[0], 0))
+                const Operation& operation = opOf(value);
+                if (operation.Code != Opcode::InsertLane || operation.Immediate != 0 || static_cast<LaneFormat>(operation.Auxiliary) != LaneFormat::I32x4 || !isConstant(operation.Operands[0], 0))
                 {
                     return std::nullopt;
                 }
-                return vectorOperandOf(op.Operands[1], 4);
+                return vectorOperandOf(operation.Operands[1], 4);
             }
 
             // A quadword of an XMM register replaced, the rest kept: MOVLPS and MOVHPS from
             // memory, MOVLHPS and MOVHLPS, and CVTPI2PS's two singles.
-            bool quadwordInto(const Op& op, InstId& id, std::optional<Operand>& source)
+            bool quadwordInto(const Operation& operation, InstId& id, std::optional<Operand>& source)
             {
-                const std::uint32_t half = static_cast<std::uint32_t>(op.Immediate);
-                const std::uint32_t part = op.Operands[1];
-                const Op& partOp = opOf(part);
-                if (partOp.Code == Opcode::Load && partOp.DataType == Type::I64)
+                const std::uint32_t half = static_cast<std::uint32_t>(operation.Immediate);
+                const std::uint32_t part = operation.Operands[1];
+                const Operation& partOperation = opOf(part);
+                if (partOperation.Code == Opcode::Load && partOperation.DataType == Type::I64)
                 {
                     id = half == 0 ? x86::Inst::kIdMovlps : x86::Inst::kIdMovhps;
                     source = vectorOperandOf(part, 8);
                     return true;
                 }
-                if (isQuadwordOf(part) && partOp.Immediate != half)
+                if (isQuadwordOf(part) && partOperation.Immediate != half)
                 {
                     id = half == 1 ? x86::Inst::kIdMovlhps : x86::Inst::kIdMovhlps;
-                    source = vectorRegister(static_cast<std::uint32_t>(opOf(partOp.Operands[0]).Immediate));
+                    source = vectorRegister(static_cast<std::uint32_t>(opOf(partOperation.Operands[0]).Immediate));
                     return true;
                 }
-                const Op& converted = opOf(partOp.Operands[0]);
-                if (half != 0 || partOp.Code != Opcode::ExtractLane || partOp.Immediate != 0 || converted.Code != Opcode::VIntToFloat || static_cast<LaneFormat>(converted.Auxiliary) != LaneFormat::I32x4)
+                const Operation& converted = opOf(partOperation.Operands[0]);
+                if (half != 0 || partOperation.Code != Opcode::ExtractLane || partOperation.Immediate != 0 || converted.Code != Opcode::VIntToFloat || static_cast<LaneFormat>(converted.Auxiliary) != LaneFormat::I32x4)
                 {
                     return false;
                 }
@@ -2807,104 +2807,104 @@ namespace bjit::lower::amd64
             bool setVector(std::uint32_t slot, std::uint32_t value)
             {
                 const x86::Vec target = vectorRegister(slot);
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 std::optional<Operand> source;
                 std::optional<Imm> order;
                 InstId id = x86::Inst::kIdNone;
-                const auto lanes = static_cast<LaneFormat>(op.Auxiliary);
+                const auto lanes = static_cast<LaneFormat>(operation.Auxiliary);
                 if (isVectorIn(value, slot))
                 {
                     return finish({ .Uses = { value } });
                 }
-                if (op.Code == Opcode::VShuffle && lanes == LaneFormat::F32x4 && isVectorIn(op.Operands[0], slot))
+                if (operation.Code == Opcode::VShuffle && lanes == LaneFormat::F32x4 && isVectorIn(operation.Operands[0], slot))
                 {
                     // SHUFPS: lanes 0 and 1 from the register, 2 and 3 from the source.
-                    order = shuffleOrder(op.Immediate);
+                    order = shuffleOrder(operation.Immediate);
                     id = order ? x86::Inst::kIdShufps : x86::Inst::kIdNone;
-                    source = vectorOperandOf(op.Operands[1], 16);
+                    source = vectorOperandOf(operation.Operands[1], 16);
                 }
-                else if (op.Code == Opcode::VFCmp && lanes == LaneFormat::F32x4 && isVectorIn(op.Operands[0], slot))
+                else if (operation.Code == Opcode::VFCmp && lanes == LaneFormat::F32x4 && isVectorIn(operation.Operands[0], slot))
                 {
                     id = x86::Inst::kIdCmpps;
-                    order = Imm(static_cast<std::uint8_t>(op.Immediate));
-                    source = vectorOperandOf(op.Operands[1], 16);
+                    order = Imm(static_cast<std::uint8_t>(operation.Immediate));
+                    source = vectorOperandOf(operation.Operands[1], 16);
                 }
-                else if (op.Code == Opcode::InsertLane && lanes == LaneFormat::I32x4 && isVectorIn(op.Operands[0], slot) && isLowMaskOf(op.Operands[1], slot))
+                else if (operation.Code == Opcode::InsertLane && lanes == LaneFormat::I32x4 && isVectorIn(operation.Operands[0], slot) && isLowMaskOf(operation.Operands[1], slot))
                 {
                     // CMPSS: the low lane's mask.
-                    const Op& compare = opOf(opOf(op.Operands[1]).Operands[0]);
+                    const Operation& compare = opOf(opOf(operation.Operands[1]).Operands[0]);
                     id = x86::Inst::kIdCmpss;
                     order = Imm(static_cast<std::uint8_t>(compare.Immediate));
                     source = singleSourceOf(compare.Operands[1]);
                 }
-                else if (op.Code == Opcode::InsertLane && lanes == LaneFormat::I64x2 && isVectorIn(op.Operands[0], slot))
+                else if (operation.Code == Opcode::InsertLane && lanes == LaneFormat::I64x2 && isVectorIn(operation.Operands[0], slot))
                 {
-                    if (!quadwordInto(op, id, source))
+                    if (!quadwordInto(operation, id, source))
                     {
                         return false;
                     }
                 }
-                else if (isCurrentVector(value) || (op.Code == Opcode::Load && op.DataType == Type::V128))
+                else if (isCurrentVector(value) || (operation.Code == Opcode::Load && operation.DataType == Type::V128))
                 {
                     // MOVUPS: bIL's loads have no alignment of their own.
                     id = isCurrentVector(value) ? x86::Inst::kIdMovaps : x86::Inst::kIdMovups;
                     source = vectorOperandOf(value, 16);
                 }
-                else if (op.Code == Opcode::InsertLane && op.Immediate == 0)
+                else if (operation.Code == Opcode::InsertLane && operation.Immediate == 0)
                 {
-                    const std::uint32_t part = op.Operands[1];
-                    const Op& partOp = opOf(part);
-                    const auto lanes = static_cast<bil::LaneFormat>(op.Auxiliary);
-                    if (lanes == bil::LaneFormat::I32x4 && isConstant(op.Operands[0], 0) && partOp.Code == Opcode::Load && partOp.DataType == Type::I32)
+                    const std::uint32_t part = operation.Operands[1];
+                    const Operation& partOperation = opOf(part);
+                    const auto lanes = static_cast<bil::LaneFormat>(operation.Auxiliary);
+                    if (lanes == bil::LaneFormat::I32x4 && isConstant(operation.Operands[0], 0) && partOperation.Code == Opcode::Load && partOperation.DataType == Type::I32)
                     {
                         // MOVSS's load, which zeroes the other lanes.
                         id = x86::Inst::kIdMovss;
                         source = vectorOperandOf(part, 4);
                     }
-                    else if (!isVectorIn(op.Operands[0], slot) || lanes != bil::LaneFormat::F32x4)
+                    else if (!isVectorIn(operation.Operands[0], slot) || lanes != bil::LaneFormat::F32x4)
                     {
                         return false;
                     }
                     else if (isLowLane(part))
                     {
-                        if (isVectorIn(partOp.Operands[0], slot))
+                        if (isVectorIn(partOperation.Operands[0], slot))
                         {
                             return finish({ .Uses = { value } });
                         }
                         id = x86::Inst::kIdMovss;
                         source = vectorOperandOf(part, 4);
                     }
-                    else if (partOp.Code == Opcode::IntToFloat && opOf(partOp.Operands[0]).DataType == Type::I32)
+                    else if (partOperation.Code == Opcode::IntToFloat && opOf(partOperation.Operands[0]).DataType == Type::I32)
                     {
                         id = x86::Inst::kIdCvtsi2ss;
-                        source = operandOf(partOp.Operands[0], 32, false, true);
+                        source = operandOf(partOperation.Operands[0], 32, false, true);
                     }
-                    else if (const InstId scalar = formOf(ScalarFormTable, partOp.Code); scalar != x86::Inst::kIdNone && partOp.DataType == Type::F32)
+                    else if (const InstId scalar = formOf(ScalarFormTable, partOperation.Code); scalar != x86::Inst::kIdNone && partOperation.DataType == Type::F32)
                     {
-                        // By shape: a rounded op's last operand is its environment.
-                        const bil::Shape shape = bil::info(partOp.Code).Shape;
+                        // By shape: a rounded operation's last operand is its environment.
+                        const bil::Shape shape = bil::info(partOperation.Code).Shape;
                         const bool binary = shape == bil::Shape::FloatBinary || shape == bil::Shape::RoundedBinary;
-                        if (binary && !(isLowLane(partOp.Operands[0]) && isVectorIn(opOf(partOp.Operands[0]).Operands[0], slot)))
+                        if (binary && !(isLowLane(partOperation.Operands[0]) && isVectorIn(opOf(partOperation.Operands[0]).Operands[0], slot)))
                         {
                             return false;
                         }
                         id = scalar;
-                        source = vectorOperandOf(partOp.Operands[binary ? 1 : 0], 4);
+                        source = vectorOperandOf(partOperation.Operands[binary ? 1 : 0], 4);
                     }
                 }
-                else if (const InstId packed = formOf(PackedFormTable, op.Code); packed != x86::Inst::kIdNone)
+                else if (const InstId packed = formOf(PackedFormTable, operation.Code); packed != x86::Inst::kIdNone)
                 {
-                    const bool binary = bil::info(op.Code).OperandCount == 2;
-                    if (!isBitwise(op.Code) && static_cast<bil::LaneFormat>(op.Auxiliary) != bil::LaneFormat::F32x4)
+                    const bool binary = bil::info(operation.Code).OperandCount == 2;
+                    if (!isBitwise(operation.Code) && static_cast<bil::LaneFormat>(operation.Auxiliary) != bil::LaneFormat::F32x4)
                     {
                         return false;
                     }
-                    if (binary && !isVectorIn(op.Operands[0], slot))
+                    if (binary && !isVectorIn(operation.Operands[0], slot))
                     {
                         return false;
                     }
                     id = packed;
-                    source = vectorOperandOf(op.Operands[binary ? 1 : 0], 16);
+                    source = vectorOperandOf(operation.Operands[binary ? 1 : 0], 16);
                 }
                 if (id == x86::Inst::kIdNone || !source)
                 {
@@ -2932,29 +2932,29 @@ namespace bjit::lower::amd64
 
             // Statements.
 
-            bool statement(const Op& op)
+            bool statement(const Operation& operation)
             {
-                switch (op.Code)
+                switch (operation.Code)
                 {
                 case Opcode::SetState:
-                    return loadsBefore({ op.Operands[0] }) && setState(op);
+                    return loadsBefore({ operation.Operands[0] }) && setState(operation);
                 case Opcode::Store:
-                    return loadsBefore({ op.Operands[0], op.Operands[1] }) && store(m_At);
+                    return loadsBefore({ operation.Operands[0], operation.Operands[1] }) && store(m_At);
                 case Opcode::Fence:
                     return loadsBefore({}) && finish({ .Selected = instruction(x86::Inst::kIdMfence, {}) });
                 case Opcode::Barrier:
                     return true;
                 default:
-                    // The rest computes values, done where they are used, or is lowered op by
-                    // op.
-                    return !effectful(op);
+                    // The rest computes values, done where they are used, or is lowered operation by
+                    // operation.
+                    return !effectful(operation);
                 }
             }
 
-            bool setState(const Op& op)
+            bool setState(const Operation& operation)
             {
-                const auto slot = static_cast<std::uint32_t>(op.Immediate);
-                const std::uint32_t value = op.Operands[0];
+                const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+                const std::uint32_t value = operation.Operands[0];
                 if (isRegisterSlot(slot))
                 {
                     return setRegister(slot, value);
@@ -2984,19 +2984,19 @@ namespace bjit::lower::amd64
             // CLC, STC and CMC; CLD and STD.
             bool setFlag(std::uint32_t slot, std::uint32_t value)
             {
-                const Op& op = opOf(value);
+                const Operation& operation = opOf(value);
                 InstId id = x86::Inst::kIdNone;
                 FlagEffect effect = FlagEffect::Writes;
-                if (op.Code == Opcode::Const && slot == slots::CF)
+                if (operation.Code == Opcode::Const && slot == slots::CF)
                 {
-                    id = op.Immediate != 0 ? x86::Inst::kIdStc : x86::Inst::kIdClc;
+                    id = operation.Immediate != 0 ? x86::Inst::kIdStc : x86::Inst::kIdClc;
                 }
-                else if (op.Code == Opcode::Const)
+                else if (operation.Code == Opcode::Const)
                 {
-                    id = op.Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld;
+                    id = operation.Immediate != 0 ? x86::Inst::kIdStd : x86::Inst::kIdCld;
                     effect = FlagEffect::None;
                 }
-                else if (slot == slots::CF && op.Code == Opcode::Not && conditionOf(op.Operands[0]) == x86::CondCode::kC)
+                else if (slot == slots::CF && operation.Code == Opcode::Not && conditionOf(operation.Operands[0]) == x86::CondCode::kC)
                 {
                     id = x86::Inst::kIdCmc;
                 }
@@ -3009,12 +3009,12 @@ namespace bjit::lower::amd64
 
             bool setRegister(std::uint32_t slot, std::uint32_t value)
             {
-                const Op& op = opOf(value);
-                if (op.Code == Opcode::Insert)
+                const Operation& operation = opOf(value);
+                if (operation.Code == Opcode::Insert)
                 {
                     return setPart(slot, value);
                 }
-                if (op.DataType != Type::I32)
+                if (operation.DataType != Type::I32)
                 {
                     return false;
                 }
@@ -3066,17 +3066,17 @@ namespace bjit::lower::amd64
                 std::uint32_t at = value;
                 for (std::size_t i = Place.size(); i-- > 0;)
                 {
-                    const Op& both = opOf(at);
+                    const Operation& both = opOf(at);
                     if (both.Code != Opcode::Or || both.DataType != Type::I8)
                     {
                         return false;
                     }
-                    const Op& shifted = opOf(both.Operands[1]);
+                    const Operation& shifted = opOf(both.Operands[1]);
                     if (shifted.Code != Opcode::ShiftLeft || !isConstant(shifted.Operands[1], Place[i].second))
                     {
                         return false;
                     }
-                    const Op& extended = opOf(shifted.Operands[0]);
+                    const Operation& extended = opOf(shifted.Operands[0]);
                     if (extended.Code != Opcode::ZeroExtend || opOf(extended.Operands[0]).Code != Opcode::GetState || opOf(extended.Operands[0]).Immediate != Place[i].first)
                     {
                         return false;
@@ -3090,10 +3090,10 @@ namespace bjit::lower::amd64
             // A write of part of a guest register: an insert into what the register held.
             bool setPart(std::uint32_t slot, std::uint32_t value)
             {
-                const Op& op = opOf(value);
-                const auto shift = static_cast<std::uint32_t>(op.Immediate);
-                const std::uint32_t width = op.Auxiliary;
-                if (!isCurrent(op.Operands[0]) || opOf(op.Operands[0]).Immediate != slot || op.DataType != Type::I32)
+                const Operation& operation = opOf(value);
+                const auto shift = static_cast<std::uint32_t>(operation.Immediate);
+                const std::uint32_t width = operation.Auxiliary;
+                if (!isCurrent(operation.Operands[0]) || opOf(operation.Operands[0]).Immediate != slot || operation.DataType != Type::I32)
                 {
                     return false;
                 }
@@ -3115,15 +3115,15 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 const Target target{ .Register = view, .Slot = slot, .Version = m_WriteVersion[m_At] };
-                const std::uint32_t part = op.Operands[1];
-                const Op& partOp = opOf(part);
+                const std::uint32_t part = operation.Operands[1];
+                const Operation& partOperation = opOf(part);
                 if (m_Group.Kind != Form::None && part == m_Group.Root)
                 {
                     return produce(target, false) && finish({ .Uses = { value } });
                 }
-                if (partOp.Code == Opcode::ZeroExtend && opOf(partOp.Operands[0]).DataType == Type::I1 && width == 8)
+                if (partOperation.Code == Opcode::ZeroExtend && opOf(partOperation.Operands[0]).DataType == Type::I1 && width == 8)
                 {
-                    const std::optional<x86::CondCode> condition = conditionOf(partOp.Operands[0]);
+                    const std::optional<x86::CondCode> condition = conditionOf(partOperation.Operands[0]);
                     if (!condition)
                     {
                         return false;
@@ -3148,19 +3148,19 @@ namespace bjit::lower::amd64
 
             bool store(std::uint32_t index)
             {
-                const Op& op = m_Ops[index];
-                const std::uint32_t address = op.Operands[0];
-                const std::uint32_t value = op.Operands[1];
-                const std::uint32_t width = bil::bitWidth(op.DataType);
-                if (isLowLane(value) || (op.DataType == Type::V128 && isCurrentVector(value)))
+                const Operation& operation = m_Ops[index];
+                const std::uint32_t address = operation.Operands[0];
+                const std::uint32_t value = operation.Operands[1];
+                const std::uint32_t width = bil::bitWidth(operation.DataType);
+                if (isLowLane(value) || (operation.DataType == Type::V128 && isCurrentVector(value)))
                 {
                     return storeVector(index);
                 }
-                if ((op.DataType == Type::I64 && isCurrentMM(value)) || (op.DataType == Type::I32 && isLowMM(value)))
+                if ((operation.DataType == Type::I64 && isCurrentMM(value)) || (operation.DataType == Type::I32 && isLowMM(value)))
                 {
                     return storeMMX(index);
                 }
-                if (op.DataType == Type::I64 && isQuadwordOf(value))
+                if (operation.DataType == Type::I64 && isQuadwordOf(value))
                 {
                     // MOVLPS and MOVHPS: an XMM register's low or high quadword stored.
                     const std::optional<Memory> place = memoryOf(address, 8);
@@ -3168,7 +3168,7 @@ namespace bjit::lower::amd64
                     {
                         return false;
                     }
-                    const Op& half = opOf(value);
+                    const Operation& half = opOf(value);
                     const InstId id = half.Immediate == 0 ? x86::Inst::kIdMovlps : x86::Inst::kIdMovhps;
                     return finish({ .Selected = instruction(id, { place->Access, vectorRegister(static_cast<std::uint32_t>(opOf(half.Operands[0]).Immediate)) }), .Stored = place, .StoredSize = 8, .Uses = { address, value } });
                 }
@@ -3181,14 +3181,14 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                const Op& valueOp = opOf(value);
+                const Operation& valueOperation = opOf(value);
                 // Read-modify-write: the group's root, or NOT, of what is loaded from there.
                 const bool isRoot = m_Group.Kind != Form::None && value == m_Group.Root;
                 if (isRoot && isLoadFrom(m_Group.Left, address))
                 {
                     return produceInMemory(index, *place);
                 }
-                if (!isRoot && valueOp.Code == Opcode::Not && isLoadFrom(valueOp.Operands[0], address))
+                if (!isRoot && valueOperation.Code == Opcode::Not && isLoadFrom(valueOperation.Operands[0], address))
                 {
                     return finish({ .Selected = instruction(x86::Inst::kIdNot, { place->Access }), .Stored = place, .StoredSize = static_cast<std::int32_t>(width / 8), .Uses = { address, value } });
                 }
@@ -3203,18 +3203,18 @@ namespace bjit::lower::amd64
             // MOVSS and MOVUPS: an XMM register's low single, or all of it, stored.
             bool storeVector(std::uint32_t index)
             {
-                const Op& op = m_Ops[index];
-                const std::uint32_t value = op.Operands[1];
-                const bool whole = op.DataType == Type::V128;
+                const Operation& operation = m_Ops[index];
+                const std::uint32_t value = operation.Operands[1];
+                const bool whole = operation.DataType == Type::V128;
                 const std::uint32_t bytes = whole ? 16 : 4;
                 const std::optional<Operand> source = vectorOperandOf(value, bytes);
-                const std::optional<Memory> place = memoryOf(op.Operands[0], bytes);
+                const std::optional<Memory> place = memoryOf(operation.Operands[0], bytes);
                 if (!source || !place)
                 {
                     return false;
                 }
                 const InstId id = whole ? x86::Inst::kIdMovups : x86::Inst::kIdMovss;
-                Instruction selected{ .Selected = instruction(id, { place->Access, *source }), .Stored = place, .StoredSize = static_cast<std::int32_t>(bytes), .Uses = { op.Operands[0], value } };
+                Instruction selected{ .Selected = instruction(id, { place->Access, *source }), .Stored = place, .StoredSize = static_cast<std::int32_t>(bytes), .Uses = { operation.Operands[0], value } };
                 if (place->Borrowed)
                 {
                     selected.Released.push_back(*place->Borrowed);
@@ -3223,26 +3223,26 @@ namespace bjit::lower::amd64
             }
 
             // The end of the instruction.
-            bool end(const Op& op)
+            bool end(const Operation& operation)
             {
                 if (m_Group.Kind != Form::None && !m_Produced && !produceFlags())
                 {
                     return false;
                 }
-                const std::uint32_t taken = bil::info(op.Code).OperandCount != 0 ? op.Operands[0] : Nothing;
+                const std::uint32_t taken = bil::info(operation.Code).OperandCount != 0 ? operation.Operands[0] : Nothing;
                 if (!loadsBefore({ taken }))
                 {
                     return false;
                 }
-                m_Ending.Code = op.Code;
-                m_Ending.Target = static_cast<Address>(op.Immediate);
-                m_Ending.Other = op.Auxiliary;
-                m_Ending.Immediate = op.Immediate;
-                m_Ending.Source = op.Source;
-                switch (op.Code)
+                m_Ending.Code = operation.Code;
+                m_Ending.Target = static_cast<Address>(operation.Immediate);
+                m_Ending.Other = operation.Auxiliary;
+                m_Ending.Immediate = operation.Immediate;
+                m_Ending.Source = operation.Source;
+                switch (operation.Code)
                 {
                 case Opcode::Branch: {
-                    const std::optional<x86::CondCode> condition = conditionOf(op.Operands[0]);
+                    const std::optional<x86::CondCode> condition = conditionOf(operation.Operands[0]);
                     if (!condition || m_FlagsChanged)
                     {
                         return false;
@@ -3253,7 +3253,7 @@ namespace bjit::lower::amd64
                 case Opcode::Indirect:
                 case Opcode::CallIndirect:
                 case Opcode::Return: {
-                    const std::uint32_t target = op.Operands[0];
+                    const std::uint32_t target = operation.Operands[0];
                     if (isIn(target, x86::r14d, 32))
                     {
                         return finish({ .Uses = { target } });
@@ -3266,7 +3266,7 @@ namespace bjit::lower::amd64
                     return finish({ .Selected = instruction(x86::Inst::kIdMov, { x86::r14d, *source }), .Uses = { target }, .Released = lent() });
                 }
                 case Opcode::Stop: {
-                    const auto reason = static_cast<StopReason>(op.Immediate);
+                    const auto reason = static_cast<StopReason>(operation.Immediate);
                     return reason != StopReason::UnsupportedInstruction && reason != StopReason::UndecodableInstruction;
                 }
                 default:
@@ -3275,7 +3275,7 @@ namespace bjit::lower::amd64
             }
 
             const bil::Block& m_Block;
-            const std::vector<Op>& m_Ops;
+            const std::vector<Operation>& m_Ops;
             bool m_Based;
             std::uint32_t m_At = 0;
             // Per value: its uses still to come, where it is, and for a getstate of a guest
@@ -3285,7 +3285,7 @@ namespace bjit::lower::amd64
             std::vector<std::uint32_t> m_ReadVersion;
             // Per setstate of a guest register: how many there are up to it.
             std::vector<std::uint32_t> m_WriteVersion;
-            // Per op: a setstate done early, where its value was computed; a flag setstate
+            // Per operation: a setstate done early, where its value was computed; a flag setstate
             // the group's host instruction does.
             std::vector<bool> m_Done;
             std::vector<bool> m_Covered;

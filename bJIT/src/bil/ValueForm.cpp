@@ -7,29 +7,29 @@ namespace bjit::bil
         Offset offset{ .Base = value, .Constant = 0 };
         for (;;)
         {
-            const Op& op = block.Ops[offset.Base];
-            if (op.Code == Opcode::Const)
+            const Operation& operation = block.Operations[offset.Base];
+            if (operation.Code == Opcode::Const)
             {
-                offset.Constant += static_cast<std::uint32_t>(op.Immediate);
+                offset.Constant += static_cast<std::uint32_t>(operation.Immediate);
                 offset.Base = Offset::Absolute;
                 return offset;
             }
-            if (op.DataType != Type::I32 || (op.Code != Opcode::Add && op.Code != Opcode::Sub))
+            if (operation.DataType != Type::I32 || (operation.Code != Opcode::Add && operation.Code != Opcode::Sub))
             {
                 return offset;
             }
-            const Op& right = block.Ops[op.Operands[1]];
-            const Op& left = block.Ops[op.Operands[0]];
+            const Operation& right = block.Operations[operation.Operands[1]];
+            const Operation& left = block.Operations[operation.Operands[0]];
             if (right.Code == Opcode::Const)
             {
                 const auto constant = static_cast<std::uint32_t>(right.Immediate);
-                offset.Constant += op.Code == Opcode::Add ? constant : 0u - constant;
-                offset.Base = op.Operands[0];
+                offset.Constant += operation.Code == Opcode::Add ? constant : 0u - constant;
+                offset.Base = operation.Operands[0];
             }
-            else if (left.Code == Opcode::Const && op.Code == Opcode::Add)
+            else if (left.Code == Opcode::Const && operation.Code == Opcode::Add)
             {
                 offset.Constant += static_cast<std::uint32_t>(left.Immediate);
-                offset.Base = op.Operands[1];
+                offset.Base = operation.Operands[1];
             }
             else
             {
@@ -44,34 +44,34 @@ namespace bjit::bil
         Offset offset{ .Base = value, .Constant = 0 };
         for (;;)
         {
-            const Op& op = block.Ops[offset.Base];
-            if (op.Code == Opcode::Const)
+            const Operation& operation = block.Operations[offset.Base];
+            if (operation.Code == Opcode::Const)
             {
-                offset.Constant = static_cast<std::uint32_t>((offset.Constant + op.Immediate) & low);
+                offset.Constant = static_cast<std::uint32_t>((offset.Constant + operation.Immediate) & low);
                 offset.Base = Offset::Absolute;
                 return offset;
             }
-            const Op& left = block.Ops[op.Operands[0]];
-            const Op& right = block.Ops[op.Operands[1]];
-            const bool integer = isIn(op.DataType, IntegerTypeMask);
-            if (integer && op.Code == Opcode::And && right.Code == Opcode::Const && (right.Immediate & low) == low)
+            const Operation& left = block.Operations[operation.Operands[0]];
+            const Operation& right = block.Operations[operation.Operands[1]];
+            const bool integer = isIn(operation.DataType, IntegerTypeMask);
+            if (integer && operation.Code == Opcode::And && right.Code == Opcode::Const && (right.Immediate & low) == low)
             {
-                offset.Base = op.Operands[0];
+                offset.Base = operation.Operands[0];
             }
-            else if (integer && op.Code == Opcode::And && left.Code == Opcode::Const && (left.Immediate & low) == low)
+            else if (integer && operation.Code == Opcode::And && left.Code == Opcode::Const && (left.Immediate & low) == low)
             {
-                offset.Base = op.Operands[1];
+                offset.Base = operation.Operands[1];
             }
-            else if (integer && (op.Code == Opcode::Add || op.Code == Opcode::Sub) && right.Code == Opcode::Const)
+            else if (integer && (operation.Code == Opcode::Add || operation.Code == Opcode::Sub) && right.Code == Opcode::Const)
             {
                 const auto constant = static_cast<std::uint32_t>(right.Immediate);
-                offset.Constant += op.Code == Opcode::Add ? constant : 0u - constant;
-                offset.Base = op.Operands[0];
+                offset.Constant += operation.Code == Opcode::Add ? constant : 0u - constant;
+                offset.Base = operation.Operands[0];
             }
-            else if (integer && op.Code == Opcode::Add && left.Code == Opcode::Const)
+            else if (integer && operation.Code == Opcode::Add && left.Code == Opcode::Const)
             {
                 offset.Constant += static_cast<std::uint32_t>(left.Immediate);
-                offset.Base = op.Operands[1];
+                offset.Base = operation.Operands[1];
             }
             else
             {
@@ -83,23 +83,23 @@ namespace bjit::bil
 
     std::uint32_t lowBits(const Block& block, std::uint32_t value, std::uint32_t width)
     {
-        const Op& op = block.Ops[value];
-        if (bitWidth(op.DataType) == width)
+        const Operation& operation = block.Operations[value];
+        if (bitWidth(operation.DataType) == width)
         {
             return value;
         }
         const auto widthOf = [&](std::uint32_t operand)
         {
-            return bitWidth(block.Ops[operand].DataType);
+            return bitWidth(block.Operations[operand].DataType);
         };
-        const bool extends = op.Code == Opcode::ZeroExtend || op.Code == Opcode::SignExtend;
-        if ((extends || op.Code == Opcode::Truncate) && widthOf(op.Operands[0]) >= width)
+        const bool extends = operation.Code == Opcode::ZeroExtend || operation.Code == Opcode::SignExtend;
+        if ((extends || operation.Code == Opcode::Truncate) && widthOf(operation.Operands[0]) >= width)
         {
-            return lowBits(block, op.Operands[0], width);
+            return lowBits(block, operation.Operands[0], width);
         }
-        if (op.Code == Opcode::Insert && op.Immediate == 0 && op.Auxiliary >= width && widthOf(op.Operands[1]) >= width)
+        if (operation.Code == Opcode::Insert && operation.Immediate == 0 && operation.Auxiliary >= width && widthOf(operation.Operands[1]) >= width)
         {
-            return lowBits(block, op.Operands[1], width);
+            return lowBits(block, operation.Operands[1], width);
         }
         return 0xFFFFFFFF;
     }

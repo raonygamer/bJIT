@@ -20,7 +20,7 @@
 // is the value at the block's start, or after a barrier, which a copy takes from its home,
 // and a setstate makes a value the slot's current one, which a copy puts home where the
 // block leaves, at a barrier and before an instruction the generic lowering runs. Patterns take trees
-// of ops into host instructions as the per-instruction selector's do.
+// of operations into host instructions as the per-instruction selector's do.
 //
 // RFLAGS holds the guest's flags: each guest instruction's host code leaves the flags it
 // writes as the guest's instruction does, and code the allocator adds leaves them alone.
@@ -35,20 +35,20 @@ namespace bjit::lower::amd64
         Address Source = 0;
         // A hook or watch runs before it, with guest state at its homes.
         bool Barrier = false;
-        // It is run as the per-instruction lowering runs it; its ops are between barriers.
+        // It is run as the per-instruction lowering runs it; its operations are between barriers.
         bool GenericLowering = false;
         // A string instruction as Lifter::string lifts it, which the selector takes whole
-        // from its ops, as lift::matchString finds them after the passes, or fails.
+        // from its operations, as lift::matchString finds them after the passes, or fails.
         bool String = false;
         // The address after it.
         Address Next = 0;
     };
 
-    // Whether the block selector may take the guest instruction whose ops are block.Ops[first]
-    // up to end, as lifted: every op is of a kind it has patterns for.
+    // Whether the block selector may take the guest instruction whose operations are block.Operations[first]
+    // up to end, as lifted: every operation is of a kind it has patterns for.
     bool selectable(const bil::Block& block, std::uint32_t first, std::uint32_t end) noexcept;
 
-    // Selects block, whose ops come from instructions, into code, with what features the
+    // Selects block, whose operations come from instructions, into code, with what features the
     // host has. Where it cannot, returns the index of the
     // instruction to give the generic lowering instead.
     std::optional<std::uint32_t> selectBlock(const bil::Block& block, std::span<const BlockInstruction> instructions, bool based, const HostFeatures& features, MachineBlock& code);

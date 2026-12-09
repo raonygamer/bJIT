@@ -13,14 +13,14 @@
 #include <optional>
 #include <span>
 
-// The generic lowering: bIL into amd64 code, op by op, one guest instruction at a time,
+// The generic lowering: bIL into amd64 code, operation by operation, one guest instruction at a time,
 // for whatever the block selector does not select. Before and after the
 // instruction, the guest's state is where translated code keeps it (see
 // translate/amd64/Translator.cpp): the general registers in the host's, ESP in R9, the
 // flags in RFLAGS, the x87, MMX and SSE state in the host's. Within it:
 //
-// - every op's value is a bil::Cell in the context's LoweredValue, at the op's index, as the
-//   interpreter keeps them, so that ops without code of their own run their interpreter
+// - every operation's value is a bil::Cell in the context's LoweredValue, at the operation's index, as the
+//   interpreter keeps them, so that operations without code of their own run their interpreter
 //   handler through the helper stub;
 // - the flags are in the context's FlagsImage, while the instruction's own code computes
 //   with the host's;
@@ -88,13 +88,13 @@ namespace bjit::lower::amd64
         EndBlock
     };
 
-    // Whether block, the ops lifted from one guest instruction, can be lowered: it has no
+    // Whether block, the operations lifted from one guest instruction, can be lowered: it has no
     // more values than the context holds, and the lifter took the instruction.
     bool lowerable(const bil::Block& block) noexcept;
 
-    // Lowers block, the ops lifted from the guest instruction at block.Start, which
+    // Lowers block, the operations lifted from the guest instruction at block.Start, which
     // prepared holds ready to interpret, into translation. next is the address after the
-    // instruction; continues, whether the block's code may go on there, where the ops jump.
+    // instruction; continues, whether the block's code may go on there, where the operations jump.
     // Calls go on after their return.
     Outcome lowerInstruction(Translation& translation, const bil::Block& block, const bil::PreparedBlock& prepared, Address next, bool continues);
 }

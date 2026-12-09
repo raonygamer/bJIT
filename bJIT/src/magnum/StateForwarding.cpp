@@ -12,8 +12,8 @@ namespace bjit::magnum
 {
     namespace
     {
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
 
         constexpr std::uint32_t Unknown = 0xFFFFFFFF;
 
@@ -27,7 +27,7 @@ namespace bjit::magnum
         };
 
         // The form of an index into an array whose length is a power of two, where it has a
-        // base; a constant one the op names as its slot.
+        // base; a constant one the operation names as its slot.
         std::optional<bil::Offset> formOf(const bil::Block& block, const bil::SlotArray& array, std::uint32_t index)
         {
             if (!std::has_single_bit(array.Length))
@@ -40,22 +40,22 @@ namespace bjit::magnum
 
         // A getstateat or setstateat at a constant index, as the getstate or setstate of
         // the slot it indexes; setstateat's value becomes its only operand.
-        void resolveIndex(Op& op, const bil::Block& block)
+        void resolveIndex(Operation& operation, const bil::Block& block)
         {
-            const Op& index = block.Ops[op.Operands[0]];
+            const Operation& index = block.Operations[operation.Operands[0]];
             if (index.Code != Opcode::Const)
             {
                 return;
             }
-            const bil::SlotArray* array = block.Layout->arrayAt(static_cast<std::uint32_t>(op.Immediate));
+            const bil::SlotArray* array = block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
             const std::uint32_t slot = array->First + static_cast<std::uint32_t>(index.Immediate) % array->Length;
-            if (op.Code == Opcode::GetStateAt)
+            if (operation.Code == Opcode::GetStateAt)
             {
-                op = { .Code = Opcode::GetState, .DataType = op.DataType, .Operands = {}, .Immediate = slot, .Auxiliary = 0, .Source = op.Source };
+                operation = { .Code = Opcode::GetState, .DataType = operation.DataType, .Operands = {}, .Immediate = slot, .Auxiliary = 0, .Source = operation.Source };
             }
             else
             {
-                op = { .Code = Opcode::SetState, .DataType = op.DataType, .Operands = { op.Operands[1] }, .Immediate = slot, .Auxiliary = 0, .Source = op.Source };
+                operation = { .Code = Opcode::SetState, .DataType = operation.DataType, .Operands = { operation.Operands[1] }, .Immediate = slot, .Auxiliary = 0, .Source = operation.Source };
             }
         }
     }
@@ -70,7 +70,7 @@ namespace bjit::magnum
         std::vector<std::uint32_t>& replacement = s_Replacement;
         std::vector<Indexed>& indexed = s_Indexed;
         known.assign(slotCount, Unknown);
-        replacement.resize(block.Ops.size());
+        replacement.resize(block.Operations.size());
         indexed.clear();
         const auto forget = [&](std::uint32_t first, std::uint32_t count)
         {
@@ -83,21 +83,21 @@ namespace bjit::magnum
                 return entry.Array == array;
             });
         };
-        for (std::uint32_t at = 0; at < block.Ops.size(); at++)
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
-            Op& op = block.Ops[at];
+            Operation& operation = block.Operations[at];
             replacement[at] = at;
-            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
-                op.Operands[i] = replacement[op.Operands[i]];
+                operation.Operands[i] = replacement[operation.Operands[i]];
             }
-            if (op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt)
+            if (operation.Code == Opcode::GetStateAt || operation.Code == Opcode::SetStateAt)
             {
-                resolveIndex(op, block);
+                resolveIndex(operation, block);
             }
-            const auto slot = static_cast<std::uint32_t>(op.Immediate);
-            if (op.Code == Opcode::GetState)
+            const auto slot = static_cast<std::uint32_t>(operation.Immediate);
+            if (operation.Code == Opcode::GetState)
             {
                 if (known[slot] != Unknown)
                 {
@@ -108,19 +108,19 @@ namespace bjit::magnum
                     known[slot] = at;
                 }
             }
-            else if (op.Code == Opcode::SetState)
+            else if (operation.Code == Opcode::SetState)
             {
-                known[slot] = op.Operands[0];
+                known[slot] = operation.Operands[0];
                 // A slot of an array, which an index may name.
                 if (const bil::SlotArray* array = block.Layout->arrayOf(slot))
                 {
                     forgetIndexed(array->First);
                 }
             }
-            else if (op.Code == Opcode::GetStateAt)
+            else if (operation.Code == Opcode::GetStateAt)
             {
                 const bil::SlotArray& array = *block.Layout->arrayAt(slot);
-                if (const std::optional<bil::Offset> form = formOf(block, array, op.Operands[0]))
+                if (const std::optional<bil::Offset> form = formOf(block, array, operation.Operands[0]))
                 {
                     const auto same = std::ranges::find_if(indexed, [&](const Indexed& entry)
                     {
@@ -136,11 +136,11 @@ namespace bjit::magnum
                     }
                 }
             }
-            else if (op.Code == Opcode::SetStateAt)
+            else if (operation.Code == Opcode::SetStateAt)
             {
                 const bil::SlotArray& array = *block.Layout->arrayAt(slot);
                 forget(array.First, array.Length);
-                const std::optional<bil::Offset> form = formOf(block, array, op.Operands[0]);
+                const std::optional<bil::Offset> form = formOf(block, array, operation.Operands[0]);
                 // What another form of the same base names stays; what another base may name
                 // goes.
                 std::erase_if(indexed, [&](const Indexed& entry)
@@ -149,16 +149,16 @@ namespace bjit::magnum
                 });
                 if (form)
                 {
-                    indexed.push_back({ .Array = array.First, .At = *form, .Value = op.Operands[1] });
+                    indexed.push_back({ .Array = array.First, .At = *form, .Value = operation.Operands[1] });
                 }
             }
-            else if (op.Code == Opcode::Barrier)
+            else if (operation.Code == Opcode::Barrier)
             {
                 // A hook may read or change anything it names, as may an instruction run as
                 // it is.
                 for (std::uint32_t named = 0; named < slotCount; named++)
                 {
-                    if (bil::namesSlot(op, named))
+                    if (bil::namesSlot(operation, named))
                     {
                         known[named] = Unknown;
                         if (const bil::SlotArray* array = block.Layout->arrayOf(named))
@@ -168,7 +168,7 @@ namespace bjit::magnum
                     }
                 }
             }
-            else if (op.Code == Opcode::Call || op.Code == Opcode::CallIndirect)
+            else if (operation.Code == Opcode::Call || operation.Code == Opcode::CallIndirect)
             {
                 // A call's return comes back to another block.
                 forget(0, slotCount);

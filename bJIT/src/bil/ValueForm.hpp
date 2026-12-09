@@ -4,8 +4,8 @@
 
 #include <cstdint>
 
-// What a value is in terms of others, as the ops that compute it show: for passes and
-// lowerings that recognize a value however the passes before them rewrote its ops.
+// What a value is in terms of others, as the operations that compute it show: for passes and
+// lowerings that recognize a value however the passes before them rewrote its operations.
 namespace bjit::bil
 {
     // A value as another plus a constant: Base Absolute where it is the constant alone.
@@ -25,7 +25,7 @@ namespace bjit::bil
     // masks that keep its low bits, its Constant modulo length.
     Offset indexOf(const Block& block, std::uint32_t value, std::uint32_t length);
 
-    // The value whose bits are value's low width bits, where an op already computes them:
+    // The value whose bits are value's low width bits, where an operation already computes them:
     // value itself where it is that wide, the value an extension or truncation took them
     // from, or the part an insert put there. 0xFFFFFFFF where none does.
     std::uint32_t lowBits(const Block& block, std::uint32_t value, std::uint32_t width);

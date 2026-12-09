@@ -10,8 +10,8 @@
 
 namespace bjit::lift
 {
-    using bil::Op;
     using bil::Opcode;
+    using bil::Operation;
     using bil::Type;
 
     namespace
@@ -110,23 +110,23 @@ namespace bjit::lift
             bool collect()
             {
                 m_Last = m_End;
-                if (bil::info(m_Block.Ops[m_End - 1].Code).Terminator)
+                if (bil::info(m_Block.Operations[m_End - 1].Code).Terminator)
                 {
                     m_Last = m_End - 1;
                 }
                 for (std::uint32_t i = m_First; i < m_Last; i++)
                 {
-                    const Op& op = m_Block.Ops[i];
-                    switch (op.Code)
+                    const Operation& operation = m_Block.Operations[i];
+                    switch (operation.Code)
                     {
                     case Opcode::Barrier:
                         break;
                     case Opcode::SetState:
-                        if (setAt(static_cast<std::uint32_t>(op.Immediate)) != Nothing)
+                        if (setAt(static_cast<std::uint32_t>(operation.Immediate)) != Nothing)
                         {
                             return false;
                         }
-                        m_Set.push_back({ .Slot = static_cast<std::uint32_t>(op.Immediate), .Value = op.Operands[0], .At = i });
+                        m_Set.push_back({ .Slot = static_cast<std::uint32_t>(operation.Immediate), .Value = operation.Operands[0], .At = i });
                         m_FirstSet = m_FirstSet == Nothing ? i : m_FirstSet;
                         break;
                     case Opcode::Store:
@@ -147,7 +147,7 @@ namespace bjit::lift
                         break;
                     default:
                         // Values only: nothing else with an effect of its own.
-                        if (!bil::OpcodeTable[static_cast<std::size_t>(op.Code)].HasResult || op.Code == Opcode::AtomicRMW || op.Code == Opcode::CmpXchg)
+                        if (!bil::OpcodeTable[static_cast<std::size_t>(operation.Code)].HasResult || operation.Code == Opcode::AtomicRMW || operation.Code == Opcode::CmpXchg)
                         {
                             return false;
                         }
@@ -162,8 +162,8 @@ namespace bjit::lift
                 const bool repeated = m_Skip != Nothing;
                 if (repeated)
                 {
-                    const Op& skip = m_Block.Ops[m_Skip];
-                    const Op& zero = m_Block.Ops[skip.Operands[0]];
+                    const Operation& skip = m_Block.Operations[m_Skip];
+                    const Operation& zero = m_Block.Operations[skip.Operands[0]];
                     if (skip.Immediate != m_Next || zero.Code != Opcode::Equal || !original(zero.Operands[0], slots::ECX) || !bil::isConstant(m_Block, zero.Operands[1], 0))
                     {
                         return false;
@@ -172,27 +172,27 @@ namespace bjit::lift
                 Type element = Type::I1;
                 if (!m_Stored.empty())
                 {
-                    const Op& store = m_Block.Ops[m_Stored.front()];
+                    const Operation& store = m_Block.Operations[m_Stored.front()];
                     element = store.DataType;
-                    found.Operation = m_Block.Ops[store.Operands[1]].Code == Opcode::Load ? StringOperation::Move : StringOperation::Store;
+                    found.Operation = m_Block.Operations[store.Operands[1]].Code == Opcode::Load ? StringOperation::Move : StringOperation::Store;
                 }
                 else if (const std::uint32_t accumulator = setOf(slots::EAX); accumulator != Nothing)
                 {
                     found.Operation = StringOperation::Load;
-                    const Op& written = m_Block.Ops[accumulator];
+                    const Operation& written = m_Block.Operations[accumulator];
                     element = written.Code == Opcode::Insert ? m_Block.typeOf({ written.Operands[1] }) : written.DataType;
                 }
                 else if (const std::uint32_t zero = setOf(slots::ZF); zero != Nothing)
                 {
                     const bil::FlagMatch result = bil::matchFlag(m_Block, zero);
-                    if (result.Idiom != bil::FlagIdiom::Zero || m_Block.Ops[result.Root].Code != Opcode::Sub)
+                    if (result.Idiom != bil::FlagIdiom::Zero || m_Block.Operations[result.Root].Code != Opcode::Sub)
                     {
                         return false;
                     }
-                    const Op& difference = m_Block.Ops[result.Root];
+                    const Operation& difference = m_Block.Operations[result.Root];
                     element = difference.DataType;
                     // CMPS loads both of its elements; a load before it is AL, AX or EAX forwarded.
-                    const bool loadsBoth = difference.Operands[0] >= m_First && m_Block.Ops[difference.Operands[0]].Code == Opcode::Load;
+                    const bool loadsBoth = difference.Operands[0] >= m_First && m_Block.Operations[difference.Operands[0]].Code == Opcode::Load;
                     found.Operation = loadsBoth ? StringOperation::Compare : StringOperation::Scan;
                 }
                 else
@@ -212,17 +212,17 @@ namespace bjit::lift
                         return false;
                     }
                     found.Repeat = StringRepeat::Always;
-                    const Op& terminator = m_Block.Ops[m_Last];
-                    if (terminator.Code == Opcode::Branch && m_Block.Ops[terminator.Operands[0]].Code == Opcode::And)
+                    const Operation& terminator = m_Block.Operations[m_Last];
+                    if (terminator.Code == Opcode::Branch && m_Block.Operations[terminator.Operands[0]].Code == Opcode::And)
                     {
-                        const Op& again = m_Block.Ops[terminator.Operands[0]];
-                        found.Repeat = m_Block.Ops[again.Operands[1]].Code == Opcode::Not ? StringRepeat::WhileNotEqual : StringRepeat::WhileEqual;
+                        const Operation& again = m_Block.Operations[terminator.Operands[0]];
+                        found.Repeat = m_Block.Operations[again.Operands[1]].Code == Opcode::Not ? StringRepeat::WhileNotEqual : StringRepeat::WhileEqual;
                     }
                 }
                 return true;
             }
 
-            // The value slot is set to, and the op that sets it.
+            // The value slot is set to, and the operation that sets it.
             std::uint32_t setOf(std::uint32_t slot) const noexcept
             {
                 for (const Set& set : m_Set)
@@ -247,7 +247,7 @@ namespace bjit::lift
                 return Nothing;
             }
 
-            // Whether value is slot as the instruction found it: read by its ops before they
+            // Whether value is slot as the instruction found it: read by its operations before they
             // set it, or forwarded from before them.
             bool original(std::uint32_t value, std::uint32_t slot) const
             {
@@ -255,8 +255,8 @@ namespace bjit::lift
                 {
                     return m_Entry != nullptr && (*m_Entry)(value, slot);
                 }
-                const Op& op = m_Block.Ops[value];
-                return op.Code == Opcode::GetState && op.Immediate == slot && value < setAt(slot);
+                const Operation& operation = m_Block.Operations[value];
+                return operation.Code == Opcode::GetState && operation.Immediate == slot && value < setAt(slot);
             }
 
             // The slot's value as the instruction starts, where the block set it before.
@@ -264,10 +264,10 @@ namespace bjit::lift
             {
                 for (std::uint32_t i = m_First; i-- > 0;)
                 {
-                    const Op& op = m_Block.Ops[i];
-                    if (op.Code == Opcode::SetState && op.Immediate == slot)
+                    const Operation& operation = m_Block.Operations[i];
+                    if (operation.Code == Opcode::SetState && operation.Immediate == slot)
                     {
-                        return original(op.Operands[0], slot) ? op.Operands[0] : Nothing;
+                        return original(operation.Operands[0], slot) ? operation.Operands[0] : Nothing;
                     }
                 }
                 return Nothing;
@@ -275,15 +275,15 @@ namespace bjit::lift
 
             bool constant(std::uint32_t value, std::uint32_t low) const noexcept
             {
-                const Op& op = m_Block.Ops[value];
-                return op.Code == Opcode::Const && op.DataType == Type::I32 && static_cast<std::uint32_t>(op.Immediate) == low;
+                const Operation& operation = m_Block.Operations[value];
+                return operation.Code == Opcode::Const && operation.DataType == Type::I32 && static_cast<std::uint32_t>(operation.Immediate) == low;
             }
 
             // The element's address: ESI's, or EDI's.
             bool source(std::uint32_t value) const
             {
-                const Op& op = m_Block.Ops[value];
-                if (op.Code == Opcode::Add && value >= m_First && original(op.Operands[0], slots::ESI) && constant(op.Operands[1], 0))
+                const Operation& operation = m_Block.Operations[value];
+                if (operation.Code == Opcode::Add && value >= m_First && original(operation.Operands[0], slots::ESI) && constant(operation.Operands[1], 0))
                 {
                     return true;
                 }
@@ -292,8 +292,8 @@ namespace bjit::lift
 
             bool element(std::uint32_t value, bool fromSource) const
             {
-                const Op& op = m_Block.Ops[value];
-                return value >= m_First && op.Code == Opcode::Load && bil::bitWidth(op.DataType) == m_Size * 8 && (fromSource ? source(op.Operands[0]) : original(op.Operands[0], slots::EDI));
+                const Operation& operation = m_Block.Operations[value];
+                return value >= m_First && operation.Code == Opcode::Load && bil::bitWidth(operation.DataType) == m_Size * 8 && (fromSource ? source(operation.Operands[0]) : original(operation.Operands[0], slots::EDI));
             }
 
             // AL, AX or EAX.
@@ -303,8 +303,8 @@ namespace bjit::lift
                 {
                     return original(value, slots::EAX);
                 }
-                const Op& op = m_Block.Ops[value];
-                if (op.Code == Opcode::Extract && op.Immediate == 0 && op.Auxiliary == m_Size * 8 && original(op.Operands[0], slots::EAX))
+                const Operation& operation = m_Block.Operations[value];
+                if (operation.Code == Opcode::Extract && operation.Immediate == 0 && operation.Auxiliary == m_Size * 8 && original(operation.Operands[0], slots::EAX))
                 {
                     return true;
                 }
@@ -323,7 +323,7 @@ namespace bjit::lift
                     // Gone where the passes found it dead; as lifted, it is there.
                     return m_Entry != nullptr;
                 }
-                const Op& sum = m_Block.Ops[value];
+                const Operation& sum = m_Block.Operations[value];
                 const std::uint32_t backward = static_cast<std::uint32_t>(-static_cast<std::int32_t>(m_Size));
                 if (sum.Code != Opcode::Add || !original(sum.Operands[0], slot))
                 {
@@ -347,7 +347,7 @@ namespace bjit::lift
                     m_Direction = direction;
                     return true;
                 }
-                const Op& step = m_Block.Ops[sum.Operands[1]];
+                const Operation& step = m_Block.Operations[sum.Operands[1]];
                 Direction direction = Direction::Either;
                 if (constant(sum.Operands[1], m_Size))
                 {
@@ -371,7 +371,7 @@ namespace bjit::lift
 
             bool stores(bool moves) const
             {
-                const Op& store = m_Block.Ops[m_Stored.front()];
+                const Operation& store = m_Block.Operations[m_Stored.front()];
                 if (!original(store.Operands[0], slots::EDI))
                 {
                     return false;
@@ -381,7 +381,7 @@ namespace bjit::lift
 
             bool loadsAccumulator() const
             {
-                const Op& written = m_Block.Ops[setOf(slots::EAX)];
+                const Operation& written = m_Block.Operations[setOf(slots::EAX)];
                 if (m_Size == 4)
                 {
                     return element(setOf(slots::EAX), true);
@@ -394,7 +394,7 @@ namespace bjit::lift
             bool compares(bool fromSource) const
             {
                 const bil::FlagMatch zero = bil::matchFlag(m_Block, setOf(slots::ZF));
-                const Op& difference = m_Block.Ops[zero.Root];
+                const Operation& difference = m_Block.Operations[zero.Root];
                 const std::uint32_t left = difference.Operands[0];
                 const std::uint32_t right = difference.Operands[1];
                 if ((fromSource ? !element(left, true) : !accumulator(left)) || !element(right, false))
@@ -426,31 +426,31 @@ namespace bjit::lift
                 });
             }
 
-            // A jump to next where its ops end the block, or for a repeated one: ECX - 1,
+            // A jump to next where its operations end the block, or for a repeated one: ECX - 1,
             // into ECX where anything reads it after, and a branch back to the instruction
             // while it is not zero and, for REPE and REPNE, while ZF says to repeat.
             bool ends(StringRepeat repeat) const
             {
                 if (repeat == StringRepeat::None)
                 {
-                    return m_Last == m_End || (m_Block.Ops[m_Last].Code == Opcode::Jump && m_Block.Ops[m_Last].Immediate == m_Next);
+                    return m_Last == m_End || (m_Block.Operations[m_Last].Code == Opcode::Jump && m_Block.Operations[m_Last].Immediate == m_Next);
                 }
-                const Op& terminator = m_Block.Ops[m_Last];
-                if (terminator.Code != Opcode::Branch || terminator.Immediate != m_Block.Ops[m_First].Source || terminator.Auxiliary != m_Next)
+                const Operation& terminator = m_Block.Operations[m_Last];
+                if (terminator.Code != Opcode::Branch || terminator.Immediate != m_Block.Operations[m_First].Source || terminator.Auxiliary != m_Next)
                 {
                     return false;
                 }
                 std::uint32_t condition = terminator.Operands[0];
                 if (repeat != StringRepeat::Always)
                 {
-                    const Op& both = m_Block.Ops[condition];
+                    const Operation& both = m_Block.Operations[condition];
                     std::uint32_t zero = both.Operands[1];
                     if (repeat == StringRepeat::WhileNotEqual)
                     {
-                        zero = m_Block.Ops[zero].Operands[0];
+                        zero = m_Block.Operations[zero].Operands[0];
                     }
                     // ZF as the comparison left it, read back or forwarded.
-                    const Op& read = m_Block.Ops[zero];
+                    const Operation& read = m_Block.Operations[zero];
                     const bool readBack = read.Code == Opcode::GetState && read.Immediate == slots::ZF && setAt(slots::ZF) != Nothing && zero > setAt(slots::ZF);
                     if (setOf(slots::ZF) == Nothing || (zero != setOf(slots::ZF) && !readBack))
                     {
@@ -458,13 +458,13 @@ namespace bjit::lift
                     }
                     condition = both.Operands[0];
                 }
-                const Op& again = m_Block.Ops[condition];
+                const Operation& again = m_Block.Operations[condition];
                 if (again.Code != Opcode::NotEqual || !bil::isConstant(m_Block, again.Operands[1], 0))
                 {
                     return false;
                 }
                 const std::uint32_t remaining = again.Operands[0];
-                const Op& decrement = m_Block.Ops[remaining];
+                const Operation& decrement = m_Block.Operations[remaining];
                 const std::uint32_t kept = setOf(slots::ECX);
                 return decrement.Code == Opcode::Sub && original(decrement.Operands[0], slots::ECX) && constant(decrement.Operands[1], 1) && (kept == Nothing || kept == remaining);
             }
@@ -501,11 +501,11 @@ namespace bjit::lift
 
     std::optional<StringMatch> matchString(const bil::Block& block, Address next)
     {
-        if (block.Ops.empty())
+        if (block.Operations.empty())
         {
             return std::nullopt;
         }
-        return Matcher(block, 0, static_cast<std::uint32_t>(block.Ops.size()), next, nullptr).match();
+        return Matcher(block, 0, static_cast<std::uint32_t>(block.Operations.size()), next, nullptr).match();
     }
 
     std::optional<StringMatch> matchString(const bil::Block& block, std::uint32_t first, std::uint32_t end, Address next, const EntryTest& entry)

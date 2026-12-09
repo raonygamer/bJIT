@@ -1917,15 +1917,15 @@ namespace bjit
             thread_local bil::Block s_Lifted;
             s_Lifted.Layout = &lift::guestLayout();
             s_Lifted.Start = instruction.Address;
-            s_Lifted.Ops.clear();
+            s_Lifted.Operations.clear();
             lift::Lifter lifter(s_Lifted);
             if (lifter.lift(std::span(&instruction, 1)) == 0)
             {
                 return true;
             }
-            return std::ranges::any_of(s_Lifted.Ops, [](const bil::Op& op)
+            return std::ranges::any_of(s_Lifted.Operations, [](const bil::Operation& operation)
             {
-                return (op.Code == bil::Opcode::GetState || op.Code == bil::Opcode::SetState) && op.Immediate >= lift::slots::C0 && op.Immediate <= lift::slots::C3;
+                return (operation.Code == bil::Opcode::GetState || operation.Code == bil::Opcode::SetState) && operation.Immediate >= lift::slots::C0 && operation.Immediate <= lift::slots::C3;
             });
         }
 
@@ -2068,8 +2068,8 @@ namespace bjit
             Segment* m_Segment;
         };
 
-        // The block's instruction at index lifted to bIL and lowered by patterns, or else op by
-        // op, where the lowering takes it; nothing where it does not, for the instruction to be
+        // The block's instruction at index lifted to bIL and lowered by patterns, or else operation by
+        // operation, where the lowering takes it; nothing where it does not, for the instruction to be
         // translated as it is.
         std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t& selected)
         {
@@ -2077,7 +2077,7 @@ namespace bjit
             thread_local bil::Block s_Lifted;
             s_Lifted.Layout = &lift::guestLayout();
             s_Lifted.Start = instruction.Address;
-            s_Lifted.Ops.clear();
+            s_Lifted.Operations.clear();
             lift::Lifter lifter(s_Lifted);
             lifter.lift(std::span(&instruction, 1));
             if (!lower::amd64::lowerable(s_Lifted))
@@ -2099,13 +2099,13 @@ namespace bjit
             return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
         }
 
-        // A rule's instructions, from index, as its bIL lowered op by op, where it has bIL
+        // A rule's instructions, from index, as its bIL lowered operation by operation, where it has bIL
         // the lowering takes; nothing where not.
         std::optional<Outcome> loweredRule(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, const lift::RuleRun& run)
         {
             thread_local bil::Block s_Ruled;
             s_Ruled.Layout = &lift::guestLayout();
-            s_Ruled.Ops.clear();
+            s_Ruled.Operations.clear();
             lift::Lifter lifter(s_Ruled);
             if (!lifter.liftRun(block, run) || !lower::amd64::lowerable(s_Ruled))
             {
@@ -2127,7 +2127,7 @@ namespace bjit
         {
             // Instructions run by the generic lowering.
             std::uint32_t Generic = 0;
-            // bIL ops lifted, and left after Magnum's passes.
+            // bIL operations lifted, and left after Magnum's passes.
             std::uint32_t Lifted = 0;
             std::uint32_t Optimized = 0;
         };
@@ -2149,7 +2149,7 @@ namespace bjit
             {
                 s_Lifted.Layout = &lift::guestLayout();
                 s_Lifted.Start = instructions.front().Address;
-                s_Lifted.Ops.clear();
+                s_Lifted.Operations.clear();
                 lift::Lifter lifter(s_Lifted);
                 return lifter.lift(instructions);
             };
@@ -2161,16 +2161,16 @@ namespace bjit
                 s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .GenericLowering = false, .String = false, .Next = instruction.next() });
             }
             // The instructions the block selector has no patterns for: string instructions,
-            // which it selects as a whole from their ops, and the rest run as the
+            // which it selects as a whole from their operations, and the rest run as the
             // per-instruction lowering runs them.
-            for (std::uint32_t first = 0, i = 0; first < s_Lifted.Ops.size(); i++)
+            for (std::uint32_t first = 0, i = 0; first < s_Lifted.Operations.size(); i++)
             {
                 std::uint32_t last = first;
-                while (last < s_Lifted.Ops.size() && s_Lifted.Ops[last].Source == s_Lifted.Ops[first].Source)
+                while (last < s_Lifted.Operations.size() && s_Lifted.Operations[last].Source == s_Lifted.Operations[first].Source)
                 {
                     last++;
                 }
-                const Address source = s_Lifted.Ops[first].Source;
+                const Address source = s_Lifted.Operations[first].Source;
                 while (s_Instructions[i].Source != source)
                 {
                     i++;
@@ -2200,7 +2200,7 @@ namespace bjit
                     instruction.String = instruction.String && !instruction.GenericLowering;
                 }
                 magnum::isolateInstructions(s_Lifted, genericLowering);
-                const auto lifted = static_cast<std::uint32_t>(s_Lifted.Ops.size());
+                const auto lifted = static_cast<std::uint32_t>(s_Lifted.Operations.size());
                 thread_local bil::Block s_Unoptimized;
                 if (dumped)
                 {
@@ -2220,7 +2220,7 @@ namespace bjit
                             dumped->push_back({ .Lifted = s_Unoptimized, .Optimized = s_Lifted, .GenericLowering = genericLowering });
                         }
                         counts.Lifted += lifted;
-                        counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Ops.size());
+                        counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Operations.size());
                         counts.Generic += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
                         {
                             return instruction.GenericLowering;
@@ -2507,7 +2507,7 @@ namespace bjit
             }
             if (ruling != rulings.end() && ruling->Index == index)
             {
-                // The rule's x86-64 translation, or else its bIL's, lowered op by op; or else
+                // The rule's x86-64 translation, or else its bIL's, lowered operation by operation; or else
                 // its instructions as they are.
                 const RuleContext context(decoded, index, m_Based, *this);
                 const std::uint32_t count = ruling->Count;
@@ -2567,8 +2567,8 @@ namespace bjit
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (lowering)
             {
-                m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} ops", entry, loweredCount, counts.Lifted);
-                m_Log.print(LogCategory::Optimization, "0x{:08X}: {} ops, {} after", entry, counts.Lifted, counts.Optimized);
+                m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, loweredCount, counts.Lifted);
+                m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, counts.Lifted, counts.Optimized);
                 m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} generic, {} of those by patterns", entry, loweredCount, block.Instructions.size(), counts.Generic, selectedCount);
             }
             if (stashed != 0 || rebuilt != 0)

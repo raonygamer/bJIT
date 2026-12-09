@@ -10,8 +10,8 @@ namespace bjit::magnum
 {
     namespace
     {
-        using bil::Op;
         using bil::Opcode;
+        using bil::Operation;
 
         using Location = bil::Offset;
 
@@ -50,46 +50,46 @@ namespace bjit::magnum
         std::vector<Known>& known = s_Known;
         std::vector<std::uint32_t>& replacement = s_Replacement;
         known.clear();
-        replacement.resize(block.Ops.size());
-        for (std::uint32_t at = 0; at < block.Ops.size(); at++)
+        replacement.resize(block.Operations.size());
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
-            Op& op = block.Ops[at];
+            Operation& operation = block.Operations[at];
             replacement[at] = at;
-            const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
-                op.Operands[i] = replacement[op.Operands[i]];
+                operation.Operands[i] = replacement[operation.Operands[i]];
             }
-            switch (op.Code)
+            switch (operation.Code)
             {
             case Opcode::Load: {
-                const Location where = bil::offsetOf(block, op.Operands[0]);
-                const std::uint32_t size = sizeOf(op.DataType);
+                const Location where = bil::offsetOf(block, operation.Operands[0]);
+                const std::uint32_t size = sizeOf(operation.DataType);
                 const auto found = std::ranges::find_if(known, [&](const Known& entry)
                 {
-                    return entry.Where.Base == where.Base && entry.Where.Constant == where.Constant && entry.Size == size && entry.DataType == op.DataType;
+                    return entry.Where.Base == where.Base && entry.Where.Constant == where.Constant && entry.Size == size && entry.DataType == operation.DataType;
                 });
                 if (found != known.end())
                 {
                     replacement[at] = found->Value;
                 }
-                else if (size != 0 && static_cast<bil::Ordering>(op.Auxiliary) == bil::Ordering::Local)
+                else if (size != 0 && static_cast<bil::Ordering>(operation.Auxiliary) == bil::Ordering::Local)
                 {
                     // Another thread may change shared memory between two loads of it.
-                    known.push_back({ .Where = where, .Size = size, .DataType = op.DataType, .Value = at });
+                    known.push_back({ .Where = where, .Size = size, .DataType = operation.DataType, .Value = at });
                 }
                 break;
             }
             case Opcode::Store: {
-                const Location where = bil::offsetOf(block, op.Operands[0]);
-                const std::uint32_t size = sizeOf(op.DataType);
+                const Location where = bil::offsetOf(block, operation.Operands[0]);
+                const std::uint32_t size = sizeOf(operation.DataType);
                 std::erase_if(known, [&](const Known& entry)
                 {
                     return mayOverlap(entry.Where, entry.Size, where, size);
                 });
                 if (size != 0)
                 {
-                    known.push_back({ .Where = where, .Size = size, .DataType = op.DataType, .Value = op.Operands[1] });
+                    known.push_back({ .Where = where, .Size = size, .DataType = operation.DataType, .Value = operation.Operands[1] });
                 }
                 break;
             }
