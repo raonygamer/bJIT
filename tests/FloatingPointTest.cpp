@@ -779,6 +779,55 @@ namespace bjit::tests
             }, { 0x00003900, 0x00007800, 0x00007d00, 0x00007800, 0x00007000, 0x00000000, 0x00000040, 0x00003800, 0x00003c00, 0x00003100, 0x00004500, 0x00000000, 0x3ff00000, 0x00000001, 0x00004500 });
         });
 
+        // Values a block begins with on the x87, whose other registers it does not know, as
+        // BLACK's code has them: computed over where they are, compared and examined there,
+        // as the title's instructions do, which push nothing the title did not.
+        const TestCase s_X87InPlace("x87 values a block begins with are computed, compared and examined where they are", []
+        {
+            expect("x87 in place", { bits(2.5f), bits(0.5f), bits(3.0f), bits(0.0f), bits(1.0f), bits(3.0f) }, [](A& a)
+            {
+                const auto block = [&]
+                {
+                    const asmjit::Label next = a.new_label();
+                    a.jmp(next);
+                    a.bind(next);
+                };
+                a.fld(in(0));
+                block();
+                a.fadd(in(1));
+                a.fmul(in(2));
+                a.fstp(out(0));
+                a.fld(in(0));
+                block();
+                a.fcomp(in(2));
+                a.fnstsw(x86::ax);
+                a.and_(x86::eax, 0x4500);
+                a.mov(out(1), x86::eax);
+                a.fld(in(3));
+                block();
+                a.fxam();
+                a.fnstsw(x86::word_ptr(x86::ebx));
+                a.movzx(x86::eax, x86::word_ptr(x86::ebx));
+                a.and_(x86::eax, 0x4700);
+                a.mov(out(2), x86::eax);
+                a.fstp(x86::st0);
+                a.fld(in(4));
+                a.fld(in(5));
+                block();
+                a.fscale();
+                a.fstp(x86::st1);
+                a.fld(x86::st0);
+                a.fabs();
+                a.fcomp(in(2));
+                a.fnstsw(x86::ax);
+                a.sahf();
+                a.setbe(x86::al);
+                a.movzx(x86::eax, x86::al);
+                a.mov(out(3), x86::eax);
+                a.fstp(out(4));
+            }, { 0x41100000, 0x00000100, 0x00004000, 0x00000000, 0x40c00000 });
+        });
+
         const TestCase s_X87StatusTests("x87 status words tested in AH set PF, ZF and SF as the i386 does", []
         {
             // Compilers' compare idiom: FNSTSW AX, then TEST AH and JP or JNE, as BLACK walks a

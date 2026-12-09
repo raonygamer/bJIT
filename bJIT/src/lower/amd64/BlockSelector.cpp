@@ -3533,6 +3533,16 @@ namespace bjit::lower::amd64
                         inst(x86::Inst::kIdMov, { gpOf(reg, 32), slotHome(slots::KPCR) });
                         break;
                     }
+                    // TOP's where the epoch began, which a relative epoch's read is, any time
+                    // in it, as the host's TOP is tracked.
+                    if (op.Immediate == slots::FPUTop)
+                    {
+                        if (m_EpochAbsolute || value < m_EpochBegin)
+                        {
+                            return std::nullopt;
+                        }
+                        return readTop(value);
+                    }
                     // The control word or MXCSR, the host's, while it is still what was read.
                     const std::optional<std::uint32_t> cell = newTemporaryCell();
                     if (!cell || !storeControl(value, spillCell(*cell, width / 8)))
@@ -3581,13 +3591,28 @@ namespace bjit::lower::amd64
                     }
                     return clobbering(value);
                 case Opcode::PackF80High: {
-                    // The sign and exponent, through a cell FSTP writes.
+                    // The sign and exponent, through a cell FSTP writes: of a value held, where
+                    // it is, loaded back where it is still wanted there.
                     const std::optional<std::uint32_t> cell = newTemporaryCell();
-                    if (!cell || !pushX87(op.Operands[0], 0))
+                    if (!cell)
                     {
                         return std::nullopt;
                     }
-                    inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                    const std::optional<std::uint32_t> position = m_X87Above == 0 ? located(op.Operands[0]) : std::nullopt;
+                    if (position)
+                    {
+                        moveTop(*position);
+                        inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                        inst(x86::Inst::kIdFld, { spillCell(*cell, 10) });
+                    }
+                    else if (pushX87(op.Operands[0], 0))
+                    {
+                        inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                    }
+                    else
+                    {
+                        return std::nullopt;
+                    }
                     reg = fresh();
                     inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ *cell } * 16 + 8, 2) });
                     break;
@@ -4078,7 +4103,16 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const bool read = op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt;
-                return (m_Users[value] == 1 || read) && !clobberedBetween(value, std::max(lastUse(value), m_Reach[value]));
+                // A single, a double or an integer from memory is its x87 instruction's
+                // memory operand wherever it is used, which costs it nothing to read again.
+                const bool loaded = (op.Code == Opcode::FConvert || op.Code == Opcode::IntToFloat) && opOf(op.Operands[0]).Code == Opcode::Load && m_Foldable[op.Operands[0]];
+                // So is a sign FABS or FCHS changes of a register's read, by one instruction,
+                // which the read, kept as long as its users want it, is there for.
+                if ((op.Code == Opcode::FAbs || op.Code == Opcode::FNeg) && opOf(op.Operands[0]).Code == Opcode::GetStateAt)
+                {
+                    return true;
+                }
+                return (m_Users[value] == 1 || read || loaded) && !clobberedBetween(loaded ? op.Operands[0] : value, std::max(lastUse(value), m_Reach[value]));
             }
 
             // The last op that computes value where it is used. A single or double narrowed
@@ -4535,8 +4569,9 @@ namespace bjit::lower::amd64
             }
 
             // Whether what a held register has is still wanted there or somewhere: used
-            // after now, the title's where the epoch ends, or the entry value the title keeps.
-            bool wanted(std::uint32_t position) const
+            // after now, or now where the statement at m_At is being selected, the title's
+            // where the epoch ends, or the entry value the title keeps.
+            bool wanted(std::uint32_t position, bool during = false) const
             {
                 const X87Slot& slot = m_X87[position];
                 if (slot.Kind != X87Kind::Held)
@@ -4547,7 +4582,7 @@ namespace bjit::lower::amd64
                 {
                     return slot.Entry && ((m_EntryFinal >> position) & 1) != 0;
                 }
-                return m_Reach[slot.Value] > m_At || isTarget(slot.Value) || (slot.Entry && ((m_EntryFinal >> position) & 1) != 0);
+                return m_Reach[slot.Value] > m_At || (during && m_Reach[slot.Value] == m_At) || isTarget(slot.Value) || (slot.Entry && ((m_EntryFinal >> position) & 1) != 0);
             }
 
             // ST's number for position, under values pushed above the host's TOP.
@@ -4616,15 +4651,16 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // Frees the registers nothing wants, those the epoch began with as well where
-            // original; whether it freed any.
-            bool freeUnwanted(bool original)
+            // Frees the registers nothing wants: after the statement at m_At, or during it,
+            // where it wants room, those the epoch began with as well, but none it uses;
+            // whether it freed any.
+            bool freeUnwanted(bool during)
             {
                 bool freed = false;
                 for (std::uint32_t position = 0; position < RegisterCount; position++)
                 {
                     const X87Slot& slot = m_X87[position];
-                    const bool dead = slot.Kind == X87Kind::Held ? !wanted(position) : slot.Kind == X87Kind::Original && original && !wanted(position) && m_EntryReach[position] <= m_At && m_FirstEntryRead[position] == Nothing;
+                    const bool dead = slot.Kind == X87Kind::Held ? !wanted(position, during) : slot.Kind == X87Kind::Original && during && !wanted(position) && m_EntryReach[position] < m_At && m_FirstEntryRead[position] == Nothing;
                     if (dead)
                     {
                         freeX87(position);
@@ -5430,32 +5466,37 @@ namespace bjit::lower::amd64
                 {
                     return readEntryTags();
                 }
-                const std::uint32_t reg = hinted(m_At);
                 if (slot == slots::FPUTop)
                 {
-                    // The epoch's, from the host's, which is as far from it as the host's TOP's
-                    // position.
-                    const std::optional<std::uint32_t> cell = newTemporaryCell();
-                    if (!cell)
-                    {
-                        return false;
-                    }
-                    inst(x86::Inst::kIdFnstsw, { spillCell(*cell, 2) });
-                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, 2) });
-                    inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(11) });
-                    inst(x86::Inst::kIdSub, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(topPosition())) });
-                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(RegisterCount - 1)) });
-                    garble(AllFlags);
+                    return readTop(m_At).has_value();
                 }
-                else
-                {
-                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUStatus), 2) });
-                    inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(ConditionBitTable[slot - slots::C0])) });
-                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(1) });
-                    garble(AllFlags);
-                }
+                const std::uint32_t reg = hinted(m_At);
+                inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUStatus), 2) });
+                inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(ConditionBitTable[slot - slots::C0])) });
+                inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(1) });
+                garble(AllFlags);
                 m_Value[m_At] = reg;
                 return true;
+            }
+
+            // A read of TOP: the epoch's, from the host's, which is as far from it as the
+            // host's TOP's position, less the values pushed above it.
+            std::optional<std::uint32_t> readTop(std::uint32_t value)
+            {
+                const std::optional<std::uint32_t> cell = newTemporaryCell();
+                if (!cell)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t reg = hinted(value);
+                inst(x86::Inst::kIdFnstsw, { spillCell(*cell, 2) });
+                inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, 2) });
+                inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(11) });
+                inst(x86::Inst::kIdSub, { gpOf(reg, 32), Imm(static_cast<std::int64_t>((topPosition() - m_X87Above) & (RegisterCount - 1))) });
+                inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(RegisterCount - 1)) });
+                garble(AllFlags);
+                m_Value[value] = reg;
+                return reg;
             }
 
             // A condition bit written in FPUStatus.
@@ -6120,16 +6161,25 @@ namespace bjit::lower::amd64
                 return (op.Code == Opcode::FMul && rightOp.Code == Opcode::FLog2 && !kept(op.Operands[1])) || (op.Code == Opcode::FSub && leftOp.Code == Opcode::FExp2 && !kept(op.Operands[0]) && isX87Constant(op.Operands[1], lift::x87constants::One));
             }
 
-            // value pushed for code that pops it: where it is held at the host's TOP and
-            // wanted nowhere after, taken from there.
+            // value pushed for code that pops it: where it is held, or computed in place over
+            // an operand nothing wants after, as the title's instructions compute it on its
+            // stack, and wanted nowhere after, taken from there.
             bool pushOrTakeX87(std::uint32_t value)
             {
-                const std::uint32_t top = topPosition();
-                if (m_X87Above == 0 && consumable(value, top) && !heldElsewhere(canonical(value), top))
+                if (m_X87Above == 0)
                 {
-                    m_X87[top] = X87Slot{ .Kind = X87Kind::Empty };
-                    m_X87Top++;
-                    return true;
+                    std::optional<std::uint32_t> position = located(value);
+                    if (!position && fusable(value))
+                    {
+                        position = computeOver(value);
+                    }
+                    if (position && consumable(value, *position) && !heldElsewhere(canonical(value), *position))
+                    {
+                        moveTop(*position);
+                        m_X87[*position] = X87Slot{ .Kind = X87Kind::Empty };
+                        m_X87Top++;
+                        return true;
+                    }
                 }
                 return pushX87(value, 0);
             }
@@ -6276,11 +6326,164 @@ namespace bjit::lower::amd64
                 }
             }
 
+            // The status word's condition codes FCOM sets, as conditions after it: C0 less
+            // or unordered, C3 equal or unordered, C2 unordered.
+            struct StatusCondition
+            {
+                x86::CondCode Condition = x86::CondCode::kE;
+                std::uint32_t Mask = 0;
+                // Mask's bits equal to Equal, rather than any or none of them set.
+                std::uint32_t Equal = Nothing;
+            };
+
+            // A comparison of an f80 the host's x87 holds, where it is, as the title's FCOM
+            // compares it, rather than pushed with the other: by FUCOMI with another held, or
+            // FCOM or FICOM of one in memory, whose status word's condition codes FNSTSW
+            // stores. The condition as a bit, or nothing where neither is so.
+            static constexpr std::uint32_t C0 = 0x0100;
+            static constexpr std::uint32_t C2 = 0x0400;
+            static constexpr std::uint32_t C3 = 0x4000;
+
+            // A comparison that tells a class of f80 FXAM tells, as its condition codes
+            // say it: x equal to zero, |x| to infinity, or the least normal above |x|.
+            struct ExaminedClass
+            {
+                x86::CondCode Condition = x86::CondCode::kE;
+                // The constant is the comparison's left, x or |x| its right.
+                bool ConstantLeft = false;
+                lift::X87Constant Constant;
+                bool Absolute = false;
+                std::uint32_t Mask = 0;
+                std::uint32_t Equal = 0;
+            };
+
+            // A comparison of a held f80 with a constant as FXAM's class, which it examines
+            // where it is: FXAM, its status word stored by FNSTSW, the codes compared. The
+            // condition as a bit, or nothing where it is not one.
+            std::optional<std::uint32_t> examined(std::uint32_t value, const FloatCondition& condition)
+            {
+                const ExaminedClass ClassTable[] = {
+                    { .Condition = x86::CondCode::kE, .Constant = lift::x87constants::Zero, .Mask = C0 | C2 | C3, .Equal = C3 },
+                    { .Condition = x86::CondCode::kE, .Constant = lift::x87constants::Infinity, .Absolute = true, .Mask = C0 | C2 | C3, .Equal = C0 | C2 },
+                    { .Condition = x86::CondCode::kA, .ConstantLeft = true, .Constant = lift::x87constants::LeastNormal, .Absolute = true, .Mask = C0 | C3, .Equal = C3 },
+                };
+                if (m_X87Above != 0 || (condition.Condition == x86::CondCode::kE && !condition.Ordered))
+                {
+                    return std::nullopt;
+                }
+                for (const ExaminedClass& form : ClassTable)
+                {
+                    if (form.Condition != condition.Condition || !isX87Constant(form.ConstantLeft ? condition.Left : condition.Right, form.Constant))
+                    {
+                        continue;
+                    }
+                    std::uint32_t x = form.ConstantLeft ? condition.Right : condition.Left;
+                    if (form.Absolute)
+                    {
+                        if (opOf(x).Code != Opcode::FAbs)
+                        {
+                            continue;
+                        }
+                        x = opOf(x).Operands[0];
+                    }
+                    const std::optional<std::uint32_t> position = located(x);
+                    const std::optional<std::uint32_t> cell = position ? newTemporaryCell() : std::nullopt;
+                    if (!cell)
+                    {
+                        return std::nullopt;
+                    }
+                    moveTop(*position);
+                    inst(x86::Inst::kIdFxam, {});
+                    inst(x86::Inst::kIdFnstsw, { spillCell(*cell, 2) });
+                    const std::uint32_t reg = hinted(value);
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, 2) });
+                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(form.Mask) });
+                    inst(x86::Inst::kIdCmp, { gpOf(reg, 32), Imm(form.Equal) });
+                    inst(x86::Inst::kIdSete, { gpOf(reg, 8) });
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, 8) });
+                    garble(AllFlags);
+                    m_Value[value] = reg;
+                    return reg;
+                }
+                return std::nullopt;
+            }
+
+            std::optional<std::uint32_t> conditionInPlace(std::uint32_t value, const FloatCondition& condition)
+            {
+                constexpr std::pair<x86::CondCode, StatusCondition> StatusTable[] = {
+                    { x86::CondCode::kB, { .Condition = x86::CondCode::kNZ, .Mask = C0 } },
+                    { x86::CondCode::kE, { .Condition = x86::CondCode::kNZ, .Mask = C3 } },
+                    { x86::CondCode::kP, { .Condition = x86::CondCode::kNZ, .Mask = C2 } },
+                    { x86::CondCode::kA, { .Condition = x86::CondCode::kZ, .Mask = C0 | C3 } },
+                };
+                if (const std::optional<std::uint32_t> reg = examined(value, condition))
+                {
+                    return reg;
+                }
+                const std::optional<std::uint32_t> left = m_X87Above == 0 ? located(condition.Left) : std::nullopt;
+                if (!left)
+                {
+                    return std::nullopt;
+                }
+                std::uint32_t reg = Nothing;
+                if (const std::optional<std::uint32_t> right = located(condition.Right))
+                {
+                    reg = hinted(value);
+                    moveTop(*left);
+                    inst(x86::Inst::kIdFucomi, { x86::st(stackNumber(*right)) });
+                    inst(x86::Inst::setcc_from_cond(condition.Condition), { gpOf(reg, 8) });
+                    if (condition.Ordered)
+                    {
+                        const std::uint32_t ordered = newRegister(RegisterClass::General);
+                        inst(x86::Inst::kIdSetnp, { gpOf(ordered, 8) });
+                        inst(x86::Inst::kIdAnd, { gpOf(reg, 8), gpOf(ordered, 8) });
+                    }
+                }
+                else
+                {
+                    const auto status = std::ranges::find(StatusTable, condition.Condition, &std::pair<x86::CondCode, StatusCondition>::first);
+                    const std::optional<X87Source> source = fromMemory(condition.Right) && status != std::end(StatusTable) ? x87Source(condition.Right) : std::nullopt;
+                    const std::optional<std::uint32_t> cell = source && (!source->Integer || source->Memory.size() != 8) ? newTemporaryCell() : std::nullopt;
+                    if (!cell)
+                    {
+                        return std::nullopt;
+                    }
+                    reg = hinted(value);
+                    moveTop(*left);
+                    inst(source->Integer ? x86::Inst::kIdFicom : x86::Inst::kIdFcom, { source->Memory });
+                    inst(x86::Inst::kIdFnstsw, { spillCell(*cell, 2) });
+                    StatusCondition form = status->second;
+                    if (condition.Ordered)
+                    {
+                        form = StatusCondition{ .Condition = x86::CondCode::kE, .Mask = C0 | C2 | C3, .Equal = C3 };
+                    }
+                    if (form.Equal == Nothing)
+                    {
+                        inst(x86::Inst::kIdTest, { spillCell(*cell, 2), Imm(form.Mask) });
+                    }
+                    else
+                    {
+                        inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, 2) });
+                        inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(form.Mask) });
+                        inst(x86::Inst::kIdCmp, { gpOf(reg, 32), Imm(form.Equal) });
+                    }
+                    inst(x86::Inst::setcc_from_cond(form.Condition), { gpOf(reg, 8) });
+                }
+                inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), gpOf(reg, 8) });
+                garble(AllFlags);
+                m_Value[value] = reg;
+                return reg;
+            }
+
             std::optional<std::uint32_t> conditionOfFloat(std::uint32_t value, const FloatCondition& condition)
             {
                 const Type type = opOf(condition.Left).DataType;
                 if (type == Type::F80)
                 {
+                    if (const std::optional<std::uint32_t> reg = conditionInPlace(value, condition))
+                    {
+                        return reg;
+                    }
                     if (!compareX87(condition.Left, condition.Right))
                     {
                         return std::nullopt;
@@ -6457,8 +6660,8 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // Whether value is known to be below limit: a constant, or masked by one, through
-            // truncations and zero extensions.
+            // Whether value is known to be below limit: a constant, masked by one, or the
+            // x87's TOP, through truncations and zero extensions.
             bool below(std::uint32_t value, std::uint32_t limit) const
             {
                 const Op* at = &opOf(value);
@@ -6470,6 +6673,11 @@ namespace bjit::lower::amd64
                 if (op.Code == Opcode::Const)
                 {
                     return op.Immediate < limit;
+                }
+                // The x87's TOP, three bits.
+                if (op.Code == Opcode::GetState && op.Immediate == slots::FPUTop)
+                {
+                    return limit >= RegisterCount;
                 }
                 return op.Code == Opcode::And && opOf(op.Operands[1]).Code == Opcode::Const && opOf(op.Operands[1]).Immediate < limit;
             }
