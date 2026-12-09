@@ -1,11 +1,7 @@
 #include "translate/Translator.hpp"
 
-#include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
-#include "lift/i386/GuestLayout.hpp"
-#include "lift/i386/Lifter.hpp"
-#include "magnum/BlockPass.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
@@ -21,7 +17,6 @@
 #include "xbe/ImageMapping.hpp"
 
 #include <bjit/Execution.hpp>
-#include <bjit/Magnum.hpp>
 
 #include <asmjit/x86.h>
 
@@ -276,10 +271,9 @@ namespace bjit
                 return m_Based;
             }
 
-            // Translates count instructions of block from index with rule. Ends the block
-            // where the rule did, or where the last instruction does and the rule did not.
-            // The rule's x86-64 translation of count instructions of block from index; none,
-            // having emitted nothing, where it has none.
+            // The rule's x86-64 translation of count instructions of block from index, which
+            // ends the block where the rule did, or where the last instruction does and the
+            // rule did not; none, having emitted nothing, where the rule has none.
             std::optional<Outcome> ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
 
             std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand)
@@ -2003,5 +1997,4 @@ namespace bjit
         dump(block, decoded, {}, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
-
 }

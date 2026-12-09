@@ -151,13 +151,13 @@ namespace bjit
         // where hookedFirst, before a hooked instruction but the first.
         BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst = false) const;
 
-        // Follows the flags through block, depth calls in, with written those already
-        // written: true where one of the rest is read first, false where all are written
-        // first, none where the block ends first, with written then those it wrote too.
         // Tells the dump, if any, of block, translated from instructions and segments, its
         // host code codeSize bytes at codeStart.
         void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
+        // Follows the flags through block, depth calls in, with written those already
+        // written: true where one of the rest is read first, false where all are written
+        // first, none where the block ends first, with written then those it wrote too.
         std::optional<bool> followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
         const ZydisDecoder& m_Decoder;
