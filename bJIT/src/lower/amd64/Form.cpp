@@ -1,6 +1,9 @@
 #include "lower/amd64/Form.hpp"
 
 #include "lower/amd64/Instruction.hpp"
+#include "memory/WriteWatch.hpp"
+
+#include <bjit/Memory.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -17,6 +20,7 @@ namespace bjit::lower::amd64
         constexpr std::uint32_t FourInstructions = 4;
         constexpr std::uint32_t FiveInstructions = 5;
         constexpr std::uint32_t SevenInstructions = 7;
+        constexpr std::uint32_t ThirteenInstructions = 13;
 
         // The widths amd64 computes in: a write of the narrower clears the register's other
         // bits.
@@ -71,6 +75,15 @@ namespace bjit::lower::amd64
             if (width < computedWidth(type))
             {
                 out.host(codeOf(Code::MovZeroExtend), static_cast<std::uint8_t>(width), { virtualOperand(reg, Access::Write), virtualOperand(reg, Access::Read) }, index);
+            }
+        }
+
+        // A shift of reg by count bits, where there are any to shift by.
+        void shift(Builder& out, Code direction, std::uint8_t width, std::uint32_t reg, unsigned count, std::uint32_t index)
+        {
+            if (count != 0)
+            {
+                out.host(codeOf(direction), width, { virtualOperand(reg, Access::ReadWrite), immediateOperand(count) }, index);
             }
         }
 
@@ -147,6 +160,43 @@ namespace bjit::lower::amd64
             const Memory memory = guestMemory(target.RegisterOf[operation.Operands[0]], static_cast<std::uint8_t>(width / 8));
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+        }
+
+        // Marks the page of the byte offset after the guest address in the register address
+        // as written, in the map the register map holds: the byte's address in 64 bits,
+        // so the last byte of a store that runs past the guest's 4 GB has the map's
+        // trailing byte, no page's.
+        void markPage(Builder& out, std::uint32_t address, std::uint32_t map, unsigned offset, std::uint32_t index)
+        {
+            const std::uint32_t mark = out.add(bil::Type::I64);
+            out.copy(virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), index);
+            if (offset != 0)
+            {
+                out.host(codeOf(Code::Add), FullWidth, { virtualOperand(mark, Access::ReadWrite), immediateOperand(offset) }, index);
+            }
+            shift(out, Code::ShiftRight, FullWidth, mark, GuestWrites::PageShift, index);
+            out.host(codeOf(Code::Add), FullWidth, { virtualOperand(mark, Access::ReadWrite), virtualOperand(map, Access::Read) }, index);
+            out.host(codeOf(Code::Mov), ByteWidth, { memoryOperand(virtualMemory(mark, 0, 1), Access::Write), immediateOperand(GuestWrites::Written) }, index);
+        }
+
+        // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
+        // written, those of its first byte and its last, as the host's store makes them:
+        // after the store, so that whoever sees a mark sees what was written. A fault
+        // leaves by the block's landing, with nothing marked.
+        void expandStore(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const unsigned size = width / 8;
+            const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
+            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(size)), Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
+            const std::uint32_t map = target.Out.add(bil::Type::I64);
+            target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
+            markPage(target.Out, address, map, 0, index);
+            if (size > 1)
+            {
+                markPage(target.Out, address, map, size - 1, index);
+            }
         }
 
         // The result becomes operand 0, then itself and operand 1 by Instruction, narrowed
@@ -296,15 +346,6 @@ namespace bjit::lower::amd64
             return source.Code.Operations[source.Code.Operations[index].Operands[Position]].Code == bil::Opcode::Const;
         }
 
-        // A shift of reg by count bits, where there are any to shift by.
-        void shift(Builder& out, Code direction, std::uint8_t width, std::uint32_t reg, unsigned count, std::uint32_t index)
-        {
-            if (count != 0)
-            {
-                out.host(codeOf(direction), width, { virtualOperand(reg, Access::ReadWrite), immediateOperand(count) }, index);
-            }
-        }
-
         // Whether it shifts an integer by a constant count.
         bool shiftsByConstant(const CoverSource& source, std::uint32_t index)
         {
@@ -417,6 +458,7 @@ namespace bjit::lower::amd64
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
         constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
+        constexpr Form StoreFormTable[] = { { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore } };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true> } };
@@ -478,6 +520,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::GetState) = GetStateFormTable;
             at(bil::Opcode::SetState) = SetStateFormTable;
             at(bil::Opcode::Load) = LoadFormTable;
+            at(bil::Opcode::Store) = StoreFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;
             at(bil::Opcode::Insert) = InsertFormTable;
             at(bil::Opcode::Add) = AddFormTable;

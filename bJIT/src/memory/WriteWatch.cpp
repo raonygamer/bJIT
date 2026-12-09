@@ -91,4 +91,9 @@ namespace bjit
     {
         GuestWrites::note(start, static_cast<std::uint32_t>(size));
     }
+
+    std::uintptr_t WriteWatch::marks() noexcept
+    {
+        return reinterpret_cast<std::uintptr_t>(GuestWrites::s_Marks.Pages);
+    }
 }

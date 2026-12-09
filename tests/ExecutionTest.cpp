@@ -223,6 +223,26 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
+        const TestCase s_StoreFault("A store that faults stops at its instruction", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+                0xA3, 0x04, 0x00, 0x00, 0x80, // mov [0x80000004], eax
+                0xC3,                         // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::Fault);
+            BJIT_CHECK(stop->Fault == FaultKind::AccessViolation);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 5);
+            BJIT_CHECK(stop->Registers.EBX == 1);
+            BJIT_CHECK(stop->Instruction.starts_with("mov"));
+            BJIT_CHECK(stop->FaultAddress == 0x80000004);
+        });
+
         const TestCase s_Unsupported("Unsupported instructions stop before they run", []
         {
             constexpr std::uint8_t code[] = {

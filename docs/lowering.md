@@ -25,8 +25,8 @@ or plain decisions with better ones.
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
-  flags; `select` of the integer types and i1; `load` of the integer types, but a device's.
-  Every other operation has its generic form.
+  flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
+  a device's. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
@@ -248,6 +248,12 @@ stored to the state before the access is there, as it is where the interpreter's
 faults. Nowhere else in a lowered block is a fault the guest's: the exit stub that recovers
 directly translated code would read the guest's registers from host registers that do not
 hold them, so such a fault is left to the host, a defect's crash.
+
+A store's form marks the pages it wrote in `GuestWrites`' map, as the host's `store` does
+for the interpreter: after the store, so that whoever sees a mark sees what was written,
+the page of its first byte and of its last, the stack's stores too. The last byte's address
+is computed in 64 bits, so a store that runs past the guest's 4 GB marks the map's trailing
+byte, no page's, where `store` marks nothing. A store that faults marks nothing.
 
 ## Host calls and hooks
 

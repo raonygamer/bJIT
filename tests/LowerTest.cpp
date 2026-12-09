@@ -790,6 +790,13 @@ namespace bjit::tests
                 }
             }
 
+            // What a way left besides the guest's state, asked after each: the blocks must
+            // leave the same of it too. It puts back what the next way must find.
+            void observe(std::function<std::vector<std::byte>()> left)
+            {
+                m_Left = std::move(left);
+            }
+
             // Whether code, from start, leaves every slot of guest state and EIP the same
             // both ways, with generic of its operations left to the generic form.
             bool agree(const bil::Block& code, const ThreadContext& start, const FormTable& forms, std::uint32_t generic)
@@ -802,6 +809,7 @@ namespace bjit::tests
                 ThreadContext interpreted = start;
                 const bil::BlockExit exit = m_Interpreter.run(*prepared, &interpreted);
                 leaveAsRecorded(&interpreted, &exit);
+                const std::vector<std::byte> interpretedLeft = m_Left ? m_Left() : std::vector<std::byte>();
 
                 const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
                 const auto lowering = lower::lower({ .Code = code, .Prepared = *prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, m_Log, false);
@@ -822,7 +830,8 @@ namespace bjit::tests
                 lowered.Target = reinterpret_cast<std::uint64_t>(host);
                 m_Stubs->enter(lowered);
                 m_Runtime._release(host);
-                return sameState(*code.Layout, interpreted, lowered);
+                const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
+                return sameState(*code.Layout, interpreted, lowered) && interpretedLeft == loweredLeft;
             }
 
         private:
@@ -846,6 +855,7 @@ namespace bjit::tests
             std::optional<ExecutionStubTable> m_Stubs;
             bil::Interpreter m_Interpreter;
             Log m_Log;
+            std::function<std::vector<std::byte>()> m_Left;
         };
 
         // A state for BothWays, with what the stubs need of it as a thread's has it.
@@ -1323,6 +1333,123 @@ namespace bjit::tests
             bil::Builder b(device);
             b.setSource(0x11000);
             b.setState(lift::slots::EAX, b.load(bil::Type::I32, b.getState(lift::slots::ESI), bil::Ordering::Device));
+            b.jump(0x12000);
+            BJIT_CHECK(both.agree(device, start, amd64::forms(), OnlyJump + 1));
+        });
+
+        const TestCase s_CoversStores("A store's form writes the guest's memory, then marks the pages of its first byte and its last", []
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const bil::Value address = b.getState(lift::slots::ESI);
+            b.store(address, b.getState(lift::slots::EAX), bil::Ordering::Shared);
+            b.jump(0x12000);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const Host& host = amd64::host();
+            const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms());
+            BJIT_CHECK(covered);
+            if (!covered)
+            {
+                return;
+            }
+            BJIT_CHECK(verify(covered->Code, host));
+            BJIT_CHECK(covered->GenericForms == 1 && covered->Code.LabelCount == 1);
+            const std::string text = print(covered->Code, host);
+            // The map's address is the process's, between the two.
+            BJIT_CHECK(text.find("  mov.32 guest[v0]:4, v1 faults L0\n  mov.64 v2, 0x") != std::string::npos);
+            constexpr std::string_view expected =
+                "  copy v3, v0\n"
+                "  shr.64 v3, 0xc\n"
+                "  add.64 v3, v2\n"
+                "  mov.8 [v3+0x0]:1, 0x1\n"
+                "  copy v4, v0\n"
+                "  add.64 v4, 0x3\n"
+                "  shr.64 v4, 0xc\n"
+                "  add.64 v4, v2\n"
+                "  mov.8 [v4+0x0]:1, 0x1\n"
+                "  call\n"
+                "  exit recorded\n"
+                "L0:\n"
+                "  exit stopped\n";
+            BJIT_CHECK(text.ends_with(expected));
+        });
+
+        const TestCase s_StoreFormsAgree("amd64's store forms write the guest's memory and mark its pages as the interpreter does, of each integer type", []
+        {
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            constexpr Address Base = 0x40000000;
+            constexpr std::uint32_t Size = 0x4000;
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(Base, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(Base, Size));
+            BJIT_CHECK(recompiler.trackGuestWrites(Base, Size));
+            const std::vector<std::byte> initial(Size, std::byte{ 0xC3 });
+            std::memcpy(toPointer<void>(Base), initial.data(), Size);
+            // Made once the guest's memory is placed.
+            BothWays both;
+            std::uint32_t changed = 0;
+            std::uint32_t marked = 0;
+            std::vector<AddressRange> written;
+            both.observe([&]
+            {
+                // The memory's bytes, then the pages marked since it was last asked. The
+                // memory is put back as it was, which marks nothing.
+                std::vector<std::byte> left(Size);
+                std::memcpy(left.data(), toPointer<const void>(Base), Size);
+                changed += left != initial ? 1 : 0;
+                written.clear();
+                BJIT_CHECK(recompiler.takeGuestWrites(Base, Size, written));
+                marked += written.empty() ? 0 : 1;
+                for (const AddressRange& range : written)
+                {
+                    const auto* bytes = reinterpret_cast<const std::byte*>(&range);
+                    left.insert(left.end(), bytes, bytes + sizeof(range));
+                }
+                std::memcpy(toPointer<void>(Base), initial.data(), Size);
+                return left;
+            });
+            ThreadContext start = startingState();
+            start.GPR[lift::slots::ESI] = Base + 0x1000;
+            // Within a page, at its last bytes and into the next, and at the next's first.
+            constexpr std::array<std::uint32_t, 4> OffsetTable = { 0x10, 0xFFD, 0xFFF, 0x1000 };
+            constexpr std::array<std::uint64_t, 3> StoredTable = { 0, 0x8877665544332211, 0xFFFFFFFFFFFFFFFF };
+            std::uint32_t cases = 0;
+            std::uint32_t failures = 0;
+            for (const bil::Type type : IntegerTable)
+            {
+                for (const bil::Ordering ordering : { bil::Ordering::Local, bil::Ordering::Shared })
+                {
+                    for (const std::uint32_t offset : OffsetTable)
+                    {
+                        for (const std::uint64_t value : StoredTable)
+                        {
+                            cases++;
+                            failures += formed(both, start, [&](bil::Builder& b)
+                            {
+                                const bil::Value address = b.binary(bil::Opcode::Add, b.getState(lift::slots::ESI), b.constant(bil::Type::I32, offset));
+                                b.store(address, b.constant(type, cut(value, type)), ordering);
+                            })
+                                            ? 0
+                                            : 1;
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            // Each way stored, and marked: what agreed was not nothing.
+            BJIT_CHECK(changed == cases * 2 && marked == cases * 2);
+            // A device's order is its handler's.
+            bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(device);
+            b.setSource(0x11000);
+            const bil::Value address = b.getState(lift::slots::ESI);
+            b.store(address, b.getState(lift::slots::EAX), bil::Ordering::Device);
             b.jump(0x12000);
             BJIT_CHECK(both.agree(device, start, amd64::forms(), OnlyJump + 1));
         });

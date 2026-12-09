@@ -113,10 +113,13 @@ namespace bjit
 
         // The map, placed so that its address is PageShift modulo 32: translated code
         // holds it in a register that SHRX also takes its count from. See WriteMarks.hpp.
+        // Trail is no page's mark: code that marks the page of a store's last byte
+        // without a branch marks it where the store runs past the 4 GB.
         struct Map
         {
             std::uint8_t Lead[PageShift];
             std::uint8_t Pages[MapSize];
+            std::uint8_t Trail;
         };
 
         alignas(64) BJIT_API static Map s_Marks;

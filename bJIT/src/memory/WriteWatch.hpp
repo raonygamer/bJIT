@@ -30,5 +30,9 @@ namespace bjit
         // Counts pages as written, where committing or decommitting them changed them
         // without a store.
         static void noteChanged(Address start, std::size_t size) noexcept;
+        // Where the marks are, a byte for each page from page 0's, for code that marks its
+        // own stores: GuestWrites::Written at a page's byte, after the store. The byte
+        // after the last page's is no page's, and may be written too.
+        static std::uintptr_t marks() noexcept;
     };
 }
