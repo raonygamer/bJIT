@@ -305,6 +305,114 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::MoveLowSingle), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
+        // Whether the value is the v128 constant zero.
+        bool isZeroVector(const CoverSource& source, std::uint32_t value)
+        {
+            const bil::Operation& operation = source.Code.Operations[value];
+            return operation.Code == bil::Opcode::Const && operation.DataType == bil::Type::V128 && operation.Immediate == 0;
+        }
+
+        bool makesZeroVector(const CoverSource& source, std::uint32_t index)
+        {
+            return isZeroVector(source, index);
+        }
+
+        // pxor. Nothing, where every form that reads the zero has it in its instruction.
+        void expandZeroVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (!target.Wanted.Registered[index])
+            {
+                return;
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::ZeroVector), VectorWidth, { virtualOperand(result, Access::Write) }, index);
+        }
+
+        // What an operation of a v128's i32 or i64 lanes moves between a general register
+        // and a vector's low bits by: movd, and movq.
+        struct LaneMove
+        {
+            Code FromGeneral;
+            Code ToGeneral;
+            std::uint8_t Width;
+        };
+
+        constexpr LaneMove WordMove = { Code::MoveFromGeneral, Code::MoveToGeneral, HalfWidth };
+        constexpr LaneMove QuadwordMove = { Code::MoveFromGeneralFull, Code::MoveToGeneralFull, FullWidth };
+
+        template <bil::LaneFormat Format>
+        bool takesLanes(const CoverSource& source, std::uint32_t index)
+        {
+            return static_cast<bil::LaneFormat>(source.Code.Operations[index].Auxiliary) == Format;
+        }
+
+        // An i32 or an i64 lane to a general register: the lowest by the move, another
+        // brought lowest first, in a register of its own, by pshufd; Picks is its
+        // immediate for each lane.
+        template <LaneMove Move, std::array<std::uint8_t, 4> Picks>
+        void expandExtractInteger(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint64_t lane = source.Code.Operations[index].Immediate;
+            Operand from = operandOf(source, index, 0, target);
+            if (lane != 0)
+            {
+                const std::uint32_t lowest = target.Out.add(bil::Type::V128);
+                target.Out.host(codeOf(Code::ShuffleDoublewords), VectorWidth, { virtualOperand(lowest, Access::Write), from, immediateOperand(Picks[lane]) }, index);
+                from = virtualOperand(lowest, Access::Read);
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Move.ToGeneral), Move.Width, { virtualOperand(result, Access::Write), from }, index);
+        }
+
+        // pshufd's immediate that has each i32 lane lowest, and each i64 lane's two.
+        constexpr std::array<std::uint8_t, 4> WordPicks = { 0, 1, 2, 3 };
+        constexpr std::array<std::uint8_t, 4> QuadwordPicks = { 0x4, 0xE, 0, 0 };
+
+        // Whether it replaces the lowest i32 or i64 lane, or an i64x2's high one.
+        template <bil::LaneFormat Format, std::uint64_t Lane>
+        bool insertsLane(const CoverSource& source, std::uint32_t index)
+        {
+            return takesLanes<Format>(source, index) && source.Code.Operations[index].Immediate == Lane;
+        }
+
+        // Of ImmediatesRead: operand 0.
+        constexpr std::uint8_t FirstImmediate = 1u << 0;
+
+        // The vector a lowest lane is put in, the constant zero: the move clears the rest.
+        std::uint8_t insertImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return isZeroVector(source, source.Code.Operations[index].Operands[0]) ? FirstImmediate : std::uint8_t{ 0 };
+        }
+
+        // The integer moved to a vector register, which is the result where the vector
+        // it is put in is zero; else the vector with its low bits replaced by Merge,
+        // movss between registers for an i32.
+        template <LaneMove Move, Code Merge>
+        void expandInsertLowInteger(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            if (target.Immediates && insertImmediates(source, index) != 0)
+            {
+                target.Out.host(codeOf(Move.FromGeneral), Move.Width, { virtualOperand(result, Access::Write), operandOf(source, index, 1, target) }, index);
+                return;
+            }
+            const std::uint32_t moved = target.Out.add(bil::Type::V128);
+            target.Out.host(codeOf(Move.FromGeneral), Move.Width, { virtualOperand(moved, Access::Write), operandOf(source, index, 1, target) }, index);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Merge), VectorWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(moved, Access::Read) }, index);
+        }
+
+        // An i64x2's high lane: the vector's low 64 bits kept, and the integer, moved to
+        // a vector register, above them.
+        void expandInsertHighQuadword(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t moved = target.Out.add(bil::Type::V128);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(moved, Access::Write), operandOf(source, index, 1, target) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::UnpackLowQuadwords), VectorWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(moved, Access::Read) }, index);
+        }
+
         // Whether it is an f32's arithmetic rounded in the guest's MXCSR as it is there,
         // the operand at Environment: the host's instruction computes by the host's
         // MXCSR, which then holds the guest's. In any other environment, the handler's.
@@ -370,6 +478,19 @@ namespace bjit::lower::amd64
             out.host(codeOf(Code::Mov), ByteWidth, { memoryOperand(virtualMemory(mark, 0, 1), Access::Write), immediateOperand(GuestWrites::Written) }, index);
         }
 
+        // The marks of the pages a store of size bytes at the guest address in the register
+        // wrote: those of its first byte and its last.
+        void markStore(Builder& out, std::uint32_t address, unsigned size, std::uint32_t index)
+        {
+            const std::uint32_t map = out.add(bil::Type::I64);
+            out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
+            markPage(out, address, map, 0, index);
+            if (size > 1)
+            {
+                markPage(out, address, map, size - 1, index);
+            }
+        }
+
         // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
         // written, those of its first byte and its last, as the host's store makes them:
         // after the store, so that whoever sees a mark sees what was written. A fault
@@ -381,13 +502,40 @@ namespace bjit::lower::amd64
             const unsigned size = width / 8;
             const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(size)), Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
-            const std::uint32_t map = target.Out.add(bil::Type::I64);
-            target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
-            markPage(target.Out, address, map, 0, index);
-            if (size > 1)
-            {
-                markPage(target.Out, address, map, size - 1, index);
-            }
+            markStore(target.Out, address, size, index);
+        }
+
+        // Whether the operation is an access of Type to the guest's memory, but a
+        // device's.
+        template <bil::Type Type>
+        bool accessesGuest(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.DataType == Type && static_cast<bil::Ordering>(operation.Auxiliary) != bil::Ordering::Device;
+        }
+
+        // Instruction from the guest's memory at operand 0, to a vector register: an
+        // f32's 4 bytes, which clears the rest of it, or a v128's 16.
+        template <Code Instruction>
+        void expandLoadVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const Memory memory = guestMemory(target.RegisterOf[operation.Operands[0]], static_cast<std::uint8_t>(width / 8));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+        }
+
+        // Instruction of the vector register operand 1 to the guest's memory at operand
+        // 0, then the marks, as an integer's store.
+        template <Code Instruction>
+        void expandStoreVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
+            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(width / 8)), Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
+            markStore(target.Out, address, width / 8, index);
         }
 
         // A store's value, a constant the mov holds.
@@ -1064,14 +1212,27 @@ namespace bjit::lower::amd64
             target.Out.bind(goesOn);
         }
 
-        constexpr Form ConstantFormTable[] = { { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant } };
+        constexpr Form ConstantFormTable[] = {
+            { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
+            { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector }
+        };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
             { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector }
         };
-        constexpr Form ExtractLaneFormTable[] = { { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle } };
-        constexpr Form InsertLaneFormTable[] = { { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle } };
+        constexpr Form ExtractLaneFormTable[] = {
+            { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle },
+            { "pshufd, movd", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandExtractInteger<WordMove, WordPicks> },
+            { "pshufd, movq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandExtractInteger<QuadwordMove, QuadwordPicks> }
+        };
+        // Of another lane, the handler's still.
+        constexpr Form InsertLaneFormTable[] = {
+            { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle },
+            { "movd, movss", ThreeInstructions, &insertsLane<bil::LaneFormat::I32x4, 0>, &expandInsertLowInteger<WordMove, Code::MoveLowSingle>, NoConditionRead, ConditionLeft::None, &insertImmediates },
+            { "movq, movsd", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 0>, &expandInsertLowInteger<QuadwordMove, Code::MoveLowDouble>, NoConditionRead, ConditionLeft::None, &insertImmediates },
+            { "movq, punpcklqdq", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 1>, &expandInsertHighQuadword }
+        };
         constexpr Form FAddFormTable[] = { { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> } };
         constexpr Form FSubFormTable[] = { { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> } };
         constexpr Form FMulFormTable[] = { { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> } };
@@ -1096,8 +1257,16 @@ namespace bjit::lower::amd64
         constexpr Form IndirectFormTable[] = { IndirectJumpForm };
         constexpr Form CallIndirectFormTable[] = { IndirectCallForm };
         constexpr Form ReturnFormTable[] = { ReturnForm };
-        constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
-        constexpr Form StoreFormTable[] = { { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore, NoConditionRead, ConditionLeft::None, &storeImmediates } };
+        constexpr Form LoadFormTable[] = {
+            { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad },
+            { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle> },
+            { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector> }
+        };
+        constexpr Form StoreFormTable[] = {
+            { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore, NoConditionRead, ConditionLeft::None, &storeImmediates },
+            { "movss to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::F32>, &expandStoreVector<Code::StoreSingle> },
+            { "movups to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::V128>, &expandStoreVector<Code::StoreVector> }
+        };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };

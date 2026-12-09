@@ -93,6 +93,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdShrx,
             x86::Inst::kIdSarx,
             x86::Inst::kIdMovss,
+            x86::Inst::kIdMovsd,
             x86::Inst::kIdPshufd,
             x86::Inst::kIdAddss,
             x86::Inst::kIdSubss,
@@ -104,6 +105,16 @@ namespace bjit::lower::amd64
             x86::Inst::kIdUcomiss,
             x86::Inst::kIdCvtsi2ss,
             x86::Inst::kIdCvttss2si,
+            x86::Inst::kIdMovss,
+            x86::Inst::kIdMovss,
+            x86::Inst::kIdMovups,
+            x86::Inst::kIdMovups,
+            x86::Inst::kIdMovd,
+            x86::Inst::kIdMovq,
+            x86::Inst::kIdMovd,
+            x86::Inst::kIdMovq,
+            x86::Inst::kIdPunpcklqdq,
+            x86::Inst::kIdPxor,
             x86::Inst::kIdNone
         };
 
@@ -743,7 +754,14 @@ namespace bjit::lower::amd64
                 }
                 const InstId encoded = conditioned != nullptr ? conditioned(static_cast<x86::CondCode>(instruction.FlagCondition)) : InstructionTable[instruction.Code];
                 const std::uint32_t start = offset();
-                if (m_Assembler.emit_op_array(encoded, operands.data(), instruction.OperandCount) != asmjit::Error::kOk)
+                // The one whose encoding names its one operand twice: a register cleared
+                // by itself.
+                std::uint32_t count = instruction.OperandCount;
+                if (instruction.Code == codeOf(Code::ZeroVector) && count == 1)
+                {
+                    operands[count++] = operands[0];
+                }
+                if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
                 }

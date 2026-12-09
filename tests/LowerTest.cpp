@@ -2080,6 +2080,107 @@ namespace bjit::tests
             BJIT_CHECK(both.agree(device, start, amd64::forms(), AllFormed + 1));
         });
 
+        const TestCase s_VectorMemoryFormsAgree("amd64's forms of f32 and v128 loads and stores, and of a v128's i32 and i64 lanes, leave what the interpreter leaves, memory and marks too", []
+        {
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            constexpr Address Base = 0x40000000;
+            constexpr std::uint32_t Size = 0x4000;
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(Base, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(Base, Size));
+            BJIT_CHECK(recompiler.trackGuestWrites(Base, Size));
+            std::vector<std::byte> initial(Size);
+            for (std::uint32_t at = 0; at < Size; at++)
+            {
+                initial[at] = static_cast<std::byte>(at * 7 + 3);
+            }
+            std::memcpy(toPointer<void>(Base), initial.data(), Size);
+            // Made once the guest's memory is placed.
+            BothWays both;
+            std::vector<AddressRange> written;
+            both.observe([&]
+            {
+                std::vector<std::byte> left(Size);
+                std::memcpy(left.data(), toPointer<const void>(Base), Size);
+                written.clear();
+                BJIT_CHECK(recompiler.takeGuestWrites(Base, Size, written));
+                for (const AddressRange& range : written)
+                {
+                    const auto* bytes = reinterpret_cast<const std::byte*>(&range);
+                    left.insert(left.end(), bytes, bytes + sizeof(range));
+                }
+                std::memcpy(toPointer<void>(Base), initial.data(), Size);
+                return left;
+            });
+            ThreadContext start = startingState();
+            start.GPR[lift::slots::ESI] = Base + 0x1000;
+            for (std::size_t byte = 0; byte < 16; byte++)
+            {
+                start.XMM[0][byte] = static_cast<std::uint8_t>(0x1D * byte + 0x81);
+            }
+            // Within a page, across its end, and at the next's first byte.
+            constexpr std::array<std::uint32_t, 4> OffsetTable = { 0x10, 0xFF9, 0xFFF, 0x1000 };
+            std::uint32_t failures = 0;
+            const auto run = [&](const std::function<void(bil::Builder&, bil::Value)>& build, std::uint32_t offset)
+            {
+                failures += formed(both, start, [&](bil::Builder& b)
+                {
+                    build(b, b.binary(bil::Opcode::Add, b.getState(lift::slots::ESI), b.constant(bil::Type::I32, offset)));
+                })
+                                ? 0
+                                : 1;
+            };
+            for (const std::uint32_t offset : OffsetTable)
+            {
+                for (const bil::Ordering ordering : { bil::Ordering::Local, bil::Ordering::Shared })
+                {
+                    // A whole register loaded and stored; an f32 loaded into a lane and a
+                    // lane stored.
+                    run([&](bil::Builder& b, bil::Value address)
+                    {
+                        b.setState(lift::slots::XMM + 1, b.load(bil::Type::V128, address, ordering));
+                        const bil::Value single = b.load(bil::Type::F32, address, ordering);
+                        b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 2), single }, 0));
+                    }, offset);
+                    run([&](bil::Builder& b, bil::Value address)
+                    {
+                        b.store(address, b.getState(lift::slots::XMM), ordering);
+                    }, offset);
+                    run([&](bil::Builder& b, bil::Value address)
+                    {
+                        b.store(address, b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 2), ordering);
+                    }, offset);
+                    // As the lifter has a load of 4 bytes and of 8 to a register: into a
+                    // zero vector; and of 8 into a register's low or high half.
+                    run([&](bil::Builder& b, bil::Value address)
+                    {
+                        const bil::Value zero = b.constant(bil::Type::V128, 0);
+                        b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I32x4, { zero, b.load(bil::Type::I32, address, ordering) }, 0));
+                        const bil::Value quadword = b.load(bil::Type::I64, address, ordering);
+                        b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I64x2, { zero, quadword }, 0));
+                        b.setState(lift::slots::XMM + 3, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I64x2, { b.getState(lift::slots::XMM), quadword }, 0));
+                        b.setState(lift::slots::XMM + 4, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I64x2, { b.getState(lift::slots::XMM), quadword }, 1));
+                        b.setState(lift::slots::XMM + 5, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I32x4, { b.getState(lift::slots::XMM), b.getState(lift::slots::EAX) }, 0));
+                        // The zero itself, where a form reads it from a register.
+                        b.setState(lift::slots::XMM + 6, zero);
+                    }, offset);
+                }
+            }
+            // Each i32 and i64 lane to a general register.
+            for (std::uint64_t lane = 0; lane < 4; lane++)
+            {
+                failures += formed(both, start, [&](bil::Builder& b)
+                {
+                    const bil::Value whole = b.getState(lift::slots::XMM);
+                    keep(b, b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::I32x4, { whole }, lane), bil::Type::I32);
+                    b.setState(lift::slots::MM + 1, b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::I64x2, { whole }, lane / 2));
+                })
+                                ? 0
+                                : 1;
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
         // edx = 1, then a branch on ZF: to 0x12000 where it is set, to 0x11002 otherwise.
         bil::Block branchingBlock()
         {

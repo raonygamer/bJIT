@@ -66,6 +66,8 @@ namespace bjit::lower::amd64
         // Of vector registers, their Width 128. Operand 0's low 32 bits become operand
         // 1's, the rest of it staying.
         MoveLowSingle,
+        // And its low 64.
+        MoveLowDouble,
         // Operand 0's four 32-bit lanes become those of operand 1 that the immediate
         // operand 2 picks, two bits a lane from the lowest.
         ShuffleDoublewords,
@@ -89,6 +91,24 @@ namespace bjit::lower::amd64
         // The general register operand 0's Width bits, 32 or 64, become operand 1's f32
         // truncated toward zero: the most negative value for a NaN or one out of range.
         TruncateSingle,
+        // The vector register operand 0 becomes the 4 bytes of memory operand 1, the
+        // rest of it zero; and the memory operand 0 becomes operand 1's low 32 bits.
+        LoadSingle,
+        StoreSingle,
+        // The same of all 16 bytes, at any address.
+        LoadVector,
+        StoreVector,
+        // The vector register operand 0 becomes the general register operand 1's 32 bits,
+        // and its 64, the rest of it zero; and the general register operand 0 becomes the
+        // vector register operand 1's low 32 bits, and its low 64.
+        MoveFromGeneral,
+        MoveFromGeneralFull,
+        MoveToGeneral,
+        MoveToGeneralFull,
+        // Operand 0's low 64 bits stay, and its high 64 become operand 1's low 64.
+        UnpackLowQuadwords,
+        // Operand 0 becomes zero.
+        ZeroVector,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

@@ -83,7 +83,13 @@ or plain decisions with better ones.
   it is there (4a-2, see Floating point); `fmin` and `fmax` of f32s, `minss` and `maxss`;
   the four f32 comparisons, `ucomiss` and a read of its flags, two for equal; `itof` of an
   i32 or an i64 to an f32 rounded by the guest's MXCSR, `cvtsi2ss`, and `ftoi` of an f32 to
-  an i32 or an i64, `cvttss2si` (4a-3); `zext`, `sext` and `trunc`;
+  an i32 or an i64, `cvttss2si` (4a-3); `load` and `store` of an f32 and of a v128, `movss`
+  and `movups`, a store with its marks as an integer's; the v128 constant zero, `pxor`,
+  made only where a form reads it from a register; `extractlane` of an i32 or an i64 lane,
+  `movd` and `movq`, after a `pshufd` for one that is not the lowest; `insertlane` of the
+  lowest i32 or i64 lane, the move alone into the zero vector, as the lifter has a load of
+  4 bytes or 8 to a register, and of an i64x2's high lane, `punpcklqdq`; `zext`, `sext`
+  and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two

@@ -77,6 +77,7 @@ namespace bjit::lower::amd64
         // A register or memory; a register; an immediate; a label.
         constexpr OperandKinds Place = RegisterKind | MemoryKind;
         constexpr OperandKinds Reg = RegisterKind;
+        constexpr OperandKinds Mem = MemoryKind;
         constexpr OperandKinds Imm = ImmediateKind;
         constexpr OperandKinds Target = LabelKind;
         constexpr RegisterClass Vector = RegisterClass::Vector;
@@ -115,6 +116,7 @@ namespace bjit::lower::amd64
             { "shrx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "sarx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "movss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "movsd", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "pshufd", 3, { W, R, R }, { 0, 0, 8 }, Leaves, { Reg, Place, Imm }, false, { Vector, Vector } },
             { "addss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "subss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
@@ -127,6 +129,17 @@ namespace bjit::lower::amd64
             { "ucomiss", 2, { R, R }, {}, Writes, { Reg, Reg }, false, { Vector, Vector } },
             { "cvtsi2ss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
             { "cvttss2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
+            { "movss", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },
+            { "movss", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Vector } },
+            { "movups", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },
+            { "movups", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Vector } },
+            { "movd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
+            { "movq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
+            { "movd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
+            { "movq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
+            { "punpcklqdq", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            // pxor of the register with itself, which the encoder names twice.
+            { "pxor", 1, { W }, {}, Leaves, { Reg }, false, { Vector } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 
