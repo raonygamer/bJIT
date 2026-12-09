@@ -604,6 +604,12 @@ namespace bjit::tests
                 builder.exit(ExitCode::Stopped, ExitCondition::Ended);
                 builder.exit(ExitCode::Stopped, ExitCondition::Always);
             }) == "an exit with the stop the thread's is not always taken");
+            BJIT_CHECK(violationOf([](Block&, Builder& builder)
+            {
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+                builder.exit(ExitCode::Linked, ExitCondition::Ended, NoOperation, 0x12000);
+                builder.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            }) == "an exit by a linked jump is not always taken");
             // At a landing, a register is written only if it is wherever the landing is
             // gone to from: the value an access that faulted would have loaded is not.
             BJIT_CHECK(violationOf([&](Block&, Builder& builder)
@@ -673,6 +679,20 @@ namespace bjit::tests
             }) == Lost);
         });
 
+        // How a block ends where it jumps to target: the homes loaded from the context, in
+        // the reverse of their order, the flags last, then the linked exit.
+        std::string linkedExit(Address target)
+        {
+            const Host& host = amd64::host();
+            std::string text;
+            for (std::size_t i = host.Homes.size(); i-- > 0;)
+            {
+                const Home& home = host.Homes[i];
+                text += std::format("  copy {}, [r15{:+#x}]:{}\n", host.RegisterName(home.Register), static_cast<std::int32_t>(home.Offset), home.Size);
+            }
+            return text + std::format("  exit linked 0x{:08X}\n", target);
+        }
+
         const TestCase s_CoversWithForms("Cover takes the operations amd64 has forms of by them, and the rest by the generic form", []
         {
             const Sample sample;
@@ -683,8 +703,8 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(verify(covered->Code, amd64::host()));
-            // Only the jump is left to its handler.
-            BJIT_CHECK(covered->GenericForms == 1 && covered->Code.Calls.size() == 1);
+            // Nothing is left to a handler: the jump is a linked exit.
+            BJIT_CHECK(covered->GenericForms == 0 && covered->Code.Calls.empty());
             const std::string text = print(covered->Code, amd64::host());
             constexpr std::string_view expected =
                 "  mov.32 v0, [r15+0x0]:4\n"
@@ -693,6 +713,7 @@ namespace bjit::tests
                 "  add.32 v2, v1\n"
                 "  mov.32 [r15+0x0]:4, v2\n";
             BJIT_CHECK(text.find(expected) != std::string::npos);
+            BJIT_CHECK(text.ends_with(linkedExit(0x12000)));
         });
 
         const TestCase s_Places("Placement gives every virtual register a spill slot, and an instruction's operands the host's temporaries", []
@@ -726,11 +747,10 @@ namespace bjit::tests
                 "  add.32 rax, rcx\n"
                 "  copy s2, rax\n"
                 "  copy rax, s2\n"
-                "  mov.32 [r15+0x0]:4, rax\n"
-                "  call\n"
-                "  exit recorded\n";
+                "  mov.32 [r15+0x0]:4, rax\n";
             const std::string text = print(placed->Code, amd64::host());
-            BJIT_CHECK(text.ends_with(expected));
+            // The homes' loads and the linked exit are as Cover left them.
+            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000)));
             // A host without temporaries places no instruction of its own.
             Host bare = amd64::host();
             bare.Temporaries = {};
@@ -820,7 +840,7 @@ namespace bjit::tests
                 asmjit::CodeHolder holder;
                 holder.init(m_Runtime.environment());
                 asmjit::x86::Assembler assembler(&holder);
-                const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .HookStub = m_Stubs->hookAddress(), .Based = GuestSpace::base() != 0 });
+                const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .ExitStub = m_Stubs->exitAddress(), .HookStub = m_Stubs->hookAddress(), .Based = GuestSpace::base() != 0 });
                 void* host = nullptr;
                 if (!encoding || m_Runtime._add(&host, &holder) != asmjit::Error::kOk)
                 {
@@ -904,11 +924,12 @@ namespace bjit::tests
             b.setState(lift::slots::MM + 2, b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, value));
         }
 
-        // What the forms leave to its handler of the blocks below: the jump.
-        constexpr std::uint32_t OnlyJump = 1;
+        // What the forms leave to a handler of the blocks below: nothing, the jump that ends
+        // them a linked exit.
+        constexpr std::uint32_t AllFormed = 0;
 
         // Whether the block build makes, ended by a jump, is bIL that holds and runs the
-        // same both ways, with only the jump left to its handler.
+        // same both ways, with nothing left to a handler.
         bool formed(BothWays& both, const ThreadContext& start, const std::function<void(bil::Builder&)>& build)
         {
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -916,7 +937,7 @@ namespace bjit::tests
             b.setSource(0x11000);
             build(b);
             b.jump(0x12000);
-            return bil::verify(block) && both.agree(block, start, amd64::forms(), OnlyJump);
+            return bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed);
         }
 
         constexpr std::array<bil::Type, 4> IntegerTable = { bil::Type::I8, bil::Type::I16, bil::Type::I32, bil::Type::I64 };
@@ -1064,13 +1085,13 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
-            // A count that is not a constant is its handler's still: that, and the jump.
+            // A count that is not a constant is its handler's still.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);
             b.setSource(0x11000);
             b.setState(lift::slots::EDX, b.binary(bil::Opcode::ShiftLeft, b.getState(lift::slots::EAX), b.getState(lift::slots::ECX)));
             b.jump(0x12000);
-            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump + 1));
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed + 1));
         });
 
         const TestCase s_BitFieldFormsAgree("amd64's truncation, extract and insert forms leave what the interpreter leaves, of every field", []
@@ -1222,10 +1243,10 @@ namespace bjit::tests
             b.setState(lift::slots::SF, b.binary(bil::Opcode::Xor, carry, one));
             b.setState(lift::slots::OF, b.binary(bil::Opcode::And, b.binary(bil::Opcode::Or, carry, one), one));
             b.jump(0x12000);
-            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
             ThreadContext carrying = start;
             carrying.EFLAGS |= 1;
-            BJIT_CHECK(both.agree(block, carrying, amd64::forms(), OnlyJump));
+            BJIT_CHECK(both.agree(block, carrying, amd64::forms(), AllFormed));
             // The same block by the generic form alone is what both stand on.
             BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
         });
@@ -1259,21 +1280,21 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(verify(covered->Code, host));
-            BJIT_CHECK(covered->GenericForms == 1 && covered->Code.LabelCount == 1);
+            BJIT_CHECK(covered->GenericForms == 0 && covered->Code.LabelCount == 1);
             constexpr std::string_view expected =
                 "  mov.32 v1, guest[v0]:4 faults L0\n"
-                "  mov.32 [r15+0x0]:4, v1\n"
-                "  call\n"
-                "  exit recorded\n"
+                "  mov.32 [r15+0x0]:4, v1\n";
+            constexpr std::string_view landed =
                 "L0:\n"
                 "  exit stopped\n";
-            BJIT_CHECK(print(covered->Code, host).ends_with(expected));
+            BJIT_CHECK(print(covered->Code, host).ends_with(std::string(expected) + linkedExit(0x12000) + std::string(landed)));
             // A block without an access has no landing.
             const Sample sample;
             const auto plain = cover(sample.source(), {}, boundary(host), amd64::forms());
             BJIT_CHECK(plain && plain->Code.LabelCount == 0);
-            // Through the stages, the address is in a temporary, and the landing's exit
-            // has the host's control values as every exit always taken has.
+            // Through the stages, the address is in a temporary. The linked exit leaves
+            // with the guest's control values, as the boundary's copies loaded them, and
+            // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
             const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
             BJIT_CHECK(lowered);
@@ -1284,6 +1305,7 @@ namespace bjit::tests
             BJIT_CHECK(verify(lowered->Code, host, true));
             const std::string text = print(lowered->Code, host);
             BJIT_CHECK(text.find("  copy rcx, s0\n  mov.32 rax, guest[rcx]:4 faults L0\n  copy s1, rax\n") != std::string::npos);
+            BJIT_CHECK(text.find(linkedExit(0x12000) + "L0:\n") != std::string::npos);
             const std::size_t landing = text.find("L0:\n");
             BJIT_CHECK(landing != std::string::npos && text.ends_with("  exit stopped\n"));
             if (landing != std::string::npos)
@@ -1325,16 +1347,16 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
             // What is loaded is the memory's: the same block leaves another value after a store.
             const bil::Block block = loadingBlock();
-            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
             store<std::uint32_t>(Buffer, 0xA5A5A5A5);
-            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
             b.setSource(0x11000);
             b.setState(lift::slots::EAX, b.load(bil::Type::I32, b.getState(lift::slots::ESI), bil::Ordering::Device));
             b.jump(0x12000);
-            BJIT_CHECK(both.agree(device, start, amd64::forms(), OnlyJump + 1));
+            BJIT_CHECK(both.agree(device, start, amd64::forms(), AllFormed + 1));
         });
 
         const TestCase s_CoversStores("A store's form writes the guest's memory, then marks the pages of its first byte and its last", []
@@ -1359,7 +1381,7 @@ namespace bjit::tests
                 return;
             }
             BJIT_CHECK(verify(covered->Code, host));
-            BJIT_CHECK(covered->GenericForms == 1 && covered->Code.LabelCount == 1);
+            BJIT_CHECK(covered->GenericForms == 0 && covered->Code.LabelCount == 1);
             const std::string text = print(covered->Code, host);
             // The map's address is the process's, between the two.
             BJIT_CHECK(text.find("  mov.32 guest[v0]:4, v1 faults L0\n  mov.64 v2, 0x") != std::string::npos);
@@ -1372,12 +1394,11 @@ namespace bjit::tests
                 "  add.64 v4, 0x3\n"
                 "  shr.64 v4, 0xc\n"
                 "  add.64 v4, v2\n"
-                "  mov.8 [v4+0x0]:1, 0x1\n"
-                "  call\n"
-                "  exit recorded\n"
+                "  mov.8 [v4+0x0]:1, 0x1\n";
+            constexpr std::string_view landed =
                 "L0:\n"
                 "  exit stopped\n";
-            BJIT_CHECK(text.ends_with(expected));
+            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000) + std::string(landed)));
         });
 
         const TestCase s_StoreFormsAgree("amd64's store forms write the guest's memory and mark its pages as the interpreter does, of each integer type", []
@@ -1451,7 +1472,7 @@ namespace bjit::tests
             const bil::Value address = b.getState(lift::slots::ESI);
             b.store(address, b.getState(lift::slots::EAX), bil::Ordering::Device);
             b.jump(0x12000);
-            BJIT_CHECK(both.agree(device, start, amd64::forms(), OnlyJump + 1));
+            BJIT_CHECK(both.agree(device, start, amd64::forms(), AllFormed + 1));
         });
 
         const TestCase s_Records("An exit as recorded leaves the dispatcher where the guest goes on, or why it stops", []

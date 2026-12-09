@@ -26,14 +26,15 @@ or plain decisions with better ones.
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
-  a device's. Every other operation has its generic form.
+  a device's; `jump`, a linked exit. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
   operands in the host's temporaries while it runs.
-- Exits leave through the dispatcher; blocks are not linked. Hooked and watched instructions
-  go through the direct translator's hook stub and patch points, with the state at its homes
-  around them.
+- A jump is a linked exit: the dispatcher links it to the next block's code, as it links
+  directly translated blocks. The other ways out of a block still leave through the
+  dispatcher. Hooked and watched instructions go through the direct translator's hook stub
+  and patch points, with the state at its homes around them.
 - A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
   translated directly takes only a rule's amd64 form: the two keep the x87's registers in
   different places, so a lowered block cannot stand among directly translated ones, and a
@@ -221,6 +222,18 @@ exit through the dispatcher leaves with the state in the context, by the stubs' 
 loads nothing. Residency, the optimization, leaves parts where they are: home registers
 through the block and its linked exits (2c), x87 values on the host's stack (5b).
 
+A linked exit is where the next block is entered, so the contract there is the entry's: a
+form that leaves so has the homes loaded first (`synchronize`, the flags last), then the
+exit, whose code drops the frame and has the jump `BlockLinker` links: a jump to the code
+right after it, which leaves by the exit stub with the jump's address for the dispatcher,
+until the dispatcher has found the block it leads to. The exit stub stores the homes, which
+hold what the context has. FloatControl leaves such an exit alone: the control registers
+are homes, and hold the guest's values there. A linked edge carries the homes and nothing
+else: lowered code does not keep the write marks' map in a register, as directly translated
+code does, so the two are never linked to each other; a guest runs as one or the other.
+Linking is the dispatcher's, with what it already decides: nothing is linked while the
+guest is stopping, and a block is linked only once checked where coherence is enforced.
+
 ## Frame and faults
 
 A block has a frame on the host's stack, below the return frames: the interpreter's frame,
@@ -230,7 +243,8 @@ block was entered with. On amd64 a block is entered as a function is after its c
 stack 8 bytes below a 16-byte boundary (the enter stub's frame ends on one, and the
 sentinel is under it), so the frame's size alone leaves the stack aligned for the handlers'
 calls; forms that push return frames will keep that. An exit through the dispatcher drops
-the frame with the return frames.
+the frame with the return frames, and a linked exit drops it before its jump, by an
+instruction that leaves the flags: the next block makes its own.
 
 A handler's fault in guest memory is host code's fault. The dispatcher's loop recovers it as
 it does when interpreting, armed while lowered code runs and not while a binding or a hook

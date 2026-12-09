@@ -173,6 +173,10 @@ namespace bjit::lower
             {
                 return "an exit with the stop the thread's is not always taken";
             }
+            if (instruction.Exit == ExitCode::Linked && instruction.Condition != ExitCondition::Always)
+            {
+                return "an exit by a linked jump is not always taken";
+            }
             if (instruction.Condition == ExitCondition::Ended && (index == 0 || block.Instructions[index - 1].Kind != InstructionKind::Call))
             {
                 return "an exit taken where a call ended the block follows no call";

@@ -38,31 +38,6 @@ namespace bjit::lower
             target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
         }
 
-        Operand slotOf(const Host& host, const Home& home)
-        {
-            return memoryOperand(hostMemory(host.Context, static_cast<std::int32_t>(home.Offset), home.Size), Access::Read);
-        }
-
-        // Brings each part of guest state from where from has it to where to has it: the
-        // homes stored in the host's order, then loaded in its reverse.
-        void synchronize(Builder& out, const Host& host, std::span<const Location> from, std::span<const Location> to)
-        {
-            for (std::size_t i = 0; i < host.Homes.size(); i++)
-            {
-                if (from[i] == Location::Home && to[i] == Location::Slot)
-                {
-                    out.copy(slotOf(host, host.Homes[i]), hostOperand(host.Homes[i].Register, Access::Read));
-                }
-            }
-            for (std::size_t i = host.Homes.size(); i-- > 0;)
-            {
-                if (from[i] == Location::Slot && to[i] == Location::Home)
-                {
-                    out.copy(hostOperand(host.Homes[i].Register, Access::Write), slotOf(host, host.Homes[i]));
-                }
-            }
-        }
-
         // The cheapest of its opcode's forms that takes the operation at index, or else the
         // generic form.
         const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms)
@@ -85,6 +60,17 @@ namespace bjit::lower
 
     const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric };
 
+    bool matchesLinkedJump(const CoverSource&, std::uint32_t)
+    {
+        return true;
+    }
+
+    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Linked, index);
+        target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
+    }
+
     std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)
     {
         const std::size_t count = source.Code.Operations.size();
@@ -96,7 +82,7 @@ namespace bjit::lower
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
         std::uint32_t landing = NoLabel;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .Landing = landing };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .Landing = landing, .Edge = boundary };
         const Host& host = source.Target;
         synchronize(out, host, boundary.Entry, boundary.Within);
         std::size_t marked = 0;

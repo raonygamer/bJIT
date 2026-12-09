@@ -22,6 +22,9 @@ namespace bjit::lower::amd64
     {
         // Where code leaves for the dispatcher with the guest's state in the context.
         void* LeaveStub = nullptr;
+        // Where it leaves with the state at its homes, as directly translated code does:
+        // from a linked exit's jump, until the dispatcher links it.
+        void* ExitStub = nullptr;
         // Where a hooked instruction goes first, as the direct translator's does.
         void* HookStub = nullptr;
         bool Based = false;
@@ -59,6 +62,10 @@ namespace bjit::lower::amd64
     // that accesses it is told in Accesses with its landing, where the fault handler
     // resumes the thread when the access faults, the stop the thread's by then; an exit
     // with the stop the thread's goes to the stubs' leave as it is.
+    //
+    // A linked exit drops the frame and has the jump BlockLinker links, which leads to
+    // code that leaves by the exit stub, with where the jump is for the dispatcher, until
+    // then. The homes are loaded by then, the flags too, which dropping the frame leaves.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch

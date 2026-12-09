@@ -45,12 +45,13 @@ namespace bjit::lower
         m_Block.Calls.push_back(call);
     }
 
-    void Builder::exit(ExitCode code, ExitCondition condition, std::uint32_t operation)
+    void Builder::exit(ExitCode code, ExitCondition condition, std::uint32_t operation, Address target)
     {
         Instruction& instruction = m_Block.Instructions.emplace_back();
         instruction.Kind = InstructionKind::Exit;
         instruction.Exit = code;
         instruction.Condition = condition;
+        instruction.Detail = target;
         instruction.Operation = operation;
     }
 

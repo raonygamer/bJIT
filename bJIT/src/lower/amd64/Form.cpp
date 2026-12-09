@@ -457,6 +457,7 @@ namespace bjit::lower::amd64
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
+        constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
         constexpr Form StoreFormTable[] = { { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore } };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
@@ -519,6 +520,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Const) = ConstantFormTable;
             at(bil::Opcode::GetState) = GetStateFormTable;
             at(bil::Opcode::SetState) = SetStateFormTable;
+            at(bil::Opcode::Jump) = JumpFormTable;
             at(bil::Opcode::Load) = LoadFormTable;
             at(bil::Opcode::Store) = StoreFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;

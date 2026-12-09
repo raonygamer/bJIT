@@ -12,7 +12,7 @@ namespace bjit::lower
     namespace
     {
         // In ExitCode's order.
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped" };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked" };
 
         std::string printNone(const Operand&, const Host&)
         {
@@ -89,7 +89,8 @@ namespace bjit::lower
 
         std::string printExit(const Block&, const Instruction& instruction, const Host&)
         {
-            return std::format("exit {}{}", ExitNameTable[static_cast<std::size_t>(instruction.Exit)], instruction.Condition == ExitCondition::Ended ? " if ended" : "");
+            const std::string target = instruction.Exit == ExitCode::Linked ? std::format(" 0x{:08X}", instruction.Detail) : std::string();
+            return std::format("exit {}{}{}", ExitNameTable[static_cast<std::size_t>(instruction.Exit)], target, instruction.Condition == ExitCondition::Ended ? " if ended" : "");
         }
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)

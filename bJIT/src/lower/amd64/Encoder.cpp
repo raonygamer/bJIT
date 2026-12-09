@@ -51,6 +51,12 @@ namespace bjit::lower::amd64
         // whole.
         constexpr std::uint8_t PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 
+        // A linkable jump: JMP rel32, its displacement at a multiple of four bytes, which
+        // the linker stores whole; NOPs before it bring it there. See BlockLinker.
+        constexpr std::uint8_t JumpByte = 0xE9;
+        constexpr std::uint8_t NoOperationByte = 0x90;
+        constexpr std::size_t LinkAlignment = 4;
+
         // asmjit's instruction for each of Code's, in its order.
         constexpr std::array<InstId, CodeCount> InstructionTable = {
             x86::Inst::kIdMov,
@@ -137,7 +143,11 @@ namespace bjit::lower::amd64
                         return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
                     }
                 }
-                leave();
+                // Where its exits as recorded go, if it has any: the last falls into it.
+                if (m_Records)
+                {
+                    leave();
+                }
                 // The landings are bound by now: each access's, as its offset.
                 for (std::size_t i = 0; i < m_Out.Accesses.size(); i++)
                 {
@@ -324,6 +334,13 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The frame's bytes: what a block is entered off a 16-byte boundary by, and whole
+            // cells, the spill slots' and a spare one.
+            std::int32_t frameSize() const
+            {
+                return EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
+            }
+
             // Makes the frame, where the block starts: every way through the block has it
             // then, whichever label it comes by, and so has the code that leaves, whose
             // record is in it. It leaves the flags, which the block has as it was entered
@@ -333,7 +350,7 @@ namespace bjit::lower::amd64
             // grow a page at a time.
             void frame()
             {
-                const std::int32_t size = EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
+                const std::int32_t size = frameSize();
                 for (std::int32_t page = PageSize; page < size; page += PageSize)
                 {
                     m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
@@ -386,6 +403,7 @@ namespace bjit::lower::amd64
 
             Problem exitRecorded(const Instruction& instruction)
             {
+                m_Records = true;
                 if (instruction.Condition == ExitCondition::Ended)
                 {
                     m_Assembler.test(Returned, Returned);
@@ -410,10 +428,39 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The frame is dropped, by an LEA, which leaves the flags the boundary's copies
+            // loaded: the next block makes its own from where this one was entered. Then
+            // the jump the dispatcher links, as the direct translator's: E9 and a
+            // displacement, aligned so that one store replaces it, which leads to the code
+            // right after it until it is linked. That code leaves for the dispatcher with
+            // where the jump is, by the exit stub, which stores the homes: they hold what
+            // the context has.
+            Problem exitLinked(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit by a linked jump is not always taken";
+                }
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                while ((m_Assembler.offset() + 1) % LinkAlignment != 0)
+                {
+                    m_Assembler.embed_uint8(NoOperationByte);
+                }
+                const Label jump = m_Assembler.new_label();
+                m_Assembler.bind(jump);
+                m_Assembler.embed_uint8(JumpByte);
+                m_Assembler.embed_uint32(0);
+                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), instruction.Detail);
+                m_Assembler.lea(Scratch, x86::ptr(jump));
+                m_Assembler.mov(contextField(offsetof(ThreadContext, ExitLink), 8), Scratch);
+                m_Assembler.jmp(imm(m_Environment.ExitStub));
+                return std::nullopt;
+            }
+
             Problem exit(const Instruction& instruction)
             {
                 // In ExitCode's order.
-                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped };
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked };
                 return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
             }
 
@@ -539,6 +586,8 @@ namespace bjit::lower::amd64
             std::vector<std::uint32_t> m_Landings;
             // Whether the instruction being encoded is the block's last.
             bool m_Last = false;
+            // Whether an exit as recorded was encoded.
+            bool m_Records = false;
         };
     }
 

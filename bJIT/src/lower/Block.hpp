@@ -214,10 +214,15 @@ namespace bjit::lower
         Recorded,
         // Through the dispatcher, with the stop already the thread's: where a fault's
         // landing leaves, the fault handler having recorded the fault.
-        Stopped
+        Stopped,
+        // To the block at the guest address Detail, by a jump that leads through the
+        // dispatcher until the dispatcher links it to that block's code. Guest state is
+        // where the boundary has it at a linked exit, as the next block is entered with
+        // it.
+        Linked
     };
 
-    constexpr std::size_t ExitCodeCount = 2;
+    constexpr std::size_t ExitCodeCount = 3;
 
     enum class ExitCondition : std::uint8_t
     {

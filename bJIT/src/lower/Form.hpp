@@ -2,6 +2,7 @@
 
 #include "bil/Block.hpp"
 #include "bil/Interpreter.hpp"
+#include "lower/Boundary.hpp"
 #include "lower/Builder.hpp"
 #include "lower/Host.hpp"
 
@@ -26,13 +27,15 @@ namespace bjit::lower
     constexpr std::uint32_t NoRegister = UINT32_MAX;
 
     // Where a form's expansion goes: the block being built, the virtual register of each
-    // of the bIL block's values that has one so far, and the label of the block's landing,
-    // NoLabel until a form asks for it.
+    // of the bIL block's values that has one so far, the label of the block's landing,
+    // NoLabel until a form asks for it, and the contract at the block's edges, which a form
+    // that leaves the block brings guest state to.
     struct CoverTarget
     {
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
         std::uint32_t& Landing;
+        const Boundary& Edge;
     };
 
     // The label a form's access to the guest's memory names, where the block goes on if
@@ -65,4 +68,11 @@ namespace bjit::lower
     // the operation as prepared and the spill slots of its values, then an exit taken where
     // the handler ended the block. It costs more than any form a host has.
     extern const Form GenericForm;
+
+    // A jump's form on every host that links its blocks: guest state brought to where the
+    // boundary has it at a linked exit, then that exit, for the jump's target. A host
+    // takes it by having it in its table, at the jump's opcode.
+    bool matchesLinkedJump(const CoverSource& source, std::uint32_t index);
+    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesLinkedJump, .Expand = &expandLinkedJump };
 }

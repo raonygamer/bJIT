@@ -31,7 +31,8 @@ namespace bjit::lower
         // operands' virtual registers.
         void call(const GenericCall& call, std::optional<std::uint32_t> result, std::span<const std::uint32_t> operands, std::uint32_t operation);
 
-        void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation);
+        // An exit, for target where its code has one.
+        void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation, Address target = 0);
 
         // An instruction of the host's, by its code there, on operands of width bits. One
         // that accesses the guest's memory names the label it goes on at if it faults.
