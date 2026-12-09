@@ -47,12 +47,13 @@ namespace bjit::tests
             written.Memory.push_back({ .At = 0x00030000, .Data = { std::byte{ 0xFF } } });
 
             std::error_code error;
-            const std::filesystem::path folder = std::filesystem::temp_directory_path(error) / "bJITTests";
+            // A folder of this run's own: the modes' runs are side by side.
+            const std::filesystem::path folder = std::filesystem::temp_directory_path(error) / std::format("bJITTests-capture-{}", reinterpret_cast<std::uintptr_t>(&error));
             std::filesystem::create_directories(folder, error);
             const std::filesystem::path path = folder / "00011000.block";
             BJIT_CHECK(writeCapturedBlock(written, path));
             const Result<CapturedBlock> read = readCapturedBlock(path);
-            std::filesystem::remove(path, error);
+            std::filesystem::remove_all(folder, error);
             BJIT_CHECK(read);
             if (!read)
             {

@@ -46,10 +46,11 @@ namespace bjit::lower
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, Block& to) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
+                m_Targeted(targeted),
                 m_To(to),
                 m_Out(to),
                 m_Places(from.Registers.size())
@@ -354,14 +355,92 @@ namespace bjit::lower
                 });
             }
 
-            // The named register in a temporary of its own with its value, to read and
-            // to write; or without it, to write only.
+            // The home the register's value ends in, where the instruction may write the
+            // register there: the last to read it is a copy to a home that may be a
+            // virtual register, Liveness has the home free from the instruction to that
+            // copy, the instruction does not name the home, and no other virtual register
+            // still read is the home.
+            std::optional<HostRegister> target(std::uint32_t reg) const
+            {
+                const std::uint32_t last = m_Liveness.LastRead[reg];
+                if (!m_Targeted || last == NeverRead || last <= m_Index)
+                {
+                    return std::nullopt;
+                }
+                const Instruction& end = m_From.Instructions[last];
+                if (end.Kind != InstructionKind::Copy || end.Operands[0].Kind != OperandKind::Host || end.Operands[1].Kind != OperandKind::Virtual || end.Operands[1].Virtual != reg)
+                {
+                    return std::nullopt;
+                }
+                const HostRegister home = end.Operands[0].Host;
+                if (!isAlias(home, classOf(reg)))
+                {
+                    return std::nullopt;
+                }
+                const auto index = static_cast<std::size_t>(std::ranges::find(m_Host.Homes, home, &Home::Register) - m_Host.Homes.begin());
+                if (!m_Liveness.homeFree(index, m_Index, last - 1))
+                {
+                    return std::nullopt;
+                }
+                const Instruction& instruction = m_From.Instructions[m_Index];
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    const bool addressed = operand.Kind == OperandKind::Memory && !operand.Memory.Base.Virtual && operand.Memory.Base.Host == home;
+                    if (addressed || (operand.Kind == OperandKind::Host && operand.Host == home))
+                    {
+                        return std::nullopt;
+                    }
+                }
+                for (const std::uint32_t other : m_Aliases)
+                {
+                    if (other != reg && m_Places[other].Register == home && needed(other))
+                    {
+                        return std::nullopt;
+                    }
+                }
+                return home;
+            }
+
+            // The named register in the home its value ends in, with its value where the
+            // instruction reads it.
+            Problem settleIn(std::uint32_t reg, HostRegister home, bool read)
+            {
+                const Place before = m_Places[reg];
+                release(reg);
+                // The others that are the home are read no more.
+                vacate(home, false);
+                alias(reg, home);
+                if (!read || (before.In == Holder::Home && before.Register == home))
+                {
+                    return std::nullopt;
+                }
+                if (before.In == Holder::Home)
+                {
+                    m_Out.copy(hostOperand(home, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                    return std::nullopt;
+                }
+                if (!before.Stored)
+                {
+                    return std::format("v{} is read, and is nowhere", reg);
+                }
+                m_Out.copy(hostOperand(home, Access::Write), slot(reg, Access::Read), m_Operation);
+                return std::nullopt;
+            }
+
+            // The named register in a register of its own with its value, to read and to
+            // write; or without it, to write only. The register is a temporary, or the
+            // home the value ends in.
             Problem own(std::uint32_t reg, bool read)
             {
                 Place& place = m_Places[reg];
                 if (place.In == Holder::Temporary)
                 {
                     return std::nullopt;
+                }
+                if (const std::optional<HostRegister> home = target(reg))
+                {
+                    return settleIn(reg, *home, read);
                 }
                 const Place before = place;
                 release(reg);
@@ -661,6 +740,8 @@ namespace bjit::lower
             const Block& m_From;
             const Host& m_Host;
             const Liveness& m_Liveness;
+            // Whether a value is written in the home it ends in.
+            bool m_Targeted;
             Block& m_To;
             Builder m_Out;
             std::vector<Place> m_Places;
@@ -679,11 +760,11 @@ namespace bjit::lower
         };
     }
 
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness)
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted)
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, placed.Code);
+        Allocation allocation(block, host, liveness, targeted, placed.Code);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));

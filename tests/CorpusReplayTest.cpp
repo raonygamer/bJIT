@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <system_error>
@@ -55,7 +56,8 @@ namespace bjit::tests
         const TestCase s_ReplaysCaptures("A corpus replays where its blocks leave the same lowered as interpreted; a file that is no block is unusable, and a corpus of none shows nothing", []
         {
             std::error_code error;
-            const std::filesystem::path folder = std::filesystem::temp_directory_path(error) / "bJITTests" / "replay";
+            // A folder of this run's own: the modes' runs are side by side.
+            const std::filesystem::path folder = std::filesystem::temp_directory_path(error) / std::format("bJITTests-replay-{}", reinterpret_cast<std::uintptr_t>(&error));
             std::filesystem::create_directories(folder, error);
             const std::filesystem::path captured = folder / "00011000.block";
             const std::filesystem::path broken = folder / "00000000.block";
@@ -81,8 +83,7 @@ namespace bjit::tests
             const CorpusReplay missing = replayCorpus(folder / "none", {});
             BJIT_CHECK(missing.Blocks == 0 && missing.Lines.size() == 1 && !missing.agreed());
 
-            std::filesystem::remove(broken, error);
-            std::filesystem::remove(captured, error);
+            std::filesystem::remove_all(folder, error);
         });
     }
 }

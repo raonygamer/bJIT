@@ -30,7 +30,12 @@ namespace bjit::lower
     // a label every one is in its slot. A call takes its operands from slots and leaves
     // its result in one, with nothing in a temporary across it.
     //
+    // With targeted, a virtual register whose last read is a copy to a home is written in
+    // that home, where Liveness has the home free from the write to the copy and no other
+    // virtual register still read is the home; the copy then makes no instruction.
+    // Without it, every virtual register written is in a temporary.
+    //
     // A spill slot is a virtual register's own, and the frame has slots only for those
     // that are ever stored. The instructions added are copies, which leave the flags.
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness);
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true);
 }

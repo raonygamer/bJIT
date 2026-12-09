@@ -107,46 +107,17 @@ namespace bjit::tests
         const bil::BlockExit exit = m_Interpreter.run(*prepared, &reference.State);
         leaveAsRecorded(&reference.State, &exit);
         reference.Left = m_Left ? m_Left() : std::vector<std::byte>();
-        // With every optimization but forms, which the caller chooses by the table, and
-        // with each of them off: what the others stand on.
+        // With every optimization, and with none but forms, which the caller chooses by
+        // the table: what the others stand on. Each of them off on its own is a mode of
+        // the whole suite's.
         if (std::optional<std::string> all = differenceFrom(reference, code, *prepared, start, forms, generic, AllLoweringOptimizations))
         {
             return all;
         }
-        constexpr LoweringOptimizations PlainFlags = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Flags);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainFlags))
+        constexpr auto Plain = static_cast<LoweringOptimizations>(LoweringOptimization::Forms);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, Plain))
         {
-            return "without flags: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainDemand = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Demand);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainDemand))
-        {
-            return "without demand: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainSchedule = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainSchedule))
-        {
-            return "without schedule: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainHomes = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainHomes))
-        {
-            return "without homes: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainRegisters = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainRegisters))
-        {
-            return "without registers: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainTransitions = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainTransitions))
-        {
-            return "without transitions: " + *plain;
-        }
-        constexpr LoweringOptimizations PlainWrites = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Writes);
-        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainWrites))
-        {
-            return "without writes: " + *plain;
+            return "with forms alone: " + *plain;
         }
         return std::nullopt;
     }

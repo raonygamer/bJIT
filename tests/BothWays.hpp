@@ -39,8 +39,8 @@ namespace bjit::tests
         // what observe is told. A block that cannot be run both ways differs, and so does
         // one that leaves another count of its operations to the generic form than
         // generic, where that is given. The block is lowered with forms and every other
-        // optimization of the lowering, then with each of the others off, and must leave
-        // the same each time.
+        // optimization of the lowering, then with forms alone, and must leave the same
+        // each time.
         std::optional<std::string> difference(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic = std::nullopt);
 
         // Whether it leaves the same, with generic of its operations left to the generic

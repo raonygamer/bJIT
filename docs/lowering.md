@@ -61,6 +61,9 @@ or plain decisions with better ones.
   written; `LoweringOptimization::Registers` switches that off (`--without=registers`),
   which leaves the plain Placement, every virtual register in a spill slot and an
   instruction's operands in the temporaries only while it runs.
+- A value that ends in a guest register is written in the register's home where the home
+  is free until then (2d-2c); `LoweringOptimization::Targets` switches that off
+  (`--without=targets`), which leaves it written in a temporary and copied.
 - A jump is a linked exit, and so are a call, a branch's two ways and an exitif's: the
   dispatcher links each to the next block's code, as it links directly translated blocks.
   Returns and indirect branches find their block in the table of indirect entries. The
@@ -540,10 +543,21 @@ never of another's value, and the frame has slots only for the registers that we
 stored.
 
 **Writes to homes, and calls** (2d-2c). A virtual register whose value ends in a copy to a
-home is computed in that home where Liveness has the home free from the value's first
-instruction to the copy, which then makes no instruction: `add eax, 4` is `add` on the
-home. A virtual register that lives across a call that only computes stays in a register
-the call does not change, where it has one.
+home is written in that home, and the copy then makes no instruction: `add eax, 4` is
+`add` on the home. An instruction that writes a virtual register writes it there where
+
+- the last instruction to read the register is a copy to a home that holds its part whole;
+- Liveness has the home free from the instruction to that copy: no exit, landing, hooked
+  or watched instruction or copy from the home reads guest state from it meanwhile;
+- the instruction does not itself name the home; and
+- no other virtual register still read is the home, which would cost the copy saved.
+
+The virtual register is then the home as one copied from it is, and whatever writes the
+home before the copy finds it a temporary or its slot the same way, so nothing else in
+allocation knows of it. `LoweringOptimization::Targets` switches it off
+(`--without=targets`), which leaves every value written in a temporary. Still to come: a
+virtual register that lives across a call that only computes stays in a register the call
+does not change, where it has one.
 
 Each part is measured on release builds against `benchmarks/baseline-amd64.txt`: the
 direct translator's speed is the goal, and then to pass it.
@@ -635,19 +649,19 @@ Every phase step passes, before it is pushed:
    contracts at links, Verifier rejecting broken blocks, every operation having its form.
    Forms run against the interpreter on bIL the tests build, over each type they take and
    the values at each width's ends (`BothWays`), lowered with every optimization and
-   again with each of the others off.
+   again with forms alone; each switch on its own is the modes' to run, below.
 2. **Differential checksums**, `tools/check-modes.sh`. Each test's guest runs are hashed as
    they stop: the stop, the registers, and the image's loaded sections. Lowered must equal
    interpreted exactly, undefined flags included; the directly translated modes must equal
    one another, and are not compared with interpreted, as they leave undefined flags as the
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
    is listed and not compared. The same holds with based guest addressing, which the
-   code's own accesses to guest memory go by, and with each optimization switched off: the
-   script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
-   `plain-demand`, `plain-schedule`, `plain-homes`, `plain-registers`,
-   `plain-transitions` and `plain-writes` `--without=flags`, `--without=demand`,
-   `--without=schedule`, `--without=homes`, `--without=registers`,
-   `--without=transitions` and `--without=writes`, with coherence.
+   code's own accesses to guest memory go by, and with the optimizations switched off, a
+   stage's together, with coherence: `generic` runs lowered `--without=forms`,
+   `plain-conditions` without `flags`, `demand` and `schedule`, `plain-boundary` without
+   `homes` and `transitions`, `plain-registers` without `registers`, and `plain-writes`
+   without `writes` and `targets`. That is twelve modes, which run side by side, a core
+   each; where one differs, a run with a single `--without` tells which switch it is.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

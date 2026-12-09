@@ -1764,8 +1764,8 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
-            // and the lowered block's with every optimization and with each of six plain.
-            BJIT_CHECK(changed == cases * 9 && marked == cases * 9);
+            // and the lowered block's with every optimization and with forms alone.
+            BJIT_CHECK(changed == cases * 3 && marked == cases * 3);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
