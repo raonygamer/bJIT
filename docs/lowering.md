@@ -55,6 +55,19 @@ or plain decisions with better ones.
   takes as an immediate has no instruction of its own.
   `LoweringOptimization::Immediates` switches that off (`--without=immediates`), which
   leaves every constant loaded into a register.
+- An instruction's flags are read by every operation they are a condition of (3). The
+  lift has an `add`'s carry and overflow, each an operation of the same operands, and its
+  zero flag, the sum compared with zero, follow the sum; each had instructions of its
+  own, the add made three times and a `cmp`. The form of `add`, `sub`, `and`, `or` and
+  `xor` now looks at the operations soon after its own (`FusionReach`) for those that are
+  conditions of the flags its instruction leaves: a carry or borrow out and an overflow of
+  the same operands with nothing carried in, of an `add` or a `sub` that computes in its
+  type's own bits, and the result compared with zero. Each has the flags register the
+  instruction names, and its register, where one is demanded, set by a read of them right
+  after, while they stand, with a truth for Settle; its own form then makes nothing. A
+  value is the same whichever instruction's flags say it, so nothing else knows of it.
+  `LoweringOptimization::Fused` switches that off (`--without=fused`), which leaves each
+  its own instructions.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
@@ -701,7 +714,7 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with the optimizations switched off, a
    stage's together, with coherence: `generic` runs lowered `--without=forms`,
-   `plain-conditions` without `flags`, `demand`, `schedule` and `immediates`, `plain-boundary` without
+   `plain-conditions` without `flags`, `demand`, `schedule`, `immediates` and `fused`, `plain-boundary` without
    `homes` and `transitions`, `plain-registers` without `registers`, and `plain-writes`
    without `writes`, `targets` and `kept`. That is twelve modes, which run side by side, a core
    each; where one differs, a run with a single `--without` tells which switch it is.

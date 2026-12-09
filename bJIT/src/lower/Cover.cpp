@@ -287,7 +287,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates)
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused)
     {
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
@@ -313,7 +313,7 @@ namespace bjit::lower
         std::vector<Landing> landings;
         Residence held = entered(boundary);
         std::vector<StateBit> deferring;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused };
         const Host& host = source.Target;
         settle(out, host, boundary, held);
         std::size_t marked = 0;

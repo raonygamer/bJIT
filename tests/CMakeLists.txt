@@ -26,7 +26,7 @@ if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
     add_test(NAME unit-lowered-based COMMAND bJITTests --lowered --based)
     add_test(NAME unit-lowered-generic COMMAND bJITTests --lowered --without=forms)
     # The switches of one stage together, as tools/check-modes.sh has them.
-    add_test(NAME unit-lowered-plain-conditions COMMAND bJITTests --lowered --without=flags --without=demand --without=schedule --without=immediates)
+    add_test(NAME unit-lowered-plain-conditions COMMAND bJITTests --lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused)
     add_test(NAME unit-lowered-plain-boundary COMMAND bJITTests --lowered --without=homes --without=transitions)
     add_test(NAME unit-lowered-plain-registers COMMAND bJITTests --lowered --without=registers)
     add_test(NAME unit-lowered-plain-writes COMMAND bJITTests --lowered --without=writes --without=targets --without=kept)

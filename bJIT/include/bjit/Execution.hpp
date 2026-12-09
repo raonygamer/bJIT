@@ -149,11 +149,15 @@ namespace bjit
         // host's instruction holds one. Without it, every constant is loaded into a
         // register and read from there.
         Immediates = 1u << 10,
+        // A carry, an overflow or a comparison with zero read from the flags of the
+        // instruction that computed the value it is of. Without it, each is computed by
+        // instructions of its own.
+        Fused = 1u << 11,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFF;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

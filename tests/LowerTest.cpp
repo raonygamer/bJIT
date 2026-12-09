@@ -2039,6 +2039,69 @@ namespace bjit::tests
             BJIT_CHECK(has(plain, "bt.32") && has(plain, " = sbb.32 ") && has(plain, " = adc.32 "));
         });
 
+        const TestCase s_FusesFlags("A carry, an overflow and a comparison with zero read the flags of the instruction that computed what they are of, where it computes in the type's own bits", []
+        {
+            // A sum or a conjunction of two registers of the type, with its carry, its
+            // overflow and its zero flag as the lift has them.
+            const auto blockOf = [](bil::Opcode code, bil::Type type)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const auto narrowed = [&](bil::Value value)
+                {
+                    return type == bil::Type::I32 ? value : b.convert(bil::Opcode::Truncate, type, value);
+                };
+                const bil::Value left = narrowed(b.getState(lift::slots::EAX));
+                const bil::Value right = narrowed(b.getState(lift::slots::ECX));
+                const bil::Value result = b.binary(code, left, right);
+                const bil::Value none = b.constant(bil::Type::I1, 0);
+                if (code == bil::Opcode::Add)
+                {
+                    b.setState(lift::slots::CF, b.flag(bil::Opcode::AddCarry, left, right, none));
+                    b.setState(lift::slots::OF, b.flag(bil::Opcode::AddOverflow, left, right, none));
+                }
+                b.setState(lift::slots::ZF, b.compare(bil::Opcode::Equal, result, b.constant(type, 0)));
+                b.jump(0x12000);
+                return block;
+            };
+            const Host& host = amd64::host();
+            const auto textOf = [&](const bil::Block& block, bool fused) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, fused);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto count = [](const std::string& text, std::string_view part)
+            {
+                std::size_t found = 0;
+                for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size()))
+                {
+                    found++;
+                }
+                return found;
+            };
+            // One add, and each flag a set by its flags.
+            const std::string fused = textOf(blockOf(bil::Opcode::Add, bil::Type::I32), true);
+            BJIT_CHECK(count(fused, "add.32") == 1 && count(fused, "cmp.") == 0);
+            BJIT_CHECK(count(fused, "setb.8") == 1 && count(fused, "seto.8") == 1 && count(fused, "sete.8") == 1);
+            // Without, the add three times and a cmp.
+            const std::string apart = textOf(blockOf(bil::Opcode::Add, bil::Type::I32), false);
+            BJIT_CHECK(count(apart, "add.") == 3 && count(apart, "cmp.") == 1);
+            // An i8's add is computed in 32 bits, whose flags are not its own: nothing of
+            // it is fused. An and leaves no bit above the type's, and its zero flag is.
+            const std::string narrow = textOf(blockOf(bil::Opcode::Add, bil::Type::I8), true);
+            BJIT_CHECK(count(narrow, "add.") == 3 && count(narrow, "cmp.") == 1);
+            const std::string conjunction = textOf(blockOf(bil::Opcode::And, bil::Type::I8), true);
+            BJIT_CHECK(count(conjunction, "and.32") == 1 && count(conjunction, "cmp.") == 0 && count(conjunction, "sete.8") == 1);
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host();

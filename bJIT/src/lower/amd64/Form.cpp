@@ -305,16 +305,117 @@ namespace bjit::lower::amd64
             return immediateAt(source, index, 1, computedWidth(source.Code.Operations[index].DataType)) ? SecondImmediate : std::uint8_t{ 0 };
         }
 
+        // Whether the value is the constant zero.
+        bool isZero(const CoverSource& source, std::uint32_t value)
+        {
+            const bil::Operation& operation = source.Code.Operations[value];
+            return operation.Code == bil::Opcode::Const && operation.Immediate == 0;
+        }
+
+        // An operation whose i1 is a condition of the flags another's instruction leaves.
+        struct Fusion
+        {
+            bil::Opcode Code;
+            Condition Holds;
+        };
+
+        // Of an add's and a sub's operands, with nothing carried or borrowed in: the
+        // carry or borrow out and the overflow, as the instruction leaves them.
+        constexpr Fusion AddFusionTable[] = { { bil::Opcode::AddCarry, Condition::Below }, { bil::Opcode::AddOverflow, Condition::Overflow } };
+        constexpr Fusion SubFusionTable[] = { { bil::Opcode::SubBorrow, Condition::Below }, { bil::Opcode::SubOverflow, Condition::Overflow } };
+        // Of a result compared with zero.
+        constexpr Fusion ResultFusionTable[] = { { bil::Opcode::Equal, Condition::Equal }, { bil::Opcode::NotEqual, Condition::NotEqual } };
+
+        constexpr std::span<const Fusion> operandFusions(Code instruction) noexcept
+        {
+            return instruction == Code::Add ? std::span<const Fusion>(AddFusionTable) : instruction == Code::Sub ? std::span<const Fusion>(SubFusionTable)
+                                                                                                                 : std::span<const Fusion>();
+        }
+
+        // Whether the instruction leaves the zero flag as its result is: add, sub, and,
+        // or and xor do, imul does not.
+        constexpr bool leavesResult(Code instruction) noexcept
+        {
+            return instruction == Code::Add || instruction == Code::Sub || instruction == Code::And || instruction == Code::Or || instruction == Code::Xor;
+        }
+
+        // How many operations after one its flags are looked for in: the lift has an
+        // instruction's flags follow its result.
+        constexpr std::uint32_t FusionReach = 16;
+
+        // The condition the operation at later is of the flags the instruction computing
+        // the one at index leaves, in the bits the type has: of the same operands with
+        // nothing carried in, or of the result compared with zero. An add's or a sub's
+        // only where it computes in the type's own bits; the others leave no bit above
+        // them. None where it is no such operation.
+        std::optional<Condition> fusedWith(const CoverSource& source, std::uint32_t index, std::uint32_t later, Code instruction)
+        {
+            const bil::Operation& computed = source.Code.Operations[index];
+            const bil::Operation& operation = source.Code.Operations[later];
+            const bool arithmetic = instruction == Code::Add || instruction == Code::Sub;
+            if (arithmetic && bil::bitWidth(computed.DataType) != computedWidth(computed.DataType))
+            {
+                return std::nullopt;
+            }
+            for (const Fusion& fusion : operandFusions(instruction))
+            {
+                if (operation.Code == fusion.Code && operation.Operands[0] == computed.Operands[0] && operation.Operands[1] == computed.Operands[1] && isZero(source, operation.Operands[2]))
+                {
+                    return fusion.Holds;
+                }
+            }
+            for (const Fusion& fusion : ResultFusionTable)
+            {
+                if (leavesResult(instruction) && operation.Code == fusion.Code && operation.Operands[0] == index && isZero(source, operation.Operands[1]))
+                {
+                    return fusion.Holds;
+                }
+            }
+            return std::nullopt;
+        }
+
         // The result becomes operand 0, then itself and operand 1 by Instruction, narrowed
         // where Carries: where the instruction may leave bits above a narrow type's.
         // Where Holds, the instruction holds an immediate, and operand 1 may be one.
+        //
+        // Where the block's forms fuse, the operations soon after that are conditions of
+        // the flags the instruction leaves are those flags' from here: each has the flags
+        // register the instruction names, and its register, where one is demanded, set by
+        // a read of them right after, while they stand. Their own forms then make nothing.
         template <Code Instruction, bool Carries, bool Holds>
         void expandBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
-            target.Out.host(codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite), Holds ? readOf(source, index, 1, computedWidth(type), target) : operandOf(source, index, 1, target) }, index);
+            const Operand second = Holds ? readOf(source, index, 1, computedWidth(type), target) : operandOf(source, index, 1, target);
+            const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
+            std::uint32_t flags = NoRegister;
+            for (std::uint32_t later = index + 1; target.Fuses && later < count && later - index <= FusionReach; later++)
+            {
+                const std::optional<Condition> holds = fusedWith(source, index, later, Instruction);
+                if (!holds)
+                {
+                    continue;
+                }
+                if (flags == NoRegister)
+                {
+                    flags = target.Out.flags();
+                    target.Out.leaving(flags, codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite), second }, index);
+                }
+                target.ConditionOf[later] = { .Flags = flags, .Condition = conditionOf(*holds) };
+                if (target.Wanted.Registered[later])
+                {
+                    const std::uint32_t made = define(source, later, target);
+                    target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(made, Access::Write), immediateOperand(0) }, later);
+                    target.Out.conditional(codeOf(Code::Set), conditionOf(*holds), ByteWidth, { virtualOperand(made, Access::ReadWrite) }, later, flags);
+                    target.Out.truth(flags, conditionOf(*holds), made);
+                }
+            }
+            if (flags == NoRegister)
+            {
+                target.Out.host(codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite), second }, index);
+            }
             if (Carries)
             {
                 narrow(target.Out, result, type, index);
@@ -451,6 +552,11 @@ namespace bjit::lower::amd64
         template <Condition Holds>
         void expandCompare(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
+            // The flags of the instruction that computed what is compared with zero.
+            if (target.ConditionOf[index].Flags != NoRegister)
+            {
+                return;
+            }
             const std::uint8_t width = comparedWidth(source, index);
             const std::uint32_t flags = target.Out.flags();
             const std::uint32_t result = zeroed(source, index, target);
@@ -462,8 +568,7 @@ namespace bjit::lower::amd64
         // Whether the carry or borrow in, operand 2, is the constant zero: none.
         bool carriesNone(const CoverSource& source, std::uint32_t index)
         {
-            const bil::Operation& carry = source.Code.Operations[source.Code.Operations[index].Operands[2]];
-            return carry.Code == bil::Opcode::Const && carry.Immediate == 0;
+            return isZero(source, source.Code.Operations[index].Operands[2]);
         }
 
         // Of ImmediatesRead: operand 2.
@@ -486,6 +591,11 @@ namespace bjit::lower::amd64
         template <Code Instruction, Code Plain, Condition Holds>
         void expandCarried(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
+            // The flags of the instruction that added or subtracted the same.
+            if (target.ConditionOf[index].Flags != NoRegister)
+            {
+                return;
+            }
             const bil::Type type = operandType(source, index, 0);
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(type));
             const std::uint32_t flags = target.Out.flags();

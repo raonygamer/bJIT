@@ -12,7 +12,7 @@
 #   plain-conditions               (--without), and coherence: what the lowered modes stand
 #   plain-boundary                 on, which must agree with interpreted as they do. Twelve
 #   plain-registers                modes, so that a stage's switches go together: generic is
-#   plain-writes                   without forms; conditions without flags, demand, immediates and
+#   plain-writes                   without forms; conditions without flags, demand, immediates, fused and
 #                                  schedule; boundary without homes and transitions;
 #                                  registers without registers; writes without writes,
 #                                  targets and kept. Which switch of a mode that differs it is, a run
@@ -48,7 +48,7 @@ declare -A modes=(
     [coherence]="--lowered --coherence"
     [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms --coherence"
-    [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --coherence"
+    [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --coherence"
     [plain-registers]="--lowered --without=registers --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --coherence"

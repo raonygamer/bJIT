@@ -29,6 +29,8 @@ namespace bjit::lower
     // are written at once, see deferBit; else each where its form is, the plain version.
     // With immediates, a form takes a constant operand as its instruction's immediate
     // where it may, and a constant read only so has no register; else every operand is
-    // read from a register, the plain version.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false);
+    // read from a register, the plain version. With fused, an operation that is a
+    // condition of the flags an earlier one's instruction leaves reads those flags; else
+    // each has instructions of its own, the plain version.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false);
 }
