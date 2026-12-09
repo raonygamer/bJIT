@@ -60,7 +60,7 @@ namespace bjit::lower
 
     const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric };
 
-    bool matchesLinkedJump(const CoverSource&, std::uint32_t)
+    bool matchesExit(const CoverSource&, std::uint32_t)
     {
         return true;
     }
@@ -71,9 +71,19 @@ namespace bjit::lower
         target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, to);
     }
 
-    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
     {
         exitLinked(source, index, target, static_cast<Address>(source.Code.Operations[index].Immediate));
+    }
+
+    void expandIndirectExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        const Host& host = source.Target;
+        // Before the homes are loaded: until then one may hold a register of the block's.
+        const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
+        target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
+        synchronize(target.Out, host, target.Edge.Within, target.Edge.Linked, index);
+        target.Out.exit(ExitCode::Indirect, ExitCondition::Always, index);
     }
 
     std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)

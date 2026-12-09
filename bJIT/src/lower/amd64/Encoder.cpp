@@ -5,6 +5,7 @@
 #include "lower/RecordedExit.hpp"
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "translate/BlockLinker.hpp"
 
 #include <bjit/Recompiler.hpp>
 
@@ -41,8 +42,11 @@ namespace bjit::lower::amd64
         constexpr std::int32_t CellsOffset = ExitOffset + aligned(sizeof(bil::BlockExit));
         constexpr std::int32_t CellSize = sizeof(bil::Cell);
 
-        // R14, which no edge has guest state in: the direct translator's scratch too.
+        // R14, which no edge has guest state in: the direct translator's scratch too, and
+        // where an exit to a computed address finds it, which no code of the encoder's
+        // between the copy that leaves it there and the exit may use.
         const x86::Gp Scratch = x86::r14;
+        static_assert(ExitTarget.Class == RegisterClass::General && ExitTarget.Number == 14);
         // Where a handler returns the operation that runs next, or null where it ended the
         // block.
         const x86::Gp Returned = x86::rax;
@@ -463,10 +467,30 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The frame is dropped as a linked exit drops it, and the guest address a copy
+            // left in R14 is looked up as the direct translator's code looks one up: in
+            // the table of the blocks' indirect entries, each of which checks that the
+            // address is its block's, and leaves for the dispatcher by the stubs' miss
+            // code where it is not, as the table's empty entries do. MOV, MOVZX, LEA and
+            // JMP leave the flags.
+            Problem exitIndirect(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit to a computed address is not always taken";
+                }
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                m_Assembler.mov(x86::r11, contextField(offsetof(ThreadContext, IndirectTable), 8));
+                static_assert(BlockLinker::IndirectIndexBits == 16);
+                m_Assembler.movzx(x86::r13d, x86::gpw(ExitTarget.Number));
+                m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+                return std::nullopt;
+            }
+
             Problem exit(const Instruction& instruction)
             {
                 // In ExitCode's order.
-                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked };
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect };
                 return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
             }
 

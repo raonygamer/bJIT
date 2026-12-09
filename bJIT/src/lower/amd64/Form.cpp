@@ -450,11 +450,6 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Or), width, { virtualOperand(result, Access::ReadWrite), virtualOperand(part, Access::Read) }, index);
         }
 
-        bool leavesLinked(const CoverSource&, std::uint32_t)
-        {
-            return true;
-        }
-
         // Goes on at a new label where the i1 operand 0 is clear, and at the next
         // instruction where it is set. The flags are the test's from here: the guest's are
         // in the context, where the boundary has them within the block.
@@ -496,8 +491,12 @@ namespace bjit::lower::amd64
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
-        constexpr Form BranchFormTable[] = { { "test, jz, linked exits", FourInstructions, &leavesLinked, &expandBranch } };
-        constexpr Form ExitIfFormTable[] = { { "test, jz, linked exit", ThreeInstructions, &leavesLinked, &expandExitIf } };
+        constexpr Form BranchFormTable[] = { { "test, jz, linked exits", FourInstructions, &matchesExit, &expandBranch } };
+        constexpr Form ExitIfFormTable[] = { { "test, jz, linked exit", ThreeInstructions, &matchesExit, &expandExitIf } };
+        constexpr Form CallFormTable[] = { LinkedCallForm };
+        constexpr Form IndirectFormTable[] = { IndirectJumpForm };
+        constexpr Form CallIndirectFormTable[] = { IndirectCallForm };
+        constexpr Form ReturnFormTable[] = { ReturnForm };
         constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
         constexpr Form StoreFormTable[] = { { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore } };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
@@ -563,6 +562,10 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Jump) = JumpFormTable;
             at(bil::Opcode::Branch) = BranchFormTable;
             at(bil::Opcode::ExitIf) = ExitIfFormTable;
+            at(bil::Opcode::Call) = CallFormTable;
+            at(bil::Opcode::Indirect) = IndirectFormTable;
+            at(bil::Opcode::CallIndirect) = CallIndirectFormTable;
+            at(bil::Opcode::Return) = ReturnFormTable;
             at(bil::Opcode::Load) = LoadFormTable;
             at(bil::Opcode::Store) = StoreFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;

@@ -66,6 +66,9 @@ namespace bjit::lower::amd64
     // A linked exit drops the frame and has the jump BlockLinker links, which leads to
     // code that leaves by the exit stub, with where the jump is for the dispatcher, until
     // then. The homes are loaded by then, the flags too, which dropping the frame leaves.
+    // An exit to a computed address drops the frame the same way and looks the address
+    // up, in R14, in the context's table of indirect entries, as the direct translator's
+    // code does.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch

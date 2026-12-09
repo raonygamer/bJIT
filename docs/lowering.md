@@ -26,15 +26,18 @@ or plain decisions with better ones.
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
-  a device's; `jump`, a linked exit; `branch`, a test and a jump between two linked
-  exits; `exitif`, a linked exit jumped over. Every other operation has its generic form.
+  a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two
+  linked exits; `exitif`, a linked exit jumped over; `indirect`, `callindirect` and
+  `return`, an exit by the table of indirect entries. Every other operation has its
+  generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
   operands in the host's temporaries while it runs.
-- A jump is a linked exit, and so are a branch's two ways and an exitif's: the dispatcher
-  links each to the next block's code, as it links directly translated blocks. The other
-  ways out of a block still leave through the dispatcher. Hooked and watched instructions go through the direct translator's hook stub
+- A jump is a linked exit, and so are a call, a branch's two ways and an exitif's: the
+  dispatcher links each to the next block's code, as it links directly translated blocks.
+  Returns and indirect branches find their block in the table of indirect entries. The
+  other ways out of a block (`exit`, `stop`, a fault) leave through the dispatcher. Hooked and watched instructions go through the direct translator's hook stub
   and patch points, with the state at its homes around them.
 - A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
   translated directly takes only a rule's amd64 form: the two keep the x87's registers in
@@ -240,6 +243,21 @@ else: lowered code does not keep the write marks' map in a register, as directly
 code does, so the two are never linked to each other; a guest runs as one or the other.
 Linking is the dispatcher's, with what it already decides: nothing is linked while the
 guest is stopping, and a block is linked only once checked where coherence is enforced.
+
+A call is a linked exit to the function it calls: the return address is guest state, which
+the operations before it pushed. An exit to a computed address (an indirect branch's, an
+indirect call's, a return's) has the same contract, and finds its block in `BlockLinker`'s
+table of indirect entries, as directly translated code does. Its form copies the address to
+the host's exit target register (R14 on amd64, which the stubs and the indirect entries
+take it in) before the homes are loaded, while a home may still hold a register of the
+block's; the verifier holds the exit to that copy, with nothing but copies after it. The
+exit's code drops the frame and looks the address up. A block's indirect entry checks that
+the address is its block's; the table's other entries, and an entry that finds another
+address, lead to the stubs' miss code, which leaves for the dispatcher. The table has a
+block only once the dispatcher has remembered it, so where coherence is enforced a block
+not yet checked is reached through the dispatcher. A return is not predicted yet: return
+frames on the host's stack, which the direct translator's calls push, come later, as an
+optimization over this.
 
 ## Frame and faults
 

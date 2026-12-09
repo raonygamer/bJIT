@@ -232,10 +232,14 @@ namespace bjit::lower
         // dispatcher until the dispatcher links it to that block's code. Guest state is
         // where the boundary has it at a linked exit, as the next block is entered with
         // it.
-        Linked
+        Linked,
+        // To the block at the guest address the host's exit target register holds, found
+        // in the table of the blocks that indirect branches reach, or through the
+        // dispatcher where the table has none for it. Guest state is as at a linked exit.
+        Indirect
     };
 
-    constexpr std::size_t ExitCodeCount = 3;
+    constexpr std::size_t ExitCodeCount = 4;
 
     enum class ExitCondition : std::uint8_t
     {

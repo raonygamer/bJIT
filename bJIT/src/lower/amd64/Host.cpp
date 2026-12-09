@@ -125,6 +125,7 @@ namespace bjit::lower::amd64
             .Instructions = InstructionTable,
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
+            .ExitTarget = ExitTarget,
             .Homes = HomeTable,
             .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4 },
             .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2 },

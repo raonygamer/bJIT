@@ -22,6 +22,7 @@
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "support/Log.hpp"
+#include "translate/BlockLinker.hpp"
 
 #include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
@@ -782,7 +783,7 @@ namespace bjit::tests
 
         // How a block ends where it jumps to target: the homes loaded from the context, in
         // the reverse of their order, the flags last, then the linked exit.
-        std::string linkedExit(Address target)
+        std::string homesLoaded()
         {
             const Host& host = amd64::host();
             std::string text;
@@ -791,7 +792,19 @@ namespace bjit::tests
                 const Home& home = host.Homes[i];
                 text += std::format("  copy {}, [r15{:+#x}]:{}\n", host.RegisterName(home.Register), static_cast<std::int32_t>(home.Offset), home.Size);
             }
-            return text + std::format("  exit linked 0x{:08X}\n", target);
+            return text;
+        }
+
+        std::string linkedExit(Address target)
+        {
+            return homesLoaded() + std::format("  exit linked 0x{:08X}\n", target);
+        }
+
+        // And where it goes to the address its register address holds: copied to the
+        // host's register for it before the homes are loaded.
+        std::string indirectExit(std::uint32_t address)
+        {
+            return std::format("  copy r14, v{}\n", address) + homesLoaded() + "  exit indirect\n";
         }
 
         const TestCase s_CoversWithForms("Cover takes the operations amd64 has forms of by them, and the rest by the generic form", []
@@ -908,6 +921,7 @@ namespace bjit::tests
                 if (stubs)
                 {
                     m_Stubs.emplace(*stubs);
+                    m_Table.assign(BlockLinker::IndirectEntries, reinterpret_cast<std::uint64_t>(m_Stubs->missAddress()));
                 }
             }
 
@@ -949,6 +963,10 @@ namespace bjit::tests
                 }
                 ThreadContext lowered = start;
                 lowered.Target = reinterpret_cast<std::uint64_t>(host);
+                // No block is in the table: an exit to a computed address leaves by the
+                // stubs' miss code, with the address the guest goes on at.
+                lowered.IndirectTable = reinterpret_cast<std::uint64_t>(m_Table.data());
+                lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(m_Stubs->missAddress());
                 m_Stubs->enter(lowered);
                 m_Runtime._release(host);
                 const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
@@ -974,6 +992,8 @@ namespace bjit::tests
 
             asmjit::JitRuntime m_Runtime;
             std::optional<ExecutionStubTable> m_Stubs;
+            // The table of indirect entries, as BlockLinker has it with no block in it.
+            std::vector<std::uint64_t> m_Table;
             bil::Interpreter m_Interpreter;
             Log m_Log;
             std::function<std::vector<std::byte>()> m_Left;
@@ -1669,6 +1689,151 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(ways == 4);
+        });
+
+        // A block of one operation, which ends it: what ends makes.
+        using BlockEnd = void (*)(bil::Builder&);
+
+        bil::Block endingBlock(BlockEnd ends)
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            ends(b);
+            return block;
+        }
+
+        // The ways a block leaves for an address it computed, ESI's, and by a call.
+        constexpr std::array<BlockEnd, 4> ComputedEndTable = {
+            [](bil::Builder& b)
+        {
+            b.indirect(b.getState(lift::slots::ESI));
+        },
+            [](bil::Builder& b)
+        {
+            b.callIndirect(b.getState(lift::slots::ESI), 0x11002);
+        },
+            [](bil::Builder& b)
+        {
+            b.returnTo(b.getState(lift::slots::ESI));
+        },
+            [](bil::Builder& b)
+        {
+            b.call(0x12000, 0x11005);
+        }
+        };
+
+        const TestCase s_CoversComputedExits("An indirect branch's form, an indirect call's and a return's copy the address to the host's register for it, then leave by the table; a call's is a linked exit", []
+        {
+            const Host& host = amd64::host();
+            const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
+            // The exit finds its address where a copy left it, and nothing but copies after.
+            const auto violationWith = [&](const std::function<void(Builder&, std::uint32_t)>& before, ExitCondition condition)
+            {
+                return violationOf([&](Block&, Builder& builder)
+                {
+                    const std::uint32_t address = builder.add(bil::Type::I32);
+                    builder.call(Handled, address, {}, NoOperation);
+                    before(builder, address);
+                    builder.exit(ExitCode::Indirect, condition);
+                    if (condition != ExitCondition::Always)
+                    {
+                        builder.exit(ExitCode::Stopped, ExitCondition::Always);
+                    }
+                });
+            };
+            constexpr std::string_view None = "an exit to a computed address finds none: no copy before it left one in the host's register for it";
+            const auto copies = [&](Builder& builder, std::uint32_t address)
+            {
+                builder.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read));
+            };
+            BJIT_CHECK(violationWith(copies, ExitCondition::Always).empty());
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
+            {
+                copies(builder, address);
+                builder.copy(hostOperand(EAX, Access::Write), contextField(0, 4));
+            }, ExitCondition::Always)
+                           .empty());
+            BJIT_CHECK(violationWith([](Builder&, std::uint32_t)
+            {
+            }, ExitCondition::Always) == None);
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
+            {
+                copies(builder, address);
+                builder.marker({});
+            }, ExitCondition::Always) == None);
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
+            {
+                copies(builder, address);
+                builder.host(mov, 32, { virtualOperand(address, Access::Write), immediateOperand(4) });
+            }, ExitCondition::Always) == None);
+            BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
+            {
+                copies(builder, address);
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+            }, ExitCondition::Ended) == "an exit to a computed address is not always taken");
+
+            std::uint32_t covers = 0;
+            for (const BlockEnd ends : ComputedEndTable)
+            {
+                const bil::Block block = endingBlock(ends);
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    continue;
+                }
+                const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+                const auto covered = cover(source, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.Calls.empty());
+                if (!covered)
+                {
+                    continue;
+                }
+                const std::string text = print(covered->Code, host);
+                const bool computed = block.Operations.back().Code != bil::Opcode::Call;
+                BJIT_CHECK(text.ends_with(computed ? "  mov.32 v0, [r15+0x18]:4\n" + indirectExit(0) : linkedExit(0x12000)));
+                // Placed, the address goes from its slot to the register, with no
+                // temporary between.
+                Log log;
+                const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
+                BJIT_CHECK(lowered && verify(lowered->Code, host, true));
+                if (lowered && computed)
+                {
+                    BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s0\n" + homesLoaded() + "  exit indirect\n"));
+                }
+                covers++;
+            }
+            BJIT_CHECK(covers == ComputedEndTable.size());
+        });
+
+        const TestCase s_ComputedExitFormsAgree("amd64's forms of calls, returns and indirect branches leave the block for where the interpreter does", []
+        {
+            BothWays both;
+            // An address whose low half is another block's place in the table, and the last.
+            constexpr std::array<Address, 3> TargetTable = { 0x00012340, 0x7FFE1000, 0xFFFFFFFC };
+            for (const BlockEnd ends : ComputedEndTable)
+            {
+                const bil::Block block = endingBlock(ends);
+                BJIT_CHECK(bil::verify(block));
+                for (const Address target : TargetTable)
+                {
+                    ThreadContext start = startingState();
+                    start.GPR[lift::slots::ESI] = target;
+                    BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
+                    // The same block by the generic form alone is what both stand on.
+                    BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
+                    const auto prepared = bil::Interpreter::prepare(block);
+                    BJIT_CHECK(prepared);
+                    if (prepared)
+                    {
+                        bil::Interpreter interpreter;
+                        ThreadContext context = start;
+                        const bil::BlockExit exit = interpreter.run(*prepared, &context);
+                        BJIT_CHECK(exit.Target == (block.Operations.back().Code == bil::Opcode::Call ? 0x12000 : target));
+                    }
+                }
+            }
         });
 
         const TestCase s_Records("An exit as recorded leaves the dispatcher where the guest goes on, or why it stops", []

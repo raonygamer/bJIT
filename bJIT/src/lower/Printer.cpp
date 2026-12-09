@@ -12,7 +12,7 @@ namespace bjit::lower
     namespace
     {
         // In ExitCode's order.
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked" };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect" };
 
         std::string printNone(const Operand&, const Host&)
         {

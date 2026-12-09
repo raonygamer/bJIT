@@ -13,6 +13,10 @@ namespace bjit::lower::amd64
     // R12 then.
     constexpr HostRegister StackPointer{ RegisterClass::General, 9 };
     constexpr HostRegister Base{ RegisterClass::General, 12 };
+    // R14, which no edge has guest state in: the stubs' and the indirect entries' own
+    // take the guest address an indirect branch goes to in it, as the direct translator's
+    // code gives it. The encoder's scratch otherwise.
+    constexpr HostRegister ExitTarget{ RegisterClass::General, 14 };
     constexpr HostRegister Flags{ RegisterClass::Flags, 0 };
     constexpr HostRegister VectorControl{ RegisterClass::VectorControl, 0 };
     constexpr HostRegister FloatControl{ RegisterClass::FloatControl, 0 };

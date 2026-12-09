@@ -88,6 +88,10 @@ namespace bjit::lower
         std::array<std::span<const HostRegister>, RegisterClassCount> Temporaries;
         // The register that holds the thread's context.
         HostRegister Context;
+        // The register an exit to a computed guest address finds the address in: no home,
+        // and no temporary. A copy leaves it there, and it holds until an instruction
+        // that is not a copy.
+        HostRegister ExitTarget;
         // In the order they are stored to the context, and loaded from it in reverse: the
         // flags last to load, as loading the others leaves them.
         std::span<const Home> Homes;

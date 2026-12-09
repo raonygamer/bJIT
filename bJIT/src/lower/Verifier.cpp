@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <format>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace bjit::lower
@@ -20,6 +21,8 @@ namespace bjit::lower
             std::vector<bool> Written;
             // Whether the flags are as a host instruction left them.
             bool FlagsHeld = false;
+            // Whether the host's exit target register is as a copy left it.
+            bool TargetHeld = false;
             // Each label: whether it is bound, and the registers written wherever an
             // instruction that goes to it is, none until one does.
             std::vector<bool> Bound;
@@ -156,7 +159,12 @@ namespace bjit::lower
             return std::nullopt;
         }
 
-        Problem checkExit(const Block& block, const Host&, std::uint32_t index, const Progress&)
+        // Whether an exit of each code is taken only always, in ExitCode's order, and what
+        // it is in what the verifier says.
+        constexpr std::array<bool, ExitCodeCount> AlwaysTable = { false, true, true, true };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "as recorded", "with the stop the thread's", "by a linked jump", "to a computed address" };
+
+        Problem checkExit(const Block& block, const Host&, std::uint32_t index, const Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
             if (instruction.OperandCount != 0)
@@ -173,13 +181,14 @@ namespace bjit::lower
             {
                 return "instructions follow an exit always taken";
             }
-            if (instruction.Exit == ExitCode::Stopped && instruction.Condition != ExitCondition::Always)
+            const auto code = static_cast<std::size_t>(instruction.Exit);
+            if (AlwaysTable[code] && instruction.Condition != ExitCondition::Always)
             {
-                return "an exit with the stop the thread's is not always taken";
+                return std::format("an exit {} is not always taken", ExitNameTable[code]);
             }
-            if (instruction.Exit == ExitCode::Linked && instruction.Condition != ExitCondition::Always)
+            if (instruction.Exit == ExitCode::Indirect && !progress.TargetHeld)
             {
-                return "an exit by a linked jump is not always taken";
+                return "an exit to a computed address finds none: no copy before it left one in the host's register for it";
             }
             if (instruction.Condition == ExitCondition::Ended && (index == 0 || block.Instructions[index - 1].Kind != InstructionKind::Call))
             {
@@ -345,7 +354,9 @@ namespace bjit::lower
         // What the verifier has seen once past an instruction that holds, before the
         // registers it writes are counted as written. A copy leaves the flags as a host
         // instruction left them, but one of the flags themselves.
-        void advanceCopy(const Block& block, const Host&, std::uint32_t index, Progress& progress)
+        // And it is what leaves an exit's target in the host's register for it, which
+        // other copies leave too.
+        void advanceCopy(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
             const auto isFlags = [](const Operand& operand)
@@ -353,12 +364,16 @@ namespace bjit::lower
                 return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::Flags;
             };
             progress.FlagsHeld = progress.FlagsHeld && !isFlags(instruction.Operands[0]) && !isFlags(instruction.Operands[1]);
+            const Operand& to = instruction.Operands[0];
+            progress.TargetHeld = progress.TargetHeld || (to.Kind == OperandKind::Host && to.Host == host.ExitTarget);
         }
 
-        // What a marker's, a call's and an exit's code does with the flags is its own.
+        // What a marker's, a call's and an exit's code does with the flags is its own, and
+        // so is what it does with the exit target register.
         void advanceOwn(const Block&, const Host&, std::uint32_t, Progress& progress)
         {
             progress.FlagsHeld = false;
+            progress.TargetHeld = false;
         }
 
         // A faulting access goes to its landing with what was written before it, and so
@@ -367,6 +382,7 @@ namespace bjit::lower
         {
             const Instruction& instruction = block.Instructions[index];
             progress.FlagsHeld = progress.FlagsHeld || writesFlags(host.Instructions[instruction.Code].Flags);
+            progress.TargetHeld = false;
             if (instruction.Landing != NoLabel)
             {
                 meet(progress.Reaching[instruction.Landing], progress.Written);
@@ -392,6 +408,7 @@ namespace bjit::lower
             progress.Written = *progress.Reaching[label];
             progress.Bound[label] = true;
             progress.FlagsHeld = false;
+            progress.TargetHeld = false;
         }
 
         // In InstructionKind's order.

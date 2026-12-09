@@ -74,9 +74,22 @@ namespace bjit::lower
     // it at a linked exit, then that exit.
     void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to);
 
-    // A jump's form on every host that links its blocks: the linked exit for the jump's
-    // target. A host takes it by having it in its table, at the jump's opcode.
-    bool matchesLinkedJump(const CoverSource& source, std::uint32_t index);
-    void expandLinkedJump(const CoverSource& source, std::uint32_t index, CoverTarget& target);
-    inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesLinkedJump, .Expand = &expandLinkedJump };
+    // The forms below are of operations that end a block, on every host that links its
+    // blocks. A host takes one by having it in its table, at the operation's opcode.
+    bool matchesExit(const CoverSource& source, std::uint32_t index);
+
+    // A jump's: the linked exit for its target. A call's is the same, for the function it
+    // calls: the return address is guest state, pushed by the operations before it, and
+    // the return finds its block as any computed address's is found.
+    void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit };
+    inline constexpr Form LinkedCallForm{ .Name = "linked call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit };
+
+    // An indirect branch's, an indirect call's and a return's: the address, the i32
+    // operand 0, copied to the host's exit target register, guest state brought to where
+    // the boundary has it at a linked exit, then the exit to a computed address.
+    void expandIndirectExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form IndirectJumpForm{ .Name = "indirect jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
+    inline constexpr Form IndirectCallForm{ .Name = "indirect call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
+    inline constexpr Form ReturnForm{ .Name = "return", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
 }
