@@ -225,7 +225,7 @@ namespace bjit::tests
                 Recompiler recompiler;
                 BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
                 resetMemory();
-                const auto stop = recompiler.run();
+                const auto stop = tests::run(recompiler);
                 BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
                 if (!stop || stop->Reason != StopReason::ThreadExit)
                 {

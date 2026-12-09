@@ -6,8 +6,13 @@
 #include <bjit/Magnum.hpp>
 #include <bjit/Memory.hpp>
 
+#include <bjit/xbe/XBEImage.hpp>
+
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <print>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -32,6 +37,26 @@ namespace bjit::tests
         }
 
         int s_Failures = 0;
+
+        // The running test's checksum, FNV-1a over what its guest runs left, and whether any
+        // run added to it.
+        constexpr std::uint64_t ChecksumBasis = 0xCBF29CE484222325;
+        std::uint64_t s_Checksum = ChecksumBasis;
+        bool s_Summed = false;
+
+        void mix(std::span<const std::byte> bytes)
+        {
+            for (const std::byte byte : bytes)
+            {
+                s_Checksum = (s_Checksum ^ static_cast<std::uint8_t>(byte)) * 0x100000001B3;
+            }
+        }
+
+        template <typename T>
+        void mixValue(const T& value)
+        {
+            mix(std::as_bytes(std::span(&value, 1)));
+        }
     }
 
     void check(bool condition, std::string_view expression, std::source_location location)
@@ -41,6 +66,44 @@ namespace bjit::tests
             s_Failures++;
             std::println(stderr, "{}:{}: check failed: {}", location.file_name(), location.line(), expression);
         }
+    }
+
+    Result<StopInfo> run(Recompiler& recompiler)
+    {
+        Result<StopInfo> stop = recompiler.run();
+        s_Summed = true;
+        if (!stop)
+        {
+            mixValue(static_cast<std::uint32_t>(stop.error().Code));
+            return stop;
+        }
+        // Each field only where the stop gives it a meaning.
+        mixValue(static_cast<std::uint32_t>(stop->Reason));
+        mixValue(stop->Registers);
+        if (stop->Reason == StopReason::Fault)
+        {
+            mixValue(static_cast<std::uint32_t>(stop->Fault));
+            if (stop->Fault == FaultKind::AccessViolation)
+            {
+                mixValue(stop->FaultAddress);
+            }
+        }
+        if (stop->Reason == StopReason::KernelCall)
+        {
+            mixValue(stop->KernelOrdinal);
+        }
+        if (const XBEImage* image = recompiler.image())
+        {
+            const std::span<const XBESection> sections = image->sections();
+            for (std::size_t i = 0; i < sections.size(); i++)
+            {
+                if (recompiler.isSectionLoaded(i))
+                {
+                    mix({ toPointer<const std::byte>(sections[i].VirtualAddress), sections[i].VirtualSize });
+                }
+            }
+        }
+        return stop;
     }
 
     TestCase::TestCase(std::string_view name, std::function<void()> body)
@@ -61,18 +124,24 @@ namespace bjit::tests
 
 // --based runs every test with based guest addressing, --magnum with blocks optimized as
 // they are translated, --interpreted with guest code interpreted, --lowered with every
-// instruction lowered from bIL where the host's translator can, and --coherence with lowered
-// blocks checked against the interpreter. --only=<text> runs only the tests whose names
-// contain text.
+// instruction lowered from bIL where the host's translator can, and --coherence, with
+// --lowered, with lowered blocks checked against the interpreter: a test whose blocks differ
+// from it fails. --checksums prints each test's checksum of what its guest runs left.
+// --only=<text> runs only the tests whose names contain text.
 int main(int argc, char** argv)
 {
     std::string_view only;
+    bool checksums = false;
     for (int i = 1; i < argc; i++)
     {
         const std::string_view argument = argv[i];
         if (argument.starts_with("--only="))
         {
             only = argument.substr(7);
+        }
+        else if (argument == "--checksums")
+        {
+            checksums = true;
         }
         else if (argument == "--based")
         {
@@ -117,7 +186,19 @@ int main(int argc, char** argv)
             continue;
         }
         const int before = bjit::tests::s_Failures;
+        const std::uint64_t differencesBefore = bjit::coherenceDifferences();
+        bjit::tests::s_Checksum = bjit::tests::ChecksumBasis;
+        bjit::tests::s_Summed = false;
         test.Body();
+        if (const std::uint64_t differences = bjit::coherenceDifferences() - differencesBefore; differences != 0)
+        {
+            bjit::tests::s_Failures++;
+            std::println(stderr, "{}: {} checked block runs differ from the interpreter", test.Name, differences);
+        }
+        if (checksums && bjit::tests::s_Summed)
+        {
+            std::println("checksum {:016x} {}", bjit::tests::s_Checksum, test.Name);
+        }
         std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);
     }
     return bjit::tests::s_Failures == 0 ? 0 : 1;

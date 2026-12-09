@@ -114,7 +114,7 @@ namespace bjit::tests
             {
                 store<std::uint32_t>(Results + static_cast<Address>(i * 4), 0);
             }
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop || stop->Reason != StopReason::ThreadExit)
             {

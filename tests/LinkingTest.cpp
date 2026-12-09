@@ -37,7 +37,7 @@ namespace bjit::tests
                     recompiler.requestStop();
                 });
             }
-            auto stop = recompiler.run();
+            auto stop = tests::run(recompiler);
             BJIT_CHECK(stop);
             if (!stop)
             {
@@ -383,7 +383,7 @@ namespace bjit::tests
                     BJIT_CHECK(recompiler.writeCode(Function + 1, Two));
                 }
             }, CallingConvention::Cdecl, 0);
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(stop);
             if (!stop)
             {
@@ -419,7 +419,7 @@ namespace bjit::tests
                     BJIT_CHECK(recompiler.writeCode(Value + 1, Two));
                 }
             }, CallingConvention::Cdecl, 0);
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(stop);
             if (!stop)
             {

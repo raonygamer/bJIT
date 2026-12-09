@@ -4,8 +4,10 @@
 #include "execute/FaultHandler.hpp"
 #include "lift/i386/GuestLayout.hpp"
 
+#include <bjit/Execution.hpp>
 #include <bjit/Log.hpp>
 
+#include <atomic>
 #include <csetjmp>
 #include <cstring>
 #include <format>
@@ -22,6 +24,8 @@ namespace bjit
         // interpreter's unlogged.
         constexpr std::uint32_t ReportedRuns = 4;
 
+        std::atomic<std::uint64_t> s_Differences{ 0 };
+
         // Bytes as the little-endian number they are.
         std::string hexOf(std::span<const std::byte> bytes)
         {
@@ -32,6 +36,11 @@ namespace bjit
             }
             return text;
         }
+    }
+
+    std::uint64_t coherenceDifferences() noexcept
+    {
+        return s_Differences.load(std::memory_order_relaxed);
     }
 
     CoherenceCheck::CoherenceCheck(const ExecutionEnvironment& environment) :
@@ -124,6 +133,7 @@ namespace bjit
         if (slots || memory)
         {
             reference->Reports++;
+            s_Differences.fetch_add(1, std::memory_order_relaxed);
         }
     }
 

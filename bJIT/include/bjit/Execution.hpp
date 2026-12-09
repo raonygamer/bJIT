@@ -83,6 +83,10 @@ namespace bjit
     BJIT_API void setCoherenceReference(CoherenceReference reference) noexcept;
     BJIT_API CoherenceReference coherenceReference() noexcept;
 
+    // How many checked runs of blocks, in the whole process, left state or memory that
+    // differed from the reference's.
+    BJIT_API std::uint64_t coherenceDifferences() noexcept;
+
     // The guest's registers at the point execution stopped.
     struct RegisterState
     {

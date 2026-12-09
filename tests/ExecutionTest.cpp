@@ -24,7 +24,7 @@ namespace bjit::tests
             {
                 return std::nullopt;
             }
-            auto stop = recompiler.run();
+            auto stop = tests::run(recompiler);
             BJIT_CHECK(stop);
             if (!stop)
             {

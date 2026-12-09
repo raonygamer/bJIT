@@ -137,7 +137,7 @@ namespace bjit::tests
                 }
                 if (loaded)
                 {
-                    auto result = recompiler.run();
+                    auto result = tests::run(recompiler);
                     BJIT_CHECK(result);
                     if (result)
                     {
@@ -260,7 +260,7 @@ namespace bjit::tests
                 }, static_cast<LogCategories>(LogCategory::Optimization));
                 if (loaded)
                 {
-                    auto result = recompiler.run();
+                    auto result = tests::run(recompiler);
                     BJIT_CHECK(result);
                     if (result)
                     {

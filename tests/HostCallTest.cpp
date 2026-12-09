@@ -31,7 +31,7 @@ namespace bjit::tests
 
         std::optional<StopInfo> run(Recompiler& recompiler)
         {
-            auto stop = recompiler.run();
+            auto stop = tests::run(recompiler);
             BJIT_CHECK(stop);
             return stop ? std::optional(*stop) : std::nullopt;
         }

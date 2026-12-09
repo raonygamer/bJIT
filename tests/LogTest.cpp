@@ -46,7 +46,7 @@ namespace bjit::tests
                     std::scoped_lock lock(mutex);
                     lines.push_back({ category, std::string(text) });
                 }, LogCategory::Translation | LogCategory::Optimization);
-                BJIT_CHECK(recompiler.run());
+                BJIT_CHECK(tests::run(recompiler));
             }
             magnum::setMode(mode);
             const auto has = [&](LogCategory category, std::string_view text)

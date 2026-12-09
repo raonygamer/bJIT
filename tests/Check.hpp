@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bjit/Recompiler.hpp>
+
 #include <functional>
 #include <source_location>
 #include <string_view>
@@ -8,6 +10,11 @@ namespace bjit::tests
 {
     // Records a failed expectation; the test run fails when any were recorded.
     void check(bool condition, std::string_view expression, std::source_location location = std::source_location::current());
+
+    // Runs recompiler's guest as Recompiler::run does, and adds what it left to the test's
+    // checksum: where and why it stopped, its registers, and its image's loaded sections.
+    // --checksums prints each test's, so that modes can be compared.
+    Result<StopInfo> run(Recompiler& recompiler);
 
     // Registers a test case to run from main.
     struct TestCase

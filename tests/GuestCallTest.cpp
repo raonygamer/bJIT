@@ -50,7 +50,7 @@ namespace bjit::tests
                 status = result.Status;
                 frame.returns(result.EAX + 1);
             }, CallingConvention::Stdcall, 0));
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(status == GuestCallStatus::Returned);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.EAX == 12);
@@ -84,7 +84,7 @@ namespace bjit::tests
                 endedAfterEscape = frame.ended();
                 frame.returns(1);
             }, CallingConvention::Stdcall, 0));
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(status == GuestCallStatus::Escaped);
             BJIT_CHECK(endedAfterEscape);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
@@ -106,7 +106,7 @@ namespace bjit::tests
             {
                 status = frame.call(s_FunctionAddress, {}).Status;
             }, CallingConvention::Stdcall, 0));
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(status == GuestCallStatus::Stopped);
             BJIT_CHECK(stop && stop->Reason == StopReason::UnsupportedInstruction);
             BJIT_CHECK(stop && stop->Registers.EIP == s_FunctionAddress);
@@ -125,16 +125,16 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.loadSection(s_OptionalSection));
             BJIT_CHECK(recompiler.isSectionLoaded(s_OptionalSection));
             BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::OptionalAddress) == 0xC2);
-            const auto loaded = recompiler.run();
+            const auto loaded = tests::run(recompiler);
             BJIT_CHECK(loaded && loaded->Reason == StopReason::ThreadExit);
 
             BJIT_CHECK(recompiler.unloadSection(s_OptionalSection));
             BJIT_CHECK(!recompiler.isSectionLoaded(s_OptionalSection));
-            const auto unloaded = recompiler.run();
+            const auto unloaded = tests::run(recompiler);
             BJIT_CHECK(unloaded && unloaded->Reason == StopReason::InvalidTarget && unloaded->Registers.EIP == SyntheticXBE::OptionalAddress);
 
             BJIT_CHECK(recompiler.loadSection(s_OptionalSection));
-            const auto reloaded = recompiler.run();
+            const auto reloaded = tests::run(recompiler);
             BJIT_CHECK(reloaded && reloaded->Reason == StopReason::ThreadExit);
             BJIT_CHECK(recompiler.loadSection(9).error().Code == ErrorCode::InvalidArgument);
         });

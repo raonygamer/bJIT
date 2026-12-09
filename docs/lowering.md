@@ -1,0 +1,195 @@
+# The lowering
+
+How bJIT turns a bIL block into host code: its rule, its parts, the data they exchange, how
+it is checked, and the order it is built in. It replaces the block selector, whose patterns
+each decided, emitted and changed shared state at once and broke one another.
+
+## The rule
+
+Correctness is mandatory; optimization is incremental.
+
+- **bIL is the only authority on what the guest sees.** A lowered block leaves exactly the
+  state, memory and exits the interpreter leaves for the same bIL, flags the i386 leaves
+  undefined included: where the lifter keeps a flag or gives it a value, the lowering does
+  too, whatever a host instruction does to it. The guest's encoding is never consulted.
+- **Every stage has a plain version that is correct on its own**, built first. An
+  optimization only replaces one plain decision with a better one, and has a switch that
+  puts the plain one back:
+
+  | Stage | Plain version | Optimization |
+  |---|---|---|
+  | Cover | the generic form of every operation | specialized forms |
+  | Schedule | bIL's order | reordering over Dependence |
+  | Boundary | guest state synchronized with its homes at every edge | residency across edges |
+  | Settle | flags are values, stored to their slots | flags kept in host flags |
+  | FloatControl | control word and MXCSR loaded around every use | known values, hoisted and merged writes |
+  | Allocation | every virtual register in a spill slot | register assignment |
+  | Stacking | every x87 value loaded and stored around its use | values kept on the stack |
+
+- **Optimizations never depend on one another's state.** They meet only in data: the Block,
+  the Demand plan and Boundary's edge contract. Any one turned off leaves a correct block;
+  the gate checks each one off on its own.
+
+## What is the lowering's
+
+Magnum owns bIL's passes and decides when blocks are optimized; it knows no host. The
+lowering starts from the block Magnum leaves and owns everything host-specific: choosing
+host instructions, ordering them, assigning registers and the x87 stack, and encoding.
+
+## When it runs
+
+Tier 0: every block is lowered when it is first translated, as `--lowered` does. No tiering
+yet: hot-block tiers in the background come later, measured against this.
+
+## Layout
+
+Everything that is not specific to one host is in `src/lower/`, namespace `bjit::lower`,
+written against a host description. A host's folder has only what is its own.
+
+| Name | Kind | Role |
+|---|---|---|
+| `Block`, `Instruction` | data | a block in the lowering's form: instructions over virtual registers |
+| `Builder` | tool | appends instructions and virtual registers |
+| `Printer` | tool | a block as text, for dumps and logs |
+| `Verifier` | tool | a block's invariants, checked after every stage |
+| `Boundary` | stage | the contract at each edge of the block |
+| `Demand` | analysis | what each bIL value's users need |
+| `Cover` | stage | forms covering the bIL, cheapest first, expanded into a Block |
+| `Dependence` | analysis | what orders instructions: data, memory, flags, control words, ordering points |
+| `Schedule` | stage | the order, from Dependence only |
+| `Settle` | stage | flag conditions kept in host flags or made values |
+| `FloatControl` | stage | control-word and MXCSR writes where the needed value changes |
+| `Liveness` | analysis | where each virtual register is live |
+| `Placement`, `Spill` | stage | host registers for virtual ones, and the spills that make it fit |
+| `ContextLayout` | data | where each value of a hook's InstructionContext is at its address |
+
+`src/lower/amd64/`: the host description (register file, flag conditions, mode registers,
+calling convention, instruction effects), the form entries, `Stacking` (x86 hosts only) and
+`Encoder`. The hook's entry stub, `HookStub`, is with the other stubs in `execute/`.
+
+## Pipeline
+
+    Boundary → Demand → Cover → Schedule → Settle → FloatControl → Placement+Spill → Stacking → Encoder
+
+Dependence feeds Schedule, Settle and FloatControl; Liveness feeds allocation. Verifier runs
+between every two stages. Each stage logs under its own category (`lower.cover`, …), writes
+its block to the translation dump, and fails only by returning a failure, never by emitting
+part of a block:
+
+    Failure { Stage, Operation, Form, Reason }
+
+A failure fails the translation, which falls back to the direct translator for that block and
+is counted.
+
+## Data
+
+**Instruction.** A kind, a host instruction code the host description interprets, up to four
+operands and its effects:
+
+- kinds: host instruction, copy (one register class), guest-instruction marker (code map,
+  hooks, patch points), call (with a clobber mask), exit;
+- operands: virtual register, host register, immediate, memory (base and index virtual
+  registers, scale, displacement, whether guest-based), label;
+- effects, from the host description: registers read and written, flags read and written,
+  control words read, memory loaded or stored, ordering, x87 stack effect;
+- the bIL operation it came from, as information for logs and dumps, never as input to a
+  decision.
+
+**Virtual registers** have a class: general (32 or 64 bits), vector, x87 value. Stacking
+turns x87 values into stack positions; allocation the others into host registers.
+
+## Forms
+
+A form is data: the bIL shape it matches (a root operation and operand subtrees it folds),
+a predicate over bIL and Demand, a cost, and an expansion through Builder into instructions.
+Matching never emits and never touches resources.
+
+Cover tiles each tree of the block: operations whose value has more than one user, or that
+must happen where they are (state, memory, exits), are roots; others may be folded into their
+user's form. It picks the cheapest tiling by dynamic programming, and every operation is
+covered exactly once.
+
+The fallback is built in: **every bIL operation has a generic form**, shared by every host,
+which runs the operation's interpreter handler on its operand cells, as the interpreter does.
+A test proves every opcode and type has one. The census counts generic forms chosen; the
+goal for BLACK is zero, but a block with generic forms is a correct block.
+
+## Boundary
+
+The edge contract says, at entry and at each exit: where each part of guest state is (a host
+register, the x87 stack, the context) and what is known of it (x87 depth, whether flags are
+live). Lowered blocks link with the direct translator's, so the baseline contract is the
+translated code's homes: guest registers in the host's 32-bit registers, ESP in R9, flags in
+RFLAGS, x87, MMX and SSE state in the host's, R15 the context. The plain Boundary saves the
+homes into the context's slots at entry and restores them at each exit. Residency, the
+optimization, leaves them where they are.
+
+## Host calls and hooks
+
+A host call is an instruction with a clobber mask: allocation saves only live values in
+clobbered registers, and FloatControl switches the control word and MXCSR to the host's only
+where it cannot prove they already are. A hook adds such a call at its address when its
+block is retranslated (HookManager's `retranslate`), so code without hooks pays nothing. The
+call goes through `HookStub`, which saves what it touches, and `ContextLayout` tells it where
+each register of the InstructionContext is, so the stub builds the context and writes back
+what the hook changed.
+
+## Floating point
+
+x87 stays x87 on amd64, transcendentals included: exact, never SSE. Gains come from exact
+changes only: FISTTP for truncation, FloatControl's merged control-word writes, Stacking's
+fewer exchanges and memory round trips. SSE has flat registers and goes through allocation;
+MIN, MAX and CMP are never commuted, RCP and RSQRT are the host's instructions, DAZ is never
+set, FMA never fused. MMX is lowered to SSE2's integer instructions, its effect on the x87
+state (TOP zero, tags valid, EMMS) modelled in bIL and produced only where something reads
+it.
+
+## Verification
+
+Every phase step passes, before it is pushed:
+
+1. **Unit tests.** bJIT's suite in all six modes, and tests of each stage on hand-built bIL:
+   Cover's choices, Schedule against Dependence, allocation under pressure, Stacking, edge
+   contracts at links, Verifier rejecting broken blocks, every operation having its form.
+2. **Differential checksums**, `tools/check-modes.sh`. Each test's guest runs are hashed as
+   they stop: the stop, the registers, and the image's loaded sections. Lowered must equal
+   interpreted exactly, undefined flags included; the directly translated modes must equal
+   one another, and are not compared with interpreted, as they leave undefined flags as the
+   host does. Every mode runs twice, and a test whose checksum differs between its own runs
+   is listed and not compared. The same holds with each optimization switched off.
+3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
+   the interpreter, and a test whose blocks differ fails (`coherenceDifferences`). BLACK
+   boots the same way, with no difference up to Press Start.
+4. **The regression corpus.** Blocks where the block selector diverged from bIL (BLACK's
+   coherence reports, census sites, faults), each its guest bytes, entry state and the memory
+   it read, replayed lowered against the interpreter. They are the game's code and data, so
+   they stay on the machine that captured them, outside the repository.
+5. **BLACK's headless boot** to its Press Start page.
+
+The block selector, measured so on 2026-12-09, fails coherence in 7 tests (72 differing x87
+block runs among them) and differs from the interpreter's checksums in 3; BLACK's boot to
+Press Start gave 138 coherence reports: flags a host MUL changed where bIL keeps them, x87
+results under the wrong precision control, SSE denormals flushed by the host's MXCSR.
+
+Speed is measured on release builds of everything: the benchmarks against the direct
+translator, warm-up included, and the time to Press Start.
+
+## Order
+
+| Step | Adds |
+|---|---|
+| 0 | renames, gate tooling, this document |
+| 1 | the skeleton: every stage's plain version, every operation by its generic form; the block selector removed |
+| 2a | integer, memory and control forms, with Settle |
+| 2b | Dependence and Schedule |
+| 2c | Boundary's home registers |
+| 2d | host calls with clobber masks, HookStub and ContextLayout |
+| 3 | richer integer forms, costs |
+| 4a | SSE forms, FloatControl for MXCSR |
+| 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
+| 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
+| 5b | x87 values resident across edges |
+| 6 | BLACK's generic forms to zero, speed |
+| 7 | regions, tuning |
+
+One stage or decision per step, each through every gate.

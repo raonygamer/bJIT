@@ -72,7 +72,7 @@ namespace bjit::tests
 
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop)
             {
@@ -106,7 +106,7 @@ namespace bjit::tests
 
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
-            const auto stop = recompiler.run();
+            const auto stop = tests::run(recompiler);
             const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
             if (!matches)
             {
