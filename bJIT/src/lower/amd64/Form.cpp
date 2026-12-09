@@ -703,6 +703,48 @@ namespace bjit::lower::amd64
             shift(target.Out, Instruction, static_cast<std::uint8_t>(width), result, count, index);
         }
 
+        // Whether it shifts an integer, on a processor that shifts by a register's count:
+        // without, the handler does.
+        bool shiftsByRegister(const CoverSource& source, std::uint32_t index)
+        {
+            static const bool Shifts = HostFeatures::detect().BMI2;
+            return Shifts && computes<bil::IntegerTypeMask>(source, index);
+        }
+
+        // By Instruction, which counts modulo the 32 bits or the 64 it computes in, as
+        // bIL counts for a type of as many. For a narrower type the count is cut to the
+        // type's bits first, in a register of its own, and the result to them after;
+        // where Signed, the value is sign-extended to 32 bits first, so that the bits
+        // shifted in are its sign's. One shifted right, zero-extended, leaves none above.
+        template <Code Instruction, bool Signed, bool Carries>
+        void expandShiftByRegister(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const unsigned width = bil::bitWidth(type);
+            const std::uint8_t computed = computedWidth(type);
+            Operand value = operandOf(source, index, 0, target);
+            Operand count = operandOf(source, index, 1, target);
+            if (width < computed)
+            {
+                const std::uint32_t cut = target.Out.add(type);
+                target.Out.copy(virtualOperand(cut, Access::Write), count, index);
+                target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(cut, Access::ReadWrite), immediateOperand(width - 1) }, index);
+                count = virtualOperand(cut, Access::Read);
+                if (Signed)
+                {
+                    const std::uint32_t extended = target.Out.add(bil::Type::I32);
+                    target.Out.host(codeOf(Code::MovSignExtend), static_cast<std::uint8_t>(width), { virtualOperand(extended, Access::Write), value }, index);
+                    value = virtualOperand(extended, Access::Read);
+                }
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), computed, { virtualOperand(result, Access::Write), value, count }, index);
+            if (Carries)
+            {
+                narrow(target.Out, result, type, index);
+            }
+        }
+
         // To an i32: a mov of the low 32 bits, which clears the rest.
         void expandTruncateHalf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -890,9 +932,20 @@ namespace bjit::lower::amd64
         // imul has no form of 8 bits: the product's low half is the same computed in more.
         constexpr Form MulFormTable[] = { { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true, false> } };
         constexpr Form PopCountFormTable[] = { { "popcnt", OneInstruction, &countsSet, &expandCountSet } };
-        constexpr Form ShiftLeftFormTable[] = { { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> } };
-        constexpr Form ShiftRightFormTable[] = { { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight> } };
-        constexpr Form ShiftRightArithmeticFormTable[] = { { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic> } };
+        // By a count the block does not have known, where the processor shifts by a
+        // register's: the rotates have no such instruction, and are the handler's.
+        constexpr Form ShiftLeftFormTable[] = {
+            { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> },
+            { "shlx", FourInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftLeftBy, false, true> }
+        };
+        constexpr Form ShiftRightFormTable[] = {
+            { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight> },
+            { "shrx", ThreeInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightBy, false, false> }
+        };
+        constexpr Form ShiftRightArithmeticFormTable[] = {
+            { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic> },
+            { "sarx", FiveInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightArithmeticBy, true, true> }
+        };
         constexpr Form RotateLeftFormTable[] = { { "rol by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateLeft> } };
         constexpr Form RotateRightFormTable[] = { { "ror by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateRight> } };
         // The types computed in 32 bits that a narrower one extends to.

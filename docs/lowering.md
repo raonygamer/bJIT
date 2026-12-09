@@ -70,7 +70,10 @@ or plain decisions with better ones.
   its own instructions.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
-  `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
+  `xor`, `not` and `neg`; shifts and rotates by a constant, and shifts by a count in a
+  register where the processor shifts so with the flags left (BMI2's `shlx`, `shrx` and
+  `sarx`: a narrow type's count cut to its bits first, as bIL counts; a rotate by such a
+  count, and every such shift on another processor, is the handler's); `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two

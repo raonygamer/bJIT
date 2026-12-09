@@ -25,6 +25,7 @@
 #include "lower/amd64/Instruction.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/HostFeatures.hpp"
 
 #include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
@@ -1165,13 +1166,91 @@ namespace bjit::tests
                     });
                 }) == 0);
             }
-            // A count that is not a constant is its handler's still.
+            // A rotate by a count that is not a constant is its handler's still.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);
             b.setSource(0x11000);
-            b.setState(lift::slots::EDX, b.binary(bil::Opcode::ShiftLeft, b.getState(lift::slots::EAX), b.getState(lift::slots::ECX)));
+            b.setState(lift::slots::EDX, b.binary(bil::Opcode::RotateLeft, b.getState(lift::slots::EAX), b.getState(lift::slots::ECX)));
             b.jump(0x12000);
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed + 1));
+        });
+
+        // The value of type the guest's ECX is, cut or widened to it: no constant.
+        bil::Value countIn(bil::Builder& b, bil::Type type)
+        {
+            const bil::Value held = b.getState(lift::slots::ECX);
+            if (type == bil::Type::I32)
+            {
+                return held;
+            }
+            return b.convert(type == bil::Type::I64 ? bil::Opcode::ZeroExtend : bil::Opcode::Truncate, type, held);
+        }
+
+        const TestCase s_RegisterShiftFormsAgree("amd64's forms of a shift by a count in a register leave what the interpreter leaves, counts past the type's bits too", []
+        {
+            // The forms are of processors that shift by a register's count with the flags
+            // left; on another, each shift is its handler's.
+            const std::uint32_t generic = HostFeatures::detect().BMI2 ? AllFormed : AllFormed + 1;
+            BothWays both;
+            ThreadContext start = startingState();
+            constexpr std::array<bil::Opcode, 3> ShiftTable = { bil::Opcode::ShiftLeft, bil::Opcode::ShiftRight, bil::Opcode::ShiftRightArithmetic };
+            constexpr std::array<std::uint32_t, 14> CountTable = { 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 0x80, 0xFFFFFFFF };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : IntegerTable)
+            {
+                for (const std::uint64_t value : ValueTable)
+                {
+                    for (const std::uint32_t count : CountTable)
+                    {
+                        start.GPR[lift::slots::ECX] = count;
+                        for (const bil::Opcode code : ShiftTable)
+                        {
+                            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                            bil::Builder b(block);
+                            b.setSource(0x11000);
+                            keep(b, b.binary(code, b.constant(type, cut(value, type)), countIn(b, type)), type);
+                            b.jump(0x12000);
+                            failures += bil::verify(block) && both.agree(block, start, amd64::forms(), generic) ? 0 : 1;
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+
+            if (generic != AllFormed)
+            {
+                return;
+            }
+            // An i32's is the one instruction; an i8's has its count cut to three bits,
+            // and where its sign is kept, the value sign-extended before.
+            const Host& host = amd64::host();
+            const auto textOf = [&](bil::Opcode code, bil::Type type) -> std::string
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                keep(b, b.binary(code, countIn(b, type), countIn(b, type)), type);
+                b.jump(0x12000);
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            const std::string whole = textOf(bil::Opcode::ShiftLeft, bil::Type::I32);
+            BJIT_CHECK(has(whole, "  shlx.32 ") && !has(whole, "and.32") && !has(whole, "movzx"));
+            const std::string narrow = textOf(bil::Opcode::ShiftRightArithmetic, bil::Type::I8);
+            BJIT_CHECK(has(narrow, ", 0x7\n") && has(narrow, "  movsx.8 ") && has(narrow, "  sarx.32 ") && has(narrow, "  movzx.8 "));
+            const std::string right = textOf(bil::Opcode::ShiftRight, bil::Type::I16);
+            BJIT_CHECK(has(right, ", 0xf\n") && has(right, "  shrx.32 ") && !has(right, "movsx"));
         });
 
         const TestCase s_BitFieldFormsAgree("amd64's truncation, extract and insert forms leave what the interpreter leaves, of every field", []

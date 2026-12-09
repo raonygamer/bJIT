@@ -57,6 +57,12 @@ namespace bjit::lower::amd64
         // Operand 0 becomes how many of operand 1's bits are set: of 32 bits or 64. Only
         // where the processor has it, HostFeatures::POPCNT.
         CountSet,
+        // Operand 0 becomes operand 1 shifted by the register operand 2's count modulo
+        // the Width, left, right, and right with its sign kept, the flags left as they
+        // were: of 32 bits or 64. Only where the processor has them, HostFeatures::BMI2.
+        ShiftLeftBy,
+        ShiftRightBy,
+        ShiftRightArithmeticBy,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
