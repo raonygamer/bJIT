@@ -11,7 +11,6 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include <malloc.h>
 #include <windows.h>
 
 namespace bjit
@@ -53,9 +52,38 @@ namespace bjit
             return ((at - ResumeFrame) & ~DWORD64{ 15 }) - 8;
         }
 
-        // Whether the thread's host stack overflowed, and its guard page is still to be set
-        // again: from code that runs well above it, so not by the handler.
-        thread_local bool s_GuardTaken = false;
+        // Windows takes a stack's guard page at its first overflow, and ends the process
+        // at the next, which finds no room to raise an exception in. A thread whose return
+        // frames overflowed has a guard page of the handler's own from then on, well above
+        // the stack's end, so that the handler has room below it: one of two, as the page
+        // an overflow reached holds the handler's own frames and cannot be guarded from
+        // it. The page the thread's stack has guarded so, or zero.
+        thread_local std::uintptr_t s_Guard = 0;
+
+        constexpr std::uintptr_t PageSize = 4096;
+        // How far above the stack's end the two pages are.
+        constexpr std::uintptr_t LowGuard = 64 * 1024;
+        constexpr std::uintptr_t HighGuard = 128 * 1024;
+        // The smallest stack that has them.
+        constexpr std::uintptr_t GuardedStack = 4 * HighGuard;
+
+        // Guards the one of the two pages that the overflow at reached is not in.
+        void guardStack(std::uintptr_t reached) noexcept
+        {
+            ULONG_PTR low = 0;
+            ULONG_PTR high = 0;
+            GetCurrentThreadStackLimits(&low, &high);
+            if (high - low < GuardedStack)
+            {
+                return;
+            }
+            const std::uintptr_t page = (reached & ~(PageSize - 1)) == low + HighGuard ? low + LowGuard : low + HighGuard;
+            DWORD before = 0;
+            if (VirtualProtect(reinterpret_cast<void*>(page), PageSize, PAGE_READWRITE | PAGE_GUARD, &before))
+            {
+                s_Guard = page;
+            }
+        }
 
         // Back to where the recovery was armed, with no unwinding: generated code's frames,
         // which may lie between, have no tables to unwind by, and a recovery point with no
@@ -69,26 +97,39 @@ namespace bjit
         LONG CALLBACK handleException(EXCEPTION_POINTERS* exception)
         {
             // Return frames left by guest code that did not return ran out of host stack:
-            // they are dropped, down to the sentinel, and the write is made again. The guard
-            // page is set again once the thread is back in the dispatcher. See
-            // ExecutionStubTable.
+            // they are dropped, down to the sentinel, and the write is made again, with a
+            // guard page for the next time. See ExecutionStubTable.
             if (!s_Cache)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             CONTEXT* registers = exception->ContextRecord;
+            const EXCEPTION_RECORD& raised = *exception->ExceptionRecord;
             const std::optional<FaultSite> site = s_Cache->faultSiteAt(static_cast<std::uintptr_t>(registers->Rip));
+            const std::uintptr_t reached = raised.NumberParameters >= 2 ? static_cast<std::uintptr_t>(raised.ExceptionInformation[1]) : 0;
+            const bool framed = site && site->How == FaultSite::Resume::ExitStub;
+            // The handler's own guard page, which the access took: other code's access
+            // goes on with nothing guarded, as it was before the thread overflowed.
+            const bool guarded = raised.ExceptionCode == STATUS_GUARD_PAGE_VIOLATION && s_Guard != 0 && (reached & ~(PageSize - 1)) == s_Guard;
+            if (guarded)
+            {
+                s_Guard = 0;
+            }
+            if (framed && (guarded || raised.ExceptionCode == EXCEPTION_STACK_OVERFLOW))
+            {
+                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
+                guardStack(reached);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            if (guarded)
+            {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             // Lowered code pushes no return frames, and faults only in its guarded
             // accesses, whose landings it leaves by.
             if (site && site->How == FaultSite::Resume::Nowhere)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
-            }
-            if (site && site->How == FaultSite::Resume::ExitStub && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
-            {
-                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
-                s_GuardTaken = true;
-                return EXCEPTION_CONTINUE_EXECUTION;
             }
             FaultKind kind;
             if (!faultKind(exception->ExceptionRecord->ExceptionCode, kind))
@@ -145,15 +186,6 @@ namespace bjit
         FaultHandler handler;
         handler.m_Installed = true;
         return handler;
-    }
-
-    void FaultHandler::restoreStack() noexcept
-    {
-        if (s_GuardTaken)
-        {
-            s_GuardTaken = false;
-            _resetstkoflw();
-        }
     }
 
     void FaultHandler::uninstall() noexcept
