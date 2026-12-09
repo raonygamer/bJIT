@@ -364,6 +364,25 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} bits of guest state deferred past the block's end", deferring.size()) });
         }
+        // Lazy, EIP is guest state as any other, stored only where something reads it: at
+        // the marker of an instruction that is seen or that calls a handler before the
+        // next one.
+        if (boundary.Lazy)
+        {
+            Marker* last = nullptr;
+            for (const Instruction& instruction : covered.Code.Instructions)
+            {
+                if (instruction.Kind == InstructionKind::Marker)
+                {
+                    last = &covered.Code.Markers[instruction.Detail];
+                    last->Stored = last->Hooked || last->Watched;
+                }
+                else if (instruction.Kind == InstructionKind::Call && last != nullptr)
+                {
+                    last->Stored = true;
+                }
+            }
+        }
         // Where the forms' accesses to the guest's memory go on if they fault, after the
         // terminator: the state is brought to the context there, from where it is at the
         // accesses, as where the block leaves through the dispatcher, and the fault is

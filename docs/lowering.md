@@ -401,7 +401,14 @@ where the part is not there yet:
 - a way out of the block that is jumped over (an `exitif`, a branch's first way, a
   `faultif`) brings the parts on that way alone, and the block goes on as it was;
 - an access that may fault names a landing for where the parts are at that access, one
-  for each way they are, which stores what the context lacks there.
+  for each way they are, which stores what the context lacks there;
+- the context's EIP is stored at a guest instruction's marker only where something may
+  read it before the next one (`Marker::Stored`): a hook, what is written over a patch
+  point, or a handler, which may fault or end the block. A fault of the block's own
+  code has its address from the fault's site, and every exit stores where it goes.
+
+Apart from the contract, the encoder sets up what handlers find their frame by only in a
+block that calls one.
 
 `LoweringOptimization::Transitions` switches it off (`--without=transitions`), which
 leaves a part in one place at a time, brought to where the block has it at once: the

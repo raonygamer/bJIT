@@ -303,6 +303,11 @@ namespace bjit::lower
         Address Next = 0;
         bool Hooked = false;
         bool Watched = false;
+        // Whether the context's EIP becomes At there. What reads it finds its
+        // instruction's: a hook, what is written over a patch point, and a handler, which
+        // may fault or end the block. A fault of the block's own code has its address from
+        // the fault's site, and an exit stores where it goes. Plain, every marker stores.
+        bool Stored = true;
     };
 
     // An operation as the interpreter prepares it, but for its cells, which are the spill

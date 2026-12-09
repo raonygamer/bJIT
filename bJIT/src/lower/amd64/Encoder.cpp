@@ -386,7 +386,10 @@ namespace bjit::lower::amd64
             {
                 const Marker& marker = m_Lowering.Code.Markers[instruction.Detail];
                 m_Out.Instructions.emplace_back(offset(), marker.At);
-                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), marker.At);
+                if (marker.Stored || marker.Hooked || marker.Watched)
+                {
+                    m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), marker.At);
+                }
                 if (marker.Hooked)
                 {
                     // To the hook stub, with where to come back: as in the direct
@@ -438,6 +441,15 @@ namespace bjit::lower::amd64
                     m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
                 }
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, -size));
+                // What the handlers find their operands, the guest's state and the
+                // block's exit by: nothing reads it in a block that calls none.
+                if (std::ranges::none_of(m_Lowering.Code.Instructions, [](const Instruction& instruction)
+                {
+                    return instruction.Kind == InstructionKind::Call;
+                }))
+                {
+                    return;
+                }
                 m_Assembler.lea(Scratch, x86::ptr(x86::rsp, CellsOffset));
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Values)), Scratch);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, State)), x86::gpq(Context.Number));

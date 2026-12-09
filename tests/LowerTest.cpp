@@ -1390,6 +1390,32 @@ namespace bjit::tests
             BJIT_CHECK(read && writesOf(*read, And, LowFlags) == 2 && writesOf(*read, Or, LowFlags) == 2);
         });
 
+        const TestCase s_StoresAddresses("A lazy boundary stores an instruction's address only where a handler, a hook or a watch may read it", []
+        {
+            const Host& host = amd64::host();
+            const Sample sample;
+            const auto stored = [](const Block& block)
+            {
+                return std::ranges::count(block.Markers, true, &Marker::Stored);
+            };
+            // By forms nothing reads it: an access that faults has its address from the
+            // fault's site, and an exit stores where it goes. By handlers, each may.
+            const auto formed = cover(sample.source(), sample.Markers, boundary(host, true, true), amd64::forms());
+            const auto generic = cover(sample.source(), sample.Markers, boundary(host, true, true), {});
+            const auto plain = cover(sample.source(), sample.Markers, boundary(host, true, false), amd64::forms());
+            BJIT_CHECK(formed && generic && plain);
+            if (formed && generic && plain)
+            {
+                const auto seen = std::ranges::count_if(sample.Markers, [](const Marker& marker)
+                {
+                    return marker.Hooked || marker.Watched;
+                });
+                BJIT_CHECK(!formed->Code.Markers.empty() && stored(plain->Code) == static_cast<std::ptrdiff_t>(plain->Code.Markers.size()));
+                BJIT_CHECK(formed->GenericForms != 0 || stored(formed->Code) == seen);
+                BJIT_CHECK(stored(generic->Code) >= seen && stored(generic->Code) >= 1);
+            }
+        });
+
         // eax = [esi], then a jump.
         bil::Block loadingBlock()
         {
