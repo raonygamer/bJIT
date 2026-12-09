@@ -210,7 +210,8 @@ namespace bjit::lower
         // An instruction of the host's: Code is the host's code for it, by which the host
         // description tells its name and what it does with its operands, and Width the bits
         // it works on, none where its operands are only labels. One with a label among
-        // its operands may go on there, and at the next instruction otherwise.
+        // its operands may go on there, and at the next instruction otherwise. A
+        // conditional one does what it does where the flags say its FlagCondition.
         Host,
         // A place in the block that instructions before it go to: Detail is its number
         // among the block's labels. The instruction before it falls into it, unless that
@@ -268,6 +269,9 @@ namespace bjit::lower
         std::uint8_t OperandCount = 0;
         // Of a host instruction.
         std::uint8_t Width = 0;
+        // Of a host instruction that reads the flags by a condition: which of the host's,
+        // by its number there.
+        std::uint8_t FlagCondition = 0;
         std::uint16_t Code = 0;
         std::array<Operand, MaxOperandCount> Operands{};
         std::uint32_t Detail = 0;

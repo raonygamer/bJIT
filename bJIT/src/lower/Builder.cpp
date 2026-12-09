@@ -96,4 +96,10 @@ namespace bjit::lower
             instruction.OperandCount++;
         }
     }
+
+    void Builder::conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation)
+    {
+        host(code, width, operands, operation);
+        m_Block.Instructions.back().FlagCondition = condition;
+    }
 }

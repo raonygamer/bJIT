@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace bjit::lower
@@ -64,6 +65,9 @@ namespace bjit::lower
         FlagEffect Flags = FlagEffect::Leaves;
         // What each operand may be.
         std::array<OperandKinds, MaxOperandCount> Kinds{};
+        // Whether it reads the flags by one of the host's conditions, the instruction's
+        // FlagCondition, whose name its own ends with.
+        bool Conditional = false;
 
         constexpr std::uint8_t widthOf(std::uint32_t operand, std::uint8_t width) const noexcept
         {
@@ -82,6 +86,9 @@ namespace bjit::lower
         std::string_view Name;
         // The host's instructions, by their codes.
         std::span<const HostInstruction> Instructions;
+        // The conditions its conditional instructions read the flags by, by their numbers:
+        // the name of each.
+        std::span<const std::string_view> Conditions;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.
@@ -102,4 +109,21 @@ namespace bjit::lower
         // A register's name, for dumps and logs.
         std::string_view (*RegisterName)(HostRegister reg) = nullptr;
     };
+
+    // A host instruction's name, for dumps and logs: a conditional one's ends with its
+    // condition's. Short of the host's, what it is not is told by number.
+    inline std::string nameOf(const Host& host, const Instruction& instruction)
+    {
+        if (instruction.Code >= host.Instructions.size())
+        {
+            return "unknown" + std::to_string(instruction.Code);
+        }
+        const HostInstruction& known = host.Instructions[instruction.Code];
+        std::string name(known.Name);
+        if (known.Conditional)
+        {
+            name += instruction.FlagCondition < host.Conditions.size() ? std::string(host.Conditions[instruction.FlagCondition]) : "unknown" + std::to_string(instruction.FlagCondition);
+        }
+        return name;
+    }
 }

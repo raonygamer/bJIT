@@ -215,7 +215,7 @@ namespace bjit::lower
 
         // The bits an instruction is of: those of its operands, none where it has only
         // labels.
-        Problem checkWidth(const Instruction& instruction, const HostInstruction& known)
+        Problem checkWidth(const Instruction& instruction, std::string_view name)
         {
             const auto isLabel = [](const Operand& operand)
             {
@@ -223,11 +223,11 @@ namespace bjit::lower
             };
             if (std::all_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isLabel))
             {
-                return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", known.Name, instruction.Width));
+                return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", name, instruction.Width));
             }
             if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64)
             {
-                return std::format("{} is of {} bits", known.Name, instruction.Width);
+                return std::format("{} is of {} bits", name, instruction.Width);
             }
             return std::nullopt;
         }
@@ -240,17 +240,26 @@ namespace bjit::lower
                 return std::format("{} has no instruction {}", host.Name, instruction.Code);
             }
             const HostInstruction& known = host.Instructions[instruction.Code];
+            if (known.Conditional && (!readsFlags(known.Flags) || instruction.FlagCondition >= host.Conditions.size()))
+            {
+                return std::format("{} reads the flags by condition {}, which {} has none of", known.Name, instruction.FlagCondition, host.Name);
+            }
+            if (!known.Conditional && instruction.FlagCondition != 0)
+            {
+                return std::format("{} has a condition, and reads the flags by none", known.Name);
+            }
+            const std::string name = nameOf(host, instruction);
             if (instruction.OperandCount != known.OperandCount)
             {
-                return std::format("{} has {} operands, not {}", known.Name, instruction.OperandCount, known.OperandCount);
+                return std::format("{} has {} operands, not {}", name, instruction.OperandCount, known.OperandCount);
             }
-            if (Problem problem = checkWidth(instruction, known))
+            if (Problem problem = checkWidth(instruction, name))
             {
                 return problem;
             }
             if (readsFlags(known.Flags) && !progress.FlagsHeld)
             {
-                return std::format("{} reads flags that no instruction of the host's left", known.Name);
+                return std::format("{} reads flags that no instruction of the host's left", name);
             }
             bool addressed = false;
             bool guarded = false;
@@ -262,7 +271,7 @@ namespace bjit::lower
                     guarded = true;
                     if (operand.Memory.Displacement != 0)
                     {
-                        return std::format("{}'s operand {} is the guest's memory at a displacement", known.Name, i);
+                        return std::format("{}'s operand {} is the guest's memory at a displacement", name, i);
                     }
                     if (operand.Memory.Base.Virtual && block.Registers[operand.Memory.Base.Number].Type != bil::Type::I32)
                     {
@@ -271,19 +280,19 @@ namespace bjit::lower
                 }
                 if (operand.Access != known.Accesses[i])
                 {
-                    return std::format("{}'s operand {} is not accessed as the instruction does", known.Name, i);
+                    return std::format("{}'s operand {} is not accessed as the instruction does", name, i);
                 }
                 if (operand.Kind == OperandKind::Immediate && writes(operand.Access))
                 {
-                    return std::format("{} writes an immediate", known.Name);
+                    return std::format("{} writes an immediate", name);
                 }
                 if (operand.Kind == OperandKind::Slot)
                 {
-                    return std::format("{}'s operand {} is a spill slot, which only copies and calls take", known.Name, i);
+                    return std::format("{}'s operand {} is a spill slot, which only copies and calls take", name, i);
                 }
                 if (known.Kinds[i] != AnyKind && (known.Kinds[i] & OperandKindTable[static_cast<std::size_t>(operand.Kind)]) == 0)
                 {
-                    return std::format("{}'s operand {} is of a kind the instruction does not take there", known.Name, i);
+                    return std::format("{}'s operand {} is of a kind the instruction does not take there", name, i);
                 }
                 // A label is an operand only where the instruction says so, and is after
                 // what goes to it: a block has no way back.
@@ -291,7 +300,7 @@ namespace bjit::lower
                 {
                     if ((known.Kinds[i] & LabelKind) == 0)
                     {
-                        return std::format("{}'s operand {} is a label, which the instruction does not go to", known.Name, i);
+                        return std::format("{}'s operand {} is a label, which the instruction does not go to", name, i);
                     }
                     if (operand.Label >= block.LabelCount)
                     {
@@ -299,25 +308,25 @@ namespace bjit::lower
                     }
                     if (progress.Bound[operand.Label])
                     {
-                        return std::format("{} goes to L{}, which is before it", known.Name, operand.Label);
+                        return std::format("{} goes to L{}, which is before it", name, operand.Label);
                     }
                 }
                 if (operand.Kind == OperandKind::Memory && addressed)
                 {
-                    return std::format("{} has two operands in memory", known.Name);
+                    return std::format("{} has two operands in memory", name);
                 }
                 addressed = addressed || operand.Kind == OperandKind::Memory;
                 // An operand read too has the rest of its register as it was.
                 const bool isRegister = operand.Kind == OperandKind::Virtual || operand.Kind == OperandKind::Host;
                 if (isRegister && operand.Access == Access::Write && known.widthOf(i, instruction.Width) < NarrowestRegisterWrite)
                 {
-                    return std::format("{} writes {} bits of a register, and leaves the rest", known.Name, known.widthOf(i, instruction.Width));
+                    return std::format("{} writes {} bits of a register, and leaves the rest", name, known.widthOf(i, instruction.Width));
                 }
             }
             // An access to the guest's memory may fault, and goes on at a label after it.
             if (guarded != (instruction.Landing != NoLabel))
             {
-                return guarded ? std::format("{} accesses the guest's memory and names no landing", known.Name) : std::format("{} names a landing and accesses none of the guest's memory", known.Name);
+                return guarded ? std::format("{} accesses the guest's memory and names no landing", name) : std::format("{} names a landing and accesses none of the guest's memory", name);
             }
             if (guarded && instruction.Landing >= block.LabelCount)
             {
@@ -325,7 +334,7 @@ namespace bjit::lower
             }
             if (guarded && progress.Bound[instruction.Landing])
             {
-                return std::format("{}'s landing L{} is before it", known.Name, instruction.Landing);
+                return std::format("{}'s landing L{} is before it", name, instruction.Landing);
             }
             return std::nullopt;
         }

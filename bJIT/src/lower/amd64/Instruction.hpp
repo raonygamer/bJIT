@@ -27,17 +27,12 @@ namespace bjit::lower::amd64
         // The flags become those of operand 0 less operand 1, and of the two anded.
         Compare,
         Test,
-        // Operand 0's low 8 bits become 1 where the flags say so, 0 otherwise: equal, not
-        // equal, below, below or equal, less, less or equal.
-        SetEqual,
-        SetNotEqual,
-        SetBelow,
-        SetBelowEqual,
-        SetLess,
-        SetLessEqual,
-        // Operand 0 becomes operand 1 where the flags say not zero. A 32-bit one clears
-        // the register's high half either way.
-        MovNotZero,
+        // Operand 0's low 8 bits become 1 where the flags say the instruction's condition,
+        // 0 otherwise.
+        Set,
+        // Operand 0 becomes operand 1 where the flags say the instruction's condition. A
+        // 32-bit one clears the register's high half either way.
+        MoveIf,
         // Operand 0 shifted by the immediate operand 1, left and right.
         ShiftLeft,
         ShiftRight,
@@ -51,8 +46,6 @@ namespace bjit::lower::amd64
         // the two.
         AddCarry,
         SubBorrow,
-        // As SetEqual: overflow.
-        SetOverflow,
         // Operand 0 becomes operand 1's Width bits sign-extended: 8 or 16 to 32, 8 or 16
         // to 64, and 32 to 64.
         MovSignExtend,
@@ -61,9 +54,8 @@ namespace bjit::lower::amd64
         // Operand 0 becomes the low half of its product with operand 1: of 16 bits or
         // more.
         Multiply,
-        // Goes on at the label operand 0 where the flags say zero, and not zero.
-        JumpZero,
-        JumpNotZero,
+        // Goes on at the label operand 0 where the flags say the instruction's condition.
+        JumpIf,
         Count
     };
 
@@ -72,5 +64,35 @@ namespace bjit::lower::amd64
     constexpr std::uint16_t codeOf(Code code) noexcept
     {
         return static_cast<std::uint16_t>(code);
+    }
+
+    // What a conditional instruction reads the flags by, an Instruction's FlagCondition:
+    // numbered as amd64 encodes them, so that one and the next are each other's opposite.
+    enum class Condition : std::uint8_t
+    {
+        Overflow,
+        NotOverflow,
+        Below,
+        NotBelow,
+        Equal,
+        NotEqual,
+        BelowEqual,
+        Above,
+        Sign,
+        NotSign,
+        Parity,
+        NotParity,
+        Less,
+        NotLess,
+        LessEqual,
+        Greater,
+        Count
+    };
+
+    constexpr std::size_t ConditionCount = static_cast<std::size_t>(Condition::Count);
+
+    constexpr std::uint8_t conditionOf(Condition condition) noexcept
+    {
+        return static_cast<std::uint8_t>(condition);
     }
 }

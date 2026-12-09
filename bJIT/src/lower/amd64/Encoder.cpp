@@ -74,13 +74,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNeg,
             x86::Inst::kIdCmp,
             x86::Inst::kIdTest,
-            x86::Inst::kIdSete,
-            x86::Inst::kIdSetne,
-            x86::Inst::kIdSetb,
-            x86::Inst::kIdSetbe,
-            x86::Inst::kIdSetl,
-            x86::Inst::kIdSetle,
-            x86::Inst::kIdCmovne,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdShl,
             x86::Inst::kIdShr,
             x86::Inst::kIdSar,
@@ -89,14 +84,36 @@ namespace bjit::lower::amd64
             x86::Inst::kIdBt,
             x86::Inst::kIdAdc,
             x86::Inst::kIdSbb,
-            x86::Inst::kIdSeto,
             x86::Inst::kIdMovsx,
             x86::Inst::kIdMovsx,
             x86::Inst::kIdMovsxd,
             x86::Inst::kIdImul,
-            x86::Inst::kIdJz,
-            x86::Inst::kIdJnz
+            x86::Inst::kIdNone
         };
+
+        // asmjit's instruction for a conditional one of Code's, of each condition: none of
+        // the others has one here. Condition is numbered as asmjit's are, amd64's own way.
+        using Conditioned = InstId (*)(x86::CondCode);
+
+        constexpr std::array<Conditioned, CodeCount> makeConditionedTable() noexcept
+        {
+            std::array<Conditioned, CodeCount> table{};
+            table[codeOf(Code::Set)] = &x86::Inst::setcc_from_cond;
+            table[codeOf(Code::MoveIf)] = &x86::Inst::cmovcc_from_cond;
+            table[codeOf(Code::JumpIf)] = &x86::Inst::jcc_from_cond;
+            return table;
+        }
+
+        constexpr auto ConditionedTable = makeConditionedTable();
+
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kO) == conditionOf(Condition::Overflow));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kB) == conditionOf(Condition::Below));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kNE) == conditionOf(Condition::NotEqual));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kA) == conditionOf(Condition::Above));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kNS) == conditionOf(Condition::NotSign));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kP) == conditionOf(Condition::Parity));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kL) == conditionOf(Condition::Less));
+        static_assert(static_cast<std::uint8_t>(x86::CondCode::kG) == conditionOf(Condition::Greater));
 
         // The general register number as width bits of it: 8, 16, 32 or 64.
         x86::Gp general(std::uint8_t number, std::uint8_t width)
@@ -628,13 +645,19 @@ namespace bjit::lower::amd64
                     const Operand& operand = instruction.Operands[i];
                     if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, known.widthOf(i, instruction.Width), operands[i]))
                     {
-                        return std::format("{}'s operand {}: {}", known.Name, i, *problem);
+                        return std::format("{}'s operand {}: {}", nameOf(description, instruction), i, *problem);
                     }
                 }
-                const std::uint32_t start = offset();
-                if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), instruction.OperandCount) != asmjit::Error::kOk)
+                const Conditioned conditioned = ConditionedTable[instruction.Code];
+                if (conditioned != nullptr && instruction.FlagCondition >= ConditionCount)
                 {
-                    return std::format("{} has no encoding with its operands", known.Name);
+                    return std::format("{} has condition {}, which is not amd64's", known.Name, instruction.FlagCondition);
+                }
+                const InstId encoded = conditioned != nullptr ? conditioned(static_cast<x86::CondCode>(instruction.FlagCondition)) : InstructionTable[instruction.Code];
+                const std::uint32_t start = offset();
+                if (m_Assembler.emit_op_array(encoded, operands.data(), instruction.OperandCount) != asmjit::Error::kOk)
+                {
+                    return std::format("{} has no encoding with its operands", nameOf(description, instruction));
                 }
                 // One that may fault: its code, and the landing it names, whose offset is
                 // known once the block is encoded.
@@ -642,7 +665,7 @@ namespace bjit::lower::amd64
                 {
                     if (instruction.Landing >= m_Labels.size())
                     {
-                        return std::format("{}'s landing L{} is not in the block", known.Name, instruction.Landing);
+                        return std::format("{}'s landing L{} is not in the block", nameOf(description, instruction), instruction.Landing);
                     }
                     m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
                     m_Landings.push_back(instruction.Landing);

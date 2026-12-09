@@ -41,6 +41,9 @@ namespace bjit::lower
         // that accesses the guest's memory names the label it goes on at if it faults.
         void host(std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
 
+        // A conditional one, which reads the flags by the host's condition.
+        void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation);
+
         // A new label, and its number: for instructions to name, until bind places it.
         std::uint32_t label();
 

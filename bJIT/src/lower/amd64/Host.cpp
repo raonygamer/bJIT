@@ -90,13 +90,8 @@ namespace bjit::lower::amd64
             { "cmp", 2, { R, R }, {}, Writes, { Place } },
             { "test", 2, { R, R }, {}, Writes, { Place, Reg } },
             // Of a register: what the rest of it holds stays, so it is read too.
-            { "sete", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "setne", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "setb", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "setbe", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "setl", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "setle", 1, { RW }, { 8 }, Reads, { Reg } },
-            { "cmovnz", 2, { RW, R }, {}, Reads, { Reg, Place } },
+            { "set", 1, { RW }, { 8 }, Reads, { Reg }, true },
+            { "cmov", 2, { RW, R }, {}, Reads, { Reg, Place }, true },
             { "shl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
             { "shr", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
             { "sar", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
@@ -105,14 +100,15 @@ namespace bjit::lower::amd64
             { "bt", 2, { R, R }, { 0, 8 }, Writes, { Place, Imm } },
             { "adc", 2, { RW, R }, {}, ReadsAndWrites, { Place } },
             { "sbb", 2, { RW, R }, {}, ReadsAndWrites, { Place } },
-            { "seto", 1, { RW }, { 8 }, Reads, { Reg } },
             { "movsx", 2, { W, R }, { 32 }, Leaves, { Reg, Place } },
             { "movsx64", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "movsxd", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
-            { "jz", 1, { R }, {}, Reads, { Target } },
-            { "jnz", 1, { R }, {}, Reads, { Target } },
+            { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
+
+        // In Condition's order.
+        constexpr std::array<std::string_view, ConditionCount> ConditionNameTable = { "o", "no", "b", "nb", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "nl", "le", "g" };
 
         // Registers no edge has guest state in but as a home, which holds nothing between
         // two instructions where its part of guest state is in the context: RAX, RCX, RDX
@@ -123,6 +119,7 @@ namespace bjit::lower::amd64
         constexpr Host Description{
             .Name = "amd64",
             .Instructions = InstructionTable,
+            .Conditions = ConditionNameTable,
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,

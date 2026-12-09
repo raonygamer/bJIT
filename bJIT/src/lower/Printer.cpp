@@ -125,7 +125,7 @@ namespace bjit::lower
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)
         {
-            std::string text = instruction.Code < host.Instructions.size() ? std::string(host.Instructions[instruction.Code].Name) : std::format("unknown{}", instruction.Code);
+            std::string text = nameOf(host, instruction);
             // One of no bits, which has only labels, is its name alone.
             if (instruction.Width != 0)
             {

@@ -633,7 +633,8 @@ namespace bjit::tests
         {
             const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
             const std::uint16_t compare = amd64::codeOf(amd64::Code::Compare);
-            const std::uint16_t set = amd64::codeOf(amd64::Code::SetEqual);
+            const std::uint16_t set = amd64::codeOf(amd64::Code::Set);
+            const std::uint8_t equal = amd64::conditionOf(amd64::Condition::Equal);
             constexpr std::string_view Lost = "sete reads flags that no instruction of the host's left";
             // A zeroed register and a comparison, what between leaves, and the byte set.
             const auto violationAfter = [&](const std::function<void(Builder&)>& between)
@@ -645,7 +646,7 @@ namespace bjit::tests
                     builder.host(compare, 32, { virtualOperand(value, Access::Read), immediateOperand(4) });
                     between(builder);
                     // Of 8 bits, but read too: the rest of the register is as mov left it.
-                    builder.host(set, 8, { virtualOperand(value, Access::ReadWrite) });
+                    builder.conditional(set, equal, 8, { virtualOperand(value, Access::ReadWrite) });
                     builder.call(Handled, std::nullopt, {}, NoOperation);
                     builder.exit(ExitCode::Recorded, ExitCondition::Always);
                 });
@@ -675,17 +676,43 @@ namespace bjit::tests
             {
                 const std::uint32_t value = builder.add(bil::Type::I1);
                 builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
-                builder.host(set, 8, { virtualOperand(value, Access::ReadWrite) });
+                builder.conditional(set, equal, 8, { virtualOperand(value, Access::ReadWrite) });
                 builder.call(Handled, std::nullopt, {}, NoOperation);
                 builder.exit(ExitCode::Recorded, ExitCondition::Always);
             }) == Lost);
+            // The condition it reads them by is one of the host's, and only a conditional
+            // instruction has one.
+            const auto violationBy = [&](std::uint16_t code, std::uint8_t condition)
+            {
+                return violationOf([&](Block&, Builder& builder)
+                {
+                    const std::uint32_t value = builder.add(bil::Type::I1);
+                    builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(0) });
+                    builder.host(compare, 32, { virtualOperand(value, Access::Read), immediateOperand(4) });
+                    builder.conditional(code, condition, code == mov ? 32 : 8, { virtualOperand(value, code == mov ? Access::Write : Access::ReadWrite), immediateOperand(0) });
+                    builder.call(Handled, std::nullopt, {}, NoOperation);
+                    builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                });
+            };
+            BJIT_CHECK(violationBy(set, static_cast<std::uint8_t>(amd64::ConditionCount)) == "set reads the flags by condition 16, which amd64 has none of");
+            BJIT_CHECK(violationBy(mov, equal) == "mov has a condition, and reads the flags by none");
+            // Each condition's name ends its instruction's.
+            Block named;
+            Builder builder(named);
+            const std::uint32_t value = builder.add(bil::Type::I1);
+            for (std::uint8_t condition = 0; condition < amd64::ConditionCount; condition++)
+            {
+                builder.conditional(set, condition, 8, { virtualOperand(value, Access::ReadWrite) });
+            }
+            BJIT_CHECK(print(named, amd64::host()) == "  seto.8 v0\n  setno.8 v0\n  setb.8 v0\n  setnb.8 v0\n  sete.8 v0\n  setne.8 v0\n  setbe.8 v0\n  seta.8 v0\n  sets.8 v0\n  setns.8 v0\n  setp.8 v0\n  setnp.8 v0\n  setl.8 v0\n  setnl.8 v0\n  setle.8 v0\n  setg.8 v0\n");
         });
 
         const TestCase s_VerifiesJumps("The lowering's verifier holds an instruction that jumps to a label after it, of its own kind", []
         {
             const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
             const std::uint16_t test = amd64::codeOf(amd64::Code::Test);
-            const std::uint16_t jump = amd64::codeOf(amd64::Code::JumpZero);
+            const std::uint16_t jump = amd64::codeOf(amd64::Code::JumpIf);
+            const std::uint8_t equal = amd64::conditionOf(amd64::Condition::Equal);
             // A zeroed register tested, what jumps makes of it and a label, the block's
             // exit, and after it what landed makes of the label.
             const auto violationWith = [&](const std::function<void(Builder&, std::uint32_t, std::uint32_t)>& jumps, const std::function<void(Builder&, std::uint32_t, std::uint32_t)>& landed)
@@ -704,7 +731,7 @@ namespace bjit::tests
             };
             const auto jumpsThere = [&](Builder& builder, std::uint32_t, std::uint32_t label)
             {
-                builder.host(jump, 0, { labelOperand(label) });
+                builder.conditional(jump, equal, 0, { labelOperand(label) });
             };
             const auto leaves = [](Builder& builder, std::uint32_t, std::uint32_t label)
             {
@@ -714,24 +741,24 @@ namespace bjit::tests
             BJIT_CHECK(violationWith(jumpsThere, leaves).empty());
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
             {
-                builder.host(jump, 32, { labelOperand(label) });
-            }, leaves) == "jz is of 32 bits, and has nothing of bits");
+                builder.conditional(jump, equal, 32, { labelOperand(label) });
+            }, leaves) == "je is of 32 bits, and has nothing of bits");
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t)
             {
-                builder.host(jump, 0, { labelOperand(7) });
+                builder.conditional(jump, equal, 0, { labelOperand(7) });
             }, leaves) == "L7 is not in the block");
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t label)
             {
                 builder.bind(label);
                 builder.host(test, 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) });
-                builder.host(jump, 0, { labelOperand(label) });
+                builder.conditional(jump, equal, 0, { labelOperand(label) });
             }, [](Builder&, std::uint32_t, std::uint32_t)
             {
-            }) == "jz goes to L0, which is before it");
+            }) == "je goes to L0, which is before it");
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t)
             {
-                builder.host(jump, 32, { virtualOperand(value, Access::Read) });
-            }, leaves) == "jz's operand 0 is of a kind the instruction does not take there");
+                builder.conditional(jump, equal, 32, { virtualOperand(value, Access::Read) });
+            }, leaves) == "je's operand 0 is of a kind the instruction does not take there");
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t value, std::uint32_t label)
             {
                 builder.host(mov, 32, { virtualOperand(value, Access::Write), labelOperand(label) });
@@ -744,8 +771,8 @@ namespace bjit::tests
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
             {
                 builder.marker({});
-                builder.host(jump, 0, { labelOperand(label) });
-            }, leaves) == "jz reads flags that no instruction of the host's left");
+                builder.conditional(jump, equal, 0, { labelOperand(label) });
+            }, leaves) == "je reads flags that no instruction of the host's left");
             BJIT_CHECK(violationWith(jumpsThere, [](Builder&, std::uint32_t, std::uint32_t)
             {
             }) == "L0 is named and not bound");
@@ -775,7 +802,7 @@ namespace bjit::tests
             constexpr std::string_view expected =
                 "  mov.32 v0, 0x0\n"
                 "  test.32 v0, v0\n"
-                "  jz L0\n"
+                "  je L0\n"
                 "  exit linked 0x00012000\n"
                 "L0:\n"
                 "  exit linked 0x00012000\n";
@@ -1552,10 +1579,10 @@ namespace bjit::tests
             if (tested != std::string::npos)
             {
                 const std::string_view rest = std::string_view(branching).substr(branching.find('\n', tested) + 1);
-                BJIT_CHECK(rest == "  jz L0\n" + linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002));
+                BJIT_CHECK(rest == "  je L0\n" + linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002));
             }
             const std::string leaving = textOf(leavingBlock());
-            BJIT_CHECK(leaving.find("  jz L0\n" + linkedExit(0x12000) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(leaving.find("  je L0\n" + linkedExit(0x12000) + "L0:\n  mov.32 v") != std::string::npos);
             BJIT_CHECK(leaving.ends_with(linkedExit(0x13000)));
         });
 
@@ -1829,9 +1856,9 @@ namespace bjit::tests
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), false).ends_with(Stopped));
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true).ends_with(controls + std::string(Stopped)));
             const std::string faulting = textOf(faultingBlock(), false);
-            BJIT_CHECK(faulting.find("  jz L0\n" + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(faulting.find("  je L0\n" + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
             BJIT_CHECK(faulting.ends_with(linkedExit(0x12000)));
-            BJIT_CHECK(textOf(faultingBlock(), true).find("  jz L0\n" + controls + std::string(Faulted) + "L0:\n") != std::string::npos);
+            BJIT_CHECK(textOf(faultingBlock(), true).find("  je L0\n" + controls + std::string(Faulted) + "L0:\n") != std::string::npos);
         });
 
         const TestCase s_StopFormsAgree("amd64's exit, stop and faultif forms leave the block as the interpreter does, the stop the thread's", []
