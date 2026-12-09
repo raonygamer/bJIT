@@ -80,7 +80,10 @@ or plain decisions with better ones.
   rest holds, and a host instruction says the class of register each operand is, which
   the Verifier holds it to); `fadd`, `fsub`, `fmul`, `fdiv` and `fsqrt` of f32s, the host's
   `addss` and so on, where the environment the operation rounds in is the guest's MXCSR as
-  it is there (4a-2, see Floating point); `zext`, `sext` and `trunc`;
+  it is there (4a-2, see Floating point); `fmin` and `fmax` of f32s, `minss` and `maxss`;
+  the four f32 comparisons, `ucomiss` and a read of its flags, two for equal; `itof` of an
+  i32 or an i64 to an f32 rounded by the guest's MXCSR, `cvtsi2ss`, and `ftoi` of an f32 to
+  an i32 or an i64, `cvttss2si` (4a-3); `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two
@@ -718,10 +721,14 @@ host's own leaves it in the context alone, and the next form that rounds by it l
 again. The copy that loads it is an ordering point, as a call is, so Schedule moves no
 instruction that rounds across either.
 
-Two things differ from the interpreter, and are the direct translator's too. The host's
-instruction sets MXCSR's exception flags, which the interpreter's handlers leave: the
-gate compares every slot but those. And a guest that unmasks an exception has the host's
-instruction raise it; BLACK masks them all.
+Three things differ from the interpreter, and are the direct translator's too, which runs
+the guest's instructions with the guest's MXCSR. The host's instruction sets MXCSR's
+exception flags, which the interpreter's handlers leave: the gate compares every slot but
+those. A guest that unmasks an exception has the host's instruction raise it. And a
+comparison, a lesser or a greater has no environment in bIL, and compares exactly, where
+the host's instruction reads a denormal as zero if the MXCSR it runs with has DAZ set, as
+the guest's instruction would on a processor that has DAZ; the console's has none, and
+faults on a write that sets it.
 
 ## Verification
 

@@ -1290,7 +1290,7 @@ namespace bjit::tests
             const bil::Value three = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 1);
             const bil::Value control = b.getState(lift::slots::MXCSR);
             const bil::Value third = b.emit(bil::Opcode::FDiv, bil::Type::F32, { one, three, control });
-            const bil::Value least = b.emit(bil::Opcode::FMin, bil::Type::F32, { third, three });
+            const bil::Value least = b.emit(bil::Opcode::FRem, bil::Type::F32, { third, three });
             const bil::Value again = b.emit(bil::Opcode::FDiv, bil::Type::F32, { least, three, control });
             b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), again }, 0));
             b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 2), third }, 0));
@@ -1312,6 +1312,92 @@ namespace bjit::tests
             o.setState(lift::slots::XMM + 1, o.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { o.getState(lift::slots::XMM + 1), fixed }, 0));
             o.jump(0x12000);
             BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), AllFormed + 2));
+        });
+
+        const TestCase s_SingleComparisonFormsAgree("amd64's forms of f32 comparisons, lesser and greater, and conversions leave what the interpreter leaves, NaNs and values out of range too", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            const float denormal = std::numeric_limits<float>::denorm_min() * 3;
+            const std::array<float, 14> valueTable = { 0.0f, -0.0f, 1.0f, 1.5f, -2.5f, 16777217.0f, denormal, 2147483648.0f, -2147483648.0f, 4294967296.0f, std::numeric_limits<float>::max(), -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::signaling_NaN() };
+            constexpr std::array<bil::Opcode, 4> CompareTable = { bil::Opcode::FCmpEqual, bil::Opcode::FCmpLess, bil::Opcode::FCmpLessEqual, bil::Opcode::FCmpUnordered };
+            constexpr std::array<bil::Opcode, 2> SelectTable = { bil::Opcode::FMin, bil::Opcode::FMax };
+            const auto lanes = [](bil::Builder& b)
+            {
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                return std::pair(b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 0), b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 1));
+            };
+            std::uint32_t failures = 0;
+            for (const float left : valueTable)
+            {
+                for (const float right : valueTable)
+                {
+                    setSingles(start, left, right);
+                    for (const bil::Opcode code : CompareTable)
+                    {
+                        // As a value, and as the condition of a select, read from the
+                        // flags.
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            const auto [first, second] = lanes(b);
+                            const bil::Value holds = b.emit(code, bil::Type::I1, { first, second });
+                            keep(b, holds, bil::Type::I1);
+                            b.setState(lift::slots::ECX, b.select(holds, b.constant(bil::Type::I32, 7), b.constant(bil::Type::I32, 9)));
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                    for (const bil::Opcode code : SelectTable)
+                    {
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            const auto [first, second] = lanes(b);
+                            const bil::Value chosen = b.emit(code, bil::Type::F32, { first, second });
+                            b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), chosen }, 0));
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                }
+                // Truncated to an i32 and to an i64.
+                setSingles(start, left, left);
+                for (const bil::Type type : { bil::Type::I32, bil::Type::I64 })
+                {
+                    failures += formed(both, start, [&](bil::Builder& b)
+                    {
+                        keep(b, b.emit(bil::Opcode::FloatToInt, type, { lanes(b).first }, 0, bil::bitWidth(type)), type);
+                    })
+                                    ? 0
+                                    : 1;
+                }
+            }
+            BJIT_CHECK(failures == 0);
+
+            // An integer as an f32, in each rounding: those that no f32 is, too.
+            constexpr std::array<std::uint32_t, 4> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80 };
+            for (const std::uint32_t control : ControlTable)
+            {
+                start.MXCSR = control;
+                for (const std::uint64_t value : ValueTable)
+                {
+                    start.GPR[lift::slots::ECX] = static_cast<std::uint32_t>(value);
+                    for (const bil::Type type : { bil::Type::I32, bil::Type::I64 })
+                    {
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            // The i64 is the i32 sign-extended and shifted up, past what an f32 holds.
+                            const bil::Value held = b.getState(lift::slots::ECX);
+                            const bil::Value integer = type == bil::Type::I32 ? held : b.binary(bil::Opcode::ShiftLeft, b.convert(bil::Opcode::SignExtend, type, held), b.constant(type, 7));
+                            const bil::Value mode = b.extract(bil::Type::I32, b.getState(lift::slots::MXCSR), 13, 2);
+                            const bil::Value made = b.emit(bil::Opcode::IntToFloat, bil::Type::F32, { integer, mode }, 0, bil::bitWidth(type));
+                            b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), made }, 0));
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
         });
 
         // The value of type the guest's ECX is, cut or widened to it: no constant.

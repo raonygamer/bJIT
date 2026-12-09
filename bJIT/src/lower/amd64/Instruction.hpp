@@ -76,6 +76,19 @@ namespace bjit::lower::amd64
         MultiplySingle,
         DivideSingle,
         SquareRootSingle,
+        // Operand 0's low 32 bits become the lesser and the greater of them and operand
+        // 1's, as f32s: operand 1's where either is a NaN, and where the two are equal.
+        MinimumSingle,
+        MaximumSingle,
+        // The flags become those of operand 0's f32 against operand 1's, as an unsigned
+        // comparison's; zero, parity and carry all set where either is a NaN.
+        CompareSingles,
+        // Operand 0's low 32 bits become the general register operand 1's Width bits, a
+        // signed integer of 32 or 64, as an f32, rounded as MXCSR says.
+        ConvertToSingle,
+        // The general register operand 0's Width bits, 32 or 64, become operand 1's f32
+        // truncated toward zero: the most negative value for a NaN or one out of range.
+        TruncateSingle,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

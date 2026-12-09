@@ -99,6 +99,11 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMulss,
             x86::Inst::kIdDivss,
             x86::Inst::kIdSqrtss,
+            x86::Inst::kIdMinss,
+            x86::Inst::kIdMaxss,
+            x86::Inst::kIdUcomiss,
+            x86::Inst::kIdCvtsi2ss,
+            x86::Inst::kIdCvttss2si,
             x86::Inst::kIdNone
         };
 
