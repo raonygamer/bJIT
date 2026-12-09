@@ -3140,14 +3140,14 @@ namespace bjit::lower::amd64
                 else
                 {
                     const std::optional<std::uint32_t> reg = compute(value);
-                    if (!reg)
-                    {
-                        return failed(m_Instruction);
-                    }
-                    // Its operation, done on memory.
+                    // Its operation, done on memory: a flags group's leaves no register.
                     if (m_StoreDone[m_At])
                     {
                         return true;
+                    }
+                    if (!reg)
+                    {
+                        return failed(m_Instruction);
                     }
                     source = gpOf(*reg, width);
                 }
@@ -5510,6 +5510,15 @@ namespace bjit::lower::amd64
                 const std::uint32_t value = op.Operands[0];
                 const std::uint32_t size = slot == slots::FPUControl ? 2 : 4;
                 const InstId id = slot == slots::FPUControl ? x86::Inst::kIdFldcw : x86::Inst::kIdLdmxcsr;
+                // Its reads used after, while what they read is still the host's.
+                for (std::uint32_t read = 0; read < m_At; read++)
+                {
+                    const Op& earlier = m_Ops[read];
+                    if (earlier.Code == Opcode::GetState && earlier.Immediate == slot && m_Value[read] == Nothing && m_Users[read] != 0 && m_User[read] > m_At && !compute(read))
+                    {
+                        return false;
+                    }
+                }
                 // A control word loaded and masked as FLDCW masks it: FLDCW of the load.
                 const std::uint32_t loaded = slot == slots::FPUControl ? controlLoadOf(value).value_or(value) : value;
                 const Op& from = opOf(value);
@@ -6372,7 +6381,8 @@ namespace bjit::lower::amd64
             {
                 const std::uint32_t value = op.Operands[1];
                 const Op& stored = opOf(value);
-                if (stored.Code == Opcode::GetState && (stored.Immediate == slots::FPUControl || stored.Immediate == slots::MXCSR))
+                // One read before the control word changed, in a register since: stored from it.
+                if (stored.Code == Opcode::GetState && (stored.Immediate == slots::FPUControl || stored.Immediate == slots::MXCSR) && m_Value[value] == Nothing)
                 {
                     AddressForm form;
                     const std::uint32_t size = widthOf(stored.DataType) / 8;
@@ -7019,6 +7029,33 @@ namespace bjit::lower::amd64
                     }
                     reg = hinted(value);
                     inst(size == 16 ? x86::Inst::kIdMovups : x86::Inst::kIdMovss, { vecOf(reg), *memory });
+                    break;
+                }
+                case Opcode::FConvert: {
+                    // An f80 rounded to a single, as FSTP stores it in the control word the
+                    // conversion reads, through a cell.
+                    if (op.DataType != Type::F32 || opOf(op.Operands[0]).DataType != Type::F80)
+                    {
+                        return std::nullopt;
+                    }
+                    const std::uint32_t control = isCurrent(op.Operands[1], slots::FPUControl) ? Nothing : op.Operands[1];
+                    const std::optional<std::uint32_t> cell = newTemporaryCell();
+                    if (!cell || !pushOrTakeX87(op.Operands[0]))
+                    {
+                        return std::nullopt;
+                    }
+                    const std::optional<x86::Mem> saved = control == Nothing ? std::nullopt : switchControl(control, false, 1);
+                    if (control != Nothing && !saved)
+                    {
+                        return std::nullopt;
+                    }
+                    inst(x86::Inst::kIdFstp, { spillCell(*cell, 4) });
+                    if (saved)
+                    {
+                        inst(x86::Inst::kIdFldcw, { *saved });
+                    }
+                    reg = hinted(value);
+                    inst(x86::Inst::kIdMovss, { vecOf(reg), spillCell(*cell, 4) });
                     break;
                 }
                 case Opcode::ExtractLane:
@@ -7746,6 +7783,12 @@ namespace bjit::lower::amd64
                 {
                     return selectGroup(group);
                 }
+                // Its operands' code first, while RFLAGS is still kept from what that code
+                // writes: once restored, it no longer is.
+                if (!computeOperands(group))
+                {
+                    return failed(m_Instruction);
+                }
                 // An earlier group's flags, kept, are RFLAGS' again for this one to write.
                 restoreFlags();
                 if (!selectGroup(group))
@@ -7754,6 +7797,29 @@ namespace bjit::lower::amd64
                 }
                 m_GuardFlags = true;
                 m_GuardFrom = m_At + 1;
+                return true;
+            }
+
+            // A group's integer operands in registers, but for constants and the loads that
+            // fold into its host instruction, whose code runs with it.
+            bool computeOperands(const Group& group)
+            {
+                for (const std::uint32_t value : { group.Left, group.Right, group.Counted })
+                {
+                    if (value == Nothing)
+                    {
+                        continue;
+                    }
+                    const Op& op = opOf(value);
+                    if (!bil::isIn(op.DataType, bil::IntegerTypeMask) || op.Code == Opcode::Const || (op.Code == Opcode::Load && m_Foldable[value]))
+                    {
+                        continue;
+                    }
+                    if (!compute(value))
+                    {
+                        return false;
+                    }
+                }
                 return true;
             }
 

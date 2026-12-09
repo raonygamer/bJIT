@@ -188,6 +188,42 @@ namespace bjit::tests
                 a.mov(x86::eax, x86::dword_ptr(x86::ebx));
                 a.mov(out(0), x86::eax);
             }, { 0x3f060b67, 0x3f860a28 });
+            // Singles the x87 rounded, which the passes forward from the stores to SSE's
+            // operands: FSTP's rounding, then MULSS and COMISS on it.
+            expect("mulss and comiss after x87", { bits(-2.5f), bits(1.5f) }, [](A& a)
+            {
+                a.fld(in(0));
+                a.fabs();
+                a.fstp(x86::dword_ptr(x86::ebx));
+                a.fld(in(1));
+                a.fabs();
+                a.fstp(x86::dword_ptr(x86::ebx, 4));
+                a.movss(x86::xmm0, x86::dword_ptr(x86::ebx));
+                a.mulss(x86::xmm0, x86::dword_ptr(x86::ebx, 4));
+                a.movss(out(0), x86::xmm0);
+                a.movss(x86::xmm1, x86::dword_ptr(x86::ebx));
+                a.comiss(x86::xmm1, x86::dword_ptr(x86::ebx, 4));
+                a.seta(x86::al);
+                a.movzx(x86::eax, x86::al);
+                a.mov(out(1), x86::eax);
+            }, { 0x40700000, 1 });
+            // The control word FSTCW saved, read after FLDCW changed it, as the MSVC runtime's
+            // _controlfp does: the passes forward the read to the word as it was.
+            expect("fstcw; fldcw; movsx", { 0x027F }, [](A& a)
+            {
+                a.fldcw(x86::word_ptr(x86::esi));
+                a.fstcw(x86::word_ptr(x86::ebx));
+                a.mov(x86::ax, x86::word_ptr(x86::ebx));
+                a.or_(x86::ax, 0x0C00);
+                a.mov(x86::word_ptr(x86::ebx, 4), x86::ax);
+                a.fldcw(x86::word_ptr(x86::ebx, 4));
+                a.movsx(x86::eax, x86::word_ptr(x86::ebx));
+                a.mov(out(0), x86::eax);
+                a.fstcw(x86::word_ptr(x86::ebx, 8));
+                a.movzx(x86::eax, x86::word_ptr(x86::ebx, 8));
+                a.mov(out(1), x86::eax);
+                a.fldcw(x86::word_ptr(x86::ebx));
+            }, { 0x027F, 0x0E7F });
         });
 
         const TestCase s_PackedSingle("SSE packed arithmetic and shuffles leave i386 results", []

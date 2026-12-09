@@ -602,6 +602,19 @@ namespace bjit::tests
                 a.adc(x86::eax, 0xF8);
                 a.sbb(x86::ebx, x86::edx);
             }, { { 0x1F9, 0xF, 5, 1 }, 0x04, AllFlags, 0 });
+            // ADD on memory whose carry ADC takes: the ADD done there, its CF held from it.
+            expect("add [m], ecx; adc eax, edx", { 5, 0, 0x20, 1 }, 0xFFFFFFF0, [](A& a)
+            {
+                a.add(x86::dword_ptr(Buffer), x86::ecx);
+                a.adc(x86::eax, x86::edx);
+            }, { { 7, 0, 0x20, 1 }, 0, AllFlags, 0x10 });
+            // DEC of a SUB's value, computed at the DEC: CF still ADD's, from before the SUB.
+            expect("sub; add; dec", { 0xFFFFFFFE, 0, 10, 3 }, 0, [](A& a)
+            {
+                a.sub(x86::ecx, x86::edx);
+                a.add(x86::eax, 4);
+                a.dec(x86::ecx);
+            }, { { 2, 0, 6, 3 }, 0x05, AllFlags, 0 });
             // TEST's OF is the constant zero, as its CF is: JLE on it is still LE.
             for (const std::uint32_t value : { 0u, 5u, 0x80000000u })
             {
