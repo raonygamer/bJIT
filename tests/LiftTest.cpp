@@ -1455,73 +1455,31 @@ namespace bjit::tests
 
         const TestCase s_MMX("Lifted MMX instructions match the host's", []
         {
-            using Emit = asmjit::Error (A::*)(const x86::Mm&, const x86::Mm&);
-            const std::pair<const char*, Emit> OperationTable[] = {
-                { "paddb", &A::paddb },
-                { "paddw", &A::paddw },
-                { "paddd", &A::paddd },
-                { "paddq", &A::paddq },
-                { "paddsb", &A::paddsb },
-                { "paddsw", &A::paddsw },
-                { "paddusb", &A::paddusb },
-                { "paddusw", &A::paddusw },
-                { "psubb", &A::psubb },
-                { "psubw", &A::psubw },
-                { "psubd", &A::psubd },
-                { "psubq", &A::psubq },
-                { "psubsb", &A::psubsb },
-                { "psubsw", &A::psubsw },
-                { "psubusb", &A::psubusb },
-                { "psubusw", &A::psubusw },
-                { "pmullw", &A::pmullw },
-                { "pmulhw", &A::pmulhw },
-                { "pmulhuw", &A::pmulhuw },
-                { "pmaddwd", &A::pmaddwd },
-                { "psadbw", &A::psadbw },
-                { "pavgb", &A::pavgb },
-                { "pavgw", &A::pavgw },
-                { "pmaxub", &A::pmaxub },
-                { "pminub", &A::pminub },
-                { "pmaxsw", &A::pmaxsw },
-                { "pminsw", &A::pminsw },
-                { "pcmpeqb", &A::pcmpeqb },
-                { "pcmpeqw", &A::pcmpeqw },
-                { "pcmpeqd", &A::pcmpeqd },
-                { "pcmpgtb", &A::pcmpgtb },
-                { "pcmpgtw", &A::pcmpgtw },
-                { "pcmpgtd", &A::pcmpgtd },
-                { "pand", &A::pand },
-                { "por", &A::por },
-                { "pxor", &A::pxor },
-                { "pandn", &A::pandn },
-                { "punpcklbw", &A::punpcklbw },
-                { "punpcklwd", &A::punpcklwd },
-                { "punpckldq", &A::punpckldq },
-                { "punpckhbw", &A::punpckhbw },
-                { "punpckhwd", &A::punpckhwd },
-                { "punpckhdq", &A::punpckhdq },
-                { "packsswb", &A::packsswb },
-                { "packuswb", &A::packuswb },
-                { "packssdw", &A::packssdw },
-                { "psllw", &A::psllw },
-                { "pslld", &A::pslld },
-                { "psllq", &A::psllq },
-                { "psrlw", &A::psrlw },
-                { "psrld", &A::psrld },
-                { "psrlq", &A::psrlq },
-                { "psraw", &A::psraw },
-                { "psrad", &A::psrad },
+            // By name, which the assembler knows each by: a pointer to one of its
+            // members is not the same under every host ABI.
+            constexpr std::string_view OperationTable[] = {
+                "paddb", "paddw", "paddd", "paddq", "paddsb", "paddsw", "paddusb", "paddusw",
+                "psubb", "psubw", "psubd", "psubq", "psubsb", "psubsw", "psubusb", "psubusw",
+                "pmullw", "pmulhw", "pmulhuw", "pmaddwd", "psadbw", "pavgb", "pavgw",
+                "pmaxub", "pminub", "pmaxsw", "pminsw",
+                "pcmpeqb", "pcmpeqw", "pcmpeqd", "pcmpgtb", "pcmpgtw", "pcmpgtd",
+                "pand", "por", "pxor", "pandn",
+                "punpcklbw", "punpcklwd", "punpckldq", "punpckhbw", "punpckhwd", "punpckhdq",
+                "packsswb", "packuswb", "packssdw",
+                "psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad"
             };
-            for (const auto& [name, emit] : OperationTable)
+            for (const std::string_view name : OperationTable)
             {
+                const asmjit::InstId emit = asmjit::InstAPI::string_to_inst_id(asmjit::Arch::kX86, name.data(), name.size());
+                BJIT_CHECK(emit != asmjit::BaseInst::kIdNone);
                 mmxCase(name, [emit](A& a)
                 {
                     // The shifts' counts: ECX, and some past every width.
                     a.movd(x86::mm2, x86::ecx);
                     a.movq(x86::mm3, x86::qword_ptr(Buffer + 8));
-                    (a.*emit)(x86::mm0, x86::mm1);
-                    (a.*emit)(x86::mm1, x86::mm2);
-                    (a.*emit)(x86::mm3, x86::mm0);
+                    a.emit(emit, x86::mm0, x86::mm1);
+                    a.emit(emit, x86::mm1, x86::mm2);
+                    a.emit(emit, x86::mm3, x86::mm0);
                     a.movq(x86::qword_ptr(Out + 16), x86::mm3);
                 });
             }
