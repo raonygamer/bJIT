@@ -155,7 +155,7 @@ namespace bjit::lift
     Value Lifter::loadInteger(const ZydisDecodedOperand& operand)
     {
         const Value value = b().load(typeOfWidth(operand.size), address(operand), ordering(operand));
-        return b().emit(Opcode::IntToFloat, Type::F80, { value });
+        return b().emit(Opcode::IntToFloat, Type::F80, { value, roundingMode() });
     }
 
     Value Lifter::rounded(Opcode code, Value left, Value right)
@@ -313,7 +313,7 @@ namespace bjit::lift
             value = b().binary(Opcode::Mul, value, constant(64, 100));
             value = b().binary(Opcode::Add, value, b().binary(Opcode::Add, b().binary(Opcode::Mul, high, constant(64, 10)), low));
         }
-        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F80, { value });
+        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F80, { value, roundingMode() });
         const Value sign = bit(b().load(Type::I8, b().binary(Opcode::Add, at, constant(32, 9)), ordering(operand)), 7);
         pushStack(b().select(sign, b().unary(Opcode::FNeg, magnitude), magnitude));
     }

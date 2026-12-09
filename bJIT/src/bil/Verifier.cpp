@@ -281,7 +281,7 @@ namespace bjit::bil
                 {
                     return std::format("{} is no integer", typeName(operand(0)));
                 }
-                return std::nullopt;
+                return expectType(operand(1), Type::I32, "the rounding mode");
             case Shape::Bitcast:
                 if (bitWidth(operand(0)) != width || operand(0) == op.DataType)
                 {

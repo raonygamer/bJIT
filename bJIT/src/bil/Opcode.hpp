@@ -136,7 +136,8 @@ namespace bjit::bil
         // The float operand truncated toward zero to the signed integer type of the result;
         // NaN and values out of its range give its most negative value.
         FloatToInt,
-        // The signed integer operand as the float type of the result, rounded to nearest.
+        // The signed integer operand 0 as the float type of the result, rounded by the i32
+        // operand 1, as FRound.
         IntToFloat,
         // Between two float types, rounded in operand 1's environment.
         FConvert,
@@ -197,8 +198,8 @@ namespace bjit::bil
         // As FRecip and FRSqrt, a lane at a time.
         VRecip,
         VRSqrt,
-        // i32 lanes as f32, and f32 lanes rounded by the i32 operand 1, as FRound, to i32,
-        // NaN and values out of range the most negative.
+        // i32 lanes as f32, and f32 lanes as i32, rounded by the i32 operand 1, as FRound;
+        // NaN and values out of range the most negative i32.
         VIntToFloat,
         VFloatToInt,
         // Each lane shifted by the i64 operand 1; counts of the lane's width or more leave
@@ -469,7 +470,7 @@ namespace bjit::bil
         { Opcode::FCmpLessEqual, "fcmple", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpUnordered, "fcmpuno", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FloatToInt, "ftoi", Shape::FloatToInt, 1, true, false, IntegerTypeMask & ~maskOf(Type::I8) },
-        { Opcode::IntToFloat, "itof", Shape::IntToFloat, 1, true, false, FloatTypeMask },
+        { Opcode::IntToFloat, "itof", Shape::IntToFloat, 2, true, false, FloatTypeMask },
         { Opcode::FConvert, "fconvert", Shape::FloatConvert, 2, true, false, FloatTypeMask },
         { Opcode::Bitcast, "bitcast", Shape::Bitcast, 1, true, false, maskOf(Type::I32) | maskOf(Type::I64) | FloatTypeMask },
         { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F80) },
@@ -507,7 +508,7 @@ namespace bjit::bil
         { Opcode::VSqrt, "vsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
         { Opcode::VRecip, "vrecip", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
         { Opcode::VRSqrt, "vrsqrt", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
-        { Opcode::VIntToFloat, "vitof", Shape::VectorUnary, 1, true, false, maskOf(Type::V128) },
+        { Opcode::VIntToFloat, "vitof", Shape::VectorRound, 2, true, false, maskOf(Type::V128) },
         { Opcode::VFloatToInt, "vftoi", Shape::VectorRound, 2, true, false, maskOf(Type::V128) },
         { Opcode::VShiftLeft, "vshl", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },
         { Opcode::VShiftRight, "vshr", Shape::VectorShift, 2, true, false, maskOf(Type::V128) },

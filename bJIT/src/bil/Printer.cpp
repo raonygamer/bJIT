@@ -138,7 +138,6 @@ namespace bjit::bil
             break;
         case Shape::FloatUnary:
         case Shape::FloatToInt:
-        case Shape::IntToFloat:
         case Shape::Bitcast:
         case Shape::PackF80:
             typed(op.DataType);
@@ -146,6 +145,7 @@ namespace bjit::bil
             break;
         case Shape::FloatBinary:
         case Shape::FloatRound:
+        case Shape::IntToFloat:
         case Shape::UnpackF80:
         case Shape::RoundedUnary:
         case Shape::FloatConvert:

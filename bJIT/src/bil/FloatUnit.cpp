@@ -498,7 +498,7 @@ namespace bjit::bil::handlers
             }
         };
 
-        // From a signed integer of Auxiliary bits.
+        // From a signed integer of Auxiliary bits, rounded by operand 1.
         struct FromInt
         {
             template <typename F>
@@ -506,7 +506,8 @@ namespace bjit::bil::handlers
             {
                 const unsigned shift = 64 - instruction->Auxiliary;
                 const std::int64_t value = static_cast<std::int64_t>(frame.Values[instruction->Operands[0]].Low << shift) >> shift;
-                putFloat<F>(frame, instruction->Result, static_cast<F>(value));
+                const auto mode = static_cast<Rounding>(get<std::uint32_t>(frame, instruction->Operands[1]) & 3);
+                frame.Values[instruction->Result] = { Format<F>::narrow(Float80::fromInteger(value), mode), 0 };
                 return instruction + 1;
             }
         };

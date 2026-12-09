@@ -415,7 +415,7 @@ namespace bjit::lift
             compareFlags(lane0(readXMM(first.reg.value)), floatOperand(second));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CVTSI2SS:
-            setLane0(b().emit(Opcode::IntToFloat, Type::F32, { readOperand(1, 32) }));
+            setLane0(b().emit(Opcode::IntToFloat, Type::F32, { readOperand(1, 32), vectorRoundingMode() }));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CVTTSS2SI:
             toInteger(true);
@@ -424,7 +424,7 @@ namespace bjit::lift
             toInteger(false);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CVTPI2PS: {
-            const Value converted = b().vector(Opcode::VIntToFloat, LaneFormat::I32x4, { vectorOperand(second, 8) });
+            const Value converted = b().vector(Opcode::VIntToFloat, LaneFormat::I32x4, { vectorOperand(second, 8), vectorRoundingMode() });
             writeXMM(first.reg.value, b().vector(Opcode::InsertLane, LaneFormat::I64x2, { readXMM(first.reg.value), lowHalf(converted) }, 0));
             return Outcome::Continue;
         }

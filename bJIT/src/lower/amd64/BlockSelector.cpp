@@ -3875,7 +3875,9 @@ namespace bjit::lower::amd64
             }
 
             // Whether an f80 may be computed where it is used: its one use, or every use of
-            // a register's read, comes before what it reads may change.
+            // a register's read, comes before what it reads may change. That is as late as
+            // the last op that may push it: a use computed where it is used in turn, such
+            // as a status word the block's end writes, computes it there.
             bool fusable(std::uint32_t value) const
             {
                 const Op& op = opOf(value);
@@ -3884,7 +3886,7 @@ namespace bjit::lower::amd64
                     return true;
                 }
                 const bool read = op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt;
-                return (m_Users[value] == 1 || read) && !clobberedBetween(value, lastUse(value));
+                return (m_Users[value] == 1 || read) && !clobberedBetween(value, std::max(lastUse(value), m_Reach[value]));
             }
 
             // The last op that computes value where it is used. A single or double narrowed
@@ -4470,11 +4472,22 @@ namespace bjit::lower::amd64
                     {
                         const std::optional<std::uint32_t> cell = newTemporaryCell();
                         const std::uint32_t size = widthOf(from.DataType) / 8;
-                        if (!cell || !isCurrent(from.Operands[1], slots::FPUControl) || !pushX87(from.Operands[0], depth))
+                        if (!cell || !pushX87(from.Operands[0], depth))
+                        {
+                            return false;
+                        }
+                        // In a control word of its own where the title's is another.
+                        const bool current = isCurrent(from.Operands[1], slots::FPUControl);
+                        const std::optional<x86::Mem> saved = current ? std::nullopt : switchControl(from.Operands[1], false, depth + 1);
+                        if (!current && !saved)
                         {
                             return false;
                         }
                         inst(x86::Inst::kIdFstp, { spillCell(*cell, size) });
+                        if (saved)
+                        {
+                            inst(x86::Inst::kIdFldcw, { *saved });
+                        }
                         inst(x86::Inst::kIdFld, { spillCell(*cell, size) });
                         return true;
                     }
@@ -4495,12 +4508,12 @@ namespace bjit::lower::amd64
                 case Opcode::FDiv: {
                     if (!isCurrent(op.Operands[2], slots::FPUControl))
                     {
-                        // In a constant control word of its own, both operands pushed first.
+                        // In a control word of its own, both operands pushed first.
                         if (!pushX87(op.Operands[0], depth) || !pushX87(op.Operands[1], depth + 1))
                         {
                             return false;
                         }
-                        const std::optional<x86::Mem> saved = switchControl(op.Operands[2], false);
+                        const std::optional<x86::Mem> saved = switchControl(op.Operands[2], false, depth + 2);
                         if (!saved)
                         {
                             return false;
@@ -4542,8 +4555,25 @@ namespace bjit::lower::amd64
                     inst(form.Popping, { x86::st1 });
                     return true;
                 }
-                case Opcode::FSqrt:
-                    return isCurrent(op.Operands[1], slots::FPUControl) && unary(x86::Inst::kIdFsqrt);
+                case Opcode::FSqrt: {
+                    if (isCurrent(op.Operands[1], slots::FPUControl))
+                    {
+                        return unary(x86::Inst::kIdFsqrt);
+                    }
+                    // In a control word of its own.
+                    if (!pushX87(op.Operands[0], depth))
+                    {
+                        return false;
+                    }
+                    const std::optional<x86::Mem> saved = switchControl(op.Operands[1], false, depth + 1);
+                    if (!saved)
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFsqrt, {});
+                    inst(x86::Inst::kIdFldcw, { *saved });
+                    return true;
+                }
                 case Opcode::FNeg:
                     return unary(x86::Inst::kIdFchs);
                 case Opcode::FAbs:
@@ -4553,12 +4583,12 @@ namespace bjit::lower::amd64
                     {
                         return unary(x86::Inst::kIdFrndint);
                     }
-                    // In a constant rounding of its own.
+                    // In a rounding of its own.
                     if (!pushX87(op.Operands[0], depth))
                     {
                         return false;
                     }
-                    const std::optional<x86::Mem> saved = switchControl(op.Operands[1], true);
+                    const std::optional<x86::Mem> saved = switchControl(op.Operands[1], true, depth + 1);
                     if (!saved)
                     {
                         return false;
@@ -4669,13 +4699,20 @@ namespace bjit::lower::amd64
                 }
             }
 
-            // The host's control word set to the constant environment mode names, a whole
-            // control word or, where rounding is, a rounding control in the title's: the
-            // title's kept in a cell, which FLDCW restores from after.
-            std::optional<x86::Mem> switchControl(std::uint32_t mode, bool rounding)
+            // The host's control word set to the environment mode names, a whole control word
+            // or, where rounding is, a rounding control in the title's: the title's kept in a
+            // cell, which FLDCW restores from after. A mode that is not a constant, such as
+            // one the passes left the block no write of, is computed above the pushed values
+            // the code calling it pushed.
+            std::optional<x86::Mem> switchControl(std::uint32_t mode, bool rounding, std::uint32_t pushed)
             {
                 const Op& op = opOf(mode);
-                const std::optional<std::uint32_t> cell = op.Code == Opcode::Const ? newTemporaryCell() : std::nullopt;
+                const bool constant = op.Code == Opcode::Const;
+                const std::optional<std::uint32_t> computed = constant ? std::optional<std::uint32_t>(Nothing) : above(pushed, [&]
+                {
+                    return compute(mode);
+                });
+                const std::optional<std::uint32_t> cell = computed ? newTemporaryCell() : std::nullopt;
                 if (!cell)
                 {
                     return std::nullopt;
@@ -4689,13 +4726,28 @@ namespace bjit::lower::amd64
                     const std::uint32_t reg = newRegister(RegisterClass::General);
                     inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), saved });
                     inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(~(3 << RoundingShift)) });
-                    inst(x86::Inst::kIdOr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>((op.Immediate & 3) << RoundingShift)) });
+                    if (constant)
+                    {
+                        inst(x86::Inst::kIdOr, { gpOf(reg, 32), Imm(static_cast<std::int64_t>((op.Immediate & 3) << RoundingShift)) });
+                    }
+                    else
+                    {
+                        const std::uint32_t field = newRegister(RegisterClass::General);
+                        copy(gpOf(field, 64), gpOf(*computed, 64));
+                        inst(x86::Inst::kIdAnd, { gpOf(field, 32), Imm(3) });
+                        inst(x86::Inst::kIdShl, { gpOf(field, 32), Imm(RoundingShift) });
+                        inst(x86::Inst::kIdOr, { gpOf(reg, 32), gpOf(field, 32) });
+                    }
                     garble(AllFlags);
                     inst(x86::Inst::kIdMov, { changed, gpOf(reg, 16) });
                 }
-                else
+                else if (constant)
                 {
                     inst(x86::Inst::kIdMov, { changed, Imm(static_cast<std::int64_t>(op.Immediate & 0xFFFF)) });
+                }
+                else
+                {
+                    inst(x86::Inst::kIdMov, { changed, gpOf(*computed, 16) });
                 }
                 inst(x86::Inst::kIdFldcw, { changed });
                 return saved;
@@ -4950,11 +5002,13 @@ namespace bjit::lower::amd64
                 }
                 std::uint32_t operand = Nothing;
                 InstId id = x86::Inst::kIdNone;
+                // The control word the store rounds in, where it is not the title's.
+                std::uint32_t mode = Nothing;
                 if (stored.Code == Opcode::FConvert && opOf(stored.Operands[0]).DataType == Type::F80)
                 {
                     if (!isCurrent(stored.Operands[1], slots::FPUControl))
                     {
-                        return false;
+                        mode = stored.Operands[1];
                     }
                     operand = stored.Operands[0];
                     id = x86::Inst::kIdFstp;
@@ -4985,7 +5039,16 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
+                const std::optional<x86::Mem> saved = mode == Nothing ? std::nullopt : switchControl(mode, false, 1);
+                if (mode != Nothing && !saved)
+                {
+                    return false;
+                }
                 inst(id, { *memory });
+                if (saved)
+                {
+                    inst(x86::Inst::kIdFldcw, { *saved });
+                }
                 if (!form.Stack)
                 {
                     pendMarks(form, size);
@@ -5164,6 +5227,59 @@ namespace bjit::lower::amd64
             }
 
             // XMM registers' values.
+
+            // Whether op, if it rounds, does so in MXCSR as the title's is now: its whole
+            // environment, or a conversion's rounding control.
+            bool roundsInTitleMXCSR(const Op& op) const
+            {
+                const bil::Shape shape = bil::info(op.Code).Shape;
+                const std::uint32_t mode = op.Operands[bil::info(op.Code).OperandCount - 1];
+                if (shape == bil::Shape::RoundedBinary || shape == bil::Shape::RoundedUnary)
+                {
+                    return isCurrent(mode, slots::MXCSR);
+                }
+                if (op.Code == Opcode::VIntToFloat || (op.Code == Opcode::IntToFloat && op.DataType == Type::F32))
+                {
+                    return isVectorRounding(mode);
+                }
+                return true;
+            }
+
+            // MXCSR set to the value mode, or where rounding is, to the title's with mode as
+            // its rounding control, which the code after rounds in: the title's kept in a
+            // cell, which LDMXCSR restores from after.
+            std::optional<x86::Mem> switchMXCSR(std::uint32_t mode, bool rounding)
+            {
+                const std::optional<std::uint32_t> computed = compute(mode);
+                const std::optional<std::uint32_t> cell = computed ? newTemporaryCell() : std::nullopt;
+                if (!cell)
+                {
+                    return std::nullopt;
+                }
+                const x86::Mem saved = spillCell(*cell, 4);
+                const x86::Mem changed = contextField(offsetof(ThreadContext, FloatSpill) + std::size_t{ *cell } * 16 + 4, 4);
+                inst(x86::Inst::kIdStmxcsr, { saved });
+                if (rounding)
+                {
+                    constexpr std::uint32_t RoundingShift = 13;
+                    const std::uint32_t reg = newRegister(RegisterClass::General);
+                    const std::uint32_t field = newRegister(RegisterClass::General);
+                    inst(x86::Inst::kIdMov, { gpOf(reg, 32), saved });
+                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(~(3 << RoundingShift)) });
+                    copy(gpOf(field, 64), gpOf(*computed, 64));
+                    inst(x86::Inst::kIdAnd, { gpOf(field, 32), Imm(3) });
+                    inst(x86::Inst::kIdShl, { gpOf(field, 32), Imm(RoundingShift) });
+                    inst(x86::Inst::kIdOr, { gpOf(reg, 32), gpOf(field, 32) });
+                    garble(AllFlags);
+                    inst(x86::Inst::kIdMov, { changed, gpOf(reg, 32) });
+                }
+                else
+                {
+                    inst(x86::Inst::kIdMov, { changed, gpOf(*computed, 32) });
+                }
+                inst(x86::Inst::kIdLdmxcsr, { changed });
+                return saved;
+            }
 
             // Whether value is MXCSR's rounding control, as FRound takes it.
             bool isVectorRounding(std::uint32_t value) const
@@ -5419,12 +5535,26 @@ namespace bjit::lower::amd64
                     return x86::Inst::kIdNone;
                 };
                 std::uint32_t reg = Nothing;
-                // An op that rounds does so in MXCSR, the host's, which must be the title's
-                // as the op reads it.
+                // An op that rounds does so in MXCSR, the host's: the title's as the op reads
+                // it, or else one of its own, which the host's is switched to around it. Its
+                // last operand is the whole environment, or for a conversion from integers, a
+                // rounding control.
                 const bil::Shape shape = bil::info(op.Code).Shape;
-                if ((shape == bil::Shape::RoundedBinary || shape == bil::Shape::RoundedUnary) && !isCurrent(op.Operands[bil::info(op.Code).OperandCount - 1], slots::MXCSR))
+                const std::uint32_t mode = op.Operands[bil::info(op.Code).OperandCount - 1];
+                const bool environment = shape == bil::Shape::RoundedBinary || shape == bil::Shape::RoundedUnary;
+                const bool rounding = op.Code == Opcode::VIntToFloat || (op.Code == Opcode::IntToFloat && op.DataType == Type::F32);
+                if ((environment || rounding) && mode != m_SwitchedMXCSR && !(environment ? isCurrent(mode, slots::MXCSR) : isVectorRounding(mode)))
                 {
-                    return std::nullopt;
+                    const std::optional<x86::Mem> saved = switchMXCSR(mode, rounding);
+                    if (!saved)
+                    {
+                        return std::nullopt;
+                    }
+                    m_SwitchedMXCSR = mode;
+                    const std::optional<std::uint32_t> computed = computeVector(value);
+                    m_SwitchedMXCSR = Nothing;
+                    inst(x86::Inst::kIdLdmxcsr, { *saved });
+                    return computed;
                 }
                 if (const InstId id = find(ScalarTable); id != x86::Inst::kIdNone && op.DataType == Type::F32)
                 {
@@ -5648,8 +5778,9 @@ namespace bjit::lower::amd64
                     m_Value[value] = reg;
                     return reg;
                 }
-                // A scalar op on the vector's own low lane, done in place, used nowhere else.
-                if (m_Users[part] == 1 && m_Value[part] == Nothing)
+                // A scalar op on the vector's own low lane, done in place, used nowhere else,
+                // where it rounds in MXCSR as the title's is.
+                if (m_Users[part] == 1 && m_Value[part] == Nothing && roundsInTitleMXCSR(partOp))
                 {
                     for (const auto& [code, id] : { std::pair{ Opcode::FAdd, x86::Inst::kIdAddss }, std::pair{ Opcode::FSub, x86::Inst::kIdSubss }, std::pair{ Opcode::FMul, x86::Inst::kIdMulss }, std::pair{ Opcode::FDiv, x86::Inst::kIdDivss }, std::pair{ Opcode::FMin, x86::Inst::kIdMinss }, std::pair{ Opcode::FMax, x86::Inst::kIdMaxss } })
                     {
@@ -7233,6 +7364,8 @@ namespace bjit::lower::amd64
             static thread_local inline std::vector<std::uint32_t> s_X87Stack;
             std::vector<std::uint32_t>& m_X87Stack = s_X87Stack;
             std::uint32_t m_X87Above = 0;
+            // The MXCSR value the host's is switched to, around the op computeVector selects.
+            std::uint32_t m_SwitchedMXCSR = Nothing;
             std::uint32_t m_SpillCount = 0;
             std::uint32_t m_TemporaryCount = 0;
             // The FloatSpill cell RFLAGS is kept in across an x87 instruction's bookkeeping,

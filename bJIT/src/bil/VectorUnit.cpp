@@ -1,4 +1,5 @@
 #include "bil/Estimate.hpp"
+#include "bil/Float80.hpp"
 #include "bil/HandlerTable.hpp"
 
 #include <algorithm>
@@ -493,12 +494,13 @@ namespace bjit::bil::handlers
         const Instruction* intToFloat(const Instruction* instruction, Frame& frame) noexcept
         {
             const LaneArray<std::uint32_t> value = toLaneArray<std::uint32_t>(frame.Values[instruction->Operands[0]]);
-            LaneArray<float> result;
+            const auto mode = static_cast<Rounding>(get<std::uint32_t>(frame, instruction->Operands[1]) & 3);
+            LaneArray<std::uint32_t> result;
             for (std::size_t i = 0; i < result.size(); i++)
             {
-                result[i] = static_cast<float>(static_cast<std::int32_t>(value[i]));
+                result[i] = Float80::toFloat32(Float80::fromInteger(static_cast<std::int32_t>(value[i])), mode);
             }
-            frame.Values[instruction->Result] = cellOf<float>(result);
+            frame.Values[instruction->Result] = cellOf<std::uint32_t>(result);
             return instruction + 1;
         }
 
