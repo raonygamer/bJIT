@@ -41,6 +41,26 @@ namespace bjit::lower::amd64
         // Operand 0 shifted by the immediate operand 1, left and right.
         ShiftLeft,
         ShiftRight,
+        // And right with its sign kept, and rotated left and right.
+        ShiftRightArithmetic,
+        RotateLeft,
+        RotateRight,
+        // The carry flag becomes bit operand 1, an immediate, of operand 0.
+        BitTest,
+        // Operand 0 becomes itself, operand 1 and the carry flag added, and itself less
+        // the two.
+        AddCarry,
+        SubBorrow,
+        // As SetEqual: overflow.
+        SetOverflow,
+        // Operand 0 becomes operand 1's Width bits sign-extended: 8 or 16 to 32, 8 or 16
+        // to 64, and 32 to 64.
+        MovSignExtend,
+        MovSignExtendFull,
+        MovSignExtendHalf,
+        // Operand 0 becomes the low half of its product with operand 1: of 16 bits or
+        // more.
+        Multiply,
         Count
     };
 

@@ -22,9 +22,10 @@ or plain decisions with better ones.
   in their slots, and no x87 value is in a host register. Demand, Dependence and Liveness
   come with the steps that first use them.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
-  slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `and`, `or`, `xor`,
-  `not` and `neg`; `zext` and `trunc`; `extract` and `insert`; the six integer comparisons;
-  `select` of the integer types and i1. Every other operation has its generic form.
+  slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
+  `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
+  `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
+  flags; `select` of the integer types and i1. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's

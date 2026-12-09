@@ -72,7 +72,18 @@ namespace bjit::lower::amd64
             x86::Inst::kIdSetle,
             x86::Inst::kIdCmovne,
             x86::Inst::kIdShl,
-            x86::Inst::kIdShr
+            x86::Inst::kIdShr,
+            x86::Inst::kIdSar,
+            x86::Inst::kIdRol,
+            x86::Inst::kIdRor,
+            x86::Inst::kIdBt,
+            x86::Inst::kIdAdc,
+            x86::Inst::kIdSbb,
+            x86::Inst::kIdSeto,
+            x86::Inst::kIdMovsx,
+            x86::Inst::kIdMovsx,
+            x86::Inst::kIdMovsxd,
+            x86::Inst::kIdImul
         };
 
         // The general register number as width bits of it: 8, 16, 32 or 64.

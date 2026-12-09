@@ -15,6 +15,7 @@ namespace bjit::lower::amd64
         constexpr std::uint32_t TwoInstructions = 2;
         constexpr std::uint32_t ThreeInstructions = 3;
         constexpr std::uint32_t FourInstructions = 4;
+        constexpr std::uint32_t FiveInstructions = 5;
         constexpr std::uint32_t SevenInstructions = 7;
 
         // The widths amd64 computes in: a write of the narrower clears the register's other
@@ -207,6 +208,22 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Condition), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
         }
 
+        // The carry or borrow in made the host's, the sum or difference with it made in the
+        // type's own bits, in a register of its own, and the result's low byte set where
+        // Condition holds of it: the carry or borrow out, or the overflow.
+        template <Code Instruction, Code Condition>
+        void expandCarried(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = operandType(source, index, 0);
+            const std::uint32_t result = define(source, index, target);
+            const std::uint32_t computed = target.Out.add(type);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::BitTest), HalfWidth, { operandOf(source, index, 2, target), immediateOperand(0) }, index);
+            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            target.Out.host(codeOf(Condition), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
+        }
+
         // The result becomes operand 2, then operand 1 where the condition is not zero.
         void expandSelect(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -223,6 +240,69 @@ namespace bjit::lower::amd64
         {
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+        }
+
+        // Whether the operation extends an operand of one of From to one of To.
+        template <bil::TypeMask From, bil::TypeMask To>
+        bool extends(const CoverSource& source, std::uint32_t index)
+        {
+            return bil::isIn(operandType(source, index, 0), From) && bil::isIn(source.Code.Operations[index].DataType, To);
+        }
+
+        // By Instruction, of the operand's bits; an i16's is extended to 32 and narrowed.
+        template <Code Instruction>
+        void expandSignExtend(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 0)));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            narrow(target.Out, result, type, index);
+        }
+
+        // Of an i1: 0, or every bit of the type, which is its negation.
+        void expandSignExtendBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::Neg), computedWidth(type), { virtualOperand(result, Access::ReadWrite) }, index);
+            narrow(target.Out, result, type, index);
+        }
+
+        // Whether the operation's operand at Position is a constant.
+        template <std::uint32_t Position>
+        bool hasConstant(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[Position]].Code == bil::Opcode::Const;
+        }
+
+        // A shift of reg by count bits, where there are any to shift by.
+        void shift(Builder& out, Code direction, std::uint8_t width, std::uint32_t reg, unsigned count, std::uint32_t index)
+        {
+            if (count != 0)
+            {
+                out.host(codeOf(direction), width, { virtualOperand(reg, Access::ReadWrite), immediateOperand(count) }, index);
+            }
+        }
+
+        // Whether it shifts an integer by a constant count.
+        bool shiftsByConstant(const CoverSource& source, std::uint32_t index)
+        {
+            return computes<bil::IntegerTypeMask>(source, index) && hasConstant<1>(source, index);
+        }
+
+        // By Instruction, in the type's own bits, by the count modulo them, as bIL counts:
+        // the host's instruction would take a count past them modulo its own 32 or 64.
+        template <Code Instruction>
+        void expandShiftByConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const auto count = static_cast<unsigned>(source.Code.Operations[operation.Operands[1]].Immediate % width);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            shift(target.Out, Instruction, static_cast<std::uint8_t>(width), result, count, index);
         }
 
         // To an i32: a mov of the low 32 bits, which clears the rest.
@@ -246,15 +326,6 @@ namespace bjit::lower::amd64
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
-        }
-
-        // A shift of reg by count bits, where there are any to shift by.
-        void shift(Builder& out, Code direction, std::uint8_t width, std::uint32_t reg, unsigned count, std::uint32_t index)
-        {
-            if (count != 0)
-            {
-                out.host(codeOf(direction), width, { virtualOperand(reg, Access::ReadWrite), immediateOperand(count) }, index);
-            }
         }
 
         // The field shifted down to bit 0. One that ends where its value's type does has
@@ -356,6 +427,25 @@ namespace bjit::lower::amd64
         constexpr Form LessSignedFormTable[] = { { "cmp, setl", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetLess> } };
         constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Code::SetLessEqual> } };
         constexpr Form SelectFormTable[] = { { "test, cmovnz", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect } };
+        // imul has no form of 8 bits: the product's low half is the same computed in more.
+        constexpr Form MulFormTable[] = { { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true> } };
+        constexpr Form ShiftLeftFormTable[] = { { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> } };
+        constexpr Form ShiftRightFormTable[] = { { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight> } };
+        constexpr Form ShiftRightArithmeticFormTable[] = { { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic> } };
+        constexpr Form RotateLeftFormTable[] = { { "rol by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateLeft> } };
+        constexpr Form RotateRightFormTable[] = { { "ror by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateRight> } };
+        // The types computed in 32 bits that a narrower one extends to.
+        constexpr bil::TypeMask HalfTypeMask = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32);
+        constexpr Form SignExtendFormTable[] = {
+            { "movsx", TwoInstructions, &extends<NarrowTypeMask, HalfTypeMask>, &expandSignExtend<Code::MovSignExtend> },
+            { "movsx to 64", OneInstruction, &extends<NarrowTypeMask, bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendFull> },
+            { "movsxd", OneInstruction, &extends<bil::maskOf(bil::Type::I32), bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendHalf> },
+            { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit }
+        };
+        constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::SetBelow> } };
+        constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::SetOverflow> } };
+        constexpr Form SubBorrowFormTable[] = { { "sbb, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Code::SetBelow> } };
+        constexpr Form SubOverflowFormTable[] = { { "sbb, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Code::SetOverflow> } };
 
         constexpr FormTable makeTable() noexcept
         {
@@ -385,6 +475,17 @@ namespace bjit::lower::amd64
             at(bil::Opcode::LessSigned) = LessSignedFormTable;
             at(bil::Opcode::LessEqualSigned) = LessEqualSignedFormTable;
             at(bil::Opcode::Select) = SelectFormTable;
+            at(bil::Opcode::Mul) = MulFormTable;
+            at(bil::Opcode::ShiftLeft) = ShiftLeftFormTable;
+            at(bil::Opcode::ShiftRight) = ShiftRightFormTable;
+            at(bil::Opcode::ShiftRightArithmetic) = ShiftRightArithmeticFormTable;
+            at(bil::Opcode::RotateLeft) = RotateLeftFormTable;
+            at(bil::Opcode::RotateRight) = RotateRightFormTable;
+            at(bil::Opcode::SignExtend) = SignExtendFormTable;
+            at(bil::Opcode::AddCarry) = AddCarryFormTable;
+            at(bil::Opcode::AddOverflow) = AddOverflowFormTable;
+            at(bil::Opcode::SubBorrow) = SubBorrowFormTable;
+            at(bil::Opcode::SubOverflow) = SubOverflowFormTable;
             return table;
         }
 

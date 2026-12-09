@@ -710,7 +710,7 @@ namespace bjit::tests
         {
             BothWays both;
             const ThreadContext start = startingState();
-            constexpr std::array<bil::Opcode, 5> BinaryTable = { bil::Opcode::Add, bil::Opcode::Sub, bil::Opcode::And, bil::Opcode::Or, bil::Opcode::Xor };
+            constexpr std::array<bil::Opcode, 6> BinaryTable = { bil::Opcode::Add, bil::Opcode::Sub, bil::Opcode::Mul, bil::Opcode::And, bil::Opcode::Or, bil::Opcode::Xor };
             constexpr std::array<bil::Opcode, 2> UnaryTable = { bil::Opcode::Neg, bil::Opcode::Not };
             std::uint32_t failures = 0;
             for (const bil::Type type : IntegerTable)
@@ -782,6 +782,79 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
+        });
+
+        const TestCase s_CarryFormsAgree("amd64's carry and overflow forms leave what the interpreter leaves, with a carry in and without", []
+        {
+            BothWays both;
+            const ThreadContext start = startingState();
+            constexpr std::array<bil::Opcode, 4> FlagTable = { bil::Opcode::AddCarry, bil::Opcode::AddOverflow, bil::Opcode::SubBorrow, bil::Opcode::SubOverflow };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : IntegerTable)
+            {
+                for (const std::uint64_t left : ValueTable)
+                {
+                    for (const std::uint64_t right : ValueTable)
+                    {
+                        for (const std::uint64_t carry : { 0, 1 })
+                        {
+                            failures += static_cast<std::uint32_t>(std::ranges::count(FlagTable, false, [&](bil::Opcode code)
+                            {
+                                return formed(both, start, [&](bil::Builder& b)
+                                {
+                                    keep(b, b.flag(code, b.constant(type, cut(left, type)), b.constant(type, cut(right, type)), b.constant(bil::Type::I1, carry)), bil::Type::I1);
+                                });
+                            }));
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
+        const TestCase s_ShiftFormsAgree("amd64's sign-extension and constant-shift forms leave what the interpreter leaves, counts past the type's bits too", []
+        {
+            BothWays both;
+            const ThreadContext start = startingState();
+            constexpr std::array<bil::Opcode, 5> ShiftTable = { bil::Opcode::ShiftLeft, bil::Opcode::ShiftRight, bil::Opcode::ShiftRightArithmetic, bil::Opcode::RotateLeft, bil::Opcode::RotateRight };
+            constexpr std::array<std::uint64_t, 12> CountTable = { 0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65 };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : IntegerTable)
+            {
+                for (const std::uint64_t value : ValueTable)
+                {
+                    for (const std::uint64_t count : CountTable)
+                    {
+                        failures += static_cast<std::uint32_t>(std::ranges::count(ShiftTable, false, [&](bil::Opcode code)
+                        {
+                            return formed(both, start, [&](bil::Builder& b)
+                            {
+                                keep(b, b.binary(code, b.constant(type, cut(value, type)), b.constant(type, cut(count, type))), type);
+                            });
+                        }));
+                    }
+                    for (const bil::Type from : BitTable)
+                    {
+                        if (bil::bitWidth(from) < bil::bitWidth(type))
+                        {
+                            failures += formed(both, start, [&](bil::Builder& b)
+                            {
+                                keep(b, b.convert(bil::Opcode::SignExtend, type, b.constant(from, cut(value, from))), type);
+                            })
+                                            ? 0
+                                            : 1;
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            // A count that is not a constant is its handler's still: that, and the jump.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EDX, b.binary(bil::Opcode::ShiftLeft, b.getState(lift::slots::EAX), b.getState(lift::slots::ECX)));
+            b.jump(0x12000);
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump + 1));
         });
 
         const TestCase s_BitFieldFormsAgree("amd64's truncation, extract and insert forms leave what the interpreter leaves, of every field", []

@@ -69,6 +69,7 @@ namespace bjit::lower::amd64
         constexpr FlagEffect Leaves = FlagEffect::Leaves;
         constexpr FlagEffect Writes = FlagEffect::Writes;
         constexpr FlagEffect Reads = FlagEffect::Reads;
+        constexpr FlagEffect ReadsAndWrites = FlagEffect::ReadsAndWrites;
         // A register or memory; a register; an immediate.
         constexpr OperandKinds Place = RegisterKind | MemoryKind;
         constexpr OperandKinds Reg = RegisterKind;
@@ -97,6 +98,17 @@ namespace bjit::lower::amd64
             { "cmovnz", 2, { RW, R }, {}, Reads, { Reg, Place } },
             { "shl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
             { "shr", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "sar", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "rol", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "ror", 2, { RW, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "bt", 2, { R, R }, { 0, 8 }, Writes, { Place, Imm } },
+            { "adc", 2, { RW, R }, {}, ReadsAndWrites, { Place } },
+            { "sbb", 2, { RW, R }, {}, ReadsAndWrites, { Place } },
+            { "seto", 1, { RW }, { 8 }, Reads, { Reg } },
+            { "movsx", 2, { W, R }, { 32 }, Leaves, { Reg, Place } },
+            { "movsx64", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
+            { "movsxd", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
+            { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
         } };
 
         // Registers no edge has guest state in but as a home, which holds nothing between
