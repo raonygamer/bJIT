@@ -236,10 +236,15 @@ namespace bjit::lower
         // To the block at the guest address the host's exit target register holds, found
         // in the table of the blocks that indirect branches reach, or through the
         // dispatcher where the table has none for it. Guest state is as at a linked exit.
-        Indirect
+        Indirect,
+        // Through the dispatcher, to the guest address Detail, which nothing links.
+        Dispatched,
+        // Through the dispatcher, with the thread stopped as Block::Stops' entry Detail
+        // says: where an operation of the block's stops it.
+        Stop
     };
 
-    constexpr std::size_t ExitCodeCount = 4;
+    constexpr std::size_t ExitCodeCount = 6;
 
     enum class ExitCondition : std::uint8_t
     {
@@ -294,6 +299,15 @@ namespace bjit::lower
         Address Source = 0;
     };
 
+    // A stop of the thread's that an exit of the block's makes: why, which fault where it
+    // is one, and the guest instruction it is at.
+    struct StopRecord
+    {
+        StopReason Reason = StopReason::None;
+        FaultKind Fault = FaultKind::AccessViolation;
+        Address Source = 0;
+    };
+
     struct Block
     {
         // The guest address the block starts at.
@@ -302,6 +316,7 @@ namespace bjit::lower
         std::vector<Instruction> Instructions;
         std::vector<Marker> Markers;
         std::vector<GenericCall> Calls;
+        std::vector<StopRecord> Stops;
         // How many labels it has, numbered from 0.
         std::uint32_t LabelCount = 0;
     };

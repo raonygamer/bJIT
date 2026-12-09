@@ -86,6 +86,25 @@ namespace bjit::lower
         target.Out.exit(ExitCode::Indirect, ExitCondition::Always, index);
     }
 
+    void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
+        target.Out.exit(ExitCode::Dispatched, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
+    }
+
+    void exitStopping(const CoverSource& source, std::uint32_t index, CoverTarget& target, StopReason reason, FaultKind fault)
+    {
+        synchronize(target.Out, source.Target, target.Edge.Within, target.Edge.Dispatched, index);
+        target.Out.stop({ .Reason = reason, .Fault = fault, .Source = source.Code.Operations[index].Source }, index);
+    }
+
+    void expandStop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        // As the interpreter's handler records it: a stop that is no fault has the first
+        // of the faults' kinds.
+        exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
+    }
+
     std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)
     {
         const std::size_t count = source.Code.Operations.size();
@@ -93,7 +112,7 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
         }
-        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .LabelCount = 0 }, .GenericForms = 0 };
+        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .LabelCount = 0 }, .GenericForms = 0 };
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
         std::uint32_t landing = NoLabel;

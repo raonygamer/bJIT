@@ -481,6 +481,15 @@ namespace bjit::lower::amd64
             target.Out.bind(stays);
         }
 
+        // The exit that stops the thread with the operation's fault, jumped over where the
+        // condition is clear.
+        void expandFaultIf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t goesOn = jumpWhereClear(source, index, target);
+            exitStopping(source, index, target, StopReason::Fault, static_cast<FaultKind>(source.Code.Operations[index].Immediate));
+            target.Out.bind(goesOn);
+        }
+
         constexpr Form ConstantFormTable[] = { { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant } };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
@@ -493,6 +502,9 @@ namespace bjit::lower::amd64
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, jz, linked exits", FourInstructions, &matchesExit, &expandBranch } };
         constexpr Form ExitIfFormTable[] = { { "test, jz, linked exit", ThreeInstructions, &matchesExit, &expandExitIf } };
+        constexpr Form FaultIfFormTable[] = { { "test, jz, stop", ThreeInstructions, &matchesExit, &expandFaultIf } };
+        constexpr Form ExitFormTable[] = { DispatchedExitForm };
+        constexpr Form StopFormTable[] = { StopForm };
         constexpr Form CallFormTable[] = { LinkedCallForm };
         constexpr Form IndirectFormTable[] = { IndirectJumpForm };
         constexpr Form CallIndirectFormTable[] = { IndirectCallForm };
@@ -562,6 +574,9 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Jump) = JumpFormTable;
             at(bil::Opcode::Branch) = BranchFormTable;
             at(bil::Opcode::ExitIf) = ExitIfFormTable;
+            at(bil::Opcode::FaultIf) = FaultIfFormTable;
+            at(bil::Opcode::Exit) = ExitFormTable;
+            at(bil::Opcode::Stop) = StopFormTable;
             at(bil::Opcode::Call) = CallFormTable;
             at(bil::Opcode::Indirect) = IndirectFormTable;
             at(bil::Opcode::CallIndirect) = CallIndirectFormTable;

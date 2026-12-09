@@ -28,8 +28,9 @@ or plain decisions with better ones.
   flags; `select` of the integer types and i1; `load` and `store` of the integer types, but
   a device's; `jump` and `call`, a linked exit; `branch`, a test and a jump between two
   linked exits; `exitif`, a linked exit jumped over; `indirect`, `callindirect` and
-  `return`, an exit by the table of indirect entries. Every other operation has its
-  generic form.
+  `return`, an exit by the table of indirect entries; `exit`, an exit through the
+  dispatcher; `stop`, and `faultif` where its condition is set, an exit that makes the
+  stop the thread's. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
@@ -37,7 +38,8 @@ or plain decisions with better ones.
 - A jump is a linked exit, and so are a call, a branch's two ways and an exitif's: the
   dispatcher links each to the next block's code, as it links directly translated blocks.
   Returns and indirect branches find their block in the table of indirect entries. The
-  other ways out of a block (`exit`, `stop`, a fault) leave through the dispatcher. Hooked and watched instructions go through the direct translator's hook stub
+  other ways out of a block (`exit`, `stop`, a fault) leave through the dispatcher, by
+  code of the block's own: every terminator has a form. Hooked and watched instructions go through the direct translator's hook stub
   and patch points, with the state at its homes around them.
 - A translation rule's bIL applies wherever blocks are lifted, lowered or interpreted. Code
   translated directly takes only a rule's amd64 form: the two keep the x87's registers in
@@ -229,7 +231,9 @@ tags and condition bits, and the MMX registers, which bIL keeps apart from them.
 The plain Boundary has every part in its slot within the block: it stores the homes there at
 entry, and around a hooked or watched instruction loads them back and stores them again. An
 exit through the dispatcher leaves with the state in the context, by the stubs' leave, and
-loads nothing. Residency, the optimization, leaves parts where they are: home registers
+loads nothing: an exit as a handler recorded it, an `exit`'s, for its target, and one that
+stops the thread, whose code makes the stop the thread's from the block's record of it
+(why, which fault, at which guest instruction), as a recorded one is made. Residency, the optimization, leaves parts where they are: home registers
 through the block and its linked exits (2c), x87 values on the host's stack (5b).
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a

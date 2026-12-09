@@ -55,6 +55,17 @@ namespace bjit::lower
         instruction.Operation = operation;
     }
 
+    void Builder::stop(const StopRecord& record, std::uint32_t operation)
+    {
+        Instruction& instruction = m_Block.Instructions.emplace_back();
+        instruction.Kind = InstructionKind::Exit;
+        instruction.Exit = ExitCode::Stop;
+        instruction.Condition = ExitCondition::Always;
+        instruction.Detail = static_cast<std::uint32_t>(m_Block.Stops.size());
+        instruction.Operation = operation;
+        m_Block.Stops.push_back(record);
+    }
+
     std::uint32_t Builder::label()
     {
         return m_Block.LabelCount++;

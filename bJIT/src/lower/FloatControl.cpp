@@ -25,7 +25,7 @@ namespace bjit::lower
         // control values as they are, in ExitCode's order. A linked one and one to a
         // computed address leave with the guest's in their homes, where the boundary has
         // them.
-        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false };
+        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false, true, true };
 
         // An exit taken where a call ended the block has the values the call was given.
         bool whereLeft(const Instruction& instruction)

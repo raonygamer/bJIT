@@ -987,7 +987,7 @@ namespace bjit::tests
                         return false;
                     }
                 }
-                return left.EIP == right.EIP && left.Stop == right.Stop;
+                return left.EIP == right.EIP && left.Stop == right.Stop && left.Fault == right.Fault && left.FaultAddress == right.FaultAddress;
             }
 
             asmjit::JitRuntime m_Runtime;
@@ -1833,6 +1833,135 @@ namespace bjit::tests
                         BJIT_CHECK(exit.Target == (block.Operations.back().Code == bil::Opcode::Call ? 0x12000 : target));
                     }
                 }
+            }
+        });
+
+        // edx = 1, a fault where ZF is set, then edx = 2 and a jump.
+        bil::Block faultingBlock()
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
+            b.setSource(0x11002);
+            b.faultIf(b.getState(lift::slots::ZF), FaultKind::Arithmetic);
+            b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
+            b.jump(0x12000);
+            return block;
+        }
+
+        // The ways a block leaves through the dispatcher with nothing to link.
+        constexpr std::array<BlockEnd, 2> DispatchedEndTable = {
+            [](bil::Builder& b)
+        {
+            b.exit(0x12000);
+        },
+            [](bil::Builder& b)
+        {
+            b.stop(StopReason::UnsupportedInstruction);
+        }
+        };
+
+        const TestCase s_CoversStops("An exit's form leaves through the dispatcher for its target, and a stop's and a faultif's with the stop the thread's", []
+        {
+            const Host& host = amd64::host();
+            // The exits are always taken, and a stop's record is the block's.
+            BJIT_CHECK(violationOf([](Block&, Builder& builder)
+            {
+                builder.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            }).empty());
+            BJIT_CHECK(violationOf([](Block&, Builder& builder)
+            {
+                builder.stop({ .Reason = StopReason::Fault, .Fault = FaultKind::Arithmetic, .Source = 0x11000 });
+            }).empty());
+            BJIT_CHECK(violationOf([](Block& block, Builder& builder)
+            {
+                builder.stop({ .Reason = StopReason::Fault, .Fault = FaultKind::Arithmetic, .Source = 0x11000 });
+                block.Instructions.back().Detail = 7;
+            }) == "stop 7 is not in the block");
+            BJIT_CHECK(violationOf([](Block&, Builder& builder)
+            {
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+                builder.exit(ExitCode::Dispatched, ExitCondition::Ended, NoOperation, 0x12000);
+                builder.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            }) == "an exit through the dispatcher is not always taken");
+            BJIT_CHECK(violationOf([](Block& block, Builder& builder)
+            {
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+                builder.stop({ .Reason = StopReason::Fault, .Fault = FaultKind::Arithmetic, .Source = 0x11000 });
+                block.Instructions.back().Condition = ExitCondition::Ended;
+                builder.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            }) == "an exit that stops the thread is not always taken");
+
+            // What cover makes of a block, and the stages after it.
+            const auto textOf = [&](const bil::Block& block, bool lowered) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+                if (lowered)
+                {
+                    Log log;
+                    const auto all = lower::lower(source, {}, amd64::forms(), log, false);
+                    BJIT_CHECK(all && verify(all->Code, host, true));
+                    return all ? print(all->Code, host) : std::string();
+                }
+                const auto covered = cover(source, {}, boundary(host), amd64::forms());
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.Calls.empty());
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            constexpr std::string_view Dispatched = "  exit dispatched 0x00012000\n";
+            constexpr std::string_view Stopped = "  exit stop reason 2 fault 0 at 0x00011000\n";
+            constexpr std::string_view Faulted = "  exit stop reason 1 fault 2 at 0x00011002\n";
+            // They leave by the stubs' leave, with the host's control values, which
+            // FloatControl loads before each.
+            const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n  copy fcw, [r15{:+#x}]:2\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)), static_cast<std::int32_t>(offsetof(ThreadContext, HostFPUControl)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), false).ends_with(Dispatched));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), true).ends_with(controls + std::string(Dispatched)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), false).ends_with(Stopped));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true).ends_with(controls + std::string(Stopped)));
+            const std::string faulting = textOf(faultingBlock(), false);
+            BJIT_CHECK(faulting.find("  jz L0\n" + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(faulting.ends_with(linkedExit(0x12000)));
+            BJIT_CHECK(textOf(faultingBlock(), true).find("  jz L0\n" + controls + std::string(Faulted) + "L0:\n") != std::string::npos);
+        });
+
+        const TestCase s_StopFormsAgree("amd64's exit, stop and faultif forms leave the block as the interpreter does, the stop the thread's", []
+        {
+            BothWays both;
+            const ThreadContext clear = startingState();
+            ThreadContext set = clear;
+            set.EFLAGS |= 0x40;
+            for (const BlockEnd ends : DispatchedEndTable)
+            {
+                const bil::Block block = endingBlock(ends);
+                BJIT_CHECK(bil::verify(block));
+                BJIT_CHECK(both.agree(block, clear, amd64::forms(), AllFormed));
+                // The same block by the generic form alone is what both stand on.
+                BJIT_CHECK(both.agree(block, clear, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
+            }
+            const bil::Block faulting = faultingBlock();
+            BJIT_CHECK(bil::verify(faulting));
+            for (const ThreadContext& start : { clear, set })
+            {
+                BJIT_CHECK(both.agree(faulting, start, amd64::forms(), AllFormed));
+                BJIT_CHECK(both.agree(faulting, start, FormTable{}, static_cast<std::uint32_t>(faulting.Operations.size())));
+            }
+            // What the lowered code agreed with: the fault stops the thread at its
+            // instruction, with what the block had done by then.
+            const auto prepared = bil::Interpreter::prepare(faulting);
+            BJIT_CHECK(prepared);
+            if (prepared)
+            {
+                bil::Interpreter interpreter;
+                ThreadContext context = set;
+                const bil::BlockExit exit = interpreter.run(*prepared, &context);
+                BJIT_CHECK(exit.Kind == bil::ExitKind::Stop && exit.Reason == StopReason::Fault && exit.Fault == FaultKind::Arithmetic && exit.Source == 0x11002);
+                BJIT_CHECK(context.GPR[lift::slots::EDX] == 1);
             }
         });
 

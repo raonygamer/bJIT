@@ -161,8 +161,8 @@ namespace bjit::lower
 
         // Whether an exit of each code is taken only always, in ExitCode's order, and what
         // it is in what the verifier says.
-        constexpr std::array<bool, ExitCodeCount> AlwaysTable = { false, true, true, true };
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "as recorded", "with the stop the thread's", "by a linked jump", "to a computed address" };
+        constexpr std::array<bool, ExitCodeCount> AlwaysTable = { false, true, true, true, true, true };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "as recorded", "with the stop the thread's", "by a linked jump", "to a computed address", "through the dispatcher", "that stops the thread" };
 
         Problem checkExit(const Block& block, const Host&, std::uint32_t index, const Progress& progress)
         {
@@ -185,6 +185,10 @@ namespace bjit::lower
             if (AlwaysTable[code] && instruction.Condition != ExitCondition::Always)
             {
                 return std::format("an exit {} is not always taken", ExitNameTable[code]);
+            }
+            if (instruction.Exit == ExitCode::Stop && instruction.Detail >= block.Stops.size())
+            {
+                return std::format("stop {} is not in the block", instruction.Detail);
             }
             if (instruction.Exit == ExitCode::Indirect && !progress.TargetHeld)
             {

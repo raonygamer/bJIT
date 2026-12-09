@@ -34,6 +34,9 @@ namespace bjit::lower
         // An exit, for target where its code has one.
         void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation, Address target = 0);
 
+        // The exit that stops the thread as the record says.
+        void stop(const StopRecord& record, std::uint32_t operation = NoOperation);
+
         // An instruction of the host's, by its code there, on operands of width bits. One
         // that accesses the guest's memory names the label it goes on at if it faults.
         void host(std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);

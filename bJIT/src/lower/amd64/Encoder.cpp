@@ -487,10 +487,44 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The guest's state is in the context, and so is the address it goes on at
+            // from here: the stubs' leave drops the frame.
+            Problem exitDispatched(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit through the dispatcher is not always taken";
+                }
+                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), instruction.Detail);
+                m_Assembler.jmp(imm(m_Environment.LeaveStub));
+                return std::nullopt;
+            }
+
+            // The stop made the thread's, as leaveAsRecorded makes one a handler recorded.
+            Problem exitStop(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit that stops the thread is not always taken";
+                }
+                if (instruction.Detail >= m_Lowering.Code.Stops.size())
+                {
+                    return std::format("stop {} is not in the block", instruction.Detail);
+                }
+                const StopRecord& record = m_Lowering.Code.Stops[instruction.Detail];
+                static_assert(sizeof(ThreadContext::EIP) == 4 && sizeof(ThreadContext::Fault) == 4 && sizeof(ThreadContext::FaultAddress) == 4 && sizeof(ThreadContext::Stop) == 4);
+                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), record.Source);
+                m_Assembler.mov(contextField(offsetof(ThreadContext, Fault), 4), static_cast<std::uint32_t>(record.Fault));
+                m_Assembler.mov(contextField(offsetof(ThreadContext, FaultAddress), 4), 0);
+                m_Assembler.mov(contextField(offsetof(ThreadContext, Stop), 4), static_cast<std::uint32_t>(record.Reason));
+                m_Assembler.jmp(imm(m_Environment.LeaveStub));
+                return std::nullopt;
+            }
+
             Problem exit(const Instruction& instruction)
             {
                 // In ExitCode's order.
-                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect };
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect, &Encoder::exitDispatched, &Encoder::exitStop };
                 return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
             }
 

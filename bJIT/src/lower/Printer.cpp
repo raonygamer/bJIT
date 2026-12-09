@@ -12,7 +12,7 @@ namespace bjit::lower
     namespace
     {
         // In ExitCode's order.
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect" };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect", "dispatched", "stop" };
 
         std::string printNone(const Operand&, const Host&)
         {
@@ -92,10 +92,35 @@ namespace bjit::lower
             return text;
         }
 
-        std::string printExit(const Block&, const Instruction& instruction, const Host&)
+        std::string printNoDetail(const Block&, const Instruction&)
         {
-            const std::string target = instruction.Exit == ExitCode::Linked ? std::format(" 0x{:08X}", instruction.Detail) : std::string();
-            return std::format("exit {}{}{}", ExitNameTable[static_cast<std::size_t>(instruction.Exit)], target, instruction.Condition == ExitCondition::Ended ? " if ended" : "");
+            return {};
+        }
+
+        // The guest address an exit leaves for.
+        std::string printTarget(const Block&, const Instruction& instruction)
+        {
+            return std::format(" 0x{:08X}", instruction.Detail);
+        }
+
+        // Why the thread stops, and where: the reason's and the fault's numbers.
+        std::string printStop(const Block& block, const Instruction& instruction)
+        {
+            if (instruction.Detail >= block.Stops.size())
+            {
+                return std::format(" unknown{}", instruction.Detail);
+            }
+            const StopRecord& record = block.Stops[instruction.Detail];
+            return std::format(" reason {} fault {} at 0x{:08X}", static_cast<std::uint32_t>(record.Reason), static_cast<std::uint32_t>(record.Fault), record.Source);
+        }
+
+        // What an exit's Detail is, in ExitCode's order.
+        constexpr std::array<std::string (*)(const Block&, const Instruction&), ExitCodeCount> ExitDetailTable = { &printNoDetail, &printNoDetail, &printTarget, &printNoDetail, &printTarget, &printStop };
+
+        std::string printExit(const Block& block, const Instruction& instruction, const Host&)
+        {
+            const auto code = static_cast<std::size_t>(instruction.Exit);
+            return std::format("exit {}{}{}", ExitNameTable[code], ExitDetailTable[code](block, instruction), instruction.Condition == ExitCondition::Ended ? " if ended" : "");
         }
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)

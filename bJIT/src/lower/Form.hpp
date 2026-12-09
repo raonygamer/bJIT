@@ -92,4 +92,19 @@ namespace bjit::lower
     inline constexpr Form IndirectJumpForm{ .Name = "indirect jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
     inline constexpr Form IndirectCallForm{ .Name = "indirect call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
     inline constexpr Form ReturnForm{ .Name = "return", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
+
+    // An exit's, which nothing links: guest state brought to where the boundary has it at
+    // an exit through the dispatcher, then that exit, for the operation's target.
+    void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form DispatchedExitForm{ .Name = "dispatched exit", .Cost = 1, .Matches = &matchesExit, .Expand = &expandDispatchedExit };
+
+    // What a form that stops the thread at the operation at index ends with: guest state
+    // brought to where the boundary has it at an exit through the dispatcher, then the
+    // exit that stops the thread, for the reason, with the fault where it is one, at the
+    // operation's source instruction.
+    void exitStopping(const CoverSource& source, std::uint32_t index, CoverTarget& target, StopReason reason, FaultKind fault);
+
+    // A stop's: that exit, for the operation's reason.
+    void expandStop(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form StopForm{ .Name = "stop", .Cost = 1, .Matches = &matchesExit, .Expand = &expandStop };
 }
