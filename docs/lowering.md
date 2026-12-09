@@ -463,6 +463,19 @@ the call does not change, where it has one.
 Each part is measured on release builds against `benchmarks/baseline-amd64.txt`: the
 direct translator's speed is the goal, and then to pass it.
 
+Measured at 2d-2b (2026-12-09, `bJITBenchmark`, one core): the macro program's warm pass
+is 52.5 ms lowered against 77.7 ms with `--without=registers` and 5.3 ms directly
+translated, so allocation takes a third off and lowered code is still ten times the
+direct translator's. Allocation is not what the rest is: a block still stores and loads
+the flags, the vector registers and both control registers at its edges and around every
+generic call, and the flags are bytes in the context between. That traffic also makes
+the micro kernels unsteady: `alu chain` runs a third fewer instructions allocated and
+takes 52 ns against 21 ns, because with fewer stores between them the processor pairs
+the load of the flags' quadword (`push`, `popfq`) and of the control word (`fldcw`) with
+the stores before them, wrongly, and restarts at each, twice a pass
+(`bp_redirects.ex_redir` on Zen 5). It goes with the traffic: the flags kept in the
+host's, and FloatControl's known values.
+
 ## Frame and faults
 
 A block has a frame on the host's stack, below the return frames: the interpreter's frame,
