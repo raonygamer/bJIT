@@ -48,6 +48,7 @@ set(BJIT_SOURCES
     src/lower/Boundary.cpp
     src/lower/Builder.cpp
     src/lower/Cover.cpp
+    src/lower/Demand.cpp
     src/lower/FloatControl.cpp
     src/lower/Lowering.cpp
     src/lower/Placement.cpp

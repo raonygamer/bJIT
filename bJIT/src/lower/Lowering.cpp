@@ -53,7 +53,7 @@ namespace bjit::lower
     {
         const Address start = source.Code.Start;
         const Boundary edges = boundary(source.Target);
-        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly);
+        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand));
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));

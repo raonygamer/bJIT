@@ -114,13 +114,16 @@ namespace bjit
         // A condition read from the host's flags where they still hold it. Without it,
         // every condition is made a value in a register, and read from that.
         Flags = 1u << 1,
+        // A value its form leaves in the host's flags made in a register only where
+        // something reads it from one. Without it, every such value has its register.
+        Demand = 1u << 2,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7;
 
-    // The name an optimization is chosen by, "forms" and "flags"; and the one of that
+    // The name an optimization is chosen by, "forms", "flags" and "demand"; and the one of that
     // name, or zero where there is none.
     BJIT_API std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept;
     BJIT_API LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept;

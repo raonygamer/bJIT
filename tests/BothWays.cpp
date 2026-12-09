@@ -118,6 +118,11 @@ namespace bjit::tests
         {
             return "without flags: " + *plain;
         }
+        constexpr LoweringOptimizations PlainDemand = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Demand);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainDemand))
+        {
+            return "without demand: " + *plain;
+        }
         return std::nullopt;
     }
 

@@ -58,7 +58,7 @@ namespace bjit::lower
         }
     }
 
-    const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric };
+    const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric, .ConditionsRead = 0, .Left = ConditionLeft::None };
 
     bool matchesExit(const CoverSource&, std::uint32_t)
     {
@@ -105,7 +105,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms)
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded)
     {
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
@@ -116,8 +116,20 @@ namespace bjit::lower
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
         std::vector<FlagRead> conditionOf(count);
+        // Every operation's form, then what the forms need of one another's values: a
+        // form is chosen by the source alone, so the demand is of forms that stand.
+        std::vector<const Form*> chosen(count, nullptr);
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            chosen[index] = choose(source, index, forms);
+            if (chosen[index] == nullptr)
+            {
+                return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
+            }
+        }
+        const Demand wanted = demand(source, chosen, !demanded);
         std::uint32_t landing = NoLabel;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Landing = landing, .Edge = boundary };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landing = landing, .Edge = boundary };
         const Host& host = source.Target;
         synchronize(out, host, boundary.Entry, boundary.Within);
         std::size_t marked = 0;
@@ -143,11 +155,7 @@ namespace bjit::lower
         {
             // Before the terminator, every instruction left: nothing follows it.
             mark(index + 1 == count ? UINT32_MAX : source.Code.Operations[index].Source);
-            const Form* form = choose(source, index, forms);
-            if (form == nullptr)
-            {
-                return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
-            }
+            const Form* form = chosen[index];
             form->Expand(source, index, target);
             if (form == &GenericForm)
             {

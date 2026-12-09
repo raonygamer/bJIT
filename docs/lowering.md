@@ -19,15 +19,17 @@ or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, Settle, FloatControl, Placement, Verifier, the amd64
   Encoder. Schedule and Stacking have nothing to do yet: bIL's order stands, and no x87
-  value is in a host register. Demand, Dependence and Liveness come with the steps that
-  first use them.
+  value is in a host register. Demand has its first part, below; Dependence and Liveness
+  come with the steps that first use them.
 - Settle reads a condition from the host's flags where they still hold it, and from a
   value otherwise; `LoweringOptimization::Flags` switches that off (`--without=flags`),
   which leaves every condition a value. The comparisons and the carry and overflow forms
   name the flags they leave and the value they make of them; a `branch`, an `exitif`, a
   `faultif` and a `select` read such a condition by its flags register, and an i1's `not`
-  hands the flags on by the opposite condition. Every form still makes its value: one
-  nothing reads is Demand's to leave out.
+  hands the flags on by the opposite condition.
+- Demand has a value its form leaves in the flags made in a register only where a form
+  reads it from one; `LoweringOptimization::Demand` switches that off
+  (`--without=demand`), which leaves every such value its register.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
@@ -224,6 +226,16 @@ must happen where they are (state, memory, exits), are roots; others may be fold
 user's form. It picks the cheapest tiling by dynamic programming, and every operation is
 covered exactly once.
 
+Demand is what the users of each value need of it, computed once every operation has its
+form, which the source alone chooses. So far it is of conditions: a form says which
+operands it reads from the host's flags where they are in them (`ConditionsRead`), and
+whether it leaves its result there, as its own instruction's condition or as its
+operand's (`Left`). A value is conditional where its form leaves it so, and registered
+where any form reads it otherwise; a form that leaves a condition makes the value's
+register only where it is registered. A read Settle cannot keep still finds a value:
+Settle makes one where the flags register is left. The plain version has every value
+registered.
+
 The fallback is built in: **every bIL operation has a generic form**, shared by every host,
 which runs the operation's interpreter handler as the interpreter's loop does: a call with
 the operation as the interpreter prepares it and a frame whose cells are the spill slots of
@@ -390,8 +402,8 @@ Every phase step passes, before it is pushed:
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
-   script's `generic` modes run lowered `--without=forms`, and `plain-flags`
-   `--without=flags`, with coherence.
+   script's `generic` modes run lowered `--without=forms`, and `plain-flags` and
+   `plain-demand` `--without=flags` and `--without=demand`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

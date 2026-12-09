@@ -28,6 +28,11 @@ namespace bjit::lower::amd64
         constexpr std::uint8_t FullWidth = 64;
         // A byte's: what a flag's home is, and what a condition sets.
         constexpr std::uint8_t ByteWidth = 8;
+        // The operands a form reads from the host's flags where they are in them: the
+        // condition, operand 0, of the forms that read one.
+        constexpr std::uint8_t NoConditionRead = 0;
+        constexpr std::uint8_t ConditionRead = 1u << 0;
+
         // Of an instruction that has only labels.
         constexpr std::uint8_t NoWidth = 0;
 
@@ -243,11 +248,20 @@ namespace bjit::lower::amd64
         // the same flags, by the opposite condition.
         void expandNotBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
-            const std::uint32_t result = define(source, index, target);
             if (const FlagRead held = heldOf(source, index, 0, target); held.Flags != NoRegister)
             {
-                target.ConditionOf[index] = clearOf(held);
+                // A register of it, where one is demanded, is set by a read of the flags.
+                const FlagRead clear = clearOf(held);
+                target.ConditionOf[index] = clear;
+                if (target.Wanted.Registered[index])
+                {
+                    const std::uint32_t made = define(source, index, target);
+                    target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(made, Access::Write), immediateOperand(0) }, index);
+                    target.Out.conditional(codeOf(Code::Set), clear.Condition, ByteWidth, { virtualOperand(made, Access::ReadWrite) }, index, clear.Flags);
+                }
+                return;
             }
+            const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::Xor), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
         }
@@ -284,19 +298,43 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Or), ByteWidth, { memoryOperand(home, Access::ReadWrite), bit }, index);
         }
 
-        // The result zeroed, the operands compared in their type's own bits, and the
+        // The register of a condition's value, zeroed before the instruction that leaves
+        // the condition, by a mov, which leaves the flags: where the value is demanded in
+        // one. Else none.
+        std::uint32_t zeroed(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (!target.Wanted.Registered[index])
+            {
+                return NoRegister;
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            return result;
+        }
+
+        // The zeroed register's low byte set where the flags the instruction before left
+        // say holds, which makes it the truth of that; nothing with no register.
+        void setWhere(CoverTarget& target, std::uint32_t flags, Condition holds, std::uint32_t result, std::uint32_t index)
+        {
+            if (result == NoRegister)
+            {
+                return;
+            }
+            target.Out.conditional(codeOf(Code::Set), conditionOf(holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
+            target.Out.truth(flags, conditionOf(holds), result);
+        }
+
+        // The result zeroed where one is demanded, the operands compared in their type's own bits, and the
         // result's low byte set where Holds says so of them. The zero is a mov's, before
         // the comparison: it leaves the flags.
         template <Condition Holds>
         void expandCompare(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const auto width = static_cast<std::uint8_t>(std::max<unsigned>(bil::bitWidth(operandType(source, index, 0)), ByteWidth));
-            const std::uint32_t result = define(source, index, target);
             const std::uint32_t flags = target.Out.flags();
-            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            const std::uint32_t result = zeroed(source, index, target);
             target.Out.leaving(flags, codeOf(Code::Compare), width, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
-            target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
-            target.Out.truth(flags, conditionOf(Holds), result);
+            setWhere(target, flags, Holds, result, index);
             target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
 
@@ -307,15 +345,13 @@ namespace bjit::lower::amd64
         void expandCarried(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = operandType(source, index, 0);
-            const std::uint32_t result = define(source, index, target);
             const std::uint32_t computed = target.Out.add(type);
             const std::uint32_t flags = target.Out.flags();
-            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            const std::uint32_t result = zeroed(source, index, target);
             target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::BitTest), HalfWidth, { operandOf(source, index, 2, target), immediateOperand(0) }, index);
             target.Out.leaving(flags, codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
-            target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index);
-            target.Out.truth(flags, conditionOf(Holds), result);
+            setWhere(target, flags, Holds, result, index);
             target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
 
@@ -540,9 +576,9 @@ namespace bjit::lower::amd64
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
-        constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch } };
-        constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf } };
-        constexpr Form FaultIfFormTable[] = { { "test, je, stop", ThreeInstructions, &matchesExit, &expandFaultIf } };
+        constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
+        constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf, ConditionRead, ConditionLeft::None } };
+        constexpr Form FaultIfFormTable[] = { { "test, je, stop", ThreeInstructions, &matchesExit, &expandFaultIf, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitFormTable[] = { DispatchedExitForm };
         constexpr Form StopFormTable[] = { StopForm };
         constexpr Form CallFormTable[] = { LinkedCallForm };
@@ -561,7 +597,7 @@ namespace bjit::lower::amd64
         constexpr Form XorFormTable[] = { { "xor", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Xor, false> } };
         constexpr Form NotFormTable[] = {
             { "not", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandUnary<Code::Not> },
-            { "xor 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandNotBit }
+            { "xor 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandNotBit, ConditionRead, ConditionLeft::Operand }
         };
         constexpr Form NegFormTable[] = { { "neg", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandUnary<Code::Neg> } };
         constexpr Form ZeroExtendFormTable[] = { { "copy", OneInstruction, &computes<bil::IntegerTypeMask>, &expandZeroExtend } };
@@ -574,13 +610,13 @@ namespace bjit::lower::amd64
         };
         // Operands are zero-extended, and compared in their own bits: below and less are
         // the unsigned and the signed orders.
-        constexpr Form EqualFormTable[] = { { "cmp, sete", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::Equal> } };
-        constexpr Form NotEqualFormTable[] = { { "cmp, setne", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::NotEqual> } };
-        constexpr Form LessUnsignedFormTable[] = { { "cmp, setb", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Below> } };
-        constexpr Form LessEqualUnsignedFormTable[] = { { "cmp, setbe", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::BelowEqual> } };
-        constexpr Form LessSignedFormTable[] = { { "cmp, setl", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Less> } };
-        constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::LessEqual> } };
-        constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect } };
+        constexpr Form EqualFormTable[] = { { "cmp, sete", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::Equal>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form NotEqualFormTable[] = { { "cmp, setne", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::NotEqual>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form LessUnsignedFormTable[] = { { "cmp, setb", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Below>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form LessEqualUnsignedFormTable[] = { { "cmp, setbe", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::BelowEqual>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form LessSignedFormTable[] = { { "cmp, setl", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Less>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::LessEqual>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect, ConditionRead, ConditionLeft::None } };
         // imul has no form of 8 bits: the product's low half is the same computed in more.
         constexpr Form MulFormTable[] = { { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true> } };
         constexpr Form ShiftLeftFormTable[] = { { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft> } };
@@ -596,10 +632,10 @@ namespace bjit::lower::amd64
             { "movsxd", OneInstruction, &extends<bil::maskOf(bil::Type::I32), bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendHalf> },
             { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit }
         };
-        constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Below> } };
-        constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Overflow> } };
-        constexpr Form SubBorrowFormTable[] = { { "sbb, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Below> } };
-        constexpr Form SubOverflowFormTable[] = { { "sbb, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Overflow> } };
+        constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Below>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Overflow>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form SubBorrowFormTable[] = { { "sbb, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Below>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form SubOverflowFormTable[] = { { "sbb, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Overflow>, NoConditionRead, ConditionLeft::Own } };
 
         constexpr FormTable makeTable() noexcept
         {

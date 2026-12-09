@@ -22,6 +22,8 @@ namespace bjit::lower
     // block. The block starts by bringing guest state from where boundary has it at entry
     // to where it has it within, and has a marker for each of markers before the first
     // operation of its instruction or of a later one, with the state where a hook or a
-    // watch sees it around one that is hooked or watched.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms);
+    // watch sees it around one that is hooked or watched. Where demanded, a value its form
+    // leaves in the host's flags has a register only where a form reads it from one;
+    // else every value has its register, the plain version.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true);
 }

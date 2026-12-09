@@ -9,7 +9,8 @@
 #   lowered + based                lowered with based guest addressing, which the code's own
 #                                  accesses to guest memory go by; agrees with interpreted too.
 #   generic, generic + coherence   lowered with one of the lowering's optimizations off
-#   plain-flags                    (--without), forms and flags, the latter with coherence:
+#   plain-flags, plain-demand      (--without), forms, flags and demand, the latter two with
+#                                  coherence:
 #                                  what the lowered modes stand on, which must agree with
 #                                  interpreted as they do.
 #
@@ -45,8 +46,9 @@ declare -A modes=(
     [generic]="--lowered --without=forms"
     [generic-coherence]="--lowered --without=forms --coherence"
     [plain-flags]="--lowered --without=flags --coherence"
+    [plain-demand]="--lowered --without=demand --coherence"
 )
-order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence plain-flags)
+order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence plain-flags plain-demand)
 status=0
 
 sums() {
@@ -105,6 +107,7 @@ compare lowered-based interpreted
 compare generic interpreted
 compare generic-coherence interpreted
 compare plain-flags interpreted
+compare plain-demand interpreted
 
 [[ $status == 0 ]] && echo "all modes agree"
 exit $status

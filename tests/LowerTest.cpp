@@ -1519,7 +1519,7 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
             // and the lowered block's with every optimization and with flags plain.
-            BJIT_CHECK(changed == cases * 3 && marked == cases * 3);
+            BJIT_CHECK(changed == cases * 4 && marked == cases * 4);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
@@ -1727,9 +1727,9 @@ namespace bjit::tests
         {
             const Host& host = amd64::host();
             const Boundary edge = boundary(host);
-            // What the block is covered, and settled kept or plain, with as many reads
-            // kept and tested and no value made: every form makes its own.
-            const auto textOf = [&](const bil::Block& block, std::optional<bool> kept, std::uint32_t keeps, std::uint32_t tests) -> std::string
+            // What the block is covered, demanded or plain, and settled kept or plain, with
+            // as many reads kept and tested and values made.
+            const auto textOf = [&](const bil::Block& block, bool demanded, std::optional<bool> kept, std::uint32_t keeps, std::uint32_t tests, std::uint32_t makes = 0) -> std::string
             {
                 const auto prepared = bil::Interpreter::prepare(block);
                 BJIT_CHECK(bil::verify(block) && prepared);
@@ -1738,41 +1738,62 @@ namespace bjit::tests
                     return {};
                 }
                 const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
-                auto covered = cover(source, {}, edge, amd64::forms());
+                auto covered = cover(source, {}, edge, amd64::forms(), demanded);
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
                 if (!covered || !kept)
                 {
                     return covered ? print(covered->Code, host) : std::string();
                 }
                 const auto settled = settle(std::move(covered->Code), host, *kept);
-                BJIT_CHECK(settled && verify(settled->Code, host, BlockStage::Settled) && settled->Kept == keeps && settled->Tested == tests && settled->Made == 0);
+                BJIT_CHECK(settled && verify(settled->Code, host, BlockStage::Settled) && settled->Kept == keeps && settled->Tested == tests && settled->Made == makes);
                 return settled ? print(settled->Code, host) : std::string();
             };
+            constexpr bool Plain = false;
+            constexpr bool Demanded = true;
             const std::string leaves = linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002);
             // The branch goes on at its label where the comparison is clear: by the
             // opposite condition, of the comparison's flags.
             const bil::Block branching = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[0]);
             const std::string compared =
-                "  mov.32 v2, 0x0\n"
-                "  f3 = cmp.32 v0, v1\n"
-                "  setl.8 v2\n";
-            BJIT_CHECK(textOf(branching, std::nullopt, 0, 0).ends_with(compared + "  jnl L0 by f3\n" + leaves));
-            BJIT_CHECK(textOf(branching, true, 1, 0).ends_with(compared + "  jnl L0 by f3\n" + leaves));
-            // Plain, the comparison's value is tested, for where it is clear.
-            BJIT_CHECK(textOf(branching, false, 0, 1).ends_with(compared + "  test.32 v2, v2\n  je L0\n" + leaves));
+                "  mov.32 v3, 0x0\n"
+                "  f2 = cmp.32 v0, v1\n"
+                "  setl.8 v3\n";
+            BJIT_CHECK(textOf(branching, Plain, std::nullopt, 0, 0).ends_with(compared + "  jnl L0 by f2\n" + leaves));
+            BJIT_CHECK(textOf(branching, Plain, true, 1, 0).ends_with(compared + "  jnl L0 by f2\n" + leaves));
+            // With the flags plain, the comparison's value is tested, for where it is clear.
+            BJIT_CHECK(textOf(branching, Plain, false, 0, 1).ends_with(compared + "  test.32 v3, v3\n  je L0\n" + leaves));
             // A constant moved to a home between leaves the flags; a bit moved to one
             // writes them.
-            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[1], ConditionReadTable[0]), true, 1, 0).ends_with("  jnl L0 by f3\n" + leaves));
-            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[2], ConditionReadTable[0]), true, 0, 1).ends_with("  test.32 v2, v2\n  je L0\n" + leaves));
+            const bil::Block moving = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[1], ConditionReadTable[0]);
+            const bil::Block storing = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[2], ConditionReadTable[0]);
+            BJIT_CHECK(textOf(moving, Plain, true, 1, 0).ends_with("  jnl L0 by f2\n" + leaves));
+            BJIT_CHECK(textOf(storing, Plain, true, 0, 1).ends_with("  test.32 v3, v3\n  je L0\n" + leaves));
             // A complement's read is the same flags' by the opposite condition: the
-            // branch on it jumps where the comparison is set.
-            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]), std::nullopt, 0, 0).ends_with("  jl L0 by f3\n" + leaves));
-            BJIT_CHECK(textOf(conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]), false, 0, 1).ends_with("  test.32 v2, v2\n  jne L0\n" + leaves));
+            // branch on it jumps where the comparison is set. Its own register is set
+            // by a read of them.
+            const bil::Block complementing = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]);
+            BJIT_CHECK(textOf(complementing, Plain, std::nullopt, 0, 0).ends_with(compared + "  mov.32 v4, 0x0\n  setnl.8 v4 by f2\n  jl L0 by f2\n" + leaves));
+            BJIT_CHECK(textOf(complementing, Plain, false, 0, 2).ends_with("  test.32 v3, v3\n  sete.8 v4\n  test.32 v3, v3\n  jne L0\n" + leaves));
             // A select moves by the condition itself.
-            const std::string selecting = textOf(conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]), std::nullopt, 0, 0);
-            BJIT_CHECK(selecting.find("  cmovbe.32 v6, v4 by f3\n") != std::string::npos);
-            const std::string selected = textOf(conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]), false, 0, 1);
-            BJIT_CHECK(selected.find("  test.32 v2, v2\n  cmovne.32 v6, v4\n") != std::string::npos);
+            const bil::Block selecting = conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]);
+            BJIT_CHECK(textOf(selecting, Plain, std::nullopt, 0, 0).find("  cmovbe.32 v6, v4 by f2\n") != std::string::npos);
+            BJIT_CHECK(textOf(selecting, Plain, false, 0, 1).find("  test.32 v3, v3\n  cmovne.32 v6, v4\n") != std::string::npos);
+
+            // Demanded, a comparison only a branch reads has no register: the flags are
+            // all of it.
+            const std::string flagged = "  f2 = cmp.32 v0, v1\n";
+            const std::string covered = textOf(branching, Demanded, std::nullopt, 0, 0);
+            BJIT_CHECK(covered.ends_with(flagged + "  jnl L0 by f2\n" + leaves) && covered.find("set") == std::string::npos && covered.find("truth") == std::string::npos);
+            BJIT_CHECK(textOf(branching, Demanded, true, 1, 0) == covered);
+            BJIT_CHECK(textOf(moving, Demanded, true, 1, 0).ends_with("  jnl L0 by f2\n" + leaves));
+            // Nor has a complement between them.
+            BJIT_CHECK(textOf(complementing, Demanded, true, 1, 0).ends_with(flagged + "  jl L0 by f2\n" + leaves));
+            // With the flags plain, Settle makes the value the read wants, where the
+            // flags are left.
+            BJIT_CHECK(textOf(branching, Demanded, false, 0, 1, 1).ends_with(flagged + "  mov.32 v3, 0x0\n  setnl.8 v3\n  test.32 v3, v3\n  jne L0\n" + leaves));
+            // What reads the value from a register has it made: a bit moved to a home.
+            const std::string stored = textOf(storing, Demanded, true, 0, 1);
+            BJIT_CHECK(stored.find(compared) != std::string::npos && stored.ends_with("  test.32 v3, v3\n  je L0\n" + leaves));
         });
 
         const TestCase s_ConditionFormsAgree("amd64's forms that read a condition from the host's flags leave what the interpreter leaves, whatever is between the condition and its read", []

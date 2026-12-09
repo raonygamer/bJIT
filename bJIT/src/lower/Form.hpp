@@ -4,6 +4,7 @@
 #include "bil/Interpreter.hpp"
 #include "lower/Boundary.hpp"
 #include "lower/Builder.hpp"
+#include "lower/Demand.hpp"
 #include "lower/Host.hpp"
 
 #include <array>
@@ -33,15 +34,16 @@ namespace bjit::lower
 
     // Where a form's expansion goes: the block being built, the virtual register of each
     // of the bIL block's values that has one so far, NoRegister of the others, the flags
-    // each i1 value is in where the form that made it left it so, the label
-    // of the block's landing,
-    // NoLabel until a form asks for it, and the contract at the block's edges, which a form
-    // that leaves the block brings guest state to.
+    // each i1 value is in where the form that made it left it so, what the users of each
+    // value need of it, the label of the block's landing, NoLabel until a form asks for
+    // it, and the contract at the block's edges, which a form that leaves the block brings
+    // guest state to.
     struct CoverTarget
     {
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
         std::vector<FlagRead>& ConditionOf;
+        const Demand& Wanted;
         std::uint32_t& Landing;
         const Boundary& Edge;
     };
@@ -57,15 +59,29 @@ namespace bjit::lower
         return target.Landing;
     }
 
+    // Whether a form leaves its i1 result in the host's flags: never, as a condition of
+    // its own instruction's, or as operand 0's where that one is in them.
+    enum class ConditionLeft : std::uint8_t
+    {
+        None,
+        Own,
+        Operand,
+    };
+
     // A way to lower a bIL operation: whether it takes the one at an index, which reads the
     // source and nothing else, what choosing it costs against the others that take it, and
-    // the instructions it is.
+    // the instructions it is. For Demand, the operands it reads from the host's flags
+    // where they are in them, a bit each, and so needs in no register; and whether it
+    // leaves its result there. Such a form makes the result's register only where Demand
+    // has it registered.
     struct Form
     {
         std::string_view Name;
         std::uint32_t Cost = 0;
         bool (*Matches)(const CoverSource& source, std::uint32_t index) = nullptr;
         void (*Expand)(const CoverSource& source, std::uint32_t index, CoverTarget& target) = nullptr;
+        std::uint8_t ConditionsRead = 0;
+        ConditionLeft Left = ConditionLeft::None;
     };
 
     // The forms a host has, by the opcode of the operation each takes: Cover asks only an
@@ -90,8 +106,8 @@ namespace bjit::lower
     // calls: the return address is guest state, pushed by the operations before it, and
     // the return finds its block as any computed address's is found.
     void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
-    inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit };
-    inline constexpr Form LinkedCallForm{ .Name = "linked call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit };
+    inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit, .ConditionsRead = 0, .Left = ConditionLeft::None };
+    inline constexpr Form LinkedCallForm{ .Name = "linked call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit, .ConditionsRead = 0, .Left = ConditionLeft::None };
 
     // An indirect branch's, an indirect call's and a return's: the address, the i32
     // operand 0, copied to the host's exit target register, guest state brought to where
