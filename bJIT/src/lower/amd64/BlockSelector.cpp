@@ -114,9 +114,8 @@ namespace bjit::lower::amd64
             return slot >= slots::FPR && slot < slots::FPR + RegisterCount;
         }
 
-        // The x87 state lowered blocks keep in the context (see FloatState.hpp), which ops
-        // read and write there: TOP, the tags and the registers.
-        // C0 to C3, bits of FPUStatus.
+        // C0 to C3, bits of FPUStatus, where lowered code keeps them (see
+        // execute/amd64/FloatState.hpp).
         bool isConditionSlot(std::uint32_t slot)
         {
             return slot >= slots::C0 && slot <= slots::C3;
@@ -124,12 +123,33 @@ namespace bjit::lower::amd64
 
         constexpr std::uint32_t ConditionBitTable[] = { 8, 9, 10, 14 };
 
+        // A host x87 register, as selection knows it.
+        enum class X87Kind : std::uint8_t
+        {
+            // As the epoch found it: the title's, tagged as the title's was.
+            Original,
+            // Tagged empty.
+            Empty,
+            // Valid, holding a value.
+            Held
+        };
+
+        struct X87Slot
+        {
+            X87Kind Kind = X87Kind::Original;
+            std::uint32_t Value = Nothing;
+            // Whether it is what the title had at its position where the epoch began.
+            bool Entry = false;
+        };
+
         bool isMMXSlot(std::uint32_t slot)
         {
             return slot >= slots::MM && slot < slots::MM + RegisterCount;
         }
 
-        // The x87 and MMX state lowered blocks keep in the context.
+        // The x87 and MMX state: the host's x87 registers, TOP and tags, which selection
+        // resolves, and the condition codes and MMX registers lowered code keeps in the
+        // context.
         bool isContextSlot(std::uint32_t slot)
         {
             return slot == slots::FPUTop || slot == slots::FPUTags || isConditionSlot(slot) || isFloatRegisterSlot(slot) || isMMXSlot(slot);
@@ -701,6 +721,7 @@ namespace bjit::lower::amd64
                 m_Code.Homes = AllHomes;
                 prepare();
                 restart();
+                beginEpoch(0, false, false);
                 for (m_At = 0; m_At < m_Ops.size(); m_At++)
                 {
                     const Op& op = m_Ops[m_At];
@@ -720,6 +741,11 @@ namespace bjit::lower::amd64
                         continue;
                     }
                     m_TemporaryCount = 0;
+                    if (m_EpochRebase && m_At == m_EpochEnd && !rebaseX87())
+                    {
+                        failed(m_Instruction);
+                        return m_Failed;
+                    }
                     if (!statement(op))
                     {
                         return m_Failed;
@@ -855,7 +881,8 @@ namespace bjit::lower::amd64
                         m_FirstSlot[op.Operands[0]] = slot;
                         replaced[slot] = true;
                     }
-                    else if (op.Code == Opcode::Store || op.Code == Opcode::Indirect || op.Code == Opcode::CallIndirect || op.Code == Opcode::Return || op.Code == Opcode::SetStateAt || (op.Code == Opcode::SetState && (isContextSlot(slot) || isControlSlot(slot))))
+                    // TOP and the tags, which selection resolves, are written without code.
+                    else if (op.Code == Opcode::Store || op.Code == Opcode::Indirect || op.Code == Opcode::CallIndirect || op.Code == Opcode::Return || op.Code == Opcode::SetStateAt || (op.Code == Opcode::SetState && (isContextSlot(slot) || isControlSlot(slot)) && slot != slots::FPUTop && slot != slots::FPUTags))
                     {
                         needs = true;
                     }
@@ -867,8 +894,9 @@ namespace bjit::lower::amd64
                     const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
                     for (std::uint32_t operand = 0; operand < operandCount; operand++)
                     {
-                        // A select's condition is a condition code.
-                        if (op.Code == Opcode::Select && operand == 0)
+                        // A select's condition is a condition code; an x87 register's position is
+                        // resolved.
+                        if ((op.Code == Opcode::Select || op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt) && operand == 0)
                         {
                             continue;
                         }
@@ -949,8 +977,23 @@ namespace bjit::lower::amd64
                         m_LastUse[op.Operands[0]] = std::max(m_LastUse[op.Operands[0]], m_LastUse[i]);
                     }
                 }
-                m_X87Stack.clear();
                 m_X87Above = 0;
+                m_X87Alias.assign(count, Nothing);
+                m_X87Placed.assign(count, false);
+                // The instruction each op is of, as enter finds them.
+                m_InstructionOf.assign(count, 0);
+                for (std::uint32_t j = 0, index = 0; j < count; j++)
+                {
+                    if (j != 0 && m_Ops[j].Source != m_Ops[j - 1].Source)
+                    {
+                        index++;
+                    }
+                    while (index + 1 < m_Instructions.size() && m_Instructions[index].Source != m_Ops[j].Source)
+                    {
+                        index++;
+                    }
+                    m_InstructionOf[j] = index;
+                }
                 m_Reach.assign(count, 0);
                 for (std::uint32_t j = count; j-- > 0;)
                 {
@@ -960,8 +1003,9 @@ namespace bjit::lower::amd64
                     }
                     const Op& op = m_Ops[j];
                     const bool late = op.Code == Opcode::SetState && !isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate));
-                    const std::uint32_t reach = late ? static_cast<std::uint32_t>(count - 1) : op.DataType == Type::F80 && !fusable(j) ? j
-                                                                                                                                       : std::max(j, m_Reach[j]);
+                    const bool here = (op.DataType == Type::F80 && !fusable(j)) || integerOfX87AtOp(j);
+                    const std::uint32_t reach = late ? static_cast<std::uint32_t>(count - 1) : here ? j
+                                                                                                    : std::max(j, m_Reach[j]);
                     const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
                     for (std::uint32_t operand = 0; operand < operandCount; operand++)
                     {
@@ -2062,6 +2106,12 @@ namespace bjit::lower::amd64
                 restoreFlags();
                 m_SetsFlags = false;
                 m_Source = source;
+                // After an instruction the generic lowering runs, the host's x87 is the title's
+                // as its code left it.
+                if (m_EpochPending)
+                {
+                    beginEpoch(m_At, false, false);
+                }
                 const auto first = m_Instruction;
                 std::uint32_t index = m_At == 0 ? 0 : m_Instruction + 1;
                 while (index < m_Instructions.size() && m_Instructions[index].Source != source)
@@ -2101,10 +2151,11 @@ namespace bjit::lower::amd64
                 {
                     if (instruction.Barrier)
                     {
-                        if (!home() || !settleX87(m_At))
+                        if (!home() || !arrangeX87(m_At, true))
                         {
                             return false;
                         }
+                        beginEpoch(m_At, false, false);
                         MachineInstruction& begin = add(Kind::Begin);
                         begin.Reads = AllHomes;
                         begin.Writes = ~RegisterMask{ 0 };
@@ -2118,10 +2169,19 @@ namespace bjit::lower::amd64
                 }
                 if (instruction.Barrier || instruction.GenericLowering)
                 {
-                    // The host's x87 emptied: the generic lowering and a hook or watch use it.
-                    if (!home(seenOf(read)) || !settleX87(m_At))
+                    // The host's x87 the title's: the generic lowering and a hook or watch use it,
+                    // and may change it.
+                    if (!home(seenOf(read)) || !arrangeX87(m_At, true))
                     {
                         return false;
+                    }
+                    if (instruction.GenericLowering)
+                    {
+                        m_EpochPending = true;
+                    }
+                    else
+                    {
+                        beginEpoch(m_At, false, false);
                     }
                     MachineInstruction& begin = add(Kind::Begin);
                     if (instruction.Barrier)
@@ -2461,7 +2521,7 @@ namespace bjit::lower::amd64
                     }
                     return setState(slot, op.Operands[0]);
                 case Opcode::GetStateAt:
-                    return keepX87(m_At) || failed(m_Instruction);
+                    return readX87();
                 case Opcode::SetStateAt:
                     return setContext(op) || failed(m_Instruction);
                 case Opcode::Load:
@@ -2499,13 +2559,21 @@ namespace bjit::lower::amd64
                     }
                     // and integers from them, which read the x87's where they are, but for
                     // those FISTP stores.
-                    const bool stored = m_Users[m_At] == 1 && m_Ops[m_User[m_At]].Code == Opcode::Store && m_Ops[m_User[m_At]].Operands[1] == m_At;
-                    if (op.Code == Opcode::FloatToInt && m_Needed[m_At] && m_Value[m_At] == Nothing && opOf(op.Operands[0]).DataType == Type::F80 && !stored)
+                    if (integerOfX87AtOp(m_At) && m_Needed[m_At] && m_Value[m_At] == Nothing)
                     {
                         return compute(m_At).has_value() || failed(m_Instruction);
                     }
                     return true;
                 }
+            }
+
+            // Whether value is an integer from an f80 computed at its op, which reads the
+            // x87's there: one FISTP does not store.
+            bool integerOfX87AtOp(std::uint32_t value) const
+            {
+                const Op& op = m_Ops[value];
+                const bool stored = m_Users[value] == 1 && m_Ops[m_User[value]].Code == Opcode::Store && m_Ops[m_User[value]].Operands[1] == value;
+                return op.Code == Opcode::FloatToInt && opOf(op.Operands[0]).DataType == Type::F80 && !stored;
             }
 
             // DIV and IDIV, of the instruction at m_At's division, as the host's, with title
@@ -3166,7 +3234,7 @@ namespace bjit::lower::amd64
                     }
                 }
                 restoreFlags();
-                if (!home() || !settleX87(m_At + 1))
+                if (!home() || !arrangeX87(m_At + 1, false))
                 {
                     return false;
                 }
@@ -3887,6 +3955,37 @@ namespace bjit::lower::amd64
             // as a status word the block's end writes, computes it there.
             bool fusable(std::uint32_t value) const
             {
+                if (fusableWhereRead(value))
+                {
+                    return true;
+                }
+                // Or its one use computes it from f80s the block keeps, which no write
+                // changes, and from values in registers.
+                const Op& op = opOf(value);
+                if (op.DataType != Type::F80 || m_Users[value] != 1 || readsState(op))
+                {
+                    return false;
+                }
+                const std::uint32_t operandCount = bil::info(op.Code).OperandCount;
+                for (std::uint32_t operand = 0; operand < operandCount; operand++)
+                {
+                    const Op& from = opOf(op.Operands[operand]);
+                    if (from.DataType == Type::F80 ? fusableWhereRead(op.Operands[operand]) : readsState(from))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            bool readsState(const Op& op) const
+            {
+                return op.Code == Opcode::GetState || op.Code == Opcode::GetStateAt || op.Code == Opcode::Load;
+            }
+
+            // Whether value may be computed where it is used, from what it reads there.
+            bool fusableWhereRead(std::uint32_t value) const
+            {
                 const Op& op = opOf(value);
                 if (op.Code == Opcode::Const || m_Users[value] == 0)
                 {
@@ -3904,19 +4003,619 @@ namespace bjit::lower::amd64
                 return m_LastUse[value];
             }
 
+            // The host's x87 holds the title's (see execute/amd64/FloatState.hpp). Selection
+            // keeps a model of it by position: a register's physical number less the
+            // title's TOP where the epoch began, modulo 8. An epoch runs from the block's
+            // start, a hook's barrier, the end of an instruction the generic lowering runs, or
+            // the first op that names a register by its physical number, from a TOP made
+            // constant (see rebaseX87), to the next, where the host's x87 is made the
+            // title's as the epoch leaves it. Within it, TOP, the tags and the registers are
+            // resolved to positions from the ops that compute them from TOP's at the epoch's
+            // start, without code; the host's registers hold the title's, f80s the block keeps,
+            // and nothing, the allocator's own values only where the title's are empty. The
+            // title never overflows the stack: a register it pushes onto is empty, and one it
+            // pushes onto before it reads or frees it, above where TOP began, is empty where
+            // the epoch begins.
+
+            // A TOP, or a register's position, as an op computes it from TOP's where the
+            // epoch began: that plus Offset, modulo 8; from zero in an absolute epoch.
+            struct TopForm
+            {
+                std::int32_t Offset = 0;
+            };
+
+            std::optional<TopForm> topForm(std::uint32_t value) const
+            {
+                return topForm(value, m_EpochAbsolute);
+            }
+
+            // As an epoch computes it whose TOP is zero where absolute; else from TOP's where
+            // it began.
+            std::optional<TopForm> topForm(std::uint32_t value, bool absolute) const
+            {
+                const Op& op = opOf(value);
+                switch (op.Code)
+                {
+                case Opcode::GetState:
+                    if (op.Immediate != slots::FPUTop || value < m_EpochBegin || absolute)
+                    {
+                        return std::nullopt;
+                    }
+                    return TopForm{};
+                case Opcode::Const:
+                    if (!absolute)
+                    {
+                        return std::nullopt;
+                    }
+                    return TopForm{ .Offset = static_cast<std::int32_t>(op.Immediate & (RegisterCount - 1)) };
+                case Opcode::Add:
+                case Opcode::Sub: {
+                    const Op& by = opOf(op.Operands[1]);
+                    std::optional<TopForm> form = topForm(op.Operands[0], absolute);
+                    if (by.Code != Opcode::Const || !form)
+                    {
+                        return std::nullopt;
+                    }
+                    const auto amount = static_cast<std::int32_t>(static_cast<std::uint32_t>(by.Immediate));
+                    form->Offset += op.Code == Opcode::Add ? amount : -amount;
+                    return form;
+                }
+                case Opcode::And:
+                    return isConstant(op.Operands[1], RegisterCount - 1) ? topForm(op.Operands[0], absolute) : std::nullopt;
+                case Opcode::Truncate:
+                case Opcode::ZeroExtend:
+                    return topForm(op.Operands[0], absolute);
+                default:
+                    return std::nullopt;
+                }
+            }
+
+            // Whether op names a register, or writes TOP, by a physical number, which an
+            // epoch from TOP's where it began does not resolve: where the title's TOP is
+            // made a constant, as FNINIT and MMX instructions make it.
+            bool isPhysical(const Op& op) const
+            {
+                if ((op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt) && op.Immediate == slots::FPR)
+                {
+                    return !topForm(op.Operands[0], false) && topForm(op.Operands[0], true);
+                }
+                if ((op.Code == Opcode::GetState || op.Code == Opcode::SetState) && isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate)))
+                {
+                    return true;
+                }
+                return op.Code == Opcode::SetState && op.Immediate == slots::FPUTop && !topForm(op.Operands[0], false) && topForm(op.Operands[0], true);
+            }
+
+            // Whether a register's position is the TOP a push moves to: TOP less one, masked.
+            bool isPush(std::uint32_t value) const
+            {
+                const Op* op = &opOf(value);
+                while (op->Code == Opcode::Truncate || op->Code == Opcode::ZeroExtend || (op->Code == Opcode::And && isConstant(op->Operands[1], RegisterCount - 1) && opOf(op->Operands[0]).Code == Opcode::And))
+                {
+                    op = &opOf(op->Operands[0]);
+                }
+                return op->Code == Opcode::And && isConstant(op->Operands[1], RegisterCount - 1) && opOf(op->Operands[0]).Code == Opcode::Add && isConstant(opOf(op->Operands[0]).Operands[1], 0xFFFFFFFF);
+            }
+
+            // Tag bits by position, as an op computes them: one register's bit, its
+            // position's offset and whether a push moves TOP to it.
+            struct MaskForm
+            {
+                std::uint8_t Bits = 0;
+                std::int32_t Offset = 0;
+                bool Push = false;
+            };
+
+            std::optional<MaskForm> maskForm(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                switch (op.Code)
+                {
+                case Opcode::Const: {
+                    // None or all are any epoch's.
+                    const auto bits = static_cast<std::uint8_t>(op.Immediate);
+                    if (bits != 0 && bits != 0xFF && !m_EpochAbsolute)
+                    {
+                        return std::nullopt;
+                    }
+                    return MaskForm{ .Bits = bits };
+                }
+                case Opcode::ShiftLeft: {
+                    const std::optional<TopForm> position = topForm(op.Operands[1]);
+                    if (!isConstant(op.Operands[0], 1) || !position)
+                    {
+                        return std::nullopt;
+                    }
+                    return MaskForm{ .Bits = static_cast<std::uint8_t>(1u << (position->Offset & (RegisterCount - 1))), .Offset = position->Offset, .Push = isPush(op.Operands[1]) };
+                }
+                case Opcode::Not: {
+                    const std::optional<MaskForm> form = maskForm(op.Operands[0]);
+                    return form ? std::optional<MaskForm>(MaskForm{ .Bits = static_cast<std::uint8_t>(~form->Bits) }) : std::nullopt;
+                }
+                case Opcode::And:
+                case Opcode::Or: {
+                    const std::optional<MaskForm> left = maskForm(op.Operands[0]);
+                    const std::optional<MaskForm> right = maskForm(op.Operands[1]);
+                    if (!left || !right)
+                    {
+                        return std::nullopt;
+                    }
+                    return MaskForm{ .Bits = static_cast<std::uint8_t>(op.Code == Opcode::And ? left->Bits & right->Bits : left->Bits | right->Bits) };
+                }
+                default:
+                    return std::nullopt;
+                }
+            }
+
+            // The tags, as an op computes them from the tags where the epoch began: those
+            // Keep keeps, and those Set sets valid.
+            struct TagForm
+            {
+                std::uint8_t Keep = 0xFF;
+                std::uint8_t Set = 0;
+            };
+
+            std::optional<TagForm> tagForm(std::uint32_t value) const
+            {
+                const Op& op = opOf(value);
+                switch (op.Code)
+                {
+                case Opcode::GetState:
+                    if (op.Immediate != slots::FPUTags || value < m_EpochBegin)
+                    {
+                        return std::nullopt;
+                    }
+                    return TagForm{};
+                case Opcode::Const: {
+                    const std::optional<MaskForm> mask = maskForm(value);
+                    return mask ? std::optional<TagForm>(TagForm{ .Keep = 0, .Set = mask->Bits }) : std::nullopt;
+                }
+                case Opcode::Or:
+                case Opcode::And: {
+                    std::optional<TagForm> tags = tagForm(op.Operands[0]);
+                    const std::optional<MaskForm> mask = maskForm(op.Operands[1]);
+                    if (!tags || !mask)
+                    {
+                        return std::nullopt;
+                    }
+                    if (op.Code == Opcode::Or)
+                    {
+                        tags->Set |= mask->Bits;
+                    }
+                    else
+                    {
+                        tags->Keep &= mask->Bits;
+                        tags->Set &= mask->Bits;
+                    }
+                    return tags;
+                }
+                default:
+                    return std::nullopt;
+                }
+            }
+
+            // The position of the x87 register a getstate, setstate, getstateat or setstateat
+            // names: a physical number only where TOP is zero.
+            std::optional<std::uint32_t> positionOf(const Op& op) const
+            {
+                if (op.Code == Opcode::GetStateAt || op.Code == Opcode::SetStateAt)
+                {
+                    const std::optional<TopForm> form = op.Immediate == slots::FPR ? topForm(op.Operands[0]) : std::nullopt;
+                    return form ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(form->Offset) & (RegisterCount - 1)) : std::nullopt;
+                }
+                return m_EpochAbsolute ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(op.Immediate - slots::FPR)) : std::nullopt;
+            }
+
+            bool isRegisterRead(const Op& op) const
+            {
+                return (op.Code == Opcode::GetStateAt && op.Immediate == slots::FPR) || (op.Code == Opcode::GetState && isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate)));
+            }
+
+            bool isRegisterWrite(const Op& op) const
+            {
+                return (op.Code == Opcode::SetStateAt && op.Immediate == slots::FPR) || (op.Code == Opcode::SetState && isFloatRegisterSlot(static_cast<std::uint32_t>(op.Immediate)));
+            }
+
+            // What the title has at a position where the epoch ends.
+            enum class FinalTag : std::uint8_t
+            {
+                Empty,
+                Valid,
+                // As it was where the epoch began.
+                Entry
+            };
+
+            FinalTag finalTag(std::uint32_t position) const
+            {
+                const auto bit = static_cast<std::uint8_t>(1u << position);
+                if ((m_FinalTags.Set & bit) != 0)
+                {
+                    return FinalTag::Valid;
+                }
+                return (m_FinalTags.Keep & bit) != 0 ? FinalTag::Entry : FinalTag::Empty;
+            }
+
+            // Begins an epoch at op at, with the host's x87 the title's, TOP zero where
+            // absolute, the registers tagged empty where empty says so: what it does to the
+            // title's x87, looked at up to its end, which is at an op that names a register
+            // physically where it is not absolute (see rebaseX87).
+            void beginEpoch(std::uint32_t at, bool absolute, bool empty)
+            {
+                m_EpochBegin = at;
+                m_EpochAbsolute = absolute;
+                m_EpochPending = false;
+                m_EpochRebase = false;
+                m_X87.fill(X87Slot{ .Kind = empty ? X87Kind::Empty : X87Kind::Original });
+                m_X87Top = 0;
+                m_TitleTop = 0;
+                m_Target.fill(Nothing);
+                m_EntryValue.fill(Nothing);
+                m_EntryReach.fill(0);
+                m_FinalTags = TagForm{};
+                std::array<std::uint32_t, RegisterCount> written;
+                written.fill(Nothing);
+                std::uint8_t touched = 0;
+                std::uint8_t pushed = 0;
+                std::uint32_t tags = Nothing;
+                std::uint32_t end = at;
+                for (; end < m_Ops.size(); end++)
+                {
+                    const Op& op = m_Ops[end];
+                    if (end != at && m_InstructionOf[end] != m_InstructionOf[end - 1])
+                    {
+                        const BlockInstruction& instruction = m_Instructions[m_InstructionOf[end]];
+                        if (instruction.Barrier || instruction.GenericLowering)
+                        {
+                            break;
+                        }
+                    }
+                    if (!m_EpochAbsolute && isPhysical(op))
+                    {
+                        m_EpochRebase = true;
+                        break;
+                    }
+                    if (op.Code == Opcode::SetState && op.Immediate == slots::FPUTags)
+                    {
+                        tags = op.Operands[0];
+                    }
+                    if (isRegisterRead(op))
+                    {
+                        const std::optional<std::uint32_t> position = positionOf(op);
+                        if (!position)
+                        {
+                            continue;
+                        }
+                        touched |= static_cast<std::uint8_t>(1u << *position);
+                        // A read of what the epoch wrote there is that value; of what it
+                        // began with, the first such read.
+                        std::uint32_t same = Nothing;
+                        if (written[*position] != Nothing)
+                        {
+                            const Op& write = m_Ops[written[*position]];
+                            same = write.Code == Opcode::SetStateAt ? write.Operands[1] : write.Operands[0];
+                            m_X87Placed[written[*position]] = true;
+                        }
+                        else if (m_EntryValue[*position] != Nothing)
+                        {
+                            same = m_EntryValue[*position];
+                        }
+                        else
+                        {
+                            m_EntryValue[*position] = end;
+                        }
+                        if (same != Nothing)
+                        {
+                            m_X87Alias[end] = same;
+                            m_Reach[same] = std::max({ m_Reach[same], m_Reach[end], end });
+                        }
+                        if (written[*position] == Nothing)
+                        {
+                            m_EntryReach[*position] = std::max({ m_EntryReach[*position], m_Reach[end], end });
+                        }
+                        continue;
+                    }
+                    if (isRegisterWrite(op))
+                    {
+                        const std::optional<std::uint32_t> position = positionOf(op);
+                        if (position)
+                        {
+                            written[*position] = end;
+                            if (op.Code != Opcode::SetStateAt || !isPush(op.Operands[0]))
+                            {
+                                touched |= static_cast<std::uint8_t>(1u << *position);
+                            }
+                        }
+                        continue;
+                    }
+                    // A tag set valid by a push onto a register nothing read or freed before,
+                    // above where TOP began; and the tags set empty.
+                    if ((op.Code == Opcode::Or || op.Code == Opcode::And) && op.DataType == Type::I8 && tagForm(end))
+                    {
+                        const std::optional<MaskForm> mask = maskForm(op.Operands[1]);
+                        if (!mask)
+                        {
+                            continue;
+                        }
+                        if (op.Code == Opcode::Or)
+                        {
+                            if (mask->Push && mask->Offset < 0 && (touched & mask->Bits) == 0)
+                            {
+                                pushed |= mask->Bits;
+                            }
+                            touched |= mask->Bits;
+                        }
+                        else
+                        {
+                            touched |= static_cast<std::uint8_t>(~mask->Bits);
+                        }
+                    }
+                }
+                m_EpochEnd = end;
+                if (tags != Nothing)
+                {
+                    // Where they are not resolved, the setstate's selection fails.
+                    m_FinalTags = tagForm(tags).value_or(TagForm{ .Keep = 0, .Set = 0xFF });
+                }
+                m_EntryFinal = 0;
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    const auto bit = static_cast<std::uint8_t>(1u << position);
+                    if ((pushed & bit) != 0 && m_X87[position].Kind == X87Kind::Original)
+                    {
+                        m_X87[position].Kind = X87Kind::Empty;
+                    }
+                    if (written[position] != Nothing && finalTag(position) != FinalTag::Empty)
+                    {
+                        m_X87Placed[written[position]] = true;
+                    }
+                    if (written[position] == Nothing && finalTag(position) != FinalTag::Empty && m_X87[position].Kind == X87Kind::Original)
+                    {
+                        m_EntryFinal |= bit;
+                    }
+                }
+                // The entry reads' values are found where the selection reads them first.
+                m_FirstEntryRead = m_EntryValue;
+                m_EntryValue.fill(Nothing);
+            }
+
+            std::uint32_t canonical(std::uint32_t value) const
+            {
+                while (value != Nothing && m_X87Alias[value] != Nothing)
+                {
+                    value = m_X87Alias[value];
+                }
+                return value;
+            }
+
+            // The position of a host register that holds value, if any.
+            std::optional<std::uint32_t> located(std::uint32_t value) const
+            {
+                value = canonical(value);
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    if (m_X87[position].Kind == X87Kind::Held && m_X87[position].Value == value)
+                    {
+                        return position;
+                    }
+                }
+                return std::nullopt;
+            }
+
+            // Whether value is held at a position other than position.
+            bool heldElsewhere(std::uint32_t value, std::uint32_t position) const
+            {
+                for (std::uint32_t other = 0; other < RegisterCount; other++)
+                {
+                    if (other != position && m_X87[other].Kind == X87Kind::Held && m_X87[other].Value == value)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool isTarget(std::uint32_t value) const
+            {
+                return std::ranges::find(m_Target, value) != m_Target.end();
+            }
+
+            // Whether what a held register has is still wanted there or somewhere: used
+            // after now, the title's where the epoch ends, or the entry value the title keeps.
+            bool wanted(std::uint32_t position) const
+            {
+                const X87Slot& slot = m_X87[position];
+                if (slot.Kind != X87Kind::Held)
+                {
+                    return slot.Kind == X87Kind::Original && ((m_EntryFinal >> position) & 1) != 0;
+                }
+                if (heldElsewhere(slot.Value, position))
+                {
+                    return slot.Entry && ((m_EntryFinal >> position) & 1) != 0;
+                }
+                return m_Reach[slot.Value] > m_At || isTarget(slot.Value) || (slot.Entry && ((m_EntryFinal >> position) & 1) != 0);
+            }
+
+            // ST's number for position, under values pushed above the host's TOP.
+            std::uint32_t stackNumber(std::uint32_t position, std::uint32_t under = 0) const
+            {
+                return static_cast<std::uint32_t>(static_cast<std::int32_t>(position) - m_X87Top + static_cast<std::int32_t>(under)) & (RegisterCount - 1);
+            }
+
+            std::uint32_t topPosition() const
+            {
+                return static_cast<std::uint32_t>(m_X87Top) & (RegisterCount - 1);
+            }
+
+            // The host's TOP moved to position, by FINCSTP or FDECSTP, which leave the tags.
+            void moveTop(std::uint32_t position)
+            {
+                const std::uint32_t by = (position - topPosition()) & (RegisterCount - 1);
+                for (std::uint32_t i = 0; i < (by <= 4 ? by : RegisterCount - by); i++)
+                {
+                    inst(by <= 4 ? x86::Inst::kIdFincstp : x86::Inst::kIdFdecstp, {});
+                }
+                m_X87Top = static_cast<std::int32_t>(position);
+            }
+
+            // The register at position tagged empty: popped where it is the top.
+            void freeX87(std::uint32_t position)
+            {
+                if (position == topPosition())
+                {
+                    inst(x86::Inst::kIdFstp, { x86::st0 });
+                    m_X87Top++;
+                }
+                else
+                {
+                    inst(x86::Inst::kIdFfree, { x86::st(stackNumber(position)) });
+                }
+                m_X87[position] = X87Slot{ .Kind = X87Kind::Empty };
+            }
+
+            // value pushed above the host's TOP, held there.
+            void holdPushed(std::uint32_t value)
+            {
+                m_X87Top--;
+                m_X87[topPosition()] = X87Slot{ .Kind = X87Kind::Held, .Value = canonical(value) };
+            }
+
+            // The held value at position moved into a cell, its register empty.
+            bool spillX87(std::uint32_t position)
+            {
+                const std::uint32_t value = m_X87[position].Value;
+                if (m_Spill[value] == Nothing && !heldElsewhere(value, position))
+                {
+                    const std::optional<std::uint32_t> cell = newSpillCell();
+                    if (!cell)
+                    {
+                        return false;
+                    }
+                    moveTop(position);
+                    m_Spill[value] = *cell;
+                    inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                    m_X87Top++;
+                    m_X87[position] = X87Slot{ .Kind = X87Kind::Empty };
+                    return true;
+                }
+                freeX87(position);
+                return true;
+            }
+
+            // Frees the registers nothing wants, those the epoch began with as well where
+            // original; whether it freed any.
+            bool freeUnwanted(bool original)
+            {
+                bool freed = false;
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    const X87Slot& slot = m_X87[position];
+                    const bool dead = slot.Kind == X87Kind::Held ? !wanted(position) : slot.Kind == X87Kind::Original && original && !wanted(position) && m_EntryReach[position] <= m_At && m_FirstEntryRead[position] == Nothing;
+                    if (dead)
+                    {
+                        freeX87(position);
+                        freed = true;
+                    }
+                }
+                return freed;
+            }
+
+            // After the statement at m_At, the values held that nothing wants after.
+            void dropDeadX87()
+            {
+                freeUnwanted(false);
+            }
+
+            // Whether the registers from position up, count of them, are empty.
+            bool emptyFrom(std::uint32_t position, std::uint32_t count) const
+            {
+                for (std::uint32_t i = 0; i < count; i++)
+                {
+                    if (m_X87[(position - i) & (RegisterCount - 1)].Kind != X87Kind::Empty)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            // Room above the host's TOP for code that pushes need values at most: TOP moved
+            // to the empty registers nearest it, made where there are none by freeing those
+            // nothing wants, then by moving values into cells, those wanted latest first.
+            bool roomX87(std::uint32_t need)
+            {
+                if (need > RegisterCount)
+                {
+                    return false;
+                }
+                for (;;)
+                {
+                    if (emptyFrom((topPosition() - 1) & (RegisterCount - 1), need))
+                    {
+                        return true;
+                    }
+                    std::optional<std::uint32_t> best;
+                    std::uint32_t bestMoves = RegisterCount;
+                    for (std::uint32_t position = 0; position < RegisterCount; position++)
+                    {
+                        if (!emptyFrom(position, need))
+                        {
+                            continue;
+                        }
+                        const std::uint32_t by = (position + 1 - topPosition()) & (RegisterCount - 1);
+                        const std::uint32_t moves = by <= 4 ? by : RegisterCount - by;
+                        if (moves < bestMoves)
+                        {
+                            best = position;
+                            bestMoves = moves;
+                        }
+                    }
+                    if (best)
+                    {
+                        moveTop((*best + 1) & (RegisterCount - 1));
+                        return true;
+                    }
+                    if (freeUnwanted(true))
+                    {
+                        continue;
+                    }
+                    std::optional<std::uint32_t> victim;
+                    for (std::uint32_t position = 0; position < RegisterCount; position++)
+                    {
+                        if (m_X87[position].Kind == X87Kind::Held && (!victim || m_Reach[m_X87[position].Value] > m_Reach[m_X87[*victim].Value]))
+                        {
+                            victim = position;
+                        }
+                    }
+                    if (!victim || !spillX87(*victim))
+                    {
+                        return false;
+                    }
+                }
+            }
+
             // The f80 at value, computed now and kept where it is not fusable: on the host's
-            // x87, under what is pushed after.
+            // x87.
             bool keepX87(std::uint32_t value)
             {
                 if (!m_Needed[value] || fusable(value) || kept(value))
                 {
                     return true;
                 }
+                // Over an operand nothing wants after, as the title's instruction computes it.
+                const Op& op = opOf(value);
+                for (std::uint32_t operand = 0; operand < std::min<std::uint32_t>(bil::info(op.Code).OperandCount, 2); operand++)
+                {
+                    const std::optional<std::uint32_t> position = opOf(op.Operands[operand]).DataType == Type::F80 ? located(op.Operands[operand]) : std::nullopt;
+                    if (position && consumable(op.Operands[operand], *position) && computeInPlace(*position, value))
+                    {
+                        return true;
+                    }
+                }
                 if (!pushX87(value, 0))
                 {
                     return false;
                 }
-                m_X87Stack.push_back(value);
+                holdPushed(value);
                 return true;
             }
 
@@ -3924,106 +4623,488 @@ namespace bjit::lower::amd64
             // computed where it is used.
             bool kept(std::uint32_t value) const
             {
-                return m_Spill[value] != Nothing || stackIndex(value).has_value();
+                value = canonical(value);
+                return m_Spill[value] != Nothing || located(value).has_value();
             }
 
-            // The ST number of a value kept on the host's x87, under what is pushed above.
+            // The ST number of a value held on the host's x87, under what is pushed above.
             std::optional<std::uint32_t> stackIndex(std::uint32_t value) const
             {
-                const auto at = std::ranges::find(m_X87Stack, value);
-                if (at == m_X87Stack.end())
+                const std::optional<std::uint32_t> position = located(value);
+                return position ? std::optional<std::uint32_t>(stackNumber(*position)) : std::nullopt;
+            }
+
+            // A read of an x87 register: of what the epoch wrote there, or began with, which
+            // the first read finds where the title has it.
+            bool readX87()
+            {
+                const Op& op = m_Ops[m_At];
+                const std::optional<std::uint32_t> position = positionOf(op);
+                if (!position)
                 {
-                    return std::nullopt;
+                    return !m_Needed[m_At] || failed(m_Instruction);
                 }
-                return static_cast<std::uint32_t>(m_X87Stack.end() - at - 1);
+                if (m_X87Alias[m_At] != Nothing)
+                {
+                    return true;
+                }
+                X87Slot& slot = m_X87[*position];
+                if (slot.Kind != X87Kind::Original || m_FirstEntryRead[*position] != m_At)
+                {
+                    return failed(m_Instruction);
+                }
+                slot = X87Slot{ .Kind = X87Kind::Held, .Value = m_At, .Entry = true };
+                m_EntryValue[*position] = m_At;
+                return true;
             }
 
-            // Pops the kept value at ST(index): FSTP moves the one at ST(0) into its place.
-            void dropX87(std::uint32_t index)
+            // What the register at position holds moved away where it is still wanted: into
+            // an empty register, or a cell.
+            bool vacateX87(std::uint32_t position)
             {
-                inst(x86::Inst::kIdFstp, { x86::st(index) });
-                const std::size_t at = m_X87Stack.size() - 1 - index;
-                m_X87Stack[at] = m_X87Stack.back();
-                m_X87Stack.pop_back();
+                const X87Slot slot = m_X87[position];
+                if (slot.Kind != X87Kind::Held || !wanted(position) || heldElsewhere(slot.Value, position))
+                {
+                    return true;
+                }
+                for (std::uint32_t other = 0; other < RegisterCount; other++)
+                {
+                    if (m_X87[other].Kind == X87Kind::Empty)
+                    {
+                        moveTop(position);
+                        inst(x86::Inst::kIdFst, { x86::st(stackNumber(other)) });
+                        m_X87[other] = X87Slot{ .Kind = X87Kind::Held, .Value = slot.Value };
+                        return true;
+                    }
+                }
+                return spillX87(position);
             }
 
-            // Moves the kept value at ST(index) into a cell, where it is kept instead.
-            bool spillX87(std::uint32_t index)
+            // Where an operand of an op computed into position is: there, and wanted nowhere
+            // after, so the op may write over it.
+            bool consumable(std::uint32_t value, std::uint32_t position) const
             {
-                const std::optional<std::uint32_t> cell = newSpillCell();
+                const X87Slot& slot = m_X87[position];
+                return slot.Kind == X87Kind::Held && slot.Value == canonical(value) && (heldElsewhere(slot.Value, position) || (m_Reach[slot.Value] <= m_At && !isTarget(slot.Value) && !(slot.Entry && ((m_EntryFinal >> position) & 1) != 0)));
+            }
+
+            // value computed in place at position, over an operand there: as the title's
+            // instruction on its stack does.
+            bool computeInPlace(std::uint32_t position, std::uint32_t value)
+            {
+                const Op& op = opOf(value);
+                constexpr std::pair<Opcode, InstId> UnaryTable[] = { { Opcode::FNeg, x86::Inst::kIdFchs }, { Opcode::FAbs, x86::Inst::kIdFabs }, { Opcode::FSin, x86::Inst::kIdFsin }, { Opcode::FCos, x86::Inst::kIdFcos } };
+                const auto unary = std::ranges::find(UnaryTable, op.Code, &std::pair<Opcode, InstId>::first);
+                const bool current = (op.Code == Opcode::FSqrt && isCurrent(op.Operands[1], slots::FPUControl)) || (op.Code == Opcode::FRound && isX87Rounding(op.Operands[1]));
+                if (unary != std::end(UnaryTable) || current)
+                {
+                    if (!consumable(op.Operands[0], position))
+                    {
+                        return false;
+                    }
+                    moveTop(position);
+                    inst(unary != std::end(UnaryTable) ? unary->second : op.Code == Opcode::FSqrt ? x86::Inst::kIdFsqrt
+                                                                                                  : x86::Inst::kIdFrndint,
+                         {});
+                    m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                    return true;
+                }
+                const auto form = std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
+                if (form == std::end(X87ArithmeticTable) || !isCurrent(op.Operands[2], slots::FPUControl) || logarithmic(op))
+                {
+                    return false;
+                }
+                // The operand over which it is computed, and the other.
+                const bool left = consumable(op.Operands[0], position);
+                if (!left && !consumable(op.Operands[1], position))
+                {
+                    return false;
+                }
+                const std::uint32_t other = canonical(op.Operands[left ? 1 : 0]);
+                const InstId id = left ? form->Real : form->Reversed;
+                const InstId popping = left ? form->Popping : form->ReversedPopping;
+                const std::optional<std::uint32_t> at = located(other);
+                // The other at the host's TOP: into the register at position, popped where
+                // nothing wants it after.
+                if (at && *at == topPosition() && *at != position)
+                {
+                    const bool pop = consumable(other, *at);
+                    if (pop)
+                    {
+                        inst(popping, { x86::st(stackNumber(position)) });
+                    }
+                    else
+                    {
+                        inst(id, { x86::st(stackNumber(position)), x86::st0 });
+                    }
+                    if (pop)
+                    {
+                        m_X87[*at] = X87Slot{ .Kind = X87Kind::Empty };
+                        m_X87Top++;
+                    }
+                    m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                    return true;
+                }
+                if (at)
+                {
+                    moveTop(position);
+                    inst(id, { x86::st0, x86::st(stackNumber(*at)) });
+                    m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                    return true;
+                }
+                if (fromMemory(other))
+                {
+                    moveTop(position);
+                    if (const std::optional<X87Source> source = x87Source(other))
+                    {
+                        inst(source->Integer ? (left ? form->Integer : form->IntegerReversed) : id, { source->Memory });
+                        m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                        return true;
+                    }
+                }
+                // The other pushed above it, then ST(1) op ST(0), popped.
+                if (!emptyFrom((position - 1) & (RegisterCount - 1), x87Need(other)))
+                {
+                    return false;
+                }
+                moveTop(position);
+                if (!pushX87(other, 0))
+                {
+                    return false;
+                }
+                inst(popping, { x86::st1 });
+                m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                return true;
+            }
+
+            // value computed into the register at position.
+            bool computeInto(std::uint32_t position, std::uint32_t value)
+            {
+                if (computeInPlace(position, value))
+                {
+                    return true;
+                }
+                if (!vacateX87(position))
+                {
+                    return false;
+                }
+                const std::uint32_t need = x87Need(value);
+                if (m_X87[position].Kind == X87Kind::Empty && emptyFrom(position, need))
+                {
+                    moveTop((position + 1) & (RegisterCount - 1));
+                    if (!pushX87(value, 0))
+                    {
+                        return false;
+                    }
+                    holdPushed(value);
+                    return true;
+                }
+                if (!pushX87(value, 0))
+                {
+                    return false;
+                }
+                if (((topPosition() - 1) & (RegisterCount - 1)) == position)
+                {
+                    holdPushed(value);
+                    return true;
+                }
+                // Pushed above the host's TOP: stored over the register, and popped.
+                m_X87Top--;
+                inst(x86::Inst::kIdFstp, { x86::st(stackNumber(position)) });
+                m_X87Top++;
+                m_X87[position] = X87Slot{ .Kind = X87Kind::Held, .Value = canonical(value) };
+                return true;
+            }
+
+            // A write of an x87 register: what the title has there after, put there where it
+            // is the epoch's last and the title has the register valid where the epoch ends,
+            // or the epoch reads it.
+            bool writeX87(const Op& op)
+            {
+                const std::optional<std::uint32_t> position = positionOf(op);
+                if (!position)
+                {
+                    return failed(m_Instruction);
+                }
+                if (!m_X87Placed[m_At])
+                {
+                    return true;
+                }
+                const std::uint32_t value = canonical(op.Code == Opcode::SetStateAt ? op.Operands[1] : op.Operands[0]);
+                m_Target[*position] = value;
+                // A value kept already is put there where the epoch ends.
+                if (kept(value))
+                {
+                    return true;
+                }
+                return computeInto(*position, value) || failed(m_Instruction);
+            }
+
+            // TOP written, resolved.
+            bool writeTop(std::uint32_t value)
+            {
+                const std::optional<TopForm> form = topForm(value);
+                if (!form)
+                {
+                    return false;
+                }
+                m_TitleTop = form->Offset;
+                return true;
+            }
+
+            // The epoch that names registers physically from op m_At on: the host's x87 made
+            // the title's, then its TOP zero, by an MMX instruction's read, so that host and
+            // title number their registers alike. That tags every register valid, so it needs
+            // the tags the title had there to be dead: the epoch sets them all before it
+            // ends. The registers whose values it reads or keeps stay; the rest are tagged
+            // empty, all by EMMS where none stay.
+            bool rebaseX87()
+            {
+                if (!arrangeX87(m_At, true))
+                {
+                    return false;
+                }
+                beginEpoch(m_At, true, false);
+                if (m_FinalTags.Keep != 0)
+                {
+                    return false;
+                }
+                const std::optional<std::uint32_t> cell = newTemporaryCell();
                 if (!cell)
                 {
                     return false;
                 }
-                if (index != 0)
+                inst(x86::Inst::kIdMovq, { spillCell(*cell, 8), x86::mm0 });
+                std::uint8_t kept = m_EntryFinal;
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
                 {
-                    inst(x86::Inst::kIdFxch, { x86::st(index) });
-                    std::swap(m_X87Stack[m_X87Stack.size() - 1 - index], m_X87Stack.back());
+                    if (m_FirstEntryRead[position] != Nothing)
+                    {
+                        kept |= static_cast<std::uint8_t>(1u << position);
+                    }
                 }
-                m_Spill[m_X87Stack.back()] = *cell;
-                inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
-                m_X87Stack.pop_back();
+                if (kept == 0)
+                {
+                    inst(x86::Inst::kIdEmms, {});
+                }
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    if ((kept & (1u << position)) != 0)
+                    {
+                        continue;
+                    }
+                    if (kept != 0)
+                    {
+                        inst(x86::Inst::kIdFfree, { x86::st(position) });
+                    }
+                    m_X87[position].Kind = X87Kind::Empty;
+                }
                 return true;
             }
 
-            // Pops the kept values no op from m_At on pushes, after the statement at m_At.
-            void dropDeadX87()
+            // The host's x87 made the title's as the epoch leaves it, before op from: the
+            // values the title has there where it has them, those it has empty empty, TOP
+            // its. Where code after it may change the host's (boundary), the values ops from
+            // from on use are kept in cells too.
+            bool arrangeX87(std::uint32_t from, bool boundary)
             {
-                for (std::uint32_t index = 0; index < m_X87Stack.size();)
+                // What each position is to hold: Nothing for what it has, where it is what
+                // the epoch began with.
+                std::array<std::uint32_t, RegisterCount> target{};
+                std::array<bool, RegisterCount> empty{};
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
                 {
-                    if (m_Reach[m_X87Stack[m_X87Stack.size() - 1 - index]] <= m_At)
+                    const X87Slot& slot = m_X87[position];
+                    target[position] = Nothing;
+                    if (finalTag(position) == FinalTag::Empty)
                     {
-                        dropX87(index);
-                        continue;
+                        empty[position] = true;
                     }
-                    index++;
-                }
-            }
-
-            // Empties the host's x87 for code that uses it or for leaving: the values ops from
-            // op from on push moved into cells, the rest popped.
-            bool settleX87(std::uint32_t from)
-            {
-                while (!m_X87Stack.empty())
-                {
-                    if (m_Reach[m_X87Stack.back()] >= from)
+                    else if (m_Target[position] != Nothing)
                     {
-                        if (!spillX87(0))
+                        target[position] = m_Target[position];
+                    }
+                    else if (((m_EntryFinal >> position) & 1) == 0)
+                    {
+                        // Empty where the epoch began, and still.
+                        empty[position] = true;
+                    }
+                    else if (!(slot.Kind == X87Kind::Original || (slot.Kind == X87Kind::Held && slot.Entry)))
+                    {
+                        target[position] = m_EntryValue[position];
+                        if (target[position] == Nothing)
                         {
                             return failed(m_Instruction);
                         }
+                    }
+                }
+                const auto targeted = [&](std::uint32_t value)
+                {
+                    return std::ranges::find(target, value) != target.end();
+                };
+                if (boundary)
+                {
+                    for (std::uint32_t position = 0; position < RegisterCount; position++)
+                    {
+                        const X87Slot slot = m_X87[position];
+                        if (slot.Kind != X87Kind::Held || m_Reach[slot.Value] < from || m_Spill[slot.Value] != Nothing)
+                        {
+                            continue;
+                        }
+                        const std::optional<std::uint32_t> cell = newSpillCell();
+                        if (!cell)
+                        {
+                            return failed(m_Instruction);
+                        }
+                        moveTop(position);
+                        m_Spill[slot.Value] = *cell;
+                        inst(x86::Inst::kIdFstp, { spillCell(*cell, 10) });
+                        inst(x86::Inst::kIdFld, { spillCell(*cell, 10) });
+                    }
+                }
+                // What nothing wants freed; EMMS where that is most.
+                std::uint32_t freeing = 0;
+                bool allEmpty = true;
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    const X87Slot& slot = m_X87[position];
+                    allEmpty = allEmpty && empty[position];
+                    const bool keep = slot.Kind == X87Kind::Held ? targeted(slot.Value) || (target[position] == Nothing && !empty[position] && slot.Entry) : slot.Kind == X87Kind::Original && !empty[position];
+                    freeing += slot.Kind != X87Kind::Empty && !keep ? 1 : 0;
+                }
+                if (allEmpty && freeing > 2)
+                {
+                    inst(x86::Inst::kIdEmms, {});
+                    m_X87.fill(X87Slot{ .Kind = X87Kind::Empty });
+                }
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    const X87Slot& slot = m_X87[position];
+                    const bool keep = slot.Kind == X87Kind::Held ? targeted(slot.Value) || (target[position] == Nothing && !empty[position] && slot.Entry) : slot.Kind == X87Kind::Original && !empty[position];
+                    if (slot.Kind != X87Kind::Empty && !keep)
+                    {
+                        freeX87(position);
+                    }
+                }
+                // Each value into its position: those whose positions hold a value wanted
+                // elsewhere, and only there, after it has gone; a cycle of them by FXCH.
+                const auto satisfied = [&](std::uint32_t position)
+                {
+                    return target[position] == Nothing || (m_X87[position].Kind == X87Kind::Held && m_X87[position].Value == target[position]);
+                };
+                const auto blocking = [&](std::uint32_t position)
+                {
+                    const X87Slot& slot = m_X87[position];
+                    if (slot.Kind != X87Kind::Held || heldElsewhere(slot.Value, position))
+                    {
+                        return false;
+                    }
+                    for (std::uint32_t other = 0; other < RegisterCount; other++)
+                    {
+                        if (other != position && target[other] == slot.Value && !satisfied(other))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                for (std::uint32_t rounds = 0; rounds < 4 * RegisterCount; rounds++)
+                {
+                    bool progress = false;
+                    bool pending = false;
+                    for (std::uint32_t position = 0; position < RegisterCount; position++)
+                    {
+                        if (satisfied(position))
+                        {
+                            continue;
+                        }
+                        pending = true;
+                        if (blocking(position))
+                        {
+                            continue;
+                        }
+                        if (!placeX87(position, target[position]))
+                        {
+                            return failed(m_Instruction);
+                        }
+                        progress = true;
+                    }
+                    if (!pending)
+                    {
+                        break;
+                    }
+                    if (progress)
+                    {
                         continue;
                     }
-                    dropX87(0);
+                    // A cycle: one of its values swapped into place.
+                    for (std::uint32_t position = 0; position < RegisterCount; position++)
+                    {
+                        const std::optional<std::uint32_t> at = satisfied(position) ? std::nullopt : located(target[position]);
+                        if (at)
+                        {
+                            moveTop(position);
+                            inst(x86::Inst::kIdFxch, { x86::st(stackNumber(*at)) });
+                            std::swap(m_X87[position], m_X87[*at]);
+                            m_X87[position].Entry = false;
+                            m_X87[*at].Entry = false;
+                            break;
+                        }
+                    }
                 }
+                for (std::uint32_t position = 0; position < RegisterCount; position++)
+                {
+                    if (!satisfied(position))
+                    {
+                        return failed(m_Instruction);
+                    }
+                    const X87Slot& slot = m_X87[position];
+                    if (slot.Kind == X87Kind::Held && target[position] == Nothing && (empty[position] || !slot.Entry))
+                    {
+                        freeX87(position);
+                    }
+                }
+                moveTop(static_cast<std::uint32_t>(m_TitleTop) & (RegisterCount - 1));
+                m_X87Top = m_TitleTop;
                 return true;
             }
 
-            // Room on the host's x87 for code that pushes need values at most, made where
-            // nothing is pushed above the kept values: those pushed furthest on moved into
-            // cells.
-            bool roomX87(std::uint32_t need)
+            // value put into the register at position, for the epoch's end: from where the
+            // host's x87 has it, moved where nothing else wants it there, or pushed.
+            bool placeX87(std::uint32_t position, std::uint32_t value)
             {
-                while (m_X87Stack.size() + need > RegisterCount)
+                X87Slot& slot = m_X87[position];
+                if (const std::optional<std::uint32_t> at = located(value))
                 {
-                    if (m_X87Above != 0 || m_X87Stack.empty())
-                    {
-                        return false;
-                    }
-                    std::uint32_t victim = 0;
-                    for (std::uint32_t index = 1; index < m_X87Stack.size(); index++)
-                    {
-                        if (m_Reach[m_X87Stack[m_X87Stack.size() - 1 - index]] > m_Reach[m_X87Stack[m_X87Stack.size() - 1 - victim]])
-                        {
-                            victim = index;
-                        }
-                    }
-                    if (!spillX87(victim))
-                    {
-                        return false;
-                    }
+                    // Copied: what is left where it was nothing targets is freed after.
+                    moveTop(*at);
+                    inst(x86::Inst::kIdFst, { x86::st(stackNumber(position)) });
+                    slot = X87Slot{ .Kind = X87Kind::Held, .Value = value };
+                    return true;
                 }
-                return true;
+                if (slot.Kind != X87Kind::Empty)
+                {
+                    freeX87(position);
+                }
+                if (emptyFrom(position, x87Need(value)))
+                {
+                    moveTop((position + 1) & (RegisterCount - 1));
+                    if (!pushX87(value, 0))
+                    {
+                        return false;
+                    }
+                    holdPushed(value);
+                    return true;
+                }
+                return computeInto(position, value);
+            }
+
+            // Whether an arithmetic op's right operand is a single, a double or a 16- or
+            // 32-bit integer from memory, which the instruction takes as its operand.
+            bool fromMemory(std::uint32_t right) const
+            {
+                const Op& rightOp = opOf(right);
+                return !kept(right) && (rightOp.Code == Opcode::FConvert || (rightOp.Code == Opcode::IntToFloat && widthOf(opOf(rightOp.Operands[0]).DataType) != 64));
             }
 
             // How many host x87 registers pushX87 takes to push value: at most, its own and
@@ -4035,6 +5116,18 @@ namespace bjit::lower::amd64
                     return 1;
                 }
                 const Op& op = opOf(value);
+                // An arithmetic op on an operand a register holds, the other pushed.
+                if (std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code) != std::end(X87ArithmeticTable) && isCurrent(op.Operands[2], slots::FPUControl) && !logarithmic(op))
+                {
+                    if (located(op.Operands[1]))
+                    {
+                        return x87Need(op.Operands[0]);
+                    }
+                    if (located(op.Operands[0]) && !fromMemory(op.Operands[1]))
+                    {
+                        return x87Need(op.Operands[1]);
+                    }
+                }
                 // An f80 narrowed and back, through a cell.
                 if (op.Code == Opcode::FConvert && opOf(op.Operands[0]).Code == Opcode::FConvert && opOf(opOf(op.Operands[0]).Operands[0]).DataType == Type::F80)
                 {
@@ -4056,33 +5149,13 @@ namespace bjit::lower::amd64
                 return most + (pushed == 0 ? 0 : pushed - 1) + extra;
             }
 
-            // An x87 register's cell, of a getstate, setstate, getstateat or setstateat: at
-            // its physical number, modulo 8.
-            std::optional<x86::Mem> registerCell(const Op& op)
-            {
-                if (op.Code == Opcode::GetState || op.Code == Opcode::SetState)
-                {
-                    return contextField(offsetof(ThreadContext, FPR) + (op.Immediate - slots::FPR) * 16, 10);
-                }
-                const std::optional<std::uint32_t> index = compute(op.Operands[0]);
-                if (!index)
-                {
-                    return std::nullopt;
-                }
-                const std::uint32_t offset = newRegister(RegisterClass::General);
-                copy(gpOf(offset, 64), gpOf(*index, 64));
-                inst(x86::Inst::kIdAnd, { gpOf(offset, 32), Imm(static_cast<std::int64_t>(RegisterCount - 1)) });
-                garble(AllFlags);
-                inst(x86::Inst::kIdLea, { gpOf(offset, 64), x86::ptr(gpOf(offset, 64), gpOf(offset, 64)) });
-                return x86::ptr(x86::r15, gpOf(offset, 64), 3, static_cast<std::int32_t>(offsetof(ThreadContext, FPR)), 10);
-            }
-
-            // TOP or the tags, read now, before the block changes them; or a register.
+            // An x87 register, the tags, TOP, a condition code or an MMX register, read now,
+            // before the block changes them.
             bool getContext(std::uint32_t slot)
             {
                 if (isFloatRegisterSlot(slot))
                 {
-                    return keepX87(m_At);
+                    return readX87();
                 }
                 if (!m_Needed[m_At])
                 {
@@ -4102,14 +5175,27 @@ namespace bjit::lower::amd64
                     m_Value[m_At] = reg;
                     return true;
                 }
+                // The tags as a number are the generic lowering's.
+                if (slot == slots::FPUTags)
+                {
+                    return false;
+                }
                 const std::uint32_t reg = hinted(m_At);
                 if (slot == slots::FPUTop)
                 {
-                    inst(x86::Inst::kIdMov, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUTop), 4) });
-                }
-                else if (slot == slots::FPUTags)
-                {
-                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), contextField(offsetof(ThreadContext, FPUTags), 1) });
+                    // The epoch's, from the host's, which is as far from it as the host's TOP's
+                    // position.
+                    const std::optional<std::uint32_t> cell = newTemporaryCell();
+                    if (!cell)
+                    {
+                        return false;
+                    }
+                    inst(x86::Inst::kIdFnstsw, { spillCell(*cell, 2) });
+                    inst(x86::Inst::kIdMovzx, { gpOf(reg, 32), spillCell(*cell, 2) });
+                    inst(x86::Inst::kIdShr, { gpOf(reg, 32), Imm(11) });
+                    inst(x86::Inst::kIdSub, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(topPosition())) });
+                    inst(x86::Inst::kIdAnd, { gpOf(reg, 32), Imm(static_cast<std::int64_t>(RegisterCount - 1)) });
+                    garble(AllFlags);
                 }
                 else
                 {
@@ -4208,19 +5294,22 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            // TOP, the tags or a register, written now.
+            // An x87 register, TOP, the tags, a condition code or an MMX register, written now.
             bool setContext(const Op& op)
             {
                 const auto slot = static_cast<std::uint32_t>(op.Immediate);
                 if (op.Code == Opcode::SetStateAt || isFloatRegisterSlot(slot))
                 {
-                    const std::optional<x86::Mem> cell = registerCell(op);
-                    if (!cell || !pushX87(op.Code == Opcode::SetStateAt ? op.Operands[1] : op.Operands[0], 0))
-                    {
-                        return false;
-                    }
-                    inst(x86::Inst::kIdFstp, { *cell });
-                    return true;
+                    return writeX87(op);
+                }
+                if (slot == slots::FPUTop)
+                {
+                    return writeTop(op.Operands[0]);
+                }
+                // The epoch's last tags, which beginEpoch took, where they are resolved.
+                if (slot == slots::FPUTags)
+                {
+                    return tagForm(op.Operands[0]).has_value();
                 }
                 const std::uint32_t value = op.Operands[0];
                 if (isConditionSlot(slot))
@@ -4248,21 +5337,7 @@ namespace bjit::lower::amd64
                     inst(x86::Inst::kIdMov, { mmxField(slot), gpOf(*reg, 64) });
                     return true;
                 }
-                const bool top = slot == slots::FPUTop;
-                const std::uint32_t width = top ? 32 : 8;
-                const x86::Mem home = contextField(top ? offsetof(ThreadContext, FPUTop) : offsetof(ThreadContext, FPUTags), width / 8);
-                if (opOf(value).Code == Opcode::Const)
-                {
-                    inst(x86::Inst::kIdMov, { home, Imm(static_cast<std::int64_t>(opOf(value).Immediate & (top ? 0xFFFFFFFFu : 0xFFu))) });
-                    return true;
-                }
-                const std::optional<std::uint32_t> reg = compute(value);
-                if (!reg)
-                {
-                    return false;
-                }
-                inst(x86::Inst::kIdMov, { home, gpOf(*reg, width) });
-                return true;
+                return false;
             }
 
             // A single, double or integer the x87 reads from memory, as an f80: a load that
@@ -4393,19 +5468,24 @@ namespace bjit::lower::amd64
                 return reg;
             }
 
+            // An arithmetic op's host forms: on ST(0) and another or memory, on ST(i) and
+            // ST(0) popped after, and those with the operands the other way round.
             struct X87Arithmetic
             {
                 Opcode Code;
                 InstId Real;
                 InstId Integer;
                 InstId Popping;
+                InstId Reversed;
+                InstId IntegerReversed;
+                InstId ReversedPopping;
             };
 
             static constexpr X87Arithmetic X87ArithmeticTable[] = {
-                { Opcode::FAdd, x86::Inst::kIdFadd, x86::Inst::kIdFiadd, x86::Inst::kIdFaddp },
-                { Opcode::FSub, x86::Inst::kIdFsub, x86::Inst::kIdFisub, x86::Inst::kIdFsubp },
-                { Opcode::FMul, x86::Inst::kIdFmul, x86::Inst::kIdFimul, x86::Inst::kIdFmulp },
-                { Opcode::FDiv, x86::Inst::kIdFdiv, x86::Inst::kIdFidiv, x86::Inst::kIdFdivp },
+                { Opcode::FAdd, x86::Inst::kIdFadd, x86::Inst::kIdFiadd, x86::Inst::kIdFaddp, x86::Inst::kIdFadd, x86::Inst::kIdFiadd, x86::Inst::kIdFaddp },
+                { Opcode::FSub, x86::Inst::kIdFsub, x86::Inst::kIdFisub, x86::Inst::kIdFsubp, x86::Inst::kIdFsubr, x86::Inst::kIdFisubr, x86::Inst::kIdFsubrp },
+                { Opcode::FMul, x86::Inst::kIdFmul, x86::Inst::kIdFimul, x86::Inst::kIdFmulp, x86::Inst::kIdFmul, x86::Inst::kIdFimul, x86::Inst::kIdFmulp },
+                { Opcode::FDiv, x86::Inst::kIdFdiv, x86::Inst::kIdFidiv, x86::Inst::kIdFdivp, x86::Inst::kIdFdivr, x86::Inst::kIdFidivr, x86::Inst::kIdFdivrp },
             };
 
             // What run returns, where code it runs may push values of its own onto the host's
@@ -4424,12 +5504,13 @@ namespace bjit::lower::amd64
             // statement's pushes, room is made for those it takes.
             bool pushX87(std::uint32_t value, std::uint32_t depth)
             {
+                value = canonical(value);
                 if (m_X87Above == 0 && depth == 0 && !roomX87(x87Need(value)))
                 {
                     return false;
                 }
                 const std::uint32_t under = m_X87Above + depth;
-                if (under + m_X87Stack.size() >= RegisterCount)
+                if (!freeAbove(under))
                 {
                     return false;
                 }
@@ -4458,18 +5539,9 @@ namespace bjit::lower::amd64
                 case Opcode::Const:
                     return pushConstant(op);
                 case Opcode::GetState:
-                case Opcode::GetStateAt: {
-                    const std::optional<x86::Mem> cell = above(depth, [&]
-                    {
-                        return registerCell(op);
-                    });
-                    if (!cell)
-                    {
-                        return false;
-                    }
-                    inst(x86::Inst::kIdFld, { *cell });
-                    return true;
-                }
+                case Opcode::GetStateAt:
+                    // Held where its read found it, or not at all.
+                    return false;
                 case Opcode::FConvert:
                 case Opcode::IntToFloat: {
                     // An f80 rounded to a single or double, as FSTP stores it, and back.
@@ -4533,17 +5605,35 @@ namespace bjit::lower::amd64
                     {
                         return *pushed;
                     }
+                    const X87Arithmetic& form = *std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
+                    const std::uint32_t right = op.Operands[1];
+                    // An operand a register holds, as the instruction's other: the other
+                    // pushed, then ST(0) op ST(i), or ST(i) op ST(0) where it is the left.
+                    if (const std::optional<std::uint32_t> at = located(right))
+                    {
+                        if (!pushX87(op.Operands[0], depth))
+                        {
+                            return false;
+                        }
+                        inst(form.Real, { x86::st0, x86::st(stackNumber(*at, under + 1)) });
+                        return true;
+                    }
+                    if (const std::optional<std::uint32_t> at = located(op.Operands[0]); at && !fromMemory(right))
+                    {
+                        if (!pushX87(right, depth))
+                        {
+                            return false;
+                        }
+                        inst(form.Reversed, { x86::st0, x86::st(stackNumber(*at, under + 1)) });
+                        return true;
+                    }
                     if (!pushX87(op.Operands[0], depth))
                     {
                         return false;
                     }
-                    const X87Arithmetic& form = *std::ranges::find(X87ArithmeticTable, op.Code, &X87Arithmetic::Code);
                     // A single, a double or a 16- or 32-bit integer from memory, as the
                     // instruction's operand.
-                    const std::uint32_t right = op.Operands[1];
-                    const Op& rightOp = opOf(right);
-                    const bool fromMemory = !kept(right) && (rightOp.Code == Opcode::FConvert || (rightOp.Code == Opcode::IntToFloat && widthOf(opOf(rightOp.Operands[0]).DataType) != 64));
-                    if (fromMemory)
+                    if (fromMemory(right))
                     {
                         if (const std::optional<X87Source> source = above(depth + 1, [&]
                         {
@@ -4621,7 +5711,7 @@ namespace bjit::lower::amd64
                     return unary(x86::Inst::kIdFcos);
                 case Opcode::FTan:
                     // FPTAN pushes 1 after the tangent.
-                    if (under + 1 + m_X87Stack.size() >= RegisterCount || !unary(x86::Inst::kIdFptan))
+                    if (!freeAbove(under + 1) || !unary(x86::Inst::kIdFptan))
                     {
                         return false;
                     }
@@ -4659,7 +5749,7 @@ namespace bjit::lower::amd64
                 }
                 case Opcode::FLog2:
                     // 1 · log2(x), by FYL2X.
-                    if (under + 1 + m_X87Stack.size() >= RegisterCount)
+                    if (!freeAbove(under + 1))
                     {
                         return false;
                     }
@@ -4763,6 +5853,34 @@ namespace bjit::lower::amd64
             // FYL2X, FYL2XP1 and F2XM1, which round in the control word: y · log2(x),
             // y · log2(x + 1) and 2^x - 1. Whether they were pushed, or nothing where op is
             // none of them.
+            // Whether pushLogarithmic takes op.
+            bool logarithmic(const Op& op) const
+            {
+                const Op& leftOp = opOf(op.Operands[0]);
+                const Op& rightOp = opOf(op.Operands[1]);
+                return (op.Code == Opcode::FMul && rightOp.Code == Opcode::FLog2 && !kept(op.Operands[1])) || (op.Code == Opcode::FSub && leftOp.Code == Opcode::FExp2 && !kept(op.Operands[0]) && isX87Constant(op.Operands[1], lift::x87constants::One));
+            }
+
+            // value pushed for code that pops it: where it is held at the host's TOP and
+            // wanted nowhere after, taken from there.
+            bool pushOrTakeX87(std::uint32_t value)
+            {
+                const std::uint32_t top = topPosition();
+                if (m_X87Above == 0 && consumable(value, top) && !heldElsewhere(canonical(value), top))
+                {
+                    m_X87[top] = X87Slot{ .Kind = X87Kind::Empty };
+                    m_X87Top++;
+                    return true;
+                }
+                return pushX87(value, 0);
+            }
+
+            // Whether the register under values pushed above the host's TOP is empty.
+            bool freeAbove(std::uint32_t under) const
+            {
+                return m_X87[(topPosition() - under - 1) & (RegisterCount - 1)].Kind == X87Kind::Empty;
+            }
+
             std::optional<bool> pushLogarithmic(const Op& op, std::uint32_t depth)
             {
                 const std::uint32_t right = op.Operands[1];
@@ -4956,7 +6074,7 @@ namespace bjit::lower::amd64
                     return std::nullopt;
                 }
                 const std::optional<std::uint32_t> cell = newTemporaryCell();
-                if (!cell || !pushX87(integer->Operand, 0))
+                if (!cell || !pushOrTakeX87(integer->Operand))
                 {
                     return std::nullopt;
                 }
@@ -5042,7 +6160,7 @@ namespace bjit::lower::amd64
                 const std::uint32_t size = widthOf(stored.DataType) / 8;
                 AddressForm form;
                 const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], size, form);
-                if (!memory || !pushX87(operand, 0))
+                if (!memory || !pushOrTakeX87(operand))
                 {
                     return false;
                 }
@@ -5104,7 +6222,7 @@ namespace bjit::lower::amd64
                         }
                         AddressForm form;
                         const std::optional<x86::Mem> memory = memoryOf(op.Operands[0], 10, form);
-                        if (!memory || !pushX87(extended, 0))
+                        if (!memory || !pushOrTakeX87(extended))
                         {
                             return false;
                         }
@@ -7366,11 +8484,41 @@ namespace bjit::lower::amd64
             static thread_local inline std::vector<std::uint32_t> s_Reach;
             // The last op whose code may push each value onto the host's x87.
             std::vector<std::uint32_t>& m_Reach = s_Reach;
-            // The f80s kept on the host's x87 between statements, the last at ST(0), and the
-            // values pushed above them by the code being selected, which they are under.
-            static thread_local inline std::vector<std::uint32_t> s_X87Stack;
-            std::vector<std::uint32_t>& m_X87Stack = s_X87Stack;
+            // The values pushed above the host's TOP by the code being selected.
             std::uint32_t m_X87Above = 0;
+            // The host's x87 registers by position, and its TOP's position; the title's TOP's.
+            std::array<X87Slot, RegisterCount> m_X87{};
+            std::int32_t m_X87Top = 0;
+            std::int32_t m_TitleTop = 0;
+            // The epoch: its first op and the op after its last, whether its TOP began as
+            // zero, whether the next begins at its end by rebaseX87, and whether the next
+            // begins at the next instruction.
+            std::uint32_t m_EpochBegin = 0;
+            std::uint32_t m_EpochEnd = 0;
+            bool m_EpochAbsolute = false;
+            bool m_EpochRebase = false;
+            bool m_EpochPending = false;
+            // The tags where it ends; the positions whose values where it began the title
+            // has where it ends.
+            TagForm m_FinalTags{};
+            std::uint8_t m_EntryFinal = 0;
+            // By position: the value the title has there where the epoch ends, of the writes
+            // selected so far; the first read of what it began with, as found, and as
+            // beginEpoch found it; the last op that may push what it began with.
+            std::array<std::uint32_t, RegisterCount> m_Target{};
+            std::array<std::uint32_t, RegisterCount> m_EntryValue{};
+            std::array<std::uint32_t, RegisterCount> m_FirstEntryRead{};
+            std::array<std::uint32_t, RegisterCount> m_EntryReach{};
+            static thread_local inline std::vector<std::uint32_t> s_X87Alias;
+            static thread_local inline std::vector<bool> s_X87Placed;
+            static thread_local inline std::vector<std::uint32_t> s_InstructionOf;
+            // The value each read of an x87 register is: what an earlier write or read of its
+            // position had, or Nothing for itself.
+            std::vector<std::uint32_t>& m_X87Alias = s_X87Alias;
+            // Whether each write of an x87 register is put there: the epoch reads it, or ends
+            // with it.
+            std::vector<bool>& m_X87Placed = s_X87Placed;
+            std::vector<std::uint32_t>& m_InstructionOf = s_InstructionOf;
             // The MXCSR value the host's is switched to, around the op computeVector selects.
             std::uint32_t m_SwitchedMXCSR = Nothing;
             std::uint32_t m_SpillCount = 0;

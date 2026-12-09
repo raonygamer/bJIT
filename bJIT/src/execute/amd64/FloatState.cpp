@@ -1,10 +1,10 @@
-#include "lower/amd64/FloatState.hpp"
+#include "execute/amd64/FloatState.hpp"
 
 #include "execute/ThreadContext.hpp"
 
 #include <cstddef>
 
-namespace bjit::lower::amd64
+namespace bjit::amd64
 {
     namespace
     {
@@ -17,10 +17,11 @@ namespace bjit::lower::amd64
 
         // FXSAVE's layout: the control and status words, the abridged tag byte, and the
         // x87 registers from ST(0), 16 bytes apart.
-        constexpr std::uint32_t ImageControl = 0;
         constexpr std::uint32_t ImageStatus = 2;
         constexpr std::uint32_t ImageTags = 4;
         constexpr std::uint32_t ImageRegisters = 32;
+        // FNSTENV's, in 64-bit mode: the status word four bytes in.
+        constexpr std::uint32_t EnvironmentStatus = 4;
         constexpr std::uint32_t TopShift = 11;
         // C0 to C3 in the status word.
         constexpr std::uint32_t ConditionMask = 0x4700;
@@ -44,38 +45,41 @@ namespace bjit::lower::amd64
             a.shl(s_Scratch.r32(), 4);
             return x86::ptr(s_Context, s_Scratch, 0, static_cast<std::int32_t>(offsetof(ThreadContext, FPR)), 16);
         }
-
-        // Empties the host's x87, its control word kept.
-        void empty(x86::Assembler& a)
-        {
-            a.fninit();
-            a.fldcw(image(ImageControl, 2));
-        }
     }
 
-    void loadFloatState(x86::Assembler& a, FloatUse use)
+    void storeX87(x86::Assembler& a)
     {
-        if (use == FloatUse::MMX)
+        a.pushfq();
+        a.fxsave64(image(0, 0));
+        a.movzx(s_Top.r32(), image(ImageStatus, 2));
+        a.shr(s_Top.r32(), TopShift);
+        a.and_(s_Top.r32(), RegisterCount - 1);
+        a.mov(field(offsetof(ThreadContext, FPUTop), 4), s_Top.r32());
+        a.movzx(s_Scratch.r32(), image(ImageTags, 1));
+        a.mov(field(offsetof(ThreadContext, FPUTags), 1), s_Scratch.r8());
+        for (std::uint32_t i = 0; i < RegisterCount; i++)
         {
-            // Each MMX register written sets TOP to zero and tags them all valid, as any MMX
-            // instruction does.
-            for (std::uint32_t i = 0; i < RegisterCount; i++)
-            {
-                a.movq(x86::mm(i), field(offsetof(ThreadContext, MM) + i * 8, 8));
-            }
-            return;
+            a.movdqu(s_Vector, image(ImageRegisters + i * 16, 16));
+            a.movdqu(physicalOf(a, i), s_Vector);
         }
-        if (use != FloatUse::X87)
-        {
-            return;
-        }
+        // Empty, its control word kept.
+        a.fninit();
+        a.fldcw(image(0, 2));
+        a.popfq();
+    }
+
+    void loadX87(x86::Assembler& a)
+    {
         a.pushfq();
         a.fxsave64(image(0, 0));
         a.mov(s_Top.r32(), field(offsetof(ThreadContext, FPUTop), 4));
+        a.and_(s_Top.r32(), RegisterCount - 1);
+        a.movzx(s_Scratch.r32(), field(offsetof(ThreadContext, FPUStatus), 2));
+        a.and_(s_Scratch.r32(), ConditionMask);
+        a.mov(image(ImageStatus, 2), s_Scratch.r16());
         a.mov(s_Scratch.r32(), s_Top.r32());
         a.shl(s_Scratch.r32(), TopShift);
-        a.or_(s_Scratch.r16(), field(offsetof(ThreadContext, FPUStatus), 2));
-        a.mov(image(ImageStatus, 2), s_Scratch.r16());
+        a.or_(image(ImageStatus, 2), s_Scratch.r16());
         a.movzx(s_Scratch.r32(), field(offsetof(ThreadContext, FPUTags), 1));
         a.mov(image(ImageTags, 1), s_Scratch.r8());
         for (std::uint32_t i = 0; i < RegisterCount; i++)
@@ -87,39 +91,39 @@ namespace bjit::lower::amd64
         a.popfq();
     }
 
-    void storeFloatState(x86::Assembler& a, FloatUse use)
+    void loadConditions(x86::Assembler& a)
     {
-        if (use == FloatUse::None)
-        {
-            return;
-        }
+        // FNSTENV masks the exceptions after storing; FLDENV puts the control word back.
         a.pushfq();
-        a.fxsave64(image(0, 0));
-        a.movzx(s_Top.r32(), image(ImageStatus, 2));
-        if (use == FloatUse::X87)
-        {
-            a.mov(s_Scratch.r32(), s_Top.r32());
-            a.and_(s_Scratch.r32(), ConditionMask);
-            a.mov(field(offsetof(ThreadContext, FPUStatus), 2), s_Scratch.r16());
-        }
-        a.shr(s_Top.r32(), TopShift);
-        a.and_(s_Top.r32(), RegisterCount - 1);
-        a.mov(field(offsetof(ThreadContext, FPUTop), 4), s_Top.r32());
-        a.movzx(s_Scratch.r32(), image(ImageTags, 1));
-        a.mov(field(offsetof(ThreadContext, FPUTags), 1), s_Scratch.r8());
+        a.fnstenv(image(0, 0));
+        a.movzx(s_Scratch.r32(), field(offsetof(ThreadContext, FPUStatus), 2));
+        a.and_(s_Scratch.r32(), ConditionMask);
+        a.movzx(s_Top.r32(), image(EnvironmentStatus, 2));
+        a.and_(s_Top.r32(), ~ConditionMask & 0xFFFF);
+        a.or_(s_Top.r32(), s_Scratch.r32());
+        a.mov(image(EnvironmentStatus, 2), s_Top.r16());
+        a.fldenv(image(0, 0));
+        a.popfq();
+    }
+
+    void storeConditions(x86::Assembler& a)
+    {
+        a.fnstsw(field(offsetof(ThreadContext, FPUStatus), 2));
+    }
+
+    void loadMMX(x86::Assembler& a)
+    {
         for (std::uint32_t i = 0; i < RegisterCount; i++)
         {
-            if (use == FloatUse::X87)
-            {
-                a.movdqu(s_Vector, image(ImageRegisters + i * 16, 16));
-                a.movdqu(physicalOf(a, i), s_Vector);
-            }
-            else
-            {
-                a.movq(field(offsetof(ThreadContext, MM) + i * 8, 8), x86::mm(i));
-            }
+            a.movq(x86::mm(i), field(offsetof(ThreadContext, MM) + i * 8, 8));
         }
-        empty(a);
-        a.popfq();
+    }
+
+    void storeMMX(x86::Assembler& a)
+    {
+        for (std::uint32_t i = 0; i < RegisterCount; i++)
+        {
+            a.movq(field(offsetof(ThreadContext, MM) + i * 8, 8), x86::mm(i));
+        }
     }
 }

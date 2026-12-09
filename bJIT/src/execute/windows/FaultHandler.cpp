@@ -18,9 +18,6 @@ namespace bjit
     {
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
-
-        // TOP, in the x87 status word.
-        constexpr WORD X87Top = 0x3800;
         void* s_Handle = nullptr;
 
         bool faultKind(DWORD code, FaultKind& kind)
@@ -87,13 +84,6 @@ namespace bjit
             if (kind == FaultKind::AccessViolation && exception->ExceptionRecord->NumberParameters >= 2)
             {
                 context->FaultAddress = static_cast<Address>(exception->ExceptionRecord->ExceptionInformation[1]);
-            }
-            // Lowered code keeps values of its own on the host's x87, nothing of the title's:
-            // emptied for the code after.
-            if (executionMode() == ExecutionMode::Lowered)
-            {
-                registers->FltSave.TagWord = 0;
-                registers->FltSave.StatusWord &= static_cast<WORD>(~X87Top);
             }
             registers->Rip = reinterpret_cast<DWORD64>(s_ExitStub);
             return EXCEPTION_CONTINUE_EXECUTION;

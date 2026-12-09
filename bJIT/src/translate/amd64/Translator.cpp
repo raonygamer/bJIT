@@ -3,12 +3,12 @@
 #include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
+#include "execute/amd64/FloatState.hpp"
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/StringIdiom.hpp"
 #include "lift/i386/TitleLayout.hpp"
 #include "lower/amd64/BlockEmitter.hpp"
 #include "lower/amd64/BlockSelector.hpp"
-#include "lower/amd64/FloatState.hpp"
 #include "lower/amd64/InstructionLowering.hpp"
 #include "lower/amd64/Selector.hpp"
 #include "magnum/BlockPass.hpp"
@@ -387,7 +387,7 @@ namespace bjit
             // Returns as RET release does.
             void returnFrom(std::uint16_t release)
             {
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 m_Assembler.mov(x86::r14d, stackSlot(0));
                 moveStack(4 + release);
                 m_Assembler.ret();
@@ -396,7 +396,7 @@ namespace bjit
             // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(Address address)
             {
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
@@ -405,7 +405,7 @@ namespace bjit
             // to that block. See BlockLinker.
             void linkableExit(Address address)
             {
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 alignLinkable();
                 Label jump = m_Assembler.new_label();
                 m_Assembler.bind(jump);
@@ -516,7 +516,7 @@ namespace bjit
             // for the dispatcher. See BlockLinker.
             void indirectExit()
             {
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 const SpanScope scope(*this, CodePart::IndirectLookup);
                 m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
@@ -969,7 +969,7 @@ namespace bjit
                 {
                     return;
                 }
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 if (target)
                 {
                     alignLinkable();
@@ -987,14 +987,14 @@ namespace bjit
                     m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
                 returnCheck();
-                lower::amd64::loadFloatState(m_Assembler, m_HostFloat);
+                loadHostFloat(m_HostFloat);
             }
 
             // In lowered blocks, around code that runs the title's x87 or MMX instructions as
             // the host's own: puts the state use needs into the host's, and takes it back.
-            void enterHostFloat(lower::amd64::FloatUse use)
+            void enterHostFloat(amd64::FloatUse use)
             {
-                lower::amd64::loadFloatState(m_Assembler, use);
+                loadHostFloat(use);
                 m_HostFloat = use;
             }
 
@@ -1004,16 +1004,42 @@ namespace bjit
             {
                 if (!ended)
                 {
-                    lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                    storeHostFloat();
                 }
-                m_HostFloat = lower::amd64::FloatUse::None;
+                m_HostFloat = amd64::FloatUse::None;
             }
 
             // Returns to the title address in R14D, as the host returns.
             void hostReturn()
             {
-                lower::amd64::storeFloatState(m_Assembler, m_HostFloat);
+                storeHostFloat();
                 m_Assembler.ret();
+            }
+
+            // The state use names, from the context into the host's.
+            void loadHostFloat(amd64::FloatUse use)
+            {
+                if (use == amd64::FloatUse::X87)
+                {
+                    amd64::loadConditions(m_Assembler);
+                }
+                else if (use == amd64::FloatUse::MMX)
+                {
+                    amd64::loadMMX(m_Assembler);
+                }
+            }
+
+            // The state the host's holds, back into the context.
+            void storeHostFloat()
+            {
+                if (m_HostFloat == amd64::FloatUse::X87)
+                {
+                    amd64::storeConditions(m_Assembler);
+                }
+                else if (m_HostFloat == amd64::FloatUse::MMX)
+                {
+                    amd64::storeMMX(m_Assembler);
+                }
             }
 
             // Goes on at taken where condition holds, at notTaken otherwise, as a Jcc does.
@@ -1698,7 +1724,7 @@ namespace bjit
             // The title's floating state the host's holds, in lowered blocks, for code that
             // runs its instructions as the host's own: put back in the context before every
             // way out, and taken again after a call.
-            lower::amd64::FloatUse m_HostFloat = lower::amd64::FloatUse::None;
+            amd64::FloatUse m_HostFloat = amd64::FloatUse::None;
             bool m_Based;
             HostFeatures m_Features;
             std::vector<CodeSpan>* m_Spans;
@@ -1868,10 +1894,30 @@ namespace bjit
             std::uint32_t m_First;
         };
 
-        // The title's floating state an instruction run as the host's own reads or writes:
-        // the MMX registers where it names one, as EMMS clears them; the x87's where it is an
-        // x87 instruction or saves or restores the x87's state.
-        lower::amd64::FloatUse floatUseOf(const DecodedInstruction& instruction)
+        // Whether the instruction reads or writes C0 to C3, as it is lifted: where it is not
+        // lifted, whether it may.
+        bool usesConditions(const DecodedInstruction& instruction)
+        {
+            thread_local bil::Block s_Lifted;
+            s_Lifted.Layout = &lift::titleLayout();
+            s_Lifted.Start = instruction.Address;
+            s_Lifted.Ops.clear();
+            lift::Lifter lifter(s_Lifted);
+            if (lifter.lift(std::span(&instruction, 1)) == 0)
+            {
+                return true;
+            }
+            return std::ranges::any_of(s_Lifted.Ops, [](const bil::Op& op)
+            {
+                return (op.Code == bil::Opcode::GetState || op.Code == bil::Opcode::SetState) && op.Immediate >= lift::slots::C0 && op.Immediate <= lift::slots::C3;
+            });
+        }
+
+        // The title's floating state an instruction run as the host's own reads or writes,
+        // where lowered code does not keep it in the host's: the MMX registers where it names
+        // one, as EMMS clears them; C0 to C3 where it is an x87 instruction, or saves or
+        // restores the x87's state, that uses them.
+        amd64::FloatUse floatUseOf(const DecodedInstruction& instruction)
         {
             const ZydisDecodedInstruction& decoded = instruction.Instruction;
             const auto names = [&](ZydisRegisterClass kind)
@@ -1888,13 +1934,13 @@ namespace bjit
             };
             if (decoded.meta.isa_ext == ZYDIS_ISA_EXT_MMX || names(ZYDIS_REGCLASS_MMX))
             {
-                return lower::amd64::FloatUse::MMX;
+                return amd64::FloatUse::MMX;
             }
-            if (decoded.meta.isa_ext == ZYDIS_ISA_EXT_X87 || decoded.meta.isa_set == ZYDIS_ISA_SET_FXSAVE || names(ZYDIS_REGCLASS_X87))
+            if ((decoded.meta.isa_ext == ZYDIS_ISA_EXT_X87 || decoded.meta.isa_set == ZYDIS_ISA_SET_FXSAVE || names(ZYDIS_REGCLASS_X87)) && usesConditions(instruction))
             {
-                return lower::amd64::FloatUse::X87;
+                return amd64::FloatUse::X87;
             }
-            return lower::amd64::FloatUse::None;
+            return amd64::FloatUse::None;
         }
 
         class LoweringTranslation final : public lower::amd64::BlockTranslation
@@ -2381,14 +2427,8 @@ namespace bjit
             }
             if (watched)
             {
-                // In lowered blocks, a hook there finds the title's x87 state in the host's.
-                if (lowering)
-                {
-                    builder.enterHostFloat(lower::amd64::FloatUse::X87);
-                }
                 block.PatchPoints.emplace_back(static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize), address);
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
-                builder.leaveHostFloat(false);
             }
         };
         bool ended = false;
@@ -2436,7 +2476,7 @@ namespace bjit
             // declines, find the title's x87 state in the host's.
             if (lowering)
             {
-                builder.enterHostFloat(lower::amd64::FloatUse::X87);
+                builder.enterHostFloat(amd64::FloatUse::X87);
             }
             if (ruling != rulings.end() && ruling->Index == index)
             {

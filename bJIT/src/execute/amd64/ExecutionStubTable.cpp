@@ -1,11 +1,14 @@
 #include "execute/ExecutionStubTable.hpp"
 
+#include "execute/amd64/FloatState.hpp"
 #include "execute/amd64/HostCall.hpp"
 
 #include "execute/ThreadContext.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/amd64/WriteMarks.hpp"
+
+#include <bjit/Execution.hpp>
 
 #include <asmjit/x86.h>
 
@@ -17,7 +20,9 @@
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
 // addressing, R12 holds the title's base and R9 the title's ESP plus that base. A return
 // lands in its frame's host code with the title address it returned to in R14D. EFLAGS
-// is RFLAGS.
+// is RFLAGS. Translated and lowered code keep the title's x87 in the host's (see
+// amd64/FloatState.hpp): lowered code's goes into the context where host code may read it,
+// and back.
 namespace bjit
 {
     namespace
@@ -90,6 +95,7 @@ namespace bjit
         EncodingErrors errors;
         code.set_error_handler(&errors);
         x86::Assembler a(&code);
+        const bool lowered = executionMode() == ExecutionMode::Lowered;
         Label exit = a.new_label();
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
@@ -115,6 +121,10 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+        if (lowered)
+        {
+            amd64::loadX87(a);
+        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -145,6 +155,10 @@ namespace bjit
         }
         a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
+        if (lowered)
+        {
+            amd64::storeX87(a);
+        }
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         // The host's state as enter left it, with RSP at HostRSP and the host's MXCSR.
@@ -200,7 +214,11 @@ namespace bjit
             }
             a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
-            if (anywhere)
+            if (anywhere && lowered)
+            {
+                amd64::storeX87(a);
+            }
+            else if (anywhere)
             {
                 a.sub(x86::rsp, s_FloatingStateSize);
                 a.fxsave64(x86::ptr(x86::rsp));
@@ -211,7 +229,7 @@ namespace bjit
             a.mov(amd64::hostArgument(0), s_Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
             amd64::callHost(a, x86::rax);
-            if (anywhere)
+            if (anywhere && !lowered)
             {
                 a.fxrstor64(x86::ptr(x86::rsp));
             }
@@ -219,6 +237,10 @@ namespace bjit
             a.jnz(leave);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+            if (anywhere && lowered)
+            {
+                amd64::loadX87(a);
+            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
