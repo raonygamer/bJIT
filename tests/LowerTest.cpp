@@ -2016,6 +2016,27 @@ namespace bjit::tests
             // an immediate where it may be.
             const std::string shared = textOf(blockOf(true), true);
             BJIT_CHECK(has(shared, "  mov.32 v0, 0x4\n") && has(shared, "  add.32 v2, 0x4\n"));
+
+            // A borrow and an overflow with none carried in are a cmp's and an add's
+            // flags; with one, the bt and the instruction that takes it in.
+            const auto carrying = [](bool carried)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value eax = b.getState(lift::slots::EAX);
+                const bil::Value in = carried ? b.getState(lift::slots::CF) : b.constant(bil::Type::I1, 0);
+                b.setState(lift::slots::CF, b.flag(bil::Opcode::SubBorrow, eax, b.constant(bil::Type::I32, 5), in));
+                b.setState(lift::slots::OF, b.flag(bil::Opcode::AddOverflow, eax, b.getState(lift::slots::ECX), in));
+                b.jump(0x12000);
+                return block;
+            };
+            const std::string none = textOf(carrying(false), true);
+            BJIT_CHECK(has(none, " = cmp.32 v0, 0x5\n") && has(none, " = add.32 ") && !has(none, "bt.32") && !has(none, "sbb.32") && !has(none, "adc.32"));
+            const std::string in = textOf(carrying(true), true);
+            BJIT_CHECK(has(in, "bt.32") && has(in, " = sbb.32 ") && has(in, ", 0x5\n") && has(in, " = adc.32 "));
+            const std::string plain = textOf(carrying(false), false);
+            BJIT_CHECK(has(plain, "bt.32") && has(plain, " = sbb.32 ") && has(plain, " = adc.32 "));
         });
 
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []

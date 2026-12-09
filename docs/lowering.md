@@ -46,7 +46,9 @@ or plain decisions with better ones.
   (`--without=demand`), which leaves every such value its register.
 - A form takes a constant operand as its instruction's immediate where the instruction
   holds one (3): `add`, `sub`, `and`, `or` and `xor`'s second operand, what a comparison
-  compares with, and a store's value. A form says which of an operation's operands it
+  compares with, a store's value, and what a carry or an overflow form adds or subtracts. A
+  carry or borrow in that is the constant zero is none: the form is then `add`'s flags,
+  or `cmp`'s of the operands themselves, with no `bt` and no `adc` or `sbb`. A form says which of an operation's operands it
   takes so (`Form::ImmediatesRead`), by the constant and the width it computes in: any
   constant of up to 32 bits, and of 64 one that is its low 32 sign-extended. Demand has a
   constant in a register only where a form reads it from one, so one that every user

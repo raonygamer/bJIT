@@ -459,19 +459,52 @@ namespace bjit::lower::amd64
             target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
 
+        // Whether the carry or borrow in, operand 2, is the constant zero: none.
+        bool carriesNone(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& carry = source.Code.Operations[source.Code.Operations[index].Operands[2]];
+            return carry.Code == bil::Opcode::Const && carry.Immediate == 0;
+        }
+
+        // Of ImmediatesRead: operand 2.
+        constexpr std::uint8_t ThirdImmediate = 1u << 2;
+
+        // What is added or subtracted, a constant the instruction holds; and a carry in
+        // that is none, which no instruction reads.
+        std::uint8_t carriedImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            const std::uint8_t second = immediateAt(source, index, 1, bil::bitWidth(operandType(source, index, 0))) ? SecondImmediate : std::uint8_t{ 0 };
+            return static_cast<std::uint8_t>(second | (carriesNone(source, index) ? ThirdImmediate : 0));
+        }
+
         // The carry or borrow in made the host's, the sum or difference with it made in the
         // type's own bits, in a register of its own, and the result's low byte set where
-        // Holds says so of it: the carry or borrow out, Below, or the overflow.
-        template <Code Instruction, Condition Holds>
+        // Holds says so of it: the carry or borrow out, Below, or the overflow. With none
+        // in, where the block's forms take constants as immediates: Plain, the instruction
+        // without one, which leaves the same flags; and where that only compares, of the
+        // operands themselves, in no register.
+        template <Code Instruction, Code Plain, Condition Holds>
         void expandCarried(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = operandType(source, index, 0);
-            const std::uint32_t computed = target.Out.add(type);
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(type));
             const std::uint32_t flags = target.Out.flags();
             const std::uint32_t result = zeroed(source, index, target);
-            target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
-            target.Out.host(codeOf(Code::BitTest), HalfWidth, { operandOf(source, index, 2, target), immediateOperand(0) }, index);
-            target.Out.leaving(flags, codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            const bool none = target.Immediates && carriesNone(source, index);
+            if (none && Plain == Code::Compare)
+            {
+                target.Out.leaving(flags, codeOf(Plain), width, { operandOf(source, index, 0, target), readOf(source, index, 1, width, target) }, index);
+            }
+            else
+            {
+                const std::uint32_t computed = target.Out.add(type);
+                target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+                if (!none)
+                {
+                    target.Out.host(codeOf(Code::BitTest), HalfWidth, { operandOf(source, index, 2, target), immediateOperand(0) }, index);
+                }
+                target.Out.leaving(flags, codeOf(none ? Plain : Instruction), width, { virtualOperand(computed, Access::ReadWrite), readOf(source, index, 1, width, target) }, index);
+            }
             setWhere(target, flags, Holds, result, index);
             target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
         }
@@ -760,10 +793,10 @@ namespace bjit::lower::amd64
             { "movsxd", OneInstruction, &extends<bil::maskOf(bil::Type::I32), bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendHalf> },
             { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit }
         };
-        constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Below>, NoConditionRead, ConditionLeft::Own } };
-        constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Condition::Overflow>, NoConditionRead, ConditionLeft::Own } };
-        constexpr Form SubBorrowFormTable[] = { { "sbb, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Below>, NoConditionRead, ConditionLeft::Own } };
-        constexpr Form SubOverflowFormTable[] = { { "sbb, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Condition::Overflow>, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::Add, Condition::Below>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
+        constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::Add, Condition::Overflow>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
+        constexpr Form SubBorrowFormTable[] = { { "sbb, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Code::Compare, Condition::Below>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
+        constexpr Form SubOverflowFormTable[] = { { "sbb, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::SubBorrow, Code::Compare, Condition::Overflow>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
 
         constexpr FormTable makeTable() noexcept
         {
