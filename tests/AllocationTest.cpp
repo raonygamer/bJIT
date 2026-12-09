@@ -47,14 +47,14 @@ namespace bjit::tests
             std::uint32_t SlotCount = 0;
         };
 
-        Allocated allocated(const std::function<void(Builder&)>& build, bool targeted = true)
+        Allocated allocated(const std::function<void(Builder&)>& build, bool targeted = true, bool kept = true)
         {
             const Host& host = amd64::host();
             Block block;
             Builder builder(block);
             build(builder);
             BJIT_CHECK(verify(block, host, BlockStage::Settled));
-            const auto placed = allocate(block, host, liveness(block, host), targeted);
+            const auto placed = allocate(block, host, liveness(block, host), targeted, kept);
             BJIT_CHECK(placed && verify(placed->Code, host, BlockStage::Placed));
             return placed ? Allocated{ print(placed->Code, host), placed->SlotCount } : Allocated{};
         }
@@ -251,9 +251,9 @@ namespace bjit::tests
                                     "  exit linked 0x00012000\n");
         });
 
-        const TestCase s_CallsFromSlots("Allocation has a call's operands in their slots and nothing in a temporary across it, and a value in a home the call keeps stay there", []
+        const TestCase s_CallsFromSlots("Allocation has a call's operands in their slots, a value in a home the call keeps stay there, and one read after the call in a temporary the call keeps, or with that off, nothing in a temporary across it", []
         {
-            const Allocated block = allocated([](Builder& b)
+            const auto calls = [](Builder& b)
             {
                 const std::uint32_t made = b.add(bil::Type::I32);
                 const std::uint32_t changed = b.add(bil::Type::I32);
@@ -268,7 +268,47 @@ namespace bjit::tests
                 b.host(Add, 32, { virtualOperand(result, Access::ReadWrite), virtualOperand(changed, Access::Read) });
                 b.copy(field(0x10), virtualOperand(result, Access::Read));
                 b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            };
+            // The home the call changes is read after it: in R13 across the call, and in
+            // its slot for the call to read.
+            const Allocated across = allocated(calls);
+            BJIT_CHECK(across.SlotCount == 3);
+            BJIT_CHECK(across.Text == "  mov.32 r8, 0x5\n"
+                                      "  copy r13, rax\n"
+                                      "  copy s0, r8\n"
+                                      "  copy s1, r13\n"
+                                      "  s2 = call s0, s1\n"
+                                      "  copy r8, s2\n"
+                                      "  add.32 r8, rbx\n"
+                                      "  add.32 r8, r13\n"
+                                      "  copy [r15+0x10]:4, r8\n"
+                                      "  exit dispatched 0x00012000\n");
+
+            // A value made before a call and read after it takes R13 from the start.
+            const Allocated made = allocated([](Builder& b)
+            {
+                const std::uint32_t early = b.add(bil::Type::I32);
+                const std::uint32_t operand = b.add(bil::Type::I32);
+                const std::uint32_t result = b.add(bil::Type::I32);
+                const std::uint32_t operands[1] = { operand };
+                b.host(Mov, 32, { virtualOperand(early, Access::Write), immediateOperand(5) });
+                b.host(Mov, 32, { virtualOperand(operand, Access::Write), immediateOperand(6) });
+                b.call({ .Run = &handle, .Immediate = 0, .Auxiliary = 0, .Source = 0x11000 }, result, operands, NoOperation);
+                b.host(Add, 32, { virtualOperand(result, Access::ReadWrite), virtualOperand(early, Access::Read) });
+                b.copy(field(0x10), virtualOperand(result, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
             });
+            BJIT_CHECK(made.SlotCount == 2);
+            BJIT_CHECK(made.Text == "  mov.32 r13, 0x5\n"
+                                    "  mov.32 r8, 0x6\n"
+                                    "  copy s0, r8\n"
+                                    "  s1 = call s0\n"
+                                    "  copy r8, s1\n"
+                                    "  add.32 r8, r13\n"
+                                    "  copy [r15+0x10]:4, r8\n"
+                                    "  exit dispatched 0x00012000\n");
+
+            const Allocated block = allocated(calls, true, false);
             BJIT_CHECK(block.SlotCount == 3);
             BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
                                      "  copy s0, rax\n"

@@ -46,15 +46,21 @@ namespace bjit::lower
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, Block& to) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
                 m_Targeted(targeted),
+                m_Kept(kept),
                 m_To(to),
                 m_Out(to),
-                m_Places(from.Registers.size())
+                m_Places(from.Registers.size()),
+                m_NextCall(from.Instructions.size() + 1, UINT32_MAX)
             {
+                for (std::size_t index = from.Instructions.size(); index-- > 0;)
+                {
+                    m_NextCall[index] = from.Instructions[index].Kind == InstructionKind::Call ? static_cast<std::uint32_t>(index) : m_NextCall[index + 1];
+                }
                 for (std::size_t held = 0; held < RegisterClassCount; held++)
                 {
                     m_Occupants[held].assign(host.Temporaries[held].size(), NoRegister);
@@ -193,18 +199,39 @@ namespace bjit::lower
                 release(reg);
             }
 
-            // A temporary of the class that holds nothing.
-            std::optional<HostRegister> freeTemporary(RegisterClass held) const
+            // Whether a call is between the instruction and the last to read the register,
+            // where a register may be kept across one.
+            bool crosses(std::uint32_t reg) const noexcept
+            {
+                const std::uint32_t last = m_Liveness.LastRead[reg];
+                return m_Kept && last != NeverRead && m_NextCall[m_Index] < last;
+            }
+
+            // A temporary of the class that holds nothing. Where a register may be kept
+            // across a call: by choice one a call keeps for a value that is across one,
+            // and one a call changes for any other, which leaves the first for those; or
+            // only one a call keeps.
+            std::optional<HostRegister> freeTemporary(RegisterClass held, bool across = false, bool only = false) const
             {
                 const auto index = static_cast<std::size_t>(held);
+                std::optional<HostRegister> other;
                 for (std::size_t at = 0; at < m_Occupants[index].size(); at++)
                 {
-                    if (m_Occupants[index][at] == NoRegister)
+                    if (m_Occupants[index][at] != NoRegister)
                     {
-                        return m_Host.Temporaries[index][at];
+                        continue;
+                    }
+                    const HostRegister temporary = m_Host.Temporaries[index][at];
+                    if (!m_Kept || m_Host.Clobbered(temporary) != across)
+                    {
+                        return temporary;
+                    }
+                    if (!other)
+                    {
+                        other = temporary;
                     }
                 }
-                return std::nullopt;
+                return only ? std::nullopt : other;
             }
 
             void occupy(std::uint32_t reg, HostRegister temporary)
@@ -220,7 +247,7 @@ namespace bjit::lower
             bool take(std::uint32_t reg)
             {
                 const RegisterClass held = classOf(reg);
-                if (const std::optional<HostRegister> free = freeTemporary(held))
+                if (const std::optional<HostRegister> free = freeTemporary(held, crosses(reg)))
                 {
                     occupy(reg, *free);
                     return true;
@@ -274,7 +301,7 @@ namespace bjit::lower
             // The home is written next: the virtual registers that are it and are still
             // read go to a free temporary, where one may hold them from here, or to their
             // slots.
-            void vacate(HostRegister home, bool temporaries)
+            void vacate(HostRegister home, bool temporaries, bool kept = false)
             {
                 for (std::size_t at = 0; at < m_Aliases.size();)
                 {
@@ -285,7 +312,10 @@ namespace bjit::lower
                         at++;
                         continue;
                     }
-                    const std::optional<HostRegister> free = temporaries && needed(reg) ? freeTemporary(classOf(reg)) : std::nullopt;
+                    // Before a call, only a temporary the call keeps, and only for what
+                    // is read after it.
+                    const std::optional<HostRegister> free = kept ? (readAfter(reg) ? freeTemporary(classOf(reg), true, true) : std::nullopt) : temporaries && needed(reg) ? freeTemporary(classOf(reg), crosses(reg))
+                                                                                                                                                                           : std::nullopt;
                     if (free)
                     {
                         m_Out.copy(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), m_Operation);
@@ -641,7 +671,7 @@ namespace bjit::lower
                 {
                     if (m_Places[reg].In == Holder::Home && m_Host.Clobbered(m_Places[reg].Register))
                     {
-                        vacate(m_Places[reg].Register, false);
+                        vacate(m_Places[reg].Register, false, m_Kept);
                     }
                 }
                 for (std::uint32_t at = 0; at < m_NamedCount; at++)
@@ -661,7 +691,7 @@ namespace bjit::lower
                 }
                 each([&](std::uint32_t reg)
                 {
-                    if (m_Places[reg].In == Holder::Temporary)
+                    if (m_Places[reg].In == Holder::Temporary && (!m_Kept || m_Host.Clobbered(m_Places[reg].Register)))
                     {
                         spill(reg);
                     }
@@ -742,9 +772,13 @@ namespace bjit::lower
             const Liveness& m_Liveness;
             // Whether a value is written in the home it ends in.
             bool m_Targeted;
+            // Whether a value stays in a register a call keeps across the call.
+            bool m_Kept;
             Block& m_To;
             Builder m_Out;
             std::vector<Place> m_Places;
+            // By an instruction's number: the first call at or after it, or none.
+            std::vector<std::uint32_t> m_NextCall;
             // For each register class, the virtual register in each of its temporaries.
             std::array<std::vector<std::uint32_t>, RegisterClassCount> m_Occupants;
             // The virtual registers that are homes.
@@ -760,11 +794,11 @@ namespace bjit::lower
         };
     }
 
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted)
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept)
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, targeted, placed.Code);
+        Allocation allocation(block, host, liveness, targeted, kept, placed.Code);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));

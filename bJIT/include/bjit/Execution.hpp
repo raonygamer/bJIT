@@ -142,11 +142,14 @@ namespace bjit
         // its home, where the home holds nothing needed meanwhile. Without it, every
         // value is computed in a temporary and copied to the home.
         Targets = 1u << 8,
+        // A block's value kept across a call of the host's functions in a register the
+        // host's convention keeps. Without it, every value is in the frame across a call.
+        Kept = 1u << 9,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FF;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

@@ -100,7 +100,7 @@ namespace bjit::lower
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - covering);
 
-        auto placed = has(optimizations, LoweringOptimization::Registers) ? allocate(lowering.Code, source.Target, liveness(lowering.Code, source.Target), has(optimizations, LoweringOptimization::Targets)) : place(lowering.Code, source.Target);
+        auto placed = has(optimizations, LoweringOptimization::Registers) ? allocate(lowering.Code, source.Target, liveness(lowering.Code, source.Target), has(optimizations, LoweringOptimization::Targets), has(optimizations, LoweringOptimization::Kept)) : place(lowering.Code, source.Target);
         if (!placed)
         {
             return std::unexpected(std::move(placed.error()));

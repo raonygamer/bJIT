@@ -63,7 +63,9 @@ or plain decisions with better ones.
   instruction's operands in the temporaries only while it runs.
 - A value that ends in a guest register is written in the register's home where the home
   is free until then (2d-2c); `LoweringOptimization::Targets` switches that off
-  (`--without=targets`), which leaves it written in a temporary and copied.
+  (`--without=targets`), which leaves it written in a temporary and copied. A value
+  stays across a handler's call in a temporary the call does not change;
+  `LoweringOptimization::Kept` switches that off (`--without=kept`).
 - A jump is a linked exit, and so are a call, a branch's two ways and an exitif's: the
   dispatcher links each to the next block's code, as it links directly translated blocks.
   Returns and indirect branches find their block in the table of indirect entries. The
@@ -555,9 +557,30 @@ home is written in that home, and the copy then makes no instruction: `add eax, 
 The virtual register is then the home as one copied from it is, and whatever writes the
 home before the copy finds it a temporary or its slot the same way, so nothing else in
 allocation knows of it. `LoweringOptimization::Targets` switches it off
-(`--without=targets`), which leaves every value written in a temporary. Still to come: a
-virtual register that lives across a call that only computes stays in a register the call
-does not change, where it has one.
+(`--without=targets`), which leaves every value written in a temporary.
+
+A virtual register that lives across a call stays in a register the call does not change,
+where it has one. The host says which those are (`Host::Clobbered`): of amd64's
+temporaries, R13 by either convention, and XMM8 to XMM11 by Windows' only. So
+
+- a call stores and gives up only the temporaries it changes; its operands are stored to
+  their slots as before, and one in a kept temporary is there after the call too;
+- a virtual register that is a home the call changes, and is read after the call, goes to
+  a kept temporary where one is free, and to its slot otherwise;
+- a virtual register takes a kept temporary by choice where a call is between the
+  instruction and its last read, and one the call changes otherwise, which leaves the kept
+  ones for those that need them.
+
+`LoweringOptimization::Kept` switches it off (`--without=kept`), which leaves nothing in a
+temporary across a call.
+
+Measured at 2d-2c (2026-12-09): writing in the home shortens blocks by a few copies and
+shows in no kernel beyond what a run varies by, as a copy between registers costs the
+processor next to nothing. One kernel went the other way, `sse scalar`, 44 ns to 82 ns,
+with shorter code and the same count of instructions run: the processor restarts six
+times a pass, nearly all in the handler of `insertlane.f32x4`, whose loads it pairs
+wrongly with the block's stores, as it did the control word's at 2d-2b. The handler's
+calls go with SSE's forms (phase 4), and the cause is not looked for further before.
 
 Each part is measured on release builds against `benchmarks/baseline-amd64.txt`: the
 direct translator's speed is the goal, and then to pass it.
@@ -660,7 +683,7 @@ Every phase step passes, before it is pushed:
    stage's together, with coherence: `generic` runs lowered `--without=forms`,
    `plain-conditions` without `flags`, `demand` and `schedule`, `plain-boundary` without
    `homes` and `transitions`, `plain-registers` without `registers`, and `plain-writes`
-   without `writes` and `targets`. That is twelve modes, which run side by side, a core
+   without `writes`, `targets` and `kept`. That is twelve modes, which run side by side, a core
    each; where one differs, a run with a single `--without` tells which switch it is.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose

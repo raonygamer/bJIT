@@ -35,7 +35,12 @@ namespace bjit::lower
     // virtual register still read is the home; the copy then makes no instruction.
     // Without it, every virtual register written is in a temporary.
     //
+    // With kept, a virtual register in a temporary that the host's convention keeps
+    // stays there across a call, one that is a home the call changes goes to such a
+    // temporary where one is free, and a virtual register read after a call takes such
+    // a temporary by choice. Without it, nothing is in a temporary across a call.
+    //
     // A spill slot is a virtual register's own, and the frame has slots only for those
     // that are ever stored. The instructions added are copies, which leave the flags.
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true);
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true);
 }
