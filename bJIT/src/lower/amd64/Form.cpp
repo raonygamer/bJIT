@@ -980,6 +980,58 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
+        // cmpps, whose predicates are numbered as bIL's.
+        void expandCompareSingleLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto predicate = static_cast<std::int64_t>(source.Code.Operations[index].Immediate);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::CompareSingleLanes), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target), immediateOperand(predicate) }, index);
+        }
+
+        // A vshuffle's lane of four bits, and how many lanes a v128 has of f32s.
+        constexpr unsigned ShuffleLaneBits = 4;
+        constexpr std::uint64_t SingleLaneCount = 4;
+
+        std::uint64_t shuffleLane(const bil::Operation& operation, unsigned lane)
+        {
+            return (operation.Immediate >> (ShuffleLaneBits * lane)) & ((1u << ShuffleLaneBits) - 1);
+        }
+
+        // Whether it is shufps's shuffle of f32 lanes: the two low lanes from operand 0,
+        // the two high ones from operand 1.
+        bool shufflesSingleLanes(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const auto fromSecond = [&](unsigned lane)
+            {
+                const std::uint64_t from = shuffleLane(operation, lane);
+                return from >= SingleLaneCount && from < 2 * SingleLaneCount;
+            };
+            return takesSingleLane(source, index) && shuffleLane(operation, 0) < SingleLaneCount && shuffleLane(operation, 1) < SingleLaneCount && fromSecond(2) && fromSecond(3);
+        }
+
+        void expandShuffleSingleLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            constexpr unsigned PickBits = 2;
+            const bil::Operation& operation = source.Code.Operations[index];
+            std::int64_t picks = 0;
+            for (unsigned lane = 0; lane < SingleLaneCount; lane++)
+            {
+                picks |= static_cast<std::int64_t>(shuffleLane(operation, lane) % SingleLaneCount) << (PickBits * lane);
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::ShuffleSingleLanes), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target), immediateOperand(picks) }, index);
+        }
+
+        // movmskps into the i32's register.
+        void expandSignMaskSingleLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::SignMaskSingleLanes), HalfWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
         // Whether the operation extends an operand of one of From to one of To.
         template <bil::TypeMask From, bil::TypeMask To>
         bool extends(const CoverSource& source, std::uint32_t index)
@@ -1257,6 +1309,11 @@ namespace bjit::lower::amd64
         constexpr Form VFSqrtFormTable[] = { { "sqrtps", OneInstruction, &roundsSingleLanes<1>, &expandSquareRoot<Code::SquareRootSingleLanes> } };
         constexpr Form VMinFormTable[] = { { "minps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MinimumSingleLanes> } };
         constexpr Form VMaxFormTable[] = { { "maxps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MaximumSingleLanes> } };
+        constexpr Form VFCmpFormTable[] = { { "cmpps", TwoInstructions, &takesSingleLane, &expandCompareSingleLanes } };
+        constexpr Form VShuffleFormTable[] = { { "shufps", TwoInstructions, &shufflesSingleLanes, &expandShuffleSingleLanes } };
+        constexpr Form VUnpackLowFormTable[] = { { "unpcklps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackLowSingleLanes> } };
+        constexpr Form VUnpackHighFormTable[] = { { "unpckhps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackHighSingleLanes> } };
+        constexpr Form SignMaskFormTable[] = { { "movmskps", OneInstruction, &takesSingleLane, &expandSignMaskSingleLanes } };
         constexpr Form VAndFormTable[] = { { "andps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndVector> } };
         constexpr Form VOrFormTable[] = { { "orps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::OrVector> } };
         constexpr Form VXorFormTable[] = { { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> } };
@@ -1394,6 +1451,11 @@ namespace bjit::lower::amd64
             at(bil::Opcode::VFSqrt) = VFSqrtFormTable;
             at(bil::Opcode::VMin) = VMinFormTable;
             at(bil::Opcode::VMax) = VMaxFormTable;
+            at(bil::Opcode::VFCmp) = VFCmpFormTable;
+            at(bil::Opcode::VShuffle) = VShuffleFormTable;
+            at(bil::Opcode::VUnpackLow) = VUnpackLowFormTable;
+            at(bil::Opcode::VUnpackHigh) = VUnpackHighFormTable;
+            at(bil::Opcode::SignMask) = SignMaskFormTable;
             at(bil::Opcode::VAnd) = VAndFormTable;
             at(bil::Opcode::VOr) = VOrFormTable;
             at(bil::Opcode::VXor) = VXorFormTable;

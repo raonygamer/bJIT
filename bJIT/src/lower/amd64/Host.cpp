@@ -151,6 +151,11 @@ namespace bjit::lower::amd64
             { "orps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "xorps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "andnps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "cmpps", 3, { RW, R, R }, { 0, 0, 8 }, Leaves, { Reg, Reg, Imm }, false, { Vector, Vector } },
+            { "shufps", 3, { RW, R, R }, { 0, 0, 8 }, Leaves, { Reg, Reg, Imm }, false, { Vector, Vector } },
+            { "unpcklps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "unpckhps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "movmskps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

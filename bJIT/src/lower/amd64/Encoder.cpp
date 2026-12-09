@@ -126,6 +126,11 @@ namespace bjit::lower::amd64
             x86::Inst::kIdOrps,
             x86::Inst::kIdXorps,
             x86::Inst::kIdAndnps,
+            x86::Inst::kIdCmpps,
+            x86::Inst::kIdShufps,
+            x86::Inst::kIdUnpcklps,
+            x86::Inst::kIdUnpckhps,
+            x86::Inst::kIdMovmskps,
             x86::Inst::kIdNone
         };
 

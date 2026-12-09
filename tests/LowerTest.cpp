@@ -1322,9 +1322,10 @@ namespace bjit::tests
             const std::array<float, 12> valueTable = { 0.0f, -0.0f, 1.0f, 1.5f, 3.0f, -2.0f, 16777217.0f, denormal, std::numeric_limits<float>::max(), std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::signaling_NaN() };
             constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
             constexpr std::array<bil::Opcode, 5> RoundedTable = { bil::Opcode::VFAdd, bil::Opcode::VFSub, bil::Opcode::VFMul, bil::Opcode::VFDiv, bil::Opcode::VFSqrt };
-            constexpr std::array<bil::Opcode, 6> PlainTable = { bil::Opcode::VMin, bil::Opcode::VMax, bil::Opcode::VAnd, bil::Opcode::VOr, bil::Opcode::VXor, bil::Opcode::VAndNot };
+            constexpr std::array<bil::Opcode, 9> PlainTable = { bil::Opcode::VMin, bil::Opcode::VMax, bil::Opcode::VAnd, bil::Opcode::VOr, bil::Opcode::VXor, bil::Opcode::VAndNot, bil::Opcode::VUnpackLow, bil::Opcode::VUnpackHigh, bil::Opcode::SignMask };
+            constexpr std::array<std::uint64_t, 4> ShuffleTable = { 0x7610, 0x4523, 0x5500, 0x6731 };
             // XMM2 becomes what the operation makes of XMM0 and XMM1.
-            const auto blockOf = [](bil::Opcode code)
+            const auto blockOf = [](bil::Opcode code, std::uint64_t immediate = 0)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
                 bil::Builder b(block);
@@ -1332,6 +1333,12 @@ namespace bjit::tests
                 const bil::Value left = b.getState(lift::slots::XMM);
                 const bil::Value right = b.getState(lift::slots::XMM + 1);
                 bil::Value made;
+                if (code == bil::Opcode::SignMask)
+                {
+                    b.setState(lift::slots::EAX, b.vector(code, bil::LaneFormat::F32x4, { right }));
+                    b.jump(0x12000);
+                    return block;
+                }
                 if (bil::info(code).Shape == bil::Shape::RoundedVectorBinary)
                 {
                     made = b.emit(code, bil::Type::V128, { left, right, b.getState(lift::slots::MXCSR) });
@@ -1342,7 +1349,7 @@ namespace bjit::tests
                 }
                 else
                 {
-                    made = b.vector(code, bil::LaneFormat::F32x4, { left, right });
+                    made = b.vector(code, bil::LaneFormat::F32x4, { left, right }, immediate);
                 }
                 b.setState(lift::slots::XMM + 2, made);
                 b.jump(0x12000);
@@ -1382,6 +1389,20 @@ namespace bjit::tests
                         const bil::Block block = blockOf(code);
                         failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
                     }
+                    for (std::uint64_t predicate = 0; predicate < static_cast<std::uint64_t>(bil::FloatPredicate::Count); predicate++)
+                    {
+                        const bil::Block block = blockOf(bil::Opcode::VFCmp, predicate);
+                        failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                    }
+                    // Lanes as SHUFPS takes them, the low two of XMM0 and the high two of
+                    // XMM1; and one it does not, which is the handler's.
+                    for (const std::uint64_t order : ShuffleTable)
+                    {
+                        const bil::Block block = blockOf(bil::Opcode::VShuffle, order);
+                        failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                    }
+                    const bil::Block crossed = blockOf(bil::Opcode::VShuffle, 0x0147);
+                    failures += bil::verify(crossed) && both.agree(crossed, start, amd64::forms(), AllFormed + 1) ? 0 : 1;
                 }
             }
             BJIT_CHECK(failures == 0);

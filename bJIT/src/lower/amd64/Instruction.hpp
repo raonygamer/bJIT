@@ -125,6 +125,21 @@ namespace bjit::lower::amd64
         OrVector,
         XorVector,
         AndNotVector,
+        // Each of operand 0's f32 lanes becomes all ones where the immediate operand 2's
+        // predicate holds of it and operand 1's, zero where it does not: equal, less, less
+        // or equal, unordered, then the four's opposites, from 0.
+        CompareSingleLanes,
+        // Operand 0's two low f32 lanes become those of its own the immediate operand 2
+        // picks, two bits a lane from the lowest, and its two high lanes those of operand
+        // 1 the next four bits pick.
+        ShuffleSingleLanes,
+        // Operand 0's f32 lanes become its two low (high) lanes and operand 1's,
+        // interleaved, its own first.
+        UnpackLowSingleLanes,
+        UnpackHighSingleLanes,
+        // The general register operand 0 becomes the sign bits of operand 1's four f32
+        // lanes, the lowest lane's lowest.
+        SignMaskSingleLanes,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
