@@ -19,6 +19,9 @@ namespace bjit::magnum
     // A getstate after a setstate or a getstate of its slot is the value seen there, up to a
     // barrier, a setstateat of its array at an index that is not constant, or a call; a
     // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
+    // A getstateat after a setstateat or getstateat of its array at an index of the same
+    // form, as bil::indexOf gives it, is that value, up to a write the index may name: one
+    // of another base, a setstate of a slot of the array, a barrier naming one, or a call.
     void forwardState(bil::Block& block);
 
     // A load of what the block stored at its address, or of the same size and type, a
