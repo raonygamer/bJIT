@@ -882,18 +882,18 @@ namespace bjit::tests
             // Read operands loaded before their instruction and written ones stored after
             // it; a copy between two slots goes through a temporary.
             constexpr std::string_view expected =
-                "  mov.32 rax, [r15+0x0]:4\n"
-                "  copy s0, rax\n"
-                "  mov.32 rax, 0x4\n"
-                "  copy s1, rax\n"
-                "  copy rax, s0\n"
-                "  copy s2, rax\n"
-                "  copy rax, s2\n"
-                "  copy rcx, s1\n"
-                "  add.32 rax, rcx\n"
-                "  copy s2, rax\n"
-                "  copy rax, s2\n"
-                "  mov.32 [r15+0x0]:4, rax\n";
+                "  mov.32 r8, [r15+0x0]:4\n"
+                "  copy s0, r8\n"
+                "  mov.32 r8, 0x4\n"
+                "  copy s1, r8\n"
+                "  copy r8, s0\n"
+                "  copy s2, r8\n"
+                "  copy r8, s2\n"
+                "  copy r10, s1\n"
+                "  add.32 r8, r10\n"
+                "  copy s2, r8\n"
+                "  copy r8, s2\n"
+                "  mov.32 [r15+0x0]:4, r8\n";
             const std::string text = print(placed->Code, amd64::host());
             // The homes' loads and the linked exit are as Cover left them.
             BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000)));
@@ -922,13 +922,13 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(through->Code, amd64::host(), BlockStage::Placed));
             constexpr std::string_view addressedExpected =
-                "  mov.64 rax, r15\n"
-                "  copy s0, rax\n"
-                "  copy rcx, s0\n"
-                "  mov.32 rax, [rcx+0x4]:4\n"
-                "  copy s1, rax\n"
-                "  copy rax, s0\n"
-                "  mov.64 [rax+0x8]:8, rax\n"
+                "  mov.64 r8, r15\n"
+                "  copy s0, r8\n"
+                "  copy r10, s0\n"
+                "  mov.32 r8, [r10+0x4]:4\n"
+                "  copy s1, r8\n"
+                "  copy r8, s0\n"
+                "  mov.64 [r8+0x8]:8, r8\n"
                 "  call\n"
                 "  exit recorded\n";
             BJIT_CHECK(print(through->Code, amd64::host()) == addressedExpected);
@@ -1360,7 +1360,7 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(lowered->Code, host, BlockStage::Placed));
             const std::string text = print(lowered->Code, host);
-            BJIT_CHECK(text.find("  copy rcx, s0\n  mov.32 rax, guest[rcx]:4 faults L0\n  copy s1, rax\n") != std::string::npos);
+            BJIT_CHECK(text.find("  copy r10, s0\n  mov.32 r8, guest[r10]:4 faults L0\n  copy s1, r8\n") != std::string::npos);
             BJIT_CHECK(text.find(linkedExit(0x12000) + "L0:\n") != std::string::npos);
             const std::size_t landing = text.find("L0:\n");
             BJIT_CHECK(landing != std::string::npos && text.ends_with("  exit stopped\n"));

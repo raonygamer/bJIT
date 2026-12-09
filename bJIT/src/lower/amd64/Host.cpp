@@ -129,10 +129,11 @@ namespace bjit::lower::amd64
             return conditionOf(oppositeOf(static_cast<Condition>(condition)));
         }
 
-        // Registers no edge has guest state in but as a home, which holds nothing between
-        // two instructions where its part of guest state is in the context: RAX, RCX, RDX
-        // and R8, and XMM8 to XMM11.
-        constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 0 }, { RegisterClass::General, 1 }, { RegisterClass::General, 2 }, { RegisterClass::General, 8 } } };
+        // Registers no edge has guest state in, and that are no part's home, so a part
+        // may stay in its home through a block: R8, R10, R11 and R13, and XMM8 to XMM11.
+        // R12 is the guest's base where addressing is based, R14 the exit target and the
+        // encoder's scratch, R15 the context.
+        constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 10 }, { RegisterClass::General, 11 }, { RegisterClass::General, 13 } } };
         constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 8 }, { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 } } };
 
         constexpr Host Description{
