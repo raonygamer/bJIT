@@ -21,7 +21,8 @@ namespace bjit::lower
     // - a copy is between registers of one class, or a register and memory;
     // - a virtual register is written before it is read;
     // - a marker and a call name their entries;
-    // - an exit taken where a call ended the block follows a call;
+    // - an exit taken where a call ended the block follows a call, and an exit as recorded
+    //   has a call before it;
     // - the block ends with an exit always taken, the only one.
     std::expected<void, Violation> verify(const Block& block);
 }

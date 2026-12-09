@@ -1,5 +1,6 @@
 #include "lower/Verifier.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -107,6 +108,14 @@ namespace bjit::lower
             if (instruction.Condition == ExitCondition::Ended && (index == 0 || block.Instructions[index - 1].Kind != InstructionKind::Call))
             {
                 return "an exit taken where a call ended the block follows no call";
+            }
+            const auto called = [](const Instruction& earlier)
+            {
+                return earlier.Kind == InstructionKind::Call;
+            };
+            if (instruction.Exit == ExitCode::Recorded && std::none_of(block.Instructions.begin(), block.Instructions.begin() + index, called))
+            {
+                return "an exit as recorded has no call before it to record it";
             }
             return std::nullopt;
         }

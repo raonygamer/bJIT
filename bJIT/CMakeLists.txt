@@ -45,8 +45,14 @@ set(BJIT_SOURCES
     src/lift/i386/Vector.cpp
     src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
+    src/lower/Boundary.cpp
     src/lower/Builder.cpp
+    src/lower/Cover.cpp
+    src/lower/FloatControl.cpp
+    src/lower/Lowering.cpp
+    src/lower/Placement.cpp
     src/lower/Printer.cpp
+    src/lower/RecordedExit.cpp
     src/lower/Verifier.cpp
     src/magnum/BlockPass.cpp
     src/magnum/DeadOperationElimination.cpp

@@ -21,11 +21,14 @@ namespace bjit
         Linking = 1u << 3,
         // Where a block differs from its reference; see CoherenceReference.
         Coherence = 1u << 4,
+        // What each stage of the lowering made of a block, its lines starting with the
+        // stage's name; see ExecutionMode::Lowered.
+        Lowering = 1u << 5,
     };
 
     using LogCategories = std::uint32_t;
 
-    inline constexpr LogCategories AllLogCategories = 0x1F;
+    inline constexpr LogCategories AllLogCategories = 0x3F;
 
     constexpr LogCategories operator|(LogCategory a, LogCategory b) noexcept
     {

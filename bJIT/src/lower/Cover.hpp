@@ -1,0 +1,27 @@
+#pragma once
+
+#include "lower/Boundary.hpp"
+#include "lower/Failure.hpp"
+#include "lower/Form.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <span>
+
+namespace bjit::lower
+{
+    struct Covered
+    {
+        Block Code;
+        // How many operations the generic form took.
+        std::uint32_t GenericForms = 0;
+    };
+
+    // Covers source's operations with forms, each by the cheapest of forms and the generic
+    // form that takes it, in bIL's order, and expands them into a block. The block starts
+    // by bringing guest state from where boundary has it at entry to where it has it
+    // within, and has a marker for each of markers before the first operation of its
+    // instruction or of a later one, with the state where a hook or a watch sees it around
+    // one that is hooked or watched.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, std::span<const Form> forms);
+}
