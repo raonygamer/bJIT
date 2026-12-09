@@ -68,9 +68,14 @@ namespace bjit::bil
         std::vector<Store> Stores;
         std::vector<Load> Loads;
         bool NotesLoads = false;
+        // The store noted last, until it is made.
+        Store Pending{};
 
-        // Notes the size bytes at at, before a store to them.
+        // Notes the size bytes at at, before a store to them. The store is one of Stores
+        // once stored tells it was made: one that faulted, reading the bytes or writing
+        // them, changed nothing, and is not there to be undone.
         void noteStore(Address at, std::uint32_t size) noexcept;
+        void stored() noexcept;
 
         void noteLoad(Address at, std::uint32_t size)
         {

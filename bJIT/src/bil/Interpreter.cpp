@@ -482,6 +482,10 @@ namespace bjit::bil
                     frame.Journal->noteStore(address, sizeof(U));
                 }
                 bjit::store<U>(address, get<U>(frame, instruction->Operands[1]));
+                if (frame.Journal)
+                {
+                    frame.Journal->stored();
+                }
                 return instruction + 1;
             }
         };
@@ -532,6 +536,10 @@ namespace bjit::bil
                 }
                 std::memcpy(toPointer<void>(address), &frame.Values[instruction->Operands[1]], sizeof(Cell));
                 GuestWrites::note(address, sizeof(Cell));
+                if (frame.Journal)
+                {
+                    frame.Journal->stored();
+                }
                 return instruction + 1;
             }
         };
@@ -624,6 +632,10 @@ namespace bjit::bil
                     std::memcpy(pointer, &result, sizeof(U));
                 }
                 GuestWrites::note(address, sizeof(U));
+                if (frame.Journal)
+                {
+                    frame.Journal->stored();
+                }
                 put<U>(frame, instruction->Result, old);
                 return instruction + 1;
             }
@@ -658,6 +670,10 @@ namespace bjit::bil
                 }
                 // An i386 writes the destination either way.
                 GuestWrites::note(address, sizeof(U));
+                if (frame.Journal)
+                {
+                    frame.Journal->stored();
+                }
                 put<U>(frame, instruction->Result, expected);
                 return instruction + 1;
             }
@@ -1183,8 +1199,13 @@ namespace bjit::bil
 
     void MemoryJournal::noteStore(Address at, std::uint32_t size) noexcept
     {
-        Store& entry = Stores.emplace_back(Store{ .At = at, .Size = size, .Before = {} });
-        std::memcpy(entry.Before.data(), toPointer<const void>(at), size);
+        Pending = Store{ .At = at, .Size = size, .Before = {} };
+        std::memcpy(Pending.Before.data(), toPointer<const void>(at), size);
+    }
+
+    void MemoryJournal::stored() noexcept
+    {
+        Stores.push_back(Pending);
     }
 
     void MemoryJournal::undo() noexcept
