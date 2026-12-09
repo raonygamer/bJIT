@@ -1,0 +1,694 @@
+#include "lower/Allocation.hpp"
+
+#include "lower/Builder.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <format>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace bjit::lower
+{
+    namespace
+    {
+        constexpr std::string_view Stage = "placement";
+
+        using Problem = std::optional<std::string>;
+
+        // Of Place::Slot: none yet.
+        constexpr std::uint32_t NoSlot = UINT32_MAX;
+
+        // Which register of the host's a virtual register is in, if any.
+        enum class Holder : std::uint8_t
+        {
+            None,
+            // A temporary, which holds nothing else.
+            Temporary,
+            // A home: the virtual register is the part of guest state the home holds, for
+            // as long as nothing writes the home.
+            Home
+        };
+
+        // Where a virtual register is: in Register by its holder, and in its spill slot
+        // too where Stored.
+        struct Place
+        {
+            Holder In = Holder::None;
+            HostRegister Register;
+            bool Stored = false;
+            std::uint32_t Slot = NoSlot;
+        };
+
+        // Places one block: each instruction of from, by its kind, into to.
+        class Allocation
+        {
+        public:
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, Block& to) :
+                m_From(from),
+                m_Host(host),
+                m_Liveness(liveness),
+                m_To(to),
+                m_Out(to),
+                m_Places(from.Registers.size())
+            {
+                for (std::size_t held = 0; held < RegisterClassCount; held++)
+                {
+                    m_Occupants[held].assign(host.Temporaries[held].size(), NoRegister);
+                }
+            }
+
+            std::optional<Failure> run()
+            {
+                for (m_Index = 0; m_Index < m_From.Instructions.size(); m_Index++)
+                {
+                    const Instruction& instruction = m_From.Instructions[m_Index];
+                    name(instruction);
+                    if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
+                    {
+                        return Failure{ .Stage = Stage, .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", m_Index, *problem) };
+                    }
+                }
+                return std::nullopt;
+            }
+
+            std::uint32_t slotCount() const noexcept
+            {
+                return m_SlotCount;
+            }
+
+        private:
+            // The virtual registers the instruction names, each once, and whether it
+            // reads and writes each: one that addresses memory is read.
+            void name(const Instruction& instruction)
+            {
+                m_NamedCount = 0;
+                m_Operation = instruction.Operation;
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
+                    if (operand.Kind != OperandKind::Virtual && !addresses)
+                    {
+                        continue;
+                    }
+                    const std::uint32_t reg = addresses ? operand.Memory.Base.Number : operand.Virtual;
+                    std::uint32_t at = 0;
+                    while (at < m_NamedCount && m_Named[at] != reg)
+                    {
+                        at++;
+                    }
+                    if (at == m_NamedCount)
+                    {
+                        m_Named[m_NamedCount] = reg;
+                        m_Read[m_NamedCount] = false;
+                        m_Written[m_NamedCount] = false;
+                        m_NamedCount++;
+                    }
+                    m_Read[at] = m_Read[at] || addresses || reads(operand.Access);
+                    m_Written[at] = m_Written[at] || (!addresses && writes(operand.Access));
+                }
+            }
+
+            bool isNamed(std::uint32_t reg) const noexcept
+            {
+                return std::find(m_Named.begin(), m_Named.begin() + m_NamedCount, reg) != m_Named.begin() + m_NamedCount;
+            }
+
+            // Whether the instruction or one after it reads the register, and whether one
+            // after it does.
+            bool needed(std::uint32_t reg) const noexcept
+            {
+                return m_Liveness.LastRead[reg] != NeverRead && m_Liveness.LastRead[reg] >= m_Index;
+            }
+
+            bool readAfter(std::uint32_t reg) const noexcept
+            {
+                return m_Liveness.readAfter(reg, m_Index);
+            }
+
+            RegisterClass classOf(std::uint32_t reg) const noexcept
+            {
+                return m_From.Registers[reg].Class;
+            }
+
+            // The register's spill slot, its own from the first time it is asked for.
+            Operand slot(std::uint32_t reg, Access access)
+            {
+                Place& place = m_Places[reg];
+                if (place.Slot == NoSlot)
+                {
+                    place.Slot = m_SlotCount++;
+                }
+                return slotOperand(place.Slot, access);
+            }
+
+            // Which of its class's temporaries the register of the host's is.
+            std::uint32_t& occupant(HostRegister temporary)
+            {
+                const auto held = static_cast<std::size_t>(temporary.Class);
+                const std::span<const HostRegister> temporaries = m_Host.Temporaries[held];
+                const auto at = static_cast<std::size_t>(std::ranges::find(temporaries, temporary) - temporaries.begin());
+                return m_Occupants[held][at];
+            }
+
+            // The slot holds the register's value from here, where a register of the
+            // host's does.
+            void store(std::uint32_t reg)
+            {
+                Place& place = m_Places[reg];
+                if (place.Stored || place.In == Holder::None)
+                {
+                    return;
+                }
+                m_Out.copy(slot(reg, Access::Write), hostOperand(place.Register, Access::Read), m_Operation);
+                place.Stored = true;
+            }
+
+            // The register is in no register of the host's from here.
+            void release(std::uint32_t reg)
+            {
+                Place& place = m_Places[reg];
+                if (place.In == Holder::Temporary)
+                {
+                    occupant(place.Register) = NoRegister;
+                }
+                else if (place.In == Holder::Home)
+                {
+                    std::erase(m_Aliases, reg);
+                }
+                place.In = Holder::None;
+            }
+
+            // Out of its register of the host's, and in its slot where it is still read.
+            void spill(std::uint32_t reg)
+            {
+                if (needed(reg))
+                {
+                    store(reg);
+                }
+                release(reg);
+            }
+
+            // A temporary of the class that holds nothing.
+            std::optional<HostRegister> freeTemporary(RegisterClass held) const
+            {
+                const auto index = static_cast<std::size_t>(held);
+                for (std::size_t at = 0; at < m_Occupants[index].size(); at++)
+                {
+                    if (m_Occupants[index][at] == NoRegister)
+                    {
+                        return m_Host.Temporaries[index][at];
+                    }
+                }
+                return std::nullopt;
+            }
+
+            void occupy(std::uint32_t reg, HostRegister temporary)
+            {
+                occupant(temporary) = reg;
+                m_Places[reg].In = Holder::Temporary;
+                m_Places[reg].Register = temporary;
+            }
+
+            // A temporary for the register, which is in none: a free one, or that of a
+            // register the instruction does not name, by choice one that costs no store,
+            // and of those that do, the one read again last.
+            bool take(std::uint32_t reg)
+            {
+                const RegisterClass held = classOf(reg);
+                if (const std::optional<HostRegister> free = freeTemporary(held))
+                {
+                    occupy(reg, *free);
+                    return true;
+                }
+                const std::vector<std::uint32_t>& occupants = m_Occupants[static_cast<std::size_t>(held)];
+                // The cost of giving each up: none, or the instruction it is read at last.
+                std::uint32_t victim = NoRegister;
+                std::uint64_t least = UINT64_MAX;
+                for (const std::uint32_t other : occupants)
+                {
+                    if (isNamed(other))
+                    {
+                        continue;
+                    }
+                    const bool costless = !needed(other) || m_Places[other].Stored;
+                    const std::uint64_t cost = costless ? 0 : std::uint64_t{ UINT32_MAX } - m_Liveness.LastRead[other] + 1;
+                    if (cost < least)
+                    {
+                        least = cost;
+                        victim = other;
+                    }
+                }
+                if (victim == NoRegister)
+                {
+                    return false;
+                }
+                const HostRegister temporary = m_Places[victim].Register;
+                spill(victim);
+                occupy(reg, temporary);
+                return true;
+            }
+
+            // The home that the register of the host's is, where a virtual register may
+            // be it: one that holds its part whole, of a class that has temporaries.
+            bool isAlias(HostRegister reg, RegisterClass held) const
+            {
+                if (reg.Class != held || m_Host.Temporaries[static_cast<std::size_t>(held)].empty())
+                {
+                    return false;
+                }
+                const auto home = std::ranges::find(m_Host.Homes, reg, &Home::Register);
+                return home != m_Host.Homes.end() && home->Whole;
+            }
+
+            void alias(std::uint32_t reg, HostRegister home)
+            {
+                m_Places[reg] = { .In = Holder::Home, .Register = home, .Stored = false, .Slot = m_Places[reg].Slot };
+                m_Aliases.push_back(reg);
+            }
+
+            // The home is written next: the virtual registers that are it and are still
+            // read go to a free temporary, where one may hold them from here, or to their
+            // slots.
+            void vacate(HostRegister home, bool temporaries)
+            {
+                for (std::size_t at = 0; at < m_Aliases.size();)
+                {
+                    const std::uint32_t reg = m_Aliases[at];
+                    Place& place = m_Places[reg];
+                    if (place.Register != home)
+                    {
+                        at++;
+                        continue;
+                    }
+                    const std::optional<HostRegister> free = temporaries && needed(reg) ? freeTemporary(classOf(reg)) : std::nullopt;
+                    if (free)
+                    {
+                        m_Out.copy(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), m_Operation);
+                        m_Aliases.erase(m_Aliases.begin() + static_cast<std::ptrdiff_t>(at));
+                        occupy(reg, *free);
+                        continue;
+                    }
+                    // Erases it from the homes' registers.
+                    spill(reg);
+                }
+            }
+
+            // What an operand of the host's writes, where it is a home.
+            void vacateWritten(const Instruction& instruction)
+            {
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind == OperandKind::Host && writes(operand.Access))
+                    {
+                        vacate(operand.Host, true);
+                    }
+                }
+            }
+
+            // Every virtual register in a register of the host's, to visit.
+            template <typename Visitor>
+            void each(Visitor&& visit)
+            {
+                for (const std::vector<std::uint32_t>& occupants : m_Occupants)
+                {
+                    // By number: visit may give a temporary up.
+                    for (std::size_t at = 0; at < occupants.size(); at++)
+                    {
+                        if (occupants[at] != NoRegister)
+                        {
+                            visit(occupants[at]);
+                        }
+                    }
+                }
+                const std::vector<std::uint32_t> aliases = m_Aliases;
+                for (const std::uint32_t reg : aliases)
+                {
+                    visit(reg);
+                }
+            }
+
+            // The block may go on at the label from here: what is live there is in its
+            // slot.
+            void settle(std::uint32_t label)
+            {
+                each([&](std::uint32_t reg)
+                {
+                    if (m_Liveness.liveAt(label, reg))
+                    {
+                        store(reg);
+                    }
+                });
+            }
+
+            // Every virtual register out of the host's registers, stored where still read.
+            void spillAll()
+            {
+                each([&](std::uint32_t reg)
+                {
+                    spill(reg);
+                });
+            }
+
+            // The named register in a temporary of its own with its value, to read and
+            // to write; or without it, to write only.
+            Problem own(std::uint32_t reg, bool read)
+            {
+                Place& place = m_Places[reg];
+                if (place.In == Holder::Temporary)
+                {
+                    return std::nullopt;
+                }
+                const Place before = place;
+                release(reg);
+                if (!take(reg))
+                {
+                    return "the host has too few temporaries of the register's class";
+                }
+                if (!read)
+                {
+                    return std::nullopt;
+                }
+                if (before.In == Holder::Home)
+                {
+                    m_Out.copy(hostOperand(place.Register, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                    return std::nullopt;
+                }
+                if (!before.Stored)
+                {
+                    return std::format("v{} is read, and is nowhere", reg);
+                }
+                m_Out.copy(hostOperand(place.Register, Access::Write), slot(reg, Access::Read), m_Operation);
+                return std::nullopt;
+            }
+
+            // The named register in a register of the host's to read: where it is, or
+            // loaded from its slot.
+            Problem load(std::uint32_t reg)
+            {
+                return m_Places[reg].In == Holder::None ? own(reg, true) : std::nullopt;
+            }
+
+            // The instruction is done: what it wrote is not in its slot, and what nothing
+            // reads again is in no register.
+            void finish()
+            {
+                for (std::uint32_t at = 0; at < m_NamedCount; at++)
+                {
+                    const std::uint32_t reg = m_Named[at];
+                    if (m_Written[at])
+                    {
+                        m_Places[reg].Stored = false;
+                    }
+                    if (!readAfter(reg))
+                    {
+                        release(reg);
+                    }
+                }
+            }
+
+            Problem unchanged(const Instruction& instruction)
+            {
+                m_To.Instructions.push_back(instruction);
+                return std::nullopt;
+            }
+
+            // A hooked or watched instruction's code is the stubs', which any register may
+            // come back changed from, the homes with what the guest's state then is.
+            Problem marker(const Instruction& instruction)
+            {
+                const Marker& marker = m_From.Markers[instruction.Detail];
+                if (marker.Hooked || marker.Watched)
+                {
+                    spillAll();
+                }
+                return unchanged(instruction);
+            }
+
+            Problem label(const Instruction& instruction)
+            {
+                const std::uint32_t label = instruction.Detail;
+                const bool fallen = m_Index == 0 || m_From.Instructions[m_Index - 1].Kind != InstructionKind::Exit || m_From.Instructions[m_Index - 1].Condition != ExitCondition::Always;
+                if (fallen)
+                {
+                    settle(label);
+                }
+                each([&](std::uint32_t reg)
+                {
+                    release(reg);
+                });
+                // Whichever way the label was reached, what is live at it was stored.
+                for (std::uint32_t reg = 0; reg < m_Places.size(); reg++)
+                {
+                    m_Places[reg].Stored = m_Liveness.liveAt(label, reg);
+                }
+                return unchanged(instruction);
+            }
+
+            // Virtual to virtual: the one read gives its temporary where nothing reads it
+            // again, and a home is both; else the copy, to a temporary.
+            Problem copyBetween(std::uint32_t to, std::uint32_t from)
+            {
+                if (to == from)
+                {
+                    return std::nullopt;
+                }
+                const Place source = m_Places[from];
+                if (source.In == Holder::None && !source.Stored)
+                {
+                    return std::format("v{} is read, and is nowhere", from);
+                }
+                if (source.In == Holder::Temporary && !readAfter(from))
+                {
+                    release(to);
+                    release(from);
+                    occupy(to, source.Register);
+                    return std::nullopt;
+                }
+                if (source.In == Holder::Home)
+                {
+                    release(to);
+                    alias(to, source.Register);
+                    return std::nullopt;
+                }
+                if (Problem problem = own(to, false))
+                {
+                    return problem;
+                }
+                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), source.In == Holder::None ? slot(from, Access::Read) : hostOperand(source.Register, Access::Read), m_Operation);
+                return std::nullopt;
+            }
+
+            // To a virtual register, from a register of the host's or memory.
+            Problem copyTo(std::uint32_t to, const Operand& from)
+            {
+                if (from.Kind == OperandKind::Host && isAlias(from.Host, classOf(to)))
+                {
+                    release(to);
+                    alias(to, from.Host);
+                    return std::nullopt;
+                }
+                if (Problem problem = own(to, false))
+                {
+                    return problem;
+                }
+                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), from, m_Operation);
+                return std::nullopt;
+            }
+
+            // From a virtual register, to a register of the host's or memory.
+            Problem copyFrom(const Operand& to, std::uint32_t from)
+            {
+                const bool toHost = to.Kind == OperandKind::Host;
+                // To the home it is: nothing changes.
+                if (toHost && m_Places[from].In == Holder::Home && m_Places[from].Register == to.Host)
+                {
+                    return std::nullopt;
+                }
+                if (toHost)
+                {
+                    vacate(to.Host, true);
+                }
+                const Place& place = m_Places[from];
+                // A register of the host's takes it from the slot as well.
+                if (toHost && place.In == Holder::None)
+                {
+                    if (!place.Stored)
+                    {
+                        return std::format("v{} is read, and is nowhere", from);
+                    }
+                    m_Out.copy(to, slot(from, Access::Read), m_Operation);
+                    return std::nullopt;
+                }
+                if (Problem problem = load(from))
+                {
+                    return problem;
+                }
+                m_Out.copy(to, hostOperand(place.Register, Access::Read), m_Operation);
+                return std::nullopt;
+            }
+
+            Problem copy(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                const bool toVirtual = to.Kind == OperandKind::Virtual;
+                const bool fromVirtual = from.Kind == OperandKind::Virtual;
+                if (!toVirtual && !fromVirtual)
+                {
+                    vacateWritten(instruction);
+                    return unchanged(instruction);
+                }
+                Problem problem = toVirtual && fromVirtual ? copyBetween(to.Virtual, from.Virtual) : toVirtual ? copyTo(to.Virtual, from)
+                                                                                                               : copyFrom(to, from.Virtual);
+                if (!problem)
+                {
+                    finish();
+                }
+                return problem;
+            }
+
+            // The handler takes its operands from their slots and leaves its result in
+            // one; the call changes the registers the host's convention does not keep.
+            Problem call(const Instruction& instruction)
+            {
+                Instruction placed = instruction;
+                const std::vector<std::uint32_t> aliases = m_Aliases;
+                for (const std::uint32_t reg : aliases)
+                {
+                    if (m_Places[reg].In == Holder::Home && m_Host.Clobbered(m_Places[reg].Register))
+                    {
+                        vacate(m_Places[reg].Register, false);
+                    }
+                }
+                for (std::uint32_t at = 0; at < m_NamedCount; at++)
+                {
+                    const std::uint32_t reg = m_Named[at];
+                    if (!m_Read[at])
+                    {
+                        // The result's old value is nothing's.
+                        release(reg);
+                        continue;
+                    }
+                    if (m_Places[reg].In == Holder::None && !m_Places[reg].Stored)
+                    {
+                        return std::format("v{} is read, and is nowhere", reg);
+                    }
+                    store(reg);
+                }
+                each([&](std::uint32_t reg)
+                {
+                    if (m_Places[reg].In == Holder::Temporary)
+                    {
+                        spill(reg);
+                    }
+                });
+                for (std::uint32_t i = 0; i < placed.OperandCount; i++)
+                {
+                    Operand& operand = placed.Operands[i];
+                    if (operand.Kind == OperandKind::Virtual)
+                    {
+                        // The result is in its slot and nowhere else, whatever it was.
+                        if (writes(operand.Access))
+                        {
+                            release(operand.Virtual);
+                            m_Places[operand.Virtual].Stored = true;
+                        }
+                        operand = slot(operand.Virtual, operand.Access);
+                    }
+                }
+                m_To.Instructions.push_back(placed);
+                for (std::uint32_t at = 0; at < m_NamedCount; at++)
+                {
+                    if (!readAfter(m_Named[at]))
+                    {
+                        release(m_Named[at]);
+                    }
+                }
+                return std::nullopt;
+            }
+
+            Problem host(const Instruction& instruction)
+            {
+                Instruction placed = instruction;
+                vacateWritten(instruction);
+                // Where else it may go on has what is live there in its slot: before the
+                // instruction, which writes nothing where it goes there.
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    if (instruction.Operands[i].Kind == OperandKind::Label)
+                    {
+                        settle(instruction.Operands[i].Label);
+                    }
+                }
+                if (instruction.Landing != NoLabel)
+                {
+                    settle(instruction.Landing);
+                }
+                for (std::uint32_t at = 0; at < m_NamedCount; at++)
+                {
+                    if (Problem problem = m_Written[at] ? own(m_Named[at], m_Read[at]) : load(m_Named[at]))
+                    {
+                        return problem;
+                    }
+                }
+                for (std::uint32_t i = 0; i < placed.OperandCount; i++)
+                {
+                    Operand& operand = placed.Operands[i];
+                    if (operand.Kind == OperandKind::Virtual)
+                    {
+                        operand = hostOperand(m_Places[operand.Virtual].Register, operand.Access);
+                    }
+                    else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
+                    {
+                        operand.Memory.Base = { .Virtual = false, .Host = m_Places[operand.Memory.Base.Number].Register, .Number = 0 };
+                    }
+                }
+                m_To.Instructions.push_back(placed);
+                finish();
+                return std::nullopt;
+            }
+
+            using KindAllocation = Problem (Allocation::*)(const Instruction&);
+
+            // In InstructionKind's order.
+            static constexpr std::array<KindAllocation, InstructionKindCount> KindTable = { &Allocation::copy, &Allocation::marker, &Allocation::call, &Allocation::unchanged, &Allocation::host, &Allocation::label };
+
+            const Block& m_From;
+            const Host& m_Host;
+            const Liveness& m_Liveness;
+            Block& m_To;
+            Builder m_Out;
+            std::vector<Place> m_Places;
+            // For each register class, the virtual register in each of its temporaries.
+            std::array<std::vector<std::uint32_t>, RegisterClassCount> m_Occupants;
+            // The virtual registers that are homes.
+            std::vector<std::uint32_t> m_Aliases;
+            std::uint32_t m_SlotCount = 0;
+            // The instruction being placed, and what it names.
+            std::uint32_t m_Index = 0;
+            std::uint32_t m_Operation = NoOperation;
+            std::array<std::uint32_t, MaxOperandCount> m_Named{};
+            std::array<bool, MaxOperandCount> m_Read{};
+            std::array<bool, MaxOperandCount> m_Written{};
+            std::uint32_t m_NamedCount = 0;
+        };
+    }
+
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness)
+    {
+        Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
+        placed.Code.Instructions.reserve(block.Instructions.size());
+        Allocation allocation(block, host, liveness, placed.Code);
+        if (std::optional<Failure> failure = allocation.run())
+        {
+            return std::unexpected(std::move(*failure));
+        }
+        placed.SlotCount = allocation.slotCount();
+        return placed;
+    }
+}

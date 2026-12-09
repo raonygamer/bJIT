@@ -322,6 +322,49 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // A general register's 64 bits, but ESP's home's with based addressing, which
+            // holds a pointer: what is copied from it is its low half, the value, and what
+            // is copied to it has the guest's base added. MOV and LEA leave the flags.
+            Problem moveGeneral(HostRegister to, HostRegister from)
+            {
+                if (m_Environment.Based && to == StackPointer)
+                {
+                    m_Assembler.lea(x86::gpq(to.Number), x86::ptr(x86::gpq(from.Number), x86::gpq(Base.Number)));
+                    return std::nullopt;
+                }
+                if (m_Environment.Based && from == StackPointer)
+                {
+                    m_Assembler.mov(x86::gpd(to.Number), x86::gpd(from.Number));
+                    return std::nullopt;
+                }
+                m_Assembler.mov(x86::gpq(to.Number), x86::gpq(from.Number));
+                return std::nullopt;
+            }
+
+            Problem moveVector(HostRegister to, HostRegister from)
+            {
+                m_Assembler.movaps(x86::xmm(to.Number), x86::xmm(from.Number));
+                return std::nullopt;
+            }
+
+            // A copy between two registers of one class, in RegisterClass's order: the
+            // classes with more than one register that a copy is between.
+            Problem move(HostRegister to, HostRegister from)
+            {
+                using MoveEncoder = Problem (Encoder::*)(HostRegister, HostRegister);
+                static constexpr std::array<MoveEncoder, RegisterClassCount> MoveTable = { &Encoder::moveGeneral, &Encoder::moveVector, nullptr, nullptr, nullptr, nullptr };
+                const MoveEncoder encoder = to.Class == from.Class ? MoveTable[static_cast<std::size_t>(to.Class)] : nullptr;
+                if (encoder == nullptr)
+                {
+                    return "a copy between these registers has no encoding";
+                }
+                if (to == from)
+                {
+                    return std::nullopt;
+                }
+                return (this->*encoder)(to, from);
+            }
+
             Problem copy(const Instruction& instruction)
             {
                 const Operand& to = instruction.Operands[0];
@@ -330,11 +373,15 @@ namespace bjit::lower::amd64
                 {
                     return operand.Kind == OperandKind::Memory || operand.Kind == OperandKind::Slot;
                 };
+                if (to.Kind == OperandKind::Host && from.Kind == OperandKind::Host)
+                {
+                    return move(to.Host, from.Host);
+                }
                 const bool store = placed(to) && from.Kind == OperandKind::Host;
                 const bool load = to.Kind == OperandKind::Host && placed(from);
                 if (!store && !load)
                 {
-                    return "a copy that is not between a host register and memory or a spill slot has no encoding";
+                    return "a copy that is not between a host register and a register, memory or a spill slot has no encoding";
                 }
                 const HostRegister reg = store ? from.Host : to.Host;
                 const CopyEncoder encoder = (store ? StoreTable : LoadTable)[static_cast<std::size_t>(reg.Class)];

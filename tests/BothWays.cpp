@@ -133,6 +133,11 @@ namespace bjit::tests
         {
             return "without homes: " + *plain;
         }
+        constexpr LoweringOptimizations PlainRegisters = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
+        if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, PlainRegisters))
+        {
+            return "without registers: " + *plain;
+        }
         return std::nullopt;
     }
 

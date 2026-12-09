@@ -71,12 +71,82 @@ namespace bjit::lower
             }
             return last;
         }
+
+        // The virtual registers live where each label is, by the ways through the block,
+        // walked backward as the homes are.
+        void labelLiveness(const Block& block, Liveness& found)
+        {
+            const std::size_t words = (block.Registers.size() + Liveness::MaskBits - 1) / Liveness::MaskBits;
+            found.LabelWords = words;
+            found.AtLabel.assign(block.LabelCount * words, 0);
+            std::vector<std::uint64_t> live(words, 0);
+            const auto set = [&](std::uint32_t reg, bool value)
+            {
+                const std::uint64_t bit = std::uint64_t{ 1 } << reg % Liveness::MaskBits;
+                std::uint64_t& word = live[reg / Liveness::MaskBits];
+                word = value ? word | bit : word & ~bit;
+            };
+            const auto join = [&](std::uint32_t label)
+            {
+                for (std::size_t word = 0; label < block.LabelCount && word < words; word++)
+                {
+                    live[word] |= found.AtLabel[label * words + word];
+                }
+            };
+            for (std::size_t index = block.Instructions.size(); index-- > 0;)
+            {
+                const Instruction& instruction = block.Instructions[index];
+                if (instruction.Kind == InstructionKind::Exit && instruction.Condition == ExitCondition::Always)
+                {
+                    std::ranges::fill(live, 0);
+                }
+                if (instruction.Kind == InstructionKind::Label && instruction.Detail < block.LabelCount)
+                {
+                    std::ranges::copy(live, found.AtLabel.begin() + static_cast<std::ptrdiff_t>(instruction.Detail * words));
+                }
+                // What it only writes is not live before it; what it reads is, and so is
+                // what is live where else it may go on, with nothing it writes written.
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind == OperandKind::Virtual && operand.Access == Access::Write)
+                    {
+                        set(operand.Virtual, false);
+                    }
+                }
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind == OperandKind::Virtual && reads(operand.Access))
+                    {
+                        set(operand.Virtual, true);
+                    }
+                    else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
+                    {
+                        set(operand.Memory.Base.Number, true);
+                    }
+                    else if (operand.Kind == OperandKind::Label)
+                    {
+                        join(operand.Label);
+                    }
+                }
+                if (instruction.FlagsRead != NoRegister)
+                {
+                    set(instruction.FlagsRead, true);
+                }
+                if (instruction.Landing != NoLabel)
+                {
+                    join(instruction.Landing);
+                }
+            }
+        }
     }
 
     Liveness liveness(const Block& block, const Host& host)
     {
         const std::size_t count = block.Instructions.size();
-        Liveness found{ .LastRead = lastReads(block), .HomesAfter = std::vector<std::uint64_t>(count, 0) };
+        Liveness found{ .LastRead = lastReads(block), .HomesAfter = std::vector<std::uint64_t>(count, 0), .AtLabel = {}, .LabelWords = 0 };
+        labelLiveness(block, found);
         const std::uint64_t every = everyHome(host);
         const std::uint64_t clobbered = clobberedHomes(host);
         // The homes live where each label is, known before any jump to it is reached:

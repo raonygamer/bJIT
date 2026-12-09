@@ -1,5 +1,6 @@
 #include "lower/Lowering.hpp"
 
+#include "lower/Allocation.hpp"
 #include "lower/Boundary.hpp"
 #include "lower/Cover.hpp"
 #include "lower/FloatControl.hpp"
@@ -99,20 +100,20 @@ namespace bjit::lower
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - covering);
 
-        auto placed = place(lowering.Code, source.Target);
+        auto placed = has(optimizations, LoweringOptimization::Registers) ? allocate(lowering.Code, source.Target, liveness(lowering.Code, source.Target)) : place(lowering.Code, source.Target);
         if (!placed)
         {
             return std::unexpected(std::move(placed.error()));
         }
         const std::size_t registers = lowering.Code.Registers.size();
-        const std::size_t unplaced = lowering.Code.Instructions.size();
+        const auto unplaced = static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size());
         lowering.Code = std::move(placed->Code);
         lowering.SlotCount = placed->SlotCount;
         if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
-        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, lowering.Code.Instructions.size() - unplaced);
+        log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size()) - unplaced);
         return lowering;
     }
 }

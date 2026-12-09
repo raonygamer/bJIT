@@ -19,6 +19,10 @@ namespace bjit::lower
         HostRegister Register;
         std::uint32_t Offset = 0;
         std::uint8_t Size = 0;
+        // Whether the register holds the part and nothing else, zero above it, so that an
+        // instruction may read the part where it is. One that does not is read and
+        // written by copies only, which the host's encoder makes as the register needs.
+        bool Whole = true;
     };
 
     // What an instruction does with the host's flags: nothing, or it leaves them as its

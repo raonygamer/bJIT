@@ -19,8 +19,8 @@ or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Verifier,
   the amd64 Encoder. Stacking has nothing to do yet: no x87 value is in a host register.
-  Demand and Dependence have their first parts, below. Liveness is computed and tested,
-  and nothing reads it yet: allocation, the next part of step 2d-2, will.
+  Demand and Dependence have their first parts, below. Liveness is what Placement
+  allocates by.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -49,8 +49,11 @@ or plain decisions with better ones.
   stop the thread's. Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
-- Placement is the plain one: every virtual register in a spill slot, and an instruction's
-  operands in the host's temporaries while it runs.
+- Placement allocates (2d-2b): a block's values stay in the host's temporaries from one
+  instruction to the next, and a value copied from a home is the home until the home is
+  written; `LoweringOptimization::Registers` switches that off (`--without=registers`),
+  which leaves the plain Placement, every virtual register in a spill slot and an
+  instruction's operands in the temporaries only while it runs.
 - A jump is a linked exit, and so are a call, a branch's two ways and an exitif's: the
   dispatcher links each to the next block's code, as it links directly translated blocks.
   Returns and indirect branches find their block in the table of indirect entries. The
@@ -413,7 +416,9 @@ jump is what is live at its label, already seen, with what is live after the jum
 is needed wherever guest state is read from it: by a copy from it, at an exit by a linked
 jump, around a hooked or watched instruction, and at an access that may fault, whose
 landing stores every home. Between its last such read and the copy that next writes it, a
-home is free.
+home is free. And for each label, the virtual registers live where it is: those that
+some way on from it reads before writing, fewer than those read after it in the block's
+order.
 
 **Allocation** (2d-2b) walks the block once, in order, as LLVM's fast allocator does a
 basic block: it knows which register or spill slot each live virtual register is in, and
@@ -429,11 +434,21 @@ at each instruction gives the instruction's operands registers.
   with no store.
 - A copy from a home makes no instruction: the virtual register is the home for as long
   as the home is not written, and gets a register of its own only at that write, if it
-  still lives.
-- Where the block's ways meet or part (a label, a jump to one) every virtual register is
-  in its slot, so each way finds the same; and at a call, whose handler takes its operands
-  from slots and leaves its result in one. An exit needs nothing: no virtual register
-  lives past it.
+  still lives, or where an instruction writes the virtual register itself. A home is
+  written by an instruction that names it so, by a call where the host's convention does
+  not keep it, and by a hooked or watched instruction, whose stub loads every home. Only
+  a home that holds its part whole (`Home::Whole`) is read so: ESP's, on amd64, holds a
+  pointer where addressing is based, and is copied, by the encoder, which knows.
+- Where the block's ways part or meet, each has the same. Before an instruction that may
+  go on at a label (a jump, an access that may fault) the virtual registers live at the
+  label are stored; before a label that is fallen into, the same; and past a label every
+  virtual register is in its slot and in no register. A block's one landing has none
+  live, so an access costs no store.
+- A call's handler takes its operands from slots and leaves its result in one, and
+  nothing is in a temporary across the call. A hooked or watched instruction has nothing
+  in any register across it. An exit needs nothing: no virtual register lives past it.
+- The instructions allocation adds are copies, between a register and a slot or between
+  two registers, which leave the flags.
 
 A spill slot is a virtual register's own, as in the plain Placement, so a store to it is
 never of another's value, and the frame has slots only for the registers that were ever
@@ -523,8 +538,9 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with each optimization switched off: the
    script's `generic` modes run lowered `--without=forms`, and `plain-flags`,
-   `plain-demand`, `plain-schedule` and `plain-homes` `--without=flags`,
-   `--without=demand`, `--without=schedule` and `--without=homes`, with coherence.
+   `plain-demand`, `plain-schedule`, `plain-homes` and `plain-registers`
+   `--without=flags`, `--without=demand`, `--without=schedule`, `--without=homes` and
+   `--without=registers`, with coherence.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
    blocks differ fails (`coherenceDifferences`), as does a run that checked nothing

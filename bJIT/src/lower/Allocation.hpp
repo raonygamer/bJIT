@@ -1,0 +1,36 @@
+#pragma once
+
+#include "lower/Block.hpp"
+#include "lower/Failure.hpp"
+#include "lower/Host.hpp"
+#include "lower/Liveness.hpp"
+#include "lower/Placement.hpp"
+
+#include <expected>
+
+namespace bjit::lower
+{
+    // Placement with the virtual registers in registers of the host's: the block walked
+    // once, in order, each live virtual register in a temporary of the host's, in a home,
+    // or in its spill slot, and each instruction's operands given registers where it is.
+    //
+    // A virtual register read is in a temporary, loaded from its slot where it was in
+    // none; one written takes a temporary. With none free, a virtual register that the
+    // instruction does not name gives its up, stored to its slot first unless the slot
+    // holds it already or nothing reads it again. One that nothing reads again gives its
+    // temporary up with no store.
+    //
+    // A copy from a home whose register holds its part whole makes no instruction: the
+    // virtual register is the home, until an instruction writes the home, which finds it
+    // a temporary or stores it to its slot first. A call writes the homes the host's
+    // convention does not keep, and a hooked or watched instruction every home.
+    //
+    // Where the block's ways part or meet, each has the same: before an instruction that
+    // may go on at a label, the virtual registers live at the label are stored, and past
+    // a label every one is in its slot. A call takes its operands from slots and leaves
+    // its result in one, with nothing in a temporary across it.
+    //
+    // A spill slot is a virtual register's own, and the frame has slots only for those
+    // that are ever stored. The instructions added are copies, which leave the flags.
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness);
+}

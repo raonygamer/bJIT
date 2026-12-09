@@ -26,18 +26,20 @@ namespace bjit::lower::amd64
             std::array<Home, 1 + GuestRegisterCount + 8 + 2> homes{};
             std::size_t count = 0;
             // With EFLAGSHigh, the quadword that the flags are pushed and popped as.
-            homes[count++] = { Flags, offsetof(ThreadContext, EFLAGS), 8 };
+            homes[count++] = { Flags, offsetof(ThreadContext, EFLAGS), 8, true };
             for (std::size_t i = 0; i < GuestRegisterCount; i++)
             {
                 const HostRegister reg = i == ESP ? StackPointer : HostRegister{ RegisterClass::General, static_cast<std::uint8_t>(i) };
-                homes[count++] = { reg, static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 4 };
+                // ESP's holds it as a pointer, with the guest's base where addressing is
+                // based.
+                homes[count++] = { reg, static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 4, i != ESP };
             }
             for (std::size_t i = 0; i < 8; i++)
             {
-                homes[count++] = { { RegisterClass::Vector, static_cast<std::uint8_t>(i) }, static_cast<std::uint32_t>(offsetof(ThreadContext, XMM) + i * 16), 16 };
+                homes[count++] = { { RegisterClass::Vector, static_cast<std::uint8_t>(i) }, static_cast<std::uint32_t>(offsetof(ThreadContext, XMM) + i * 16), 16, true };
             }
-            homes[count++] = { VectorControl, offsetof(ThreadContext, MXCSR), 4 };
-            homes[count++] = { FloatControl, offsetof(ThreadContext, FPUControl), 2 };
+            homes[count++] = { VectorControl, offsetof(ThreadContext, MXCSR), 4, true };
+            homes[count++] = { FloatControl, offsetof(ThreadContext, FPUControl), 2, true };
             return homes;
         }
 
@@ -164,8 +166,8 @@ namespace bjit::lower::amd64
             .Context = Context,
             .ExitTarget = ExitTarget,
             .Homes = HomeTable,
-            .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4 },
-            .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2 },
+            .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
+            .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
             .Clobbered = &clobbered,
             .RegisterName = &registerName
         };

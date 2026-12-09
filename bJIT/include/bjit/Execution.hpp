@@ -125,11 +125,15 @@ namespace bjit
         // block, and stored to the context only where something reads them there.
         // Without it, each is in the context between a block's edges.
         Homes = 1u << 4,
+        // A block's values kept in the host's registers from one instruction to the
+        // next, and stored to the frame only where a register is needed for another or
+        // the block's ways meet. Without it, each is in the frame between instructions.
+        Registers = 1u << 5,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1F;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3F;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

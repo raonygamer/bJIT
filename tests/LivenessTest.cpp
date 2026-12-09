@@ -139,5 +139,35 @@ namespace bjit::tests
             });
             BJIT_CHECK(hooked.homeLiveAfter(First, 0) && hooked.homeLiveAfter(Kept, 0) && !hooked.homeLiveAfter(First, 1));
         });
+
+        const TestCase s_LivesAtLabels("Liveness has a virtual register live at a label where a way on from it reads the register before writing it", []
+        {
+            const Liveness found = livenessOf([](Builder& b)
+            {
+                const std::uint32_t tested = b.add(bil::Type::I32);
+                const std::uint32_t sum = b.add(bil::Type::I32);
+                const std::uint32_t unread = b.add(bil::Type::I32);
+                const std::uint32_t label = b.label();
+                const std::uint32_t landing = b.label();
+                b.host(Mov, 32, { virtualOperand(tested, Access::Write), immediateOperand(0x1000) });
+                b.host(Mov, 32, { virtualOperand(sum, Access::Write), immediateOperand(6) });
+                b.host(Mov, 32, { virtualOperand(unread, Access::Write), immediateOperand(7) });
+                b.host(Test, 32, { virtualOperand(tested, Access::Read), virtualOperand(tested, Access::Read) });
+                b.conditional(Jump, Equal, 0, { labelOperand(label) });
+                b.host(Mov, 32, { virtualOperand(sum, Access::Write), virtualOperand(tested, Access::Read) });
+                b.bind(label);
+                // Written before it is read again: read after the label, and not live at it.
+                b.host(Mov, 32, { virtualOperand(tested, Access::Write), immediateOperand(0x2000) });
+                b.host(Mov, 32, { memoryOperand(guestMemory(tested, 4), Access::Write), virtualOperand(sum, Access::Read) }, NoOperation, landing);
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+                b.bind(landing);
+                b.exit(ExitCode::Stopped, ExitCondition::Always);
+            });
+            BJIT_CHECK(found.LabelWords == 1 && found.AtLabel.size() == 2);
+            BJIT_CHECK(found.liveAt(0, 1) && !found.liveAt(0, 0) && !found.liveAt(0, 2));
+            BJIT_CHECK(found.readAfter(0, 6));
+            // The landing reads none.
+            BJIT_CHECK(!found.liveAt(1, 0) && !found.liveAt(1, 1) && !found.liveAt(1, 2));
+        });
     }
 }

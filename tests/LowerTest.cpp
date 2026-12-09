@@ -108,6 +108,9 @@ namespace bjit::tests
         // Every optimization but Homes: what the texts here expect of a block's edges is
         // the plain boundary's copies.
         constexpr LoweringOptimizations PlainBoundary = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes);
+        // And without Registers too: what the texts expect of a placed block is the plain
+        // placement's slots. AllocationTest has what Allocation leaves.
+        constexpr LoweringOptimizations PlainPlaced = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
 
         std::size_t countOf(const Block& block, InstructionKind kind)
         {
@@ -360,7 +363,7 @@ namespace bjit::tests
             {
                 lines.emplace_back(line);
             }, static_cast<LogCategories>(LogCategory::Lowering));
-            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, PlainBoundary, log, true);
+            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, PlainPlaced, log, true);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -1432,7 +1435,7 @@ namespace bjit::tests
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
-            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
+            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -1600,8 +1603,8 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
-            // and the lowered block's with every optimization and with each of four plain.
-            BJIT_CHECK(changed == cases * 6 && marked == cases * 6);
+            // and the lowered block's with every optimization and with each of five plain.
+            BJIT_CHECK(changed == cases * 7 && marked == cases * 7);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);
@@ -2079,7 +2082,7 @@ namespace bjit::tests
                 // Placed, the address goes from its slot to the register, with no
                 // temporary between.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 if (lowered && computed)
                 {

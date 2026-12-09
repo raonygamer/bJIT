@@ -1,0 +1,273 @@
+#include "Check.hpp"
+
+#include "lower/Allocation.hpp"
+#include "lower/Block.hpp"
+#include "lower/Builder.hpp"
+#include "lower/Liveness.hpp"
+#include "lower/Printer.hpp"
+#include "lower/Verifier.hpp"
+#include "lower/amd64/Host.hpp"
+#include "lower/amd64/Instruction.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace bjit::tests
+{
+    namespace
+    {
+        using namespace lower;
+
+        constexpr std::uint16_t Mov = amd64::codeOf(amd64::Code::Mov);
+        constexpr std::uint16_t Add = amd64::codeOf(amd64::Code::Add);
+        constexpr std::uint16_t Test = amd64::codeOf(amd64::Code::Test);
+        constexpr std::uint16_t Jump = amd64::codeOf(amd64::Code::JumpIf);
+        constexpr std::uint8_t Equal = amd64::conditionOf(amd64::Condition::Equal);
+
+        // EAX's home, which a call of the host's functions changes by either platform's
+        // convention, and EBX's, which none does.
+        constexpr HostRegister Changed{ RegisterClass::General, 0 };
+        constexpr HostRegister Kept{ RegisterClass::General, 3 };
+
+        const bil::Instruction* handle(const bil::Instruction* instruction, bil::Frame&)
+        {
+            return instruction + 1;
+        }
+
+        Operand field(std::int32_t offset)
+        {
+            return memoryOperand(hostMemory(amd64::Context, offset, 4), Access::Write);
+        }
+
+        // The block as allocated, which must hold placed, and how many slots it has.
+        struct Allocated
+        {
+            std::string Text;
+            std::uint32_t SlotCount = 0;
+        };
+
+        Allocated allocated(const std::function<void(Builder&)>& build)
+        {
+            const Host& host = amd64::host();
+            Block block;
+            Builder builder(block);
+            build(builder);
+            BJIT_CHECK(verify(block, host, BlockStage::Settled));
+            const auto placed = allocate(block, host, liveness(block, host));
+            BJIT_CHECK(placed && verify(placed->Code, host, BlockStage::Placed));
+            return placed ? Allocated{ print(placed->Code, host), placed->SlotCount } : Allocated{};
+        }
+
+        const TestCase s_KeepsRegisters("Allocation keeps a block's values in the host's temporaries from one instruction to the next, with no slot", []
+        {
+            const Allocated block = allocated([](Builder& b)
+            {
+                const std::uint32_t sum = b.add(bil::Type::I32);
+                const std::uint32_t added = b.add(bil::Type::I32);
+                b.host(Mov, 32, { virtualOperand(sum, Access::Write), immediateOperand(5) });
+                b.host(Mov, 32, { virtualOperand(added, Access::Write), immediateOperand(6) });
+                b.host(Add, 32, { virtualOperand(sum, Access::ReadWrite), virtualOperand(added, Access::Read) });
+                b.copy(field(0x10), virtualOperand(sum, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(block.SlotCount == 0);
+            BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
+                                     "  mov.32 r10, 0x6\n"
+                                     "  add.32 r8, r10\n"
+                                     "  copy [r15+0x10]:4, r8\n"
+                                     "  exit dispatched 0x00012000\n");
+        });
+
+        const TestCase s_GivesRegistersUp("Allocation with no temporary free has the value read again last give its up, stored once, and loads it where it is read", []
+        {
+            const Allocated block = allocated([](Builder& b)
+            {
+                std::uint32_t value[5]{};
+                for (std::uint32_t i = 0; i < 5; i++)
+                {
+                    value[i] = b.add(bil::Type::I32);
+                    b.host(Mov, 32, { virtualOperand(value[i], Access::Write), immediateOperand(i) });
+                }
+                for (std::uint32_t i = 1; i < 5; i++)
+                {
+                    b.host(Add, 32, { virtualOperand(value[0], Access::ReadWrite), virtualOperand(value[i], Access::Read) });
+                }
+                b.copy(field(0x10), virtualOperand(value[0], Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            // The sum is read last of the four, and the fifth value then: each gives its
+            // temporary up to the other. A value read for the last time frees its own.
+            BJIT_CHECK(block.SlotCount == 2);
+            BJIT_CHECK(block.Text == "  mov.32 r8, 0x0\n"
+                                     "  mov.32 r10, 0x1\n"
+                                     "  mov.32 r11, 0x2\n"
+                                     "  mov.32 r13, 0x3\n"
+                                     "  copy s0, r8\n"
+                                     "  mov.32 r8, 0x4\n"
+                                     "  copy s1, r8\n"
+                                     "  copy r8, s0\n"
+                                     "  add.32 r8, r10\n"
+                                     "  add.32 r8, r11\n"
+                                     "  add.32 r8, r13\n"
+                                     "  copy r10, s1\n"
+                                     "  add.32 r8, r10\n"
+                                     "  copy [r15+0x10]:4, r8\n"
+                                     "  exit dispatched 0x00012000\n");
+        });
+
+        const TestCase s_ReadsHomes("Allocation has a value copied from a home be the home until the home is written, and ESP's home, which is no value, copied", []
+        {
+            // Read in the home, and written back to it: no copy of the old value.
+            const Allocated read = allocated([](Builder& b)
+            {
+                const std::uint32_t old = b.add(bil::Type::I32);
+                const std::uint32_t made = b.add(bil::Type::I32);
+                b.copy(virtualOperand(old, Access::Write), hostOperand(Changed, Access::Read));
+                b.host(Mov, 32, { virtualOperand(made, Access::Write), immediateOperand(7) });
+                b.host(Add, 32, { virtualOperand(made, Access::ReadWrite), virtualOperand(old, Access::Read) });
+                b.copy(hostOperand(Changed, Access::Write), virtualOperand(made, Access::Read));
+                b.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(read.SlotCount == 0);
+            BJIT_CHECK(read.Text == "  mov.32 r8, 0x7\n"
+                                    "  add.32 r8, rax\n"
+                                    "  copy rax, r8\n"
+                                    "  exit linked 0x00012000\n");
+
+            // Still read once the home is written: in a temporary from the write. And a
+            // copy back to the home it is makes nothing.
+            const Allocated kept = allocated([](Builder& b)
+            {
+                const std::uint32_t old = b.add(bil::Type::I32);
+                const std::uint32_t made = b.add(bil::Type::I32);
+                b.copy(virtualOperand(old, Access::Write), hostOperand(Changed, Access::Read));
+                b.copy(hostOperand(Changed, Access::Write), virtualOperand(old, Access::Read));
+                b.host(Mov, 32, { virtualOperand(made, Access::Write), immediateOperand(7) });
+                b.copy(hostOperand(Changed, Access::Write), virtualOperand(made, Access::Read));
+                b.host(Add, 32, { virtualOperand(made, Access::ReadWrite), virtualOperand(old, Access::Read) });
+                b.copy(hostOperand(Kept, Access::Write), virtualOperand(made, Access::Read));
+                b.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(kept.SlotCount == 0);
+            BJIT_CHECK(kept.Text == "  mov.32 r8, 0x7\n"
+                                    "  copy r10, rax\n"
+                                    "  copy rax, r8\n"
+                                    "  add.32 r8, r10\n"
+                                    "  copy rbx, r8\n"
+                                    "  exit linked 0x00012000\n");
+
+            // Read and written by one instruction: in a temporary of its own.
+            const Allocated changed = allocated([](Builder& b)
+            {
+                const std::uint32_t value = b.add(bil::Type::I32);
+                b.copy(virtualOperand(value, Access::Write), hostOperand(Changed, Access::Read));
+                b.host(Add, 32, { virtualOperand(value, Access::ReadWrite), immediateOperand(4) });
+                b.copy(hostOperand(Changed, Access::Write), virtualOperand(value, Access::Read));
+                b.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(changed.Text == "  copy r8, rax\n"
+                                       "  add.32 r8, 0x4\n"
+                                       "  copy rax, r8\n"
+                                       "  exit linked 0x00012000\n");
+
+            const Allocated pointer = allocated([](Builder& b)
+            {
+                const std::uint32_t value = b.add(bil::Type::I32);
+                b.copy(virtualOperand(value, Access::Write), hostOperand(amd64::StackPointer, Access::Read));
+                b.copy(field(0x10), virtualOperand(value, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(pointer.Text == "  copy r8, r9\n"
+                                       "  copy [r15+0x10]:4, r8\n"
+                                       "  exit dispatched 0x00012000\n");
+        });
+
+        const TestCase s_CallsFromSlots("Allocation has a call's operands in their slots and nothing in a temporary across it, and a value in a home the call keeps stay there", []
+        {
+            const Allocated block = allocated([](Builder& b)
+            {
+                const std::uint32_t made = b.add(bil::Type::I32);
+                const std::uint32_t changed = b.add(bil::Type::I32);
+                const std::uint32_t kept = b.add(bil::Type::I32);
+                const std::uint32_t result = b.add(bil::Type::I32);
+                const std::uint32_t operands[2] = { made, changed };
+                b.host(Mov, 32, { virtualOperand(made, Access::Write), immediateOperand(5) });
+                b.copy(virtualOperand(changed, Access::Write), hostOperand(Changed, Access::Read));
+                b.copy(virtualOperand(kept, Access::Write), hostOperand(Kept, Access::Read));
+                b.call({ .Run = &handle, .Immediate = 0, .Auxiliary = 0, .Source = 0x11000 }, result, operands, NoOperation);
+                b.host(Add, 32, { virtualOperand(result, Access::ReadWrite), virtualOperand(kept, Access::Read) });
+                b.host(Add, 32, { virtualOperand(result, Access::ReadWrite), virtualOperand(changed, Access::Read) });
+                b.copy(field(0x10), virtualOperand(result, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(block.SlotCount == 3);
+            BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
+                                     "  copy s0, rax\n"
+                                     "  copy s1, r8\n"
+                                     "  s2 = call s1, s0\n"
+                                     "  copy r8, s2\n"
+                                     "  add.32 r8, rbx\n"
+                                     "  copy r10, s0\n"
+                                     "  add.32 r8, r10\n"
+                                     "  copy [r15+0x10]:4, r8\n"
+                                     "  exit dispatched 0x00012000\n");
+        });
+
+        const TestCase s_MeetsAtLabels("Allocation stores what is live at a label before what goes to it and what falls into it, and reads it from its slot after", []
+        {
+            const Allocated block = allocated([](Builder& b)
+            {
+                const std::uint32_t tested = b.add(bil::Type::I32);
+                const std::uint32_t sum = b.add(bil::Type::I32);
+                const std::uint32_t label = b.label();
+                b.host(Mov, 32, { virtualOperand(tested, Access::Write), immediateOperand(5) });
+                b.host(Mov, 32, { virtualOperand(sum, Access::Write), immediateOperand(6) });
+                b.host(Test, 32, { virtualOperand(tested, Access::Read), virtualOperand(tested, Access::Read) });
+                b.conditional(Jump, Equal, 0, { labelOperand(label) });
+                b.host(Add, 32, { virtualOperand(sum, Access::ReadWrite), virtualOperand(tested, Access::Read) });
+                b.bind(label);
+                b.copy(field(0x10), virtualOperand(sum, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            // The value tested is not live at the label, and has no slot.
+            BJIT_CHECK(block.SlotCount == 1);
+            BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
+                                     "  mov.32 r10, 0x6\n"
+                                     "  test.32 r8, r8\n"
+                                     "  copy s0, r10\n"
+                                     "  je L0\n"
+                                     "  add.32 r10, r8\n"
+                                     "  copy s0, r10\n"
+                                     "L0:\n"
+                                     "  copy r8, s0\n"
+                                     "  copy [r15+0x10]:4, r8\n"
+                                     "  exit dispatched 0x00012000\n");
+        });
+
+        const TestCase s_SpillsAtHooks("Allocation has nothing in a register of the host's across a hooked instruction, a home's value included", []
+        {
+            const Allocated block = allocated([](Builder& b)
+            {
+                const std::uint32_t old = b.add(bil::Type::I32);
+                const std::uint32_t made = b.add(bil::Type::I32);
+                b.copy(virtualOperand(old, Access::Write), hostOperand(Kept, Access::Read));
+                b.host(Mov, 32, { virtualOperand(made, Access::Write), immediateOperand(5) });
+                b.marker({ .At = 0x11000, .Next = 0x11002, .Hooked = true, .Watched = false });
+                b.host(Add, 32, { virtualOperand(made, Access::ReadWrite), virtualOperand(old, Access::Read) });
+                b.copy(field(0x10), virtualOperand(made, Access::Read));
+                b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
+            });
+            BJIT_CHECK(block.SlotCount == 2);
+            BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
+                                     "  copy s0, r8\n"
+                                     "  copy s1, rbx\n"
+                                     "; 0x00011000 hooked\n"
+                                     "  copy r8, s0\n"
+                                     "  copy r10, s1\n"
+                                     "  add.32 r8, r10\n"
+                                     "  copy [r15+0x10]:4, r8\n"
+                                     "  exit dispatched 0x00012000\n");
+        });
+    }
+}
