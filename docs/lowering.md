@@ -46,8 +46,8 @@ or plain decisions with better ones.
   different places, so a lowered block cannot stand among directly translated ones, and a
   rule of bIL alone leaves its instructions as they are there until the lowering replaces the
   direct translator. RuleTest's tests of such rules run in the lifted modes only.
-- The regression corpus is captured but not replayed yet: with generic forms alone a replay
-  compares the interpreter with itself. The replay comes with step 2a's first forms.
+- The regression corpus replays: `bJITTests --replay=<folder>` runs each captured block
+  lowered against the interpreter, with amd64's forms and with the generic form alone.
 
 ## The rule
 
@@ -351,6 +351,13 @@ Every phase step passes, before it is pushed:
    `--capture-coherence=<folder>`): a file for each block whose run differs, named by its
    address and a hash of its bIL (`CapturedBlock`). BLACK's are the game's code and data, so
    they stay on the machine that captured them, outside the repository.
+   `bJITTests --replay=<folder>` replays a folder (`--only=<text>` those whose names have
+   the text, `--based` with based addressing): each block from its captured state, its
+   memory placed where it was in a guest with no image, by amd64's forms and by the generic
+   form alone. A block differs where a slot of guest state does, where the guest goes on or
+   why it stops, a byte of a page the capture names, or which of those pages were marked as
+   written; a block that cannot be read or placed fails the replay too, as does a folder
+   with none.
 5. **BLACK's headless boot** to its Press Start page.
 
 The block selector, measured so on 2026-12-09 before it was removed, failed coherence in 7

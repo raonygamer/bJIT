@@ -1,3 +1,4 @@
+#include "BothWays.hpp"
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
@@ -901,103 +902,6 @@ namespace bjit::tests
                 "  exit recorded\n";
             BJIT_CHECK(print(through->Code, amd64::host()) == addressedExpected);
         });
-
-        std::uint32_t neverRuns(ThreadContext*)
-        {
-            return 0;
-        }
-
-        // Runs bIL blocks both ways from one state: by the interpreter, and as amd64 code
-        // lowered with forms, entered through execution stubs of its own. A block that
-        // accesses guest memory needs the guest's placed before the stubs are made, which
-        // have its base; no access of these faults, for no cache has their code.
-        class BothWays
-        {
-        public:
-            BothWays()
-            {
-                auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns);
-                BJIT_CHECK(stubs);
-                if (stubs)
-                {
-                    m_Stubs.emplace(*stubs);
-                    m_Table.assign(BlockLinker::IndirectEntries, reinterpret_cast<std::uint64_t>(m_Stubs->missAddress()));
-                }
-            }
-
-            // What a way left besides the guest's state, asked after each: the blocks must
-            // leave the same of it too. It puts back what the next way must find.
-            void observe(std::function<std::vector<std::byte>()> left)
-            {
-                m_Left = std::move(left);
-            }
-
-            // Whether code, from start, leaves every slot of guest state and EIP the same
-            // both ways, with generic of its operations left to the generic form.
-            bool agree(const bil::Block& code, const ThreadContext& start, const FormTable& forms, std::uint32_t generic)
-            {
-                const auto prepared = bil::Interpreter::prepare(code);
-                if (!m_Stubs || !prepared)
-                {
-                    return false;
-                }
-                ThreadContext interpreted = start;
-                const bil::BlockExit exit = m_Interpreter.run(*prepared, &interpreted);
-                leaveAsRecorded(&interpreted, &exit);
-                const std::vector<std::byte> interpretedLeft = m_Left ? m_Left() : std::vector<std::byte>();
-
-                const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
-                const auto lowering = lower::lower({ .Code = code, .Prepared = *prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, m_Log, false);
-                if (!lowering || lowering->GenericForms != generic)
-                {
-                    return false;
-                }
-                asmjit::CodeHolder holder;
-                holder.init(m_Runtime.environment());
-                asmjit::x86::Assembler assembler(&holder);
-                const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .ExitStub = m_Stubs->exitAddress(), .HookStub = m_Stubs->hookAddress(), .Based = GuestSpace::base() != 0 });
-                void* host = nullptr;
-                if (!encoding || m_Runtime._add(&host, &holder) != asmjit::Error::kOk)
-                {
-                    return false;
-                }
-                ThreadContext lowered = start;
-                lowered.Target = reinterpret_cast<std::uint64_t>(host);
-                // No block is in the table: an exit to a computed address leaves by the
-                // stubs' miss code, with the address the guest goes on at.
-                lowered.IndirectTable = reinterpret_cast<std::uint64_t>(m_Table.data());
-                lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(m_Stubs->missAddress());
-                m_Stubs->enter(lowered);
-                m_Runtime._release(host);
-                const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
-                return sameState(*code.Layout, interpreted, lowered) && interpretedLeft == loweredLeft;
-            }
-
-        private:
-            static bool sameState(const bil::StateLayout& layout, const ThreadContext& left, const ThreadContext& right)
-            {
-                constexpr std::size_t ByteCountTable[bil::TypeCount] = { 1, 1, 2, 4, 8, 4, 8, 16, 10 };
-                const auto* leftBytes = reinterpret_cast<const std::byte*>(&left);
-                const auto* rightBytes = reinterpret_cast<const std::byte*>(&right);
-                for (std::uint32_t number = 0; number < layout.size(); number++)
-                {
-                    const bil::Slot& slot = layout.slot(number);
-                    if (std::memcmp(leftBytes + slot.Home.Offset, rightBytes + slot.Home.Offset, ByteCountTable[static_cast<std::size_t>(slot.DataType)]) != 0)
-                    {
-                        return false;
-                    }
-                }
-                return left.EIP == right.EIP && left.Stop == right.Stop && left.Fault == right.Fault && left.FaultAddress == right.FaultAddress;
-            }
-
-            asmjit::JitRuntime m_Runtime;
-            std::optional<ExecutionStubTable> m_Stubs;
-            // The table of indirect entries, as BlockLinker has it with no block in it.
-            std::vector<std::uint64_t> m_Table;
-            bil::Interpreter m_Interpreter;
-            Log m_Log;
-            std::function<std::vector<std::byte>()> m_Left;
-        };
 
         // A state for BothWays, with what the stubs need of it as a thread's has it.
         ThreadContext startingState()

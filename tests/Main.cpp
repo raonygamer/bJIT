@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "CorpusReplay.hpp"
 
 #include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
@@ -133,9 +134,14 @@ namespace bjit::tests
 // interpreter: a test whose blocks differ from it fails, and --capture=<folder> captures
 // those blocks there. --checksums prints each test's checksum of what its guest runs left.
 // --only=<text> runs only the tests whose names contain text.
+//
+// --replay=<folder> runs no test: it replays the folder's captured blocks, those whose
+// file names contain --only's text, lowered against the interpreter (see CorpusReplay),
+// with --based if given, and exits nonzero unless every one agreed.
 int main(int argc, char** argv)
 {
     std::string_view only;
+    std::string_view replayed;
     bool checksums = false;
     for (int i = 1; i < argc; i++)
     {
@@ -186,11 +192,30 @@ int main(int argc, char** argv)
         {
             bjit::setCoherenceCapture(argument.substr(10));
         }
+        else if (argument.starts_with("--replay="))
+        {
+            replayed = argument.substr(9);
+        }
         else
         {
             std::println(stderr, "unknown option {}", argument);
             return 1;
         }
+    }
+    if (!replayed.empty())
+    {
+#if defined(__x86_64__) || defined(_M_X64)
+        const bjit::tests::CorpusReplay replay = bjit::tests::replayCorpus(replayed, only);
+        for (const std::string& line : replay.Lines)
+        {
+            std::println("{}", line);
+        }
+        std::println("replay {}: {} blocks, {} differ, {} unusable", replayed, replay.Blocks, replay.Differing, replay.Unusable);
+        return replay.agreed() ? 0 : 1;
+#else
+        std::println(stderr, "--replay: this host has no lowering");
+        return 1;
+#endif
     }
     for (const auto& test : bjit::tests::registry())
     {

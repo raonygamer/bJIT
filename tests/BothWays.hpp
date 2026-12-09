@@ -1,0 +1,55 @@
+#pragma once
+
+#include "bil/Block.hpp"
+#include "bil/Interpreter.hpp"
+#include "execute/ExecutionStubTable.hpp"
+#include "execute/ThreadContext.hpp"
+#include "lower/Form.hpp"
+#include "support/Log.hpp"
+
+#include <asmjit/x86.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace bjit::tests
+{
+    // Runs bIL blocks both ways from one state: by the interpreter, and as amd64 code
+    // lowered with forms, entered through execution stubs of its own. A block that
+    // accesses guest memory needs the guest's placed before the stubs are made, which
+    // have its base; no access of these faults, for no cache has their code.
+    class BothWays
+    {
+    public:
+        BothWays();
+
+        // What a way left besides the guest's state, asked after each: the blocks must
+        // leave the same of it too. It puts back what the next way must find.
+        void observe(std::function<std::vector<std::byte>()> left);
+
+        // What code, from start, leaves that differs between the two ways, or nothing
+        // where it leaves the same: every slot of guest state but MXCSR's exception
+        // flags, which bIL does not keep, where the guest goes on or why it stops, and
+        // what observe is told. A block that cannot be run both ways differs, and so does
+        // one that leaves another count of its operations to the generic form than
+        // generic, where that is given.
+        std::optional<std::string> difference(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic = std::nullopt);
+
+        // Whether it leaves the same, with generic of its operations left to the generic
+        // form.
+        bool agree(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::uint32_t generic);
+
+    private:
+        asmjit::JitRuntime m_Runtime;
+        std::optional<ExecutionStubTable> m_Stubs;
+        // The table of indirect entries, as BlockLinker has it with no block in it.
+        std::vector<std::uint64_t> m_Table;
+        bil::Interpreter m_Interpreter;
+        Log m_Log;
+        std::function<std::vector<std::byte>()> m_Left;
+    };
+}
