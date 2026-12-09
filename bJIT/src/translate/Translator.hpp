@@ -85,9 +85,10 @@ namespace bjit
         // in the next one they call. Past a function that returns from that block without
         // writing them all, the caller's code is followed on. The flags are taken to matter
         // where a hook may see them first, and where the code cannot be seen: past an
-        // indirect call, calls too deep, or a block that leaves other than by returning.
+        // indirect call other than through the kernel thunk table, calls too deep, or a
+        // block that leaves other than by returning.
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
-        // flagsLiveAtEntry for the block at entry.
+        // flagsLiveAtEntry for the block at entry; none are live where entry is bound.
         bool flagsLiveAt(Address entry) const;
 
         // Whether Magnum's rewrites apply to this host's translations: x86-64's only.

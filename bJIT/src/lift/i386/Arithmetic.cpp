@@ -120,10 +120,12 @@ namespace bjit::lift
         }
         else
         {
-            // AND, OR, XOR and TEST clear CF and OF; AF is undefined.
+            // AND, OR, XOR and TEST clear CF and OF; AF is undefined, and the processors
+            // clear it too.
             result = b().binary(logic, left, right);
             setFlag(slots::CF, false);
             setFlag(slots::OF, false);
+            setFlag(slots::AF, false);
         }
         setResultFlags(result);
         if (writes && !(locked() && destination.Address))

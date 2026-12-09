@@ -57,6 +57,14 @@ namespace bjit
     {
     }
 
+    bool ImageMapping::isKernelImportSlot(Address address) const noexcept
+    {
+        return std::ranges::any_of(m_Image->kernelImports(), [&](const XBEKernelImport& import)
+        {
+            return import.Slot == address;
+        });
+    }
+
     std::size_t ImageMapping::readableBytes(Address address) const noexcept
     {
         const std::span<const XBESection> sections = m_Image->sections();

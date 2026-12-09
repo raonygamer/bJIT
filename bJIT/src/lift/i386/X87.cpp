@@ -18,6 +18,9 @@ namespace bjit::lift
     namespace
     {
         constexpr std::uint64_t InitialControl = 0x037F;
+        // The control word's bits FLDCW keeps, and its reserved bit 6, which reads as set.
+        constexpr std::uint64_t ControlKept = 0x1F3F;
+        constexpr std::uint64_t ControlSet = 0x0040;
         // The 28-byte environment of 32-bit protected mode: control, status and tag words,
         // each in a doubleword, then the last instruction and operand pointers, kept zero.
         constexpr std::uint32_t EnvironmentSize = 28;
@@ -267,9 +270,14 @@ namespace bjit::lift
         return b().select(zero, constant(16, 1), b().select(special, constant(16, 2), constant(16, 0)));
     }
 
+    Value Lifter::controlWord(Value loaded)
+    {
+        return b().binary(Opcode::Or, b().binary(Opcode::And, loaded, constant(16, ControlKept)), constant(16, ControlSet));
+    }
+
     void Lifter::loadEnvironment(Value at, bil::Ordering order)
     {
-        b().setState(slots::FPUControl, b().load(Type::I16, at, order));
+        b().setState(slots::FPUControl, controlWord(b().load(Type::I16, at, order)));
         setStatusWord(b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 4)), order));
         // A register is valid where its two bits are not 11.
         const Value word = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), order);
@@ -606,7 +614,7 @@ namespace bjit::lift
             b().store(address(first), b().getState(slots::FPUControl), ordering(first));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDCW:
-            b().setState(slots::FPUControl, b().load(Type::I16, address(first), ordering(first)));
+            b().setState(slots::FPUControl, controlWord(b().load(Type::I16, address(first), ordering(first))));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNSTENV: {
             // FNSTENV also masks every exception, which they are here already.

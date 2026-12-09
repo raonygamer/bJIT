@@ -30,6 +30,9 @@ namespace bjit
 
         // How many bytes from address on belong to loaded sections; 0 when it is not loaded.
         std::size_t readableBytes(Address address) const noexcept;
+        // Whether address is a slot of the kernel thunk table, which holds what the import
+        // is bound to once the title is loaded.
+        bool isKernelImportSlot(Address address) const noexcept;
 
         bool isSectionLoaded(std::size_t index) const noexcept
         {

@@ -201,6 +201,13 @@ namespace bjit::tests
             {
                 a.and_(x86::eax, x86::ecx);
             }, { { 0, 0, 0xF0F0F0F, 0 }, 0x44, AllFlags, 0 });
+            // AF, which they leave undefined, cleared as the processors clear it.
+            expect("AF; test eax, eax", { 0, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.push(0x10);
+                a.popfd();
+                a.test(x86::eax, x86::eax);
+            }, { { 0, 0, 0, 0 }, 0x44, AllFlags | 0x10, 0 });
             expect("stc; or ax, cx", { 0x8000, 0, 0x0001, 0 }, 0, [](A& a)
             {
                 a.stc();

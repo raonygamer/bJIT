@@ -770,6 +770,19 @@ namespace bjit::tests
             }, { 0x00000000, 0x00000000, 0x00000044, 0x00000044, 0x00000000, 0x00000044, 0x00000004, 0x00000004 });
         });
 
+        const TestCase s_X87ControlWord("FLDCW keeps the control word as the x87 reads it back: bit 6 set, bits 13 to 15 clear", []
+        {
+            expect("control word", { 0x133F, 0xFFFF, 0x0000 }, [](A& a)
+            {
+                for (std::int32_t i = 0; i < 3; i++)
+                {
+                    a.fldcw(in(i, 2));
+                    a.fnstcw(out(i, 2));
+                }
+                a.fninit();
+            }, { 0x137F, 0x1F7F, 0x0040 });
+        });
+
         const TestCase s_X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
         {
             // Direct3D leaves the x87 at 24 bits: BLACK's sorted lists compare a priority on the

@@ -261,6 +261,9 @@ namespace bjit::lift
         bil::Value statusWord();
         void setStatusWord(bil::Value status);
         void storeEnvironment(bil::Value at, bil::Ordering order);
+        // A control word as FLDCW leaves it: bit 6 set, bits 13 to 15 clear, as the x87
+        // reads them back.
+        bil::Value controlWord(bil::Value loaded);
         void loadEnvironment(bil::Value at, bil::Ordering order);
         void initializeFPU();
         // The tag word's two bits for an x87 register holding value: valid, zero or special.

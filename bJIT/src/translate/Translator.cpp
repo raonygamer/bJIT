@@ -15,6 +15,7 @@
 
 #include "xbe/ImageMapping.hpp"
 #include <bjit/Execution.hpp>
+#include <bjit/Memory.hpp>
 
 #include <algorithm>
 #include <array>
@@ -113,6 +114,12 @@ namespace bjit
 
     bool Translator::flagsLiveAt(Address entry) const
     {
+        // What is bound is the kernel's or the host's, which reads none of the title's
+        // flags, and which the title, as on the console, cannot count on to keep them.
+        if (m_Bindings.contains(entry))
+        {
+            return false;
+        }
         thread_local std::vector<DecodedInstruction> s_Block;
         static_cast<void>(decode(entry, s_Block));
         return flagsLiveAtEntry(s_Block);
@@ -136,7 +143,17 @@ namespace bjit
             if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
             {
                 ZyanU64 target = 0;
-                if (decoded.Operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded.Instruction, &decoded.Operands[0], decoded.Address, &target)))
+                const ZydisDecodedOperand& called = decoded.Operands[0];
+                // A call through the kernel thunk table calls what its slot is bound to.
+                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Mapping.isKernelImportSlot(static_cast<Address>(called.mem.disp.value)))
+                {
+                    if (m_Bindings.contains(load<std::uint32_t>(static_cast<Address>(called.mem.disp.value))))
+                    {
+                        continue;
+                    }
+                    return true;
+                }
+                if (called.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded.Instruction, &called, decoded.Address, &target)))
                 {
                     return true;
                 }

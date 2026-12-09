@@ -3977,19 +3977,39 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // The load value masks as FLDCW keeps a control word, or of(and(load, 0x1F3F),
+            // 0x40), each used once, and the load nowhere else.
+            std::optional<std::uint32_t> controlLoadOf(std::uint32_t value) const
+            {
+                const Op& set = opOf(value);
+                if (set.Code != Opcode::Or || m_Users[value] != 1 || m_Value[value] != Nothing || !isConstant(set.Operands[1], 0x40))
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t kept = set.Operands[0];
+                const Op& mask = opOf(kept);
+                if (mask.Code != Opcode::And || m_Users[kept] != 1 || m_Value[kept] != Nothing || !isConstant(mask.Operands[1], 0x1F3F))
+                {
+                    return std::nullopt;
+                }
+                return mask.Operands[0];
+            }
+
             // The control word, by FLDCW, or MXCSR, by LDMXCSR: from the memory a load reads,
             // or through a cell.
             bool setControl(const Op& op)
             {
                 const auto slot = static_cast<std::uint32_t>(op.Immediate);
                 const std::uint32_t value = op.Operands[0];
-                const Op& from = opOf(value);
                 const std::uint32_t size = slot == slots::FPUControl ? 2 : 4;
                 const InstId id = slot == slots::FPUControl ? x86::Inst::kIdFldcw : x86::Inst::kIdLdmxcsr;
-                if (from.Code == Opcode::Load && m_Foldable[value] && m_Value[value] == Nothing)
+                // A control word loaded and masked as FLDCW masks it: FLDCW of the load.
+                const std::uint32_t loaded = slot == slots::FPUControl ? controlLoadOf(value).value_or(value) : value;
+                const Op& from = opOf(value);
+                if (opOf(loaded).Code == Opcode::Load && m_Foldable[loaded] && m_Value[loaded] == Nothing)
                 {
                     AddressForm form;
-                    if (const std::optional<x86::Mem> memory = memoryOf(from.Operands[0], size, form))
+                    if (const std::optional<x86::Mem> memory = memoryOf(opOf(loaded).Operands[0], size, form))
                     {
                         inst(id, { *memory });
                         return true;
