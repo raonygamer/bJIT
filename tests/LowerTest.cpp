@@ -1969,6 +1969,55 @@ namespace bjit::tests
             return block;
         }
 
+        const TestCase s_TakesImmediates("A form takes a constant as its instruction's immediate where the instruction holds one, and a constant read only so has no register", []
+        {
+            // EAX and 4 added, compared with 7, and 9 stored at the sum; ECX set to the
+            // 4, which that form reads from a register.
+            const auto blockOf = [](bool shared)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value four = b.constant(bil::Type::I32, 4);
+                const bil::Value sum = b.binary(bil::Opcode::Add, b.getState(lift::slots::EAX), four);
+                b.setState(lift::slots::ZF, b.compare(bil::Opcode::Equal, sum, b.constant(bil::Type::I32, 7)));
+                b.store(sum, b.constant(bil::Type::I32, 9), bil::Ordering::Local);
+                if (shared)
+                {
+                    b.setState(lift::slots::ECX, four);
+                }
+                b.jump(0x12000);
+                return block;
+            };
+            const Host& host = amd64::host();
+            const auto textOf = [&](const bil::Block& block, bool immediates) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, immediates);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            const std::string taken = textOf(blockOf(false), true);
+            BJIT_CHECK(has(taken, "  add.32 v1, 0x4\n") && has(taken, " = cmp.32 v1, 0x7\n") && has(taken, "  mov.32 guest[v1]:4, 0x9 faults L0\n"));
+            BJIT_CHECK(!has(taken, ", 0x4\n  copy") && !has(taken, "mov.32 v0, 0x4"));
+            // Without, each constant is loaded first.
+            const std::string loaded = textOf(blockOf(false), false);
+            BJIT_CHECK(has(loaded, "  mov.32 v0, 0x4\n") && has(loaded, "  add.32 v2, v0\n") && !has(loaded, "  add.32 v2, 0x4\n"));
+            // One that another form reads from a register is loaded, and still taken as
+            // an immediate where it may be.
+            const std::string shared = textOf(blockOf(true), true);
+            BJIT_CHECK(has(shared, "  mov.32 v0, 0x4\n") && has(shared, "  add.32 v2, 0x4\n"));
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host();

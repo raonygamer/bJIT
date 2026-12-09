@@ -44,6 +44,15 @@ or plain decisions with better ones.
 - Demand has a value its form leaves in the flags made in a register only where a form
   reads it from one; `LoweringOptimization::Demand` switches that off
   (`--without=demand`), which leaves every such value its register.
+- A form takes a constant operand as its instruction's immediate where the instruction
+  holds one (3): `add`, `sub`, `and`, `or` and `xor`'s second operand, what a comparison
+  compares with, and a store's value. A form says which of an operation's operands it
+  takes so (`Form::ImmediatesRead`), by the constant and the width it computes in: any
+  constant of up to 32 bits, and of 64 one that is its low 32 sign-extended. Demand has a
+  constant in a register only where a form reads it from one, so one that every user
+  takes as an immediate has no instruction of its own.
+  `LoweringOptimization::Immediates` switches that off (`--without=immediates`), which
+  leaves every constant loaded into a register.
 - Forms (2a, so far): constants of the integer types and i1; `getstate` and `setstate` of
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
@@ -690,7 +699,7 @@ Every phase step passes, before it is pushed:
    is listed and not compared. The same holds with based guest addressing, which the
    code's own accesses to guest memory go by, and with the optimizations switched off, a
    stage's together, with coherence: `generic` runs lowered `--without=forms`,
-   `plain-conditions` without `flags`, `demand` and `schedule`, `plain-boundary` without
+   `plain-conditions` without `flags`, `demand`, `schedule` and `immediates`, `plain-boundary` without
    `homes` and `transitions`, `plain-registers` without `registers`, and `plain-writes`
    without `writes`, `targets` and `kept`. That is twelve modes, which run side by side, a core
    each; where one differs, a run with a single `--without` tells which switch it is.

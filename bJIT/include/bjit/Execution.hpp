@@ -145,11 +145,15 @@ namespace bjit
         // A block's value kept across a call of the host's functions in a register the
         // host's convention keeps. Without it, every value is in the frame across a call.
         Kept = 1u << 9,
+        // A constant taken as the immediate of the instruction that reads it, where the
+        // host's instruction holds one. Without it, every constant is loaded into a
+        // register and read from there.
+        Immediates = 1u << 10,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FF;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

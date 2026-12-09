@@ -62,6 +62,9 @@ namespace bjit::lower
         // where nothing is deferred, Defers.
         std::vector<StateBit>& Deferred;
         bool Defers = false;
+        // Whether a form takes a constant operand as its instruction's immediate where
+        // it may, see Form::ImmediatesRead; else every operand is read from its register.
+        bool Immediates = false;
     };
 
     // Has the bit of the context's byte at offset hold the i1 in value, from where the
@@ -116,7 +119,10 @@ namespace bjit::lower
     // the instructions it is. For Demand, the operands it reads from the host's flags
     // where they are in them, a bit each, and so needs in no register; and whether it
     // leaves its result there. Such a form makes the result's register only where Demand
-    // has it registered.
+    // has it registered. And the operands of the operation at index that it takes as
+    // immediates of its instructions, a bit each, which it so needs in no register:
+    // constants its instructions can hold. A constant that every user takes so has no
+    // register, and no instruction of its own.
     struct Form
     {
         std::string_view Name;
@@ -125,6 +131,7 @@ namespace bjit::lower
         void (*Expand)(const CoverSource& source, std::uint32_t index, CoverTarget& target) = nullptr;
         std::uint8_t ConditionsRead = 0;
         ConditionLeft Left = ConditionLeft::None;
+        std::uint8_t (*ImmediatesRead)(const CoverSource& source, std::uint32_t index) = nullptr;
     };
 
     // The forms a host has, by the opcode of the operation each takes: Cover asks only an
