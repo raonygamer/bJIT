@@ -31,6 +31,8 @@ namespace bjit::lower
             // By a virtual register's number: the flags registers among them.
             std::vector<Use> Registers;
             std::vector<ContextUse> Context;
+            // By a home's number among the host's: the registers that are places.
+            std::vector<Use> Homes;
             // All memory but the context's: the guest's, and the host's own.
             Use Elsewhere;
             // Guest state as a fault would leave it: read by what writes memory, written
@@ -125,6 +127,28 @@ namespace bjit::lower
             touch(group, progress.Context[own].Touched, access);
         }
 
+        // Whether a copy of a register of this class does no more than move what the
+        // register holds: one of the flags, or of a control register, changes what the
+        // instructions after it do.
+        constexpr bool isStorage(RegisterClass held) noexcept
+        {
+            return held == RegisterClass::General || held == RegisterClass::Vector;
+        }
+
+        // The number of the home that reg is, where it is one that is a place: the
+        // homes' count otherwise.
+        std::size_t homeOf(const Host& host, HostRegister reg)
+        {
+            for (std::size_t index = 0; isStorage(reg.Class) && index < host.Homes.size(); index++)
+            {
+                if (host.Homes[index].Register == reg)
+                {
+                    return index;
+                }
+            }
+            return host.Homes.size();
+        }
+
         bool isOrderingPoint(const Instruction& instruction, const Host& host)
         {
             if (instruction.Kind != InstructionKind::Host && instruction.Kind != InstructionKind::Copy)
@@ -135,9 +159,11 @@ namespace bjit::lower
             {
                 const Operand& operand = instruction.Operands[index];
                 // A register of the host's own is no place a group is known to touch, but
-                // the context's, which no instruction of a block writes.
+                // a home that only holds its part of guest state, and the context's,
+                // which no instruction of a block writes.
                 const bool hostBase = operand.Kind == OperandKind::Memory && !operand.Memory.Base.Virtual && operand.Memory.Base.Host != host.Context;
-                if (operand.Kind == OperandKind::Label || operand.Kind == OperandKind::Host || operand.Kind == OperandKind::Slot || hostBase)
+                const bool hostOwn = operand.Kind == OperandKind::Host && homeOf(host, operand.Host) == host.Homes.size();
+                if (operand.Kind == OperandKind::Label || hostOwn || operand.Kind == OperandKind::Slot || hostBase)
                 {
                     return true;
                 }
@@ -145,8 +171,10 @@ namespace bjit::lower
             return false;
         }
 
-        void touchInstruction(Group& group, Progress& progress, const Instruction& instruction)
+        void touchInstruction(Group& group, Progress& progress, const Instruction& instruction, const Host& host)
         {
+            // Guest state is the context's bytes, the guest's memory and what the homes
+            // hold: memory that is neither is not told apart from them.
             bool writesMemory = false;
             for (std::uint32_t index = 0; index < instruction.OperandCount; index++)
             {
@@ -154,6 +182,11 @@ namespace bjit::lower
                 if (operand.Kind == OperandKind::Virtual)
                 {
                     touch(group, progress.Registers[operand.Virtual], operand.Access);
+                }
+                else if (operand.Kind == OperandKind::Host)
+                {
+                    touch(group, progress.Homes[homeOf(host, operand.Host)], operand.Access);
+                    writesMemory = writesMemory || writes(operand.Access);
                 }
                 else if (operand.Kind == OperandKind::Memory)
                 {
@@ -226,7 +259,7 @@ namespace bjit::lower
         const std::vector<bool> starts = groupStarts(block, host);
         Dependence found;
         found.Offsets.push_back(0);
-        Progress progress{ .Registers = std::vector<Use>(block.Registers.size()), .Context = {}, .Elsewhere = {}, .Committed = {}, .Everything = {} };
+        Progress progress{ .Registers = std::vector<Use>(block.Registers.size()), .Context = {}, .Homes = std::vector<Use>(host.Homes.size()), .Elsewhere = {}, .Committed = {}, .Everything = {} };
         Group group{ .Number = 0, .Earlier = found.Earlier, .Read = {}, .Written = {} };
         for (std::size_t first = 0; first < count;)
         {
@@ -252,7 +285,7 @@ namespace bjit::lower
                 }
                 else
                 {
-                    touchInstruction(group, progress, instruction);
+                    touchInstruction(group, progress, instruction, host);
                 }
             }
             if (ordering)

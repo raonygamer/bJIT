@@ -143,6 +143,33 @@ namespace bjit::tests
             BJIT_CHECK(faults == "0+1:\n1+1:\n2+1: 0 1\n3+1:\n4+1: 2\n5+1: 0 2 3 4\n6+1: 0 1 2 3 4 5\n7+1: 6\n");
         });
 
+        const TestCase s_OrdersHomes("Dependence orders copies of a home register as of a place, with what writes guest state, and lets nothing cross a copy of another register of the host's", []
+        {
+            const HostRegister first{ RegisterClass::General, 0 };
+            const HostRegister second{ RegisterClass::General, 1 };
+            const std::string text = dependenceOf([&](Builder& b)
+            {
+                const std::uint32_t value = b.add(bil::Type::I32);
+                const std::uint32_t other = b.add(bil::Type::I32);
+                const std::uint32_t address = b.add(bil::Type::I32);
+                const std::uint32_t loaded = b.add(bil::Type::I32);
+                const std::uint32_t landing = b.label();
+                b.copy(context(0x10, 4, Access::Write), hostOperand(first, Access::Read));
+                b.host(Mov, 32, { virtualOperand(value, Access::Write), context(0x10, 4, Access::Read) });
+                b.copy(hostOperand(second, Access::Write), virtualOperand(value, Access::Read));
+                b.copy(virtualOperand(other, Access::Write), hostOperand(second, Access::Read));
+                b.copy(virtualOperand(address, Access::Write), hostOperand(first, Access::Read));
+                // The access may fault: the home written after it stays after it.
+                b.host(Mov, 32, { virtualOperand(loaded, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read) }, NoOperation, landing);
+                b.copy(hostOperand(first, Access::Write), virtualOperand(loaded, Access::Read));
+                b.copy(hostOperand(amd64::ExitTarget, Access::Write), virtualOperand(other, Access::Read));
+                b.exit(ExitCode::Indirect, ExitCondition::Always);
+                b.bind(landing);
+                b.exit(ExitCode::Stopped, ExitCondition::Always);
+            });
+            BJIT_CHECK(text == "0+1:\n1+1: 0\n2+1: 1\n3+1: 2\n4+1:\n5+1: 0 2 4\n6+1: 0 4 5\n7+1: 0 1 2 3 4 5 6\n8+1: 7\n9+1: 8\n10+1: 9\n");
+        });
+
         const TestCase s_OrdersPoints("Dependence lets nothing cross a marker, a jump or a label, and keeps a jump with the test it reads", []
         {
             const std::string text = dependenceOf([](Builder& b)

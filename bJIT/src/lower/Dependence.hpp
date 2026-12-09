@@ -20,10 +20,13 @@ namespace bjit::lower
     //   wherever the host's flags have gone by then, which is Settle's to mend;
     // - memory: the same of the bytes of the thread's context, and of all other memory
     //   as one place;
+    // - homes: the same of a general or a vector register that is a part of guest
+    //   state's home, which holds that part and nothing else;
     // - faults: an access that may fault leaves the block there, with guest state as it
-    //   is, so nothing that writes memory crosses it, nor another such access;
+    //   is, so nothing that writes memory or a home crosses it, nor another such access;
     // - ordering points: nothing crosses a marker, a call, an exit, a label, a jump to
-    //   one, or a copy of a register of the host's own.
+    //   one, or a copy of any other register of the host's own: the flags, a control
+    //   register, the exit's target.
     //
     // Any order of the groups that has each after those it depends on does what the
     // block does.
