@@ -1151,6 +1151,20 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
+            // A constant count widened to the shifted value's type, as the lifter has an
+            // i386 shift's, is a constant count: the shift is formed, and so is the
+            // widening.
+            for (const std::uint64_t count : CountTable)
+            {
+                BJIT_CHECK(std::ranges::count(ShiftTable, false, [&](bil::Opcode code)
+                {
+                    return formed(both, start, [&](bil::Builder& b)
+                    {
+                        const bil::Value widened = b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, b.constant(bil::Type::I32, count));
+                        keep(b, b.binary(code, b.constant(bil::Type::I64, ValueTable[1]), widened), bil::Type::I64);
+                    });
+                }) == 0);
+            }
             // A count that is not a constant is its handler's still.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);

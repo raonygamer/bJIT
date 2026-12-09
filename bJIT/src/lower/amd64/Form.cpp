@@ -460,17 +460,23 @@ namespace bjit::lower::amd64
             narrow(target.Out, result, type, index);
         }
 
-        // Whether the operation's operand at Position is a constant.
-        template <std::uint32_t Position>
-        bool hasConstant(const CoverSource& source, std::uint32_t index)
+        // The value of the operation's operand at position where the block has it known: a
+        // constant, or one zero-extended, which is the same value. A count the lifter
+        // widens to the shifted value's type is such a one.
+        std::optional<std::uint64_t> knownOperand(const CoverSource& source, std::uint32_t index, std::uint32_t position)
         {
-            return source.Code.Operations[source.Code.Operations[index].Operands[Position]].Code == bil::Opcode::Const;
+            const bil::Operation* operand = &source.Code.Operations[source.Code.Operations[index].Operands[position]];
+            if (operand->Code == bil::Opcode::ZeroExtend)
+            {
+                operand = &source.Code.Operations[operand->Operands[0]];
+            }
+            return operand->Code == bil::Opcode::Const ? std::optional(operand->Immediate) : std::nullopt;
         }
 
-        // Whether it shifts an integer by a constant count.
+        // Whether it shifts an integer by a count the block has known.
         bool shiftsByConstant(const CoverSource& source, std::uint32_t index)
         {
-            return computes<bil::IntegerTypeMask>(source, index) && hasConstant<1>(source, index);
+            return computes<bil::IntegerTypeMask>(source, index) && knownOperand(source, index, 1).has_value();
         }
 
         // By Instruction, in the type's own bits, by the count modulo them, as bIL counts:
@@ -480,7 +486,7 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const auto count = static_cast<unsigned>(source.Code.Operations[operation.Operands[1]].Immediate % width);
+            const auto count = static_cast<unsigned>(knownOperand(source, index, 1).value_or(0) % width);
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             shift(target.Out, Instruction, static_cast<std::uint8_t>(width), result, count, index);

@@ -443,7 +443,9 @@ is, the plain version.
 
 What is left after that is a flag written at a block's end that the next block writes
 again before anything reads it. Leaving such a write out needs what follows the block,
-and changes what a hook placed there would read: a decision of its own.
+and changes what a hook placed there would read. That, like every optimization that needs
+more than the block or a pass of its own (dead code elimination across blocks among
+them), is phase 7's.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
 form that leaves so has the homes loaded first (`bring`), then the
@@ -683,7 +685,7 @@ translator, warm-up included, and the time to Press Start.
 | 2d-1 | the host's calling convention, Boundary's `Called`, bIL's effects |
 | 2d-2 | Liveness, allocation with spilling, values kept across calls |
 | 2e | lazy transitions: guest state brought only where needed; the flags in the context at a block's edges, with no `pushfq` and `popfq` |
-| 2f | flags: no write that nothing reads, the rest made from the host's flags |
+| 2f | flags: parity by the processor's count of bits, a byte's bits written at once |
 | 2d-3 | HookStub and ContextLayout |
 | 3 | richer integer forms, costs |
 | 4a | SSE forms, FloatControl for MXCSR |
@@ -691,6 +693,6 @@ translator, warm-up included, and the time to Press Start.
 | 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
-| 7 | regions, tuning |
+| 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |
 
 One stage or decision per step, each through every gate.
