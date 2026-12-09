@@ -320,8 +320,9 @@ where the record says. bIL tells what an operation does beyond computing (`bil::
 whether it reads or writes guest state, may end the block, accesses the guest's memory), by
 its shape, which is what the form goes by for what its call needs around it. It
 takes whatever the interpreter prepares, so an operation without one is a block the
-interpreter cannot run either. The census counts generic forms chosen; the goal for
-BLACK is zero, but a block with generic forms is a correct block.
+interpreter cannot run either. The census counts generic forms chosen, and the
+lowering's log has a line for each, `cover 0x…: generic <opcode>.<type>`, which a run's log
+sorted and counted is the list of forms a title still lacks; the goal for BLACK is zero, but a block with generic forms is a correct block.
 
 ## Dependence and Schedule
 

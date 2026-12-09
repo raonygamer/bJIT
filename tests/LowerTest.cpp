@@ -392,6 +392,15 @@ namespace bjit::tests
                     "floatcontrol 0x00011000: 12 control writes",
                     "placement 0x00011000: 3 registers, 3 slots, 0 copies"
                 };
+                // The census after Cover's line: an operation the generic form took a line.
+                constexpr std::string_view Census = "cover 0x00011000: generic ";
+                const auto isCensus = [&](const std::string& line)
+                {
+                    return line.starts_with(Census);
+                };
+                BJIT_CHECK(std::ranges::count_if(lines, isCensus) == 5 && std::ranges::count(lines, std::string(Census) + "add.i32") == 1);
+                BJIT_CHECK(lines.size() == expected.size() + 5 && std::all_of(lines.begin() + 1, lines.begin() + 6, isCensus));
+                std::erase_if(lines, isCensus);
                 BJIT_CHECK(lines == expected);
             }
         });

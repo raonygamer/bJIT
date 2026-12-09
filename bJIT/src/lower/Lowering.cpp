@@ -14,6 +14,7 @@
 #include <format>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace bjit::lower
 {
@@ -62,11 +63,18 @@ namespace bjit::lower
             return std::unexpected(std::move(covered.error()));
         }
         Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stages = {} };
+        const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} operations, {} generic, {} instructions", CoverStage, start, source.Code.Operations.size(), lowering.GenericForms, lowering.Code.Instructions.size());
+        // The census: each operation no form took, by its opcode and type.
+        for (const std::uint32_t index : generic)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            log.print(LogCategory::Lowering, "{} 0x{:08X}: generic {}.{}", CoverStage, start, bil::info(operation.Code).Name, bil::typeName(operation.DataType));
+        }
 
         auto scheduled = schedule(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Schedule));
         if (!scheduled)

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <vector>
 
 namespace bjit::lower
 {
@@ -15,6 +16,8 @@ namespace bjit::lower
         Block Code;
         // How many operations the generic form took.
         std::uint32_t GenericForms = 0;
+        // Which of the source's operations those are, in order.
+        std::vector<std::uint32_t> GenericOperations;
     };
 
     // Covers source's operations with forms, each by the cheapest of its opcode's in forms
