@@ -344,6 +344,7 @@ namespace bjit
             recovery.Armed = lowered;
             m_Environment.Stubs.enter(context);
             recovery.Armed = false;
+            FaultHandler::restoreStack();
             if (context.Stop != StopReason::None)
             {
                 stop(context.Stop);

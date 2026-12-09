@@ -71,6 +71,11 @@ namespace bjit
     public:
         static Result<FaultHandler> install(const CodeCache& cache, void* exitStub);
 
+        // Once translated code has returned to the dispatcher, well above where its return
+        // frames overflowed the host's stack: sets again what the overflow took from the
+        // calling thread's stack, where the platform leaves that to the thread.
+        static void restoreStack() noexcept;
+
         FaultHandler() = default;
         FaultHandler(FaultHandler&& other) noexcept;
         FaultHandler& operator=(FaultHandler&& other) noexcept;

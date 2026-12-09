@@ -163,6 +163,12 @@ namespace bjit
         return handler;
     }
 
+    // The kernel grows the stack, and the handler runs on the thread's FaultStack: an
+    // overflow takes nothing from it.
+    void FaultHandler::restoreStack() noexcept
+    {
+    }
+
     void FaultHandler::uninstall() noexcept
     {
         if (!m_Installed)

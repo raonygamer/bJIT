@@ -7,7 +7,6 @@
 
 #include <csetjmp>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 
 #define WIN32_LEAN_AND_MEAN
@@ -54,18 +53,9 @@ namespace bjit
             return ((at - ResumeFrame) & ~DWORD64{ 15 }) - 8;
         }
 
-        // The thread as it goes on once its stack's guard page is set again.
-        thread_local CONTEXT s_Overflowed;
-
-        // Sets the guard page that the overflow took, which only code that runs above it
-        // can, and goes on where the thread overflowed: without it the next overflow
-        // would end the process.
-        [[noreturn]] void rearmGuard()
-        {
-            _resetstkoflw();
-            RtlRestoreContext(&s_Overflowed, nullptr);
-            std::abort();
-        }
+        // Whether the thread's host stack overflowed, and its guard page is still to be set
+        // again: from code that runs well above it, so not by the handler.
+        thread_local bool s_GuardTaken = false;
 
         // Back to where the recovery was armed, with no unwinding: generated code's frames,
         // which may lie between, have no tables to unwind by, and a recovery point with no
@@ -79,8 +69,9 @@ namespace bjit
         LONG CALLBACK handleException(EXCEPTION_POINTERS* exception)
         {
             // Return frames left by guest code that did not return ran out of host stack:
-            // they are dropped, down to the sentinel, and the write is made again, once the
-            // guard page is back. See ExecutionStubTable.
+            // they are dropped, down to the sentinel, and the write is made again. The guard
+            // page is set again once the thread is back in the dispatcher. See
+            // ExecutionStubTable.
             if (!s_Cache)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
@@ -96,9 +87,7 @@ namespace bjit
             if (site && site->How == FaultSite::Resume::ExitStub && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
             {
                 registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
-                s_Overflowed = *registers;
-                registers->Rsp = resumeStack(registers->Rsp);
-                registers->Rip = reinterpret_cast<DWORD64>(&rearmGuard);
+                s_GuardTaken = true;
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             FaultKind kind;
@@ -156,6 +145,15 @@ namespace bjit
         FaultHandler handler;
         handler.m_Installed = true;
         return handler;
+    }
+
+    void FaultHandler::restoreStack() noexcept
+    {
+        if (s_GuardTaken)
+        {
+            s_GuardTaken = false;
+            _resetstkoflw();
+        }
     }
 
     void FaultHandler::uninstall() noexcept
