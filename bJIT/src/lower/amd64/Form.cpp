@@ -130,6 +130,25 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(homeOf(source, slot), Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // Whether the operation is an integer's access to the guest's memory, ordered as
+        // amd64 orders every access of its own: a device's order needs more.
+        bool accessesGuestInteger(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return bil::isIn(operation.DataType, bil::IntegerTypeMask) && static_cast<bil::Ordering>(operation.Auxiliary) != bil::Ordering::Device;
+        }
+
+        // mov from the guest's memory at operand 0, or movzx where the value is narrower
+        // than a register write. A fault leaves by the block's landing.
+        void expandLoad(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const Memory memory = guestMemory(target.RegisterOf[operation.Operands[0]], static_cast<std::uint8_t>(width / 8));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+        }
+
         // The result becomes operand 0, then itself and operand 1 by Instruction, narrowed
         // where Carries: where the instruction may leave bits above a narrow type's.
         template <Code Instruction, bool Carries>
@@ -397,6 +416,7 @@ namespace bjit::lower::amd64
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit }
         };
+        constexpr Form LoadFormTable[] = { { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad } };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true> } };
@@ -457,6 +477,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Const) = ConstantFormTable;
             at(bil::Opcode::GetState) = GetStateFormTable;
             at(bil::Opcode::SetState) = SetStateFormTable;
+            at(bil::Opcode::Load) = LoadFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;
             at(bil::Opcode::Insert) = InsertFormTable;
             at(bil::Opcode::Add) = AddFormTable;

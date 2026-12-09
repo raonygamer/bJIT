@@ -283,7 +283,7 @@ namespace bjit
             *kept = made->Code;
         }
         const std::uint32_t count = made->InstructionCount;
-        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = {} };
+        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
         lifted.Instructions.reserve(std::max<std::uint32_t>(count, 1));
         for (std::uint32_t i = 0; i < count; i++)
         {

@@ -46,7 +46,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {}, .Operations = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + check;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -75,7 +75,7 @@ namespace bjit
         EncodingErrors errors;
         code.set_error_handler(&errors);
         a64::Assembler assembler(&code);
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {}, .Operations = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
         BlockBuilder builder(assembler, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr);
         const std::size_t check = emitIndirectEntry(assembler, entry);
 

@@ -11,7 +11,8 @@ namespace bjit::lower
 {
     namespace
     {
-        constexpr std::array<std::string_view, 1> ExitNameTable = { "recorded" };
+        // In ExitCode's order.
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped" };
 
         std::string printNone(const Operand&, const Host&)
         {
@@ -32,6 +33,10 @@ namespace bjit::lower
         {
             const AddressRegister& base = operand.Memory.Base;
             const std::string name = base.Virtual ? std::format("v{}", base.Number) : std::string(host.RegisterName(base.Host));
+            if (operand.Memory.Guest)
+            {
+                return std::format("guest[{}]:{}", name, operand.Memory.Size);
+            }
             return std::format("[{}{:+#x}]:{}", name, operand.Memory.Displacement, operand.Memory.Size);
         }
 
@@ -95,11 +100,20 @@ namespace bjit::lower
                 text += i == 0 ? " " : ", ";
                 text += printOperand(instruction.Operands[i], host);
             }
+            if (instruction.Landing != NoLabel)
+            {
+                text += std::format(" faults L{}", instruction.Landing);
+            }
             return text;
         }
 
+        std::string printLabel(const Block&, const Instruction& instruction, const Host&)
+        {
+            return std::format("L{}:", instruction.Detail);
+        }
+
         // In InstructionKind's order.
-        constexpr std::array<std::string (*)(const Block&, const Instruction&, const Host&), InstructionKindCount> KindTable = { &printCopy, &printMarker, &printCall, &printExit, &printHostInstruction };
+        constexpr std::array<std::string (*)(const Block&, const Instruction&, const Host&), InstructionKindCount> KindTable = { &printCopy, &printMarker, &printCall, &printExit, &printHostInstruction, &printLabel };
     }
 
     std::string printInstruction(const Block& block, const Host& host, std::uint32_t index, const bil::Block* source)
@@ -118,7 +132,8 @@ namespace bjit::lower
         std::string text;
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
-            if (block.Instructions[index].Kind != InstructionKind::Marker)
+            const InstructionKind kind = block.Instructions[index].Kind;
+            if (kind != InstructionKind::Marker && kind != InstructionKind::Label)
             {
                 text += "  ";
             }

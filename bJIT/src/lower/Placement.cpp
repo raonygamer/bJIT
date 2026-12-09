@@ -192,7 +192,7 @@ namespace bjit::lower
             using KindPlacement = Problem (PlainPlacement::*)(const Instruction&);
 
             // In InstructionKind's order.
-            static constexpr std::array<KindPlacement, InstructionKindCount> KindTable = { &PlainPlacement::copy, &PlainPlacement::unchanged, &PlainPlacement::call, &PlainPlacement::unchanged, &PlainPlacement::host };
+            static constexpr std::array<KindPlacement, InstructionKindCount> KindTable = { &PlainPlacement::copy, &PlainPlacement::unchanged, &PlainPlacement::call, &PlainPlacement::unchanged, &PlainPlacement::host, &PlainPlacement::unchanged };
 
             const Block& m_From;
             const Host& m_Host;
@@ -203,7 +203,7 @@ namespace bjit::lower
 
     std::expected<Placed, Failure> place(const Block& block, const Host& host)
     {
-        Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls }, .SlotCount = static_cast<std::uint32_t>(block.Registers.size()) };
+        Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .LabelCount = block.LabelCount }, .SlotCount = static_cast<std::uint32_t>(block.Registers.size()) };
         placed.Code.Instructions.reserve(block.Instructions.size());
         PlainPlacement placement(block, host, placed.Code);
         if (std::optional<Failure> failure = placement.run())

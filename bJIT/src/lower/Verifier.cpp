@@ -20,7 +20,37 @@ namespace bjit::lower
             std::vector<bool> Written;
             // Whether the flags are as a host instruction left them.
             bool FlagsHeld = false;
+            // Each label: whether it is bound, and the registers written wherever an
+            // instruction that goes to it is, none until one does.
+            std::vector<bool> Bound;
+            std::vector<std::optional<std::vector<bool>>> Reaching;
         };
+
+        // The registers written whichever way a place is reached: those of reaching, and
+        // of written too where there is one.
+        void meet(std::optional<std::vector<bool>>& reaching, const std::vector<bool>& written)
+        {
+            if (!reaching)
+            {
+                reaching = written;
+                return;
+            }
+            for (std::size_t i = 0; i < written.size(); i++)
+            {
+                (*reaching)[i] = (*reaching)[i] && written[i];
+            }
+        }
+
+        // Whether the instruction before the one at index goes on into it.
+        bool fallsInto(const Block& block, std::uint32_t index)
+        {
+            if (index == 0)
+            {
+                return true;
+            }
+            const Instruction& before = block.Instructions[index - 1];
+            return before.Kind != InstructionKind::Exit || before.Condition != ExitCondition::Always;
+        }
 
         // The class of the register an operand is, if it is one.
         std::optional<RegisterClass> registerClass(const Block& block, const Operand& operand)
@@ -60,6 +90,14 @@ namespace bjit::lower
             if (addressed(to) || addressed(from))
             {
                 return "a copy's memory is addressed by a register of the block's own";
+            }
+            const auto guests = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Memory && operand.Memory.Guest;
+            };
+            if (guests(to) || guests(from))
+            {
+                return "a copy is of the guest's memory";
             }
             const std::optional<RegisterClass> toClass = registerClass(block, to);
             const std::optional<RegisterClass> fromClass = registerClass(block, from);
@@ -121,10 +159,19 @@ namespace bjit::lower
             {
                 return "an exit has operands";
             }
+            if (static_cast<std::size_t>(instruction.Exit) >= ExitCodeCount)
+            {
+                return "an exit leaves in no way known";
+            }
+            // Only a label goes on after one: what follows is reached by what names it.
             const bool last = index + 1 == block.Instructions.size();
-            if (instruction.Condition == ExitCondition::Always && !last)
+            if (instruction.Condition == ExitCondition::Always && !last && block.Instructions[index + 1].Kind != InstructionKind::Label)
             {
                 return "instructions follow an exit always taken";
+            }
+            if (instruction.Exit == ExitCode::Stopped && instruction.Condition != ExitCondition::Always)
+            {
+                return "an exit with the stop the thread's is not always taken";
             }
             if (instruction.Condition == ExitCondition::Ended && (index == 0 || block.Instructions[index - 1].Kind != InstructionKind::Call))
             {
@@ -166,9 +213,22 @@ namespace bjit::lower
                 return std::format("{} reads flags that no instruction of the host's left", known.Name);
             }
             bool addressed = false;
+            bool guarded = false;
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
+                if (operand.Kind == OperandKind::Memory && operand.Memory.Guest)
+                {
+                    guarded = true;
+                    if (operand.Memory.Displacement != 0)
+                    {
+                        return std::format("{}'s operand {} is the guest's memory at a displacement", known.Name, i);
+                    }
+                    if (operand.Memory.Base.Virtual && block.Registers[operand.Memory.Base.Number].Type != bil::Type::I32)
+                    {
+                        return std::format("v{} addresses the guest's memory, and is not an i32", operand.Memory.Base.Number);
+                    }
+                }
                 if (operand.Access != known.Accesses[i])
                 {
                     return std::format("{}'s operand {} is not accessed as the instruction does", known.Name, i);
@@ -197,37 +257,93 @@ namespace bjit::lower
                     return std::format("{} writes {} bits of a register, and leaves the rest", known.Name, known.widthOf(i, instruction.Width));
                 }
             }
+            // An access to the guest's memory may fault, and goes on at a label after it.
+            if (guarded != (instruction.Landing != NoLabel))
+            {
+                return guarded ? std::format("{} accesses the guest's memory and names no landing", known.Name) : std::format("{} names a landing and accesses none of the guest's memory", known.Name);
+            }
+            if (guarded && instruction.Landing >= block.LabelCount)
+            {
+                return std::format("L{} is not in the block", instruction.Landing);
+            }
+            if (guarded && progress.Bound[instruction.Landing])
+            {
+                return std::format("{}'s landing L{} is before it", known.Name, instruction.Landing);
+            }
+            return std::nullopt;
+        }
+
+        Problem checkLabel(const Block& block, const Host&, std::uint32_t index, const Progress& progress)
+        {
+            const Instruction& instruction = block.Instructions[index];
+            if (instruction.OperandCount != 0)
+            {
+                return "a label has operands";
+            }
+            if (instruction.Detail >= block.LabelCount)
+            {
+                return std::format("L{} is not in the block", instruction.Detail);
+            }
+            if (progress.Bound[instruction.Detail])
+            {
+                return std::format("L{} is bound twice", instruction.Detail);
+            }
+            if (!progress.Reaching[instruction.Detail] && !fallsInto(block, index))
+            {
+                return std::format("nothing goes to L{}", instruction.Detail);
+            }
             return std::nullopt;
         }
 
         // In InstructionKind's order.
-        constexpr std::array<Problem (*)(const Block&, const Host&, std::uint32_t, const Progress&), InstructionKindCount> KindTable = { &checkCopy, &checkMarker, &checkCall, &checkExit, &checkHost };
+        constexpr std::array<Problem (*)(const Block&, const Host&, std::uint32_t, const Progress&), InstructionKindCount> KindTable = { &checkCopy, &checkMarker, &checkCall, &checkExit, &checkHost, &checkLabel };
 
-        // Whether the flags are as a host instruction left them after an instruction, held
-        // being whether they were before it. A copy leaves them, but one of the flags
-        // themselves.
-        bool heldAfterCopy(const Instruction& instruction, const Host&, bool held)
+        // What the verifier has seen once past an instruction that holds, before the
+        // registers it writes are counted as written. A copy leaves the flags as a host
+        // instruction left them, but one of the flags themselves.
+        void advanceCopy(const Block& block, const Host&, std::uint32_t index, Progress& progress)
         {
+            const Instruction& instruction = block.Instructions[index];
             const auto isFlags = [](const Operand& operand)
             {
                 return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::Flags;
             };
-            return held && !isFlags(instruction.Operands[0]) && !isFlags(instruction.Operands[1]);
+            progress.FlagsHeld = progress.FlagsHeld && !isFlags(instruction.Operands[0]) && !isFlags(instruction.Operands[1]);
         }
 
         // What a marker's, a call's and an exit's code does with the flags is its own.
-        bool heldAfterNone(const Instruction&, const Host&, bool)
+        void advanceOwn(const Block&, const Host&, std::uint32_t, Progress& progress)
         {
-            return false;
+            progress.FlagsHeld = false;
         }
 
-        bool heldAfterHost(const Instruction& instruction, const Host& host, bool held)
+        // A faulting access goes to its landing with what was written before it.
+        void advanceHost(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
         {
-            return held || writesFlags(host.Instructions[instruction.Code].Flags);
+            const Instruction& instruction = block.Instructions[index];
+            progress.FlagsHeld = progress.FlagsHeld || writesFlags(host.Instructions[instruction.Code].Flags);
+            if (instruction.Landing != NoLabel)
+            {
+                meet(progress.Reaching[instruction.Landing], progress.Written);
+            }
+        }
+
+        // Past a label, a register is written if it is whichever way the label is
+        // reached, and the flags are no instruction's.
+        void advanceLabel(const Block& block, const Host&, std::uint32_t index, Progress& progress)
+        {
+            const std::uint32_t label = block.Instructions[index].Detail;
+            if (fallsInto(block, index))
+            {
+                meet(progress.Reaching[label], progress.Written);
+            }
+            progress.Written = *progress.Reaching[label];
+            progress.Bound[label] = true;
+            progress.FlagsHeld = false;
         }
 
         // In InstructionKind's order.
-        constexpr std::array<bool (*)(const Instruction&, const Host&, bool), InstructionKindCount> HeldTable = { &heldAfterCopy, &heldAfterNone, &heldAfterNone, &heldAfterNone, &heldAfterHost };
+        constexpr std::array<void (*)(const Block&, const Host&, std::uint32_t, Progress&), InstructionKindCount> AdvanceTable = { &advanceCopy, &advanceOwn, &advanceOwn, &advanceOwn, &advanceHost, &advanceLabel };
 
         // The operands every kind's must be: of a kind, virtual registers that exist and are
         // read only once written, and spill slots only once placed, with no virtual
@@ -280,7 +396,7 @@ namespace bjit::lower
 
     std::expected<void, Violation> verify(const Block& block, const Host& host, bool placed)
     {
-        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false };
+        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount) };
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -298,6 +414,7 @@ namespace bjit::lower
             {
                 return std::unexpected(Violation{ .Instruction = index, .Reason = std::move(*problem) });
             }
+            AdvanceTable[kind](block, host, index, progress);
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
@@ -306,7 +423,14 @@ namespace bjit::lower
                     progress.Written[operand.Virtual] = true;
                 }
             }
-            progress.FlagsHeld = HeldTable[kind](instruction, host, progress.FlagsHeld);
+        }
+        for (std::uint32_t label = 0; label < block.LabelCount; label++)
+        {
+            if (progress.Reaching[label] && !progress.Bound[label])
+            {
+                const auto last = static_cast<std::uint32_t>(block.Instructions.empty() ? 0 : block.Instructions.size() - 1);
+                return std::unexpected(Violation{ .Instruction = last, .Reason = std::format("L{} is named and not bound", label) });
+            }
         }
         if (block.Instructions.empty() || block.Instructions.back().Kind != InstructionKind::Exit || block.Instructions.back().Condition != ExitCondition::Always)
         {

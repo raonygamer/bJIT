@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "SyntheticXBE.hpp"
 
 #include "bil/Builder.hpp"
 #include "bil/Interpreter.hpp"
@@ -21,6 +22,9 @@
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "support/Log.hpp"
+
+#include <bjit/Memory.hpp>
+#include <bjit/Recompiler.hpp>
 
 #include <asmjit/x86.h>
 
@@ -136,6 +140,30 @@ namespace bjit::tests
                 "  v1 = call v0, v0\n"
                 "  call v1\n"
                 "  exit recorded\n";
+            BJIT_CHECK(print(block, amd64::host()) == expected);
+        });
+
+        const TestCase s_PrintsLandings("A lowered block prints the guest's memory, the landing of what accesses it, and its labels", []
+        {
+            Block block;
+            Builder builder(block);
+            const std::uint32_t address = builder.add(bil::Type::I32);
+            const std::uint32_t value = builder.add(bil::Type::I32);
+            const std::uint32_t landing = builder.label();
+            builder.call(Handled, address, {}, NoOperation);
+            builder.host(amd64::codeOf(amd64::Code::Mov), 32, { virtualOperand(value, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read) }, NoOperation, landing);
+            builder.call(Handled, std::nullopt, std::array{ value }, NoOperation);
+            builder.exit(ExitCode::Recorded, ExitCondition::Always);
+            builder.bind(landing);
+            builder.exit(ExitCode::Stopped, ExitCondition::Always);
+            BJIT_CHECK(verify(block, amd64::host()));
+            constexpr std::string_view expected =
+                "  v0 = call\n"
+                "  mov.32 v1, guest[v0]:4 faults L0\n"
+                "  call v1\n"
+                "  exit recorded\n"
+                "L0:\n"
+                "  exit stopped\n";
             BJIT_CHECK(print(block, amd64::host()) == expected);
         });
 
@@ -482,6 +510,117 @@ namespace bjit::tests
             BJIT_CHECK(!placed && placed.error().Reason == "v0 has no place");
         });
 
+        const TestCase s_VerifiesLandings("The lowering's verifier holds an access to the guest's memory to a landing after it", []
+        {
+            const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
+            // An address, what access makes of it and the label it is given, then the
+            // block's exit, and after it what landed makes of the label.
+            const auto violationWith = [&](bil::Type addressType, const std::function<void(Builder&, std::uint32_t, std::uint32_t)>& access, const std::function<void(Builder&, std::uint32_t)>& landed)
+            {
+                return violationOf([&](Block&, Builder& builder)
+                {
+                    const std::uint32_t address = builder.add(addressType);
+                    const std::uint32_t landing = builder.label();
+                    builder.call(Handled, address, {}, NoOperation);
+                    access(builder, address, landing);
+                    builder.call(Handled, std::nullopt, {}, NoOperation);
+                    builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                    landed(builder, landing);
+                });
+            };
+            const auto load = [&](Builder& builder, std::uint32_t address, std::uint32_t landing)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read) }, NoOperation, landing);
+            };
+            const auto stops = [](Builder& builder, std::uint32_t landing)
+            {
+                builder.bind(landing);
+                builder.exit(ExitCode::Stopped, ExitCondition::Always);
+            };
+            BJIT_CHECK(violationWith(bil::Type::I32, load, stops).empty());
+            // Two accesses may name the one landing.
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t landing)
+            {
+                load(builder, address, landing);
+                load(builder, address, landing);
+            }, stops)
+                           .empty());
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read) });
+            }, stops) == "mov accesses the guest's memory and names no landing");
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t, std::uint32_t landing)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) }, NoOperation, landing);
+            }, stops) == "mov names a landing and accesses none of the guest's memory");
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t)
+            {
+                load(builder, address, 7);
+            }, stops) == "L7 is not in the block");
+            BJIT_CHECK(violationWith(bil::Type::I64, load, stops) == "v0 addresses the guest's memory, and is not an i32");
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t landing)
+            {
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                Memory memory = guestMemory(address, 4);
+                memory.Displacement = 4;
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(memory, Access::Read) }, NoOperation, landing);
+            }, stops) == "mov's operand 1 is the guest's memory at a displacement");
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t)
+            {
+                builder.copy(hostOperand(EAX, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read));
+            }, stops) == "a copy's memory is addressed by a register of the block's own");
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t, std::uint32_t)
+            {
+                Memory memory = hostMemory(EAX, 0, 4);
+                memory.Guest = true;
+                builder.copy(hostOperand(EAX, Access::Write), memoryOperand(memory, Access::Read));
+            }, stops) == "a copy is of the guest's memory");
+            // A landing is after what names it, bound once, and reached.
+            BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t landing)
+            {
+                builder.bind(landing);
+                load(builder, address, landing);
+            }, [](Builder&, std::uint32_t)
+            {
+            }) == "mov's landing L0 is before it");
+            BJIT_CHECK(violationWith(bil::Type::I32, load, [&](Builder& builder, std::uint32_t landing)
+            {
+                builder.bind(landing);
+                builder.bind(landing);
+                builder.exit(ExitCode::Stopped, ExitCondition::Always);
+            }) == "L0 is bound twice");
+            BJIT_CHECK(violationWith(bil::Type::I32, load, [](Builder&, std::uint32_t)
+            {
+            }) == "L0 is named and not bound");
+            BJIT_CHECK(violationWith(bil::Type::I32, [](Builder&, std::uint32_t, std::uint32_t)
+            {
+            }, stops) == "nothing goes to L0");
+            BJIT_CHECK(violationWith(bil::Type::I32, load, [](Builder& builder, std::uint32_t landing)
+            {
+                builder.bind(landing);
+                builder.exit(ExitCode::Stopped, ExitCondition::Ended);
+                builder.exit(ExitCode::Stopped, ExitCondition::Always);
+            }) == "an exit with the stop the thread's is not always taken");
+            // At a landing, a register is written only if it is wherever the landing is
+            // gone to from: the value an access that faulted would have loaded is not.
+            BJIT_CHECK(violationOf([&](Block&, Builder& builder)
+            {
+                const std::uint32_t address = builder.add(bil::Type::I32);
+                const std::uint32_t value = builder.add(bil::Type::I32);
+                const std::uint32_t landing = builder.label();
+                builder.call(Handled, address, {}, NoOperation);
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read) }, NoOperation, landing);
+                builder.call(Handled, std::nullopt, {}, NoOperation);
+                builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                builder.bind(landing);
+                builder.call(Handled, std::nullopt, std::array{ value }, NoOperation);
+                builder.exit(ExitCode::Stopped, ExitCondition::Always);
+            }) == "v1 is read before it is written");
+        });
+
         const TestCase s_VerifiesFlags("The lowering's verifier lets an instruction read the flags only as a host instruction left them", []
         {
             const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
@@ -635,14 +774,15 @@ namespace bjit::tests
         }
 
         // Runs bIL blocks both ways from one state: by the interpreter, and as amd64 code
-        // lowered with forms, entered through execution stubs of its own. The blocks access
-        // no guest memory, and so need no guest.
+        // lowered with forms, entered through execution stubs of its own. A block that
+        // accesses guest memory needs the guest's placed before the stubs are made, which
+        // have its base; no access of these faults, for no cache has their code.
         class BothWays
         {
         public:
             BothWays()
             {
-                auto stubs = ExecutionStubTable::create(m_Runtime, 0, &neverRuns, &neverRuns);
+                auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns);
                 BJIT_CHECK(stubs);
                 if (stubs)
                 {
@@ -672,7 +812,7 @@ namespace bjit::tests
                 asmjit::CodeHolder holder;
                 holder.init(m_Runtime.environment());
                 asmjit::x86::Assembler assembler(&holder);
-                const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .HookStub = m_Stubs->hookAddress(), .Based = false });
+                const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .HookStub = m_Stubs->hookAddress(), .Based = GuestSpace::base() != 0 });
                 void* host = nullptr;
                 if (!encoding || m_Runtime._add(&host, &holder) != asmjit::Error::kOk)
                 {
@@ -1078,6 +1218,113 @@ namespace bjit::tests
             BJIT_CHECK(both.agree(block, carrying, amd64::forms(), OnlyJump));
             // The same block by the generic form alone is what both stand on.
             BJIT_CHECK(both.agree(block, start, FormTable{}, static_cast<std::uint32_t>(block.Operations.size())));
+        });
+
+        // eax = [esi], then a jump.
+        bil::Block loadingBlock()
+        {
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EAX, b.load(bil::Type::I32, b.getState(lift::slots::ESI), bil::Ordering::Shared));
+            b.jump(0x12000);
+            return block;
+        }
+
+        const TestCase s_CoversLoads("A load's form names the block's landing, where Cover has the block leave with the stop the thread's", []
+        {
+            const bil::Block block = loadingBlock();
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const Host& host = amd64::host();
+            const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+            const auto covered = cover(source, {}, boundary(host), amd64::forms());
+            BJIT_CHECK(covered);
+            if (!covered)
+            {
+                return;
+            }
+            BJIT_CHECK(verify(covered->Code, host));
+            BJIT_CHECK(covered->GenericForms == 1 && covered->Code.LabelCount == 1);
+            constexpr std::string_view expected =
+                "  mov.32 v1, guest[v0]:4 faults L0\n"
+                "  mov.32 [r15+0x0]:4, v1\n"
+                "  call\n"
+                "  exit recorded\n"
+                "L0:\n"
+                "  exit stopped\n";
+            BJIT_CHECK(print(covered->Code, host).ends_with(expected));
+            // A block without an access has no landing.
+            const Sample sample;
+            const auto plain = cover(sample.source(), {}, boundary(host), amd64::forms());
+            BJIT_CHECK(plain && plain->Code.LabelCount == 0);
+            // Through the stages, the address is in a temporary, and the landing's exit
+            // has the host's control values as every exit always taken has.
+            Log log;
+            const auto lowered = lower::lower(source, {}, amd64::forms(), log, false);
+            BJIT_CHECK(lowered);
+            if (!lowered)
+            {
+                return;
+            }
+            BJIT_CHECK(verify(lowered->Code, host, true));
+            const std::string text = print(lowered->Code, host);
+            BJIT_CHECK(text.find("  copy rcx, s0\n  mov.32 rax, guest[rcx]:4 faults L0\n  copy s1, rax\n") != std::string::npos);
+            const std::size_t landing = text.find("L0:\n");
+            BJIT_CHECK(landing != std::string::npos && text.ends_with("  exit stopped\n"));
+            if (landing != std::string::npos)
+            {
+                BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 4);
+            }
+        });
+
+        const TestCase s_LoadFormsAgree("amd64's load forms read the guest's memory as the interpreter does, of each integer type", []
+        {
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            constexpr Address Buffer = SyntheticXBE::DataAddress + 0x100;
+            store<std::uint64_t>(Buffer, 0x8877665544332211);
+            store<std::uint64_t>(Buffer + 8, 0xFFEEDDCCBBAA9988);
+            // Made once the guest's memory is placed.
+            BothWays both;
+            ThreadContext start = startingState();
+            start.GPR[lift::slots::ESI] = Buffer;
+            // Aligned and not.
+            constexpr std::array<std::uint32_t, 3> OffsetTable = { 0, 1, 7 };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : IntegerTable)
+            {
+                for (const bil::Ordering ordering : { bil::Ordering::Local, bil::Ordering::Shared })
+                {
+                    for (const std::uint32_t offset : OffsetTable)
+                    {
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            const bil::Value address = b.binary(bil::Opcode::Add, b.getState(lift::slots::ESI), b.constant(bil::Type::I32, offset));
+                            keep(b, b.load(type, address, ordering), type);
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            // What is loaded is the memory's: the same block leaves another value after a store.
+            const bil::Block block = loadingBlock();
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
+            store<std::uint32_t>(Buffer, 0xA5A5A5A5);
+            BJIT_CHECK(both.agree(block, start, amd64::forms(), OnlyJump));
+            // A device's order is its handler's.
+            bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(device);
+            b.setSource(0x11000);
+            b.setState(lift::slots::EAX, b.load(bil::Type::I32, b.getState(lift::slots::ESI), bil::Ordering::Device));
+            b.jump(0x12000);
+            BJIT_CHECK(both.agree(device, start, amd64::forms(), OnlyJump + 1));
         });
 
         const TestCase s_Records("An exit as recorded leaves the dispatcher where the guest goes on, or why it stops", []

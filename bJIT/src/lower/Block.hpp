@@ -123,16 +123,26 @@ namespace bjit::lower
         AddressRegister Base;
         std::int32_t Displacement = 0;
         std::uint8_t Size = 0;
+        // Whether it is the guest's memory: Base then holds a guest address, an i32, with
+        // no displacement, and the host reaches the memory by the guest's base. An access
+        // may fault, and its instruction names the landing it goes on at.
+        bool Guest = false;
     };
 
     constexpr Memory hostMemory(HostRegister base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size };
+        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false };
     }
 
     constexpr Memory virtualMemory(std::uint32_t base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false };
+    }
+
+    // The guest's size bytes at the address the block's register holds.
+    constexpr Memory guestMemory(std::uint32_t address, std::uint8_t size) noexcept
+    {
+        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = 0, .Size = size, .Guest = true };
     }
 
     struct Operand
@@ -188,17 +198,26 @@ namespace bjit::lower
         // An instruction of the host's: Code is the host's code for it, by which the host
         // description tells its name and what it does with its operands, and Width the bits
         // it works on.
-        Host
+        Host,
+        // A place in the block that instructions before it go to: Detail is its number
+        // among the block's labels. The instruction before it falls into it, unless that
+        // is an exit always taken.
+        Label
     };
 
-    constexpr std::size_t InstructionKindCount = 5;
+    constexpr std::size_t InstructionKindCount = 6;
 
     // How an exit leaves.
     enum class ExitCode : std::uint8_t
     {
         // Through the dispatcher, as the handler that ended the block recorded.
-        Recorded
+        Recorded,
+        // Through the dispatcher, with the stop already the thread's: where a fault's
+        // landing leaves, the fault handler having recorded the fault.
+        Stopped
     };
+
+    constexpr std::size_t ExitCodeCount = 2;
 
     enum class ExitCondition : std::uint8_t
     {
@@ -210,6 +229,8 @@ namespace bjit::lower
     constexpr std::uint32_t MaxOperandCount = 4;
     // Of Instruction::Operation: no bIL operation.
     constexpr std::uint32_t NoOperation = UINT32_MAX;
+    // Of Instruction::Landing: no label.
+    constexpr std::uint32_t NoLabel = UINT32_MAX;
 
     struct Instruction
     {
@@ -225,6 +246,10 @@ namespace bjit::lower
         std::uint32_t Detail = 0;
         // The bIL operation it came from: for logs and dumps, never what a stage decides by.
         std::uint32_t Operation = NoOperation;
+        // Of a host instruction that accesses the guest's memory: the label, after it,
+        // that the block goes on at where the access faults. The fault is the thread's
+        // stop by then, and nothing the instruction writes is written.
+        std::uint32_t Landing = NoLabel;
     };
 
     // A guest instruction in the block: At, the one after it at Next. A hooked one goes to
@@ -255,5 +280,7 @@ namespace bjit::lower
         std::vector<Instruction> Instructions;
         std::vector<Marker> Markers;
         std::vector<GenericCall> Calls;
+        // How many labels it has, numbered from 0.
+        std::uint32_t LabelCount = 0;
     };
 }

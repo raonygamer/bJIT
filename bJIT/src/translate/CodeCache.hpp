@@ -54,6 +54,16 @@ namespace bjit
         CodePart Part;
     };
 
+    // Host code of a lowered block that may fault, [Start, End) in offsets from the block's
+    // HostStart, and where the block goes on if it does: at Landing, with the fault the
+    // thread's stop. See FaultHandler.
+    struct GuardedAccess
+    {
+        std::uint32_t Start;
+        std::uint32_t End;
+        std::uint32_t Landing;
+    };
+
     // A block lifted to bIL, which the interpreter runs in place of host code.
     struct InterpretedBlock
     {
@@ -91,6 +101,31 @@ namespace bjit
         // Where it is lowered, the operations its host code gives the interpreter's
         // handlers: the code points at them, and they stay where they are with the block.
         std::vector<bil::Instruction> Operations;
+        // Whether its host code is lowered from bIL. A fault in such code is the guest's
+        // only in one of Accesses, in order, and leaves by that one's landing: nowhere
+        // else is the guest's state where the exit stub would find it.
+        bool Lowered = false;
+        std::vector<GuardedAccess> Accesses;
+    };
+
+    // What the host code at a program counter is to the fault handler: the guest
+    // instruction it is of, and how the thread goes on from a fault there.
+    struct FaultSite
+    {
+        enum class Resume : std::uint8_t
+        {
+            // By the exit stub, which finds the guest's state as directly translated code
+            // has it.
+            ExitStub,
+            // At Landing, in the block: a lowered block's guarded access.
+            Landing,
+            // Not at all: lowered code that is no guarded access does not fault.
+            Nowhere
+        };
+
+        Address Instruction = 0;
+        Resume How = Resume::ExitStub;
+        std::uintptr_t Landing = 0;
     };
 
     class WatchTable;
@@ -98,9 +133,9 @@ namespace bjit
     // Maps guest addresses to their translations, and host code back to guest addresses.
     //
     // Thread-safe; find takes no lock. Blocks are never freed, so returned references stay
-    // valid, also after invalidation. The fault
-    // handler calls guestAddressAt from signal context; it takes the lock only for program
-    // counters within the range of translated code, which no thread faults in while holding it.
+    // valid, also after invalidation. The fault handler calls faultSiteAt from signal
+    // context; it takes the lock only for program counters within the range of translated
+    // code, which no thread faults in while holding it.
     class CodeCache
     {
     public:
@@ -123,6 +158,10 @@ namespace bjit
 
         // The guest instruction whose translation contains host address pc, if any.
         std::optional<Address> guestAddressAt(std::uintptr_t pc) const;
+
+        // What a fault at host address pc is, if pc is in a block's translation. Called
+        // from signal context, as guestAddressAt is.
+        std::optional<FaultSite> faultSiteAt(std::uintptr_t pc) const;
 
         // Describes the blocks added from now on in a perf map at path, as profilers read
         // /tmp/perf-<pid>.map: a line per instruction, guest_<address>, with the code its

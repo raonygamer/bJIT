@@ -25,13 +25,26 @@ namespace bjit::lower
     // Of CoverTarget::RegisterOf: a value that has no virtual register.
     constexpr std::uint32_t NoRegister = UINT32_MAX;
 
-    // Where a form's expansion goes: the block being built, and the virtual register of
-    // each of the bIL block's values that has one so far.
+    // Where a form's expansion goes: the block being built, the virtual register of each
+    // of the bIL block's values that has one so far, and the label of the block's landing,
+    // NoLabel until a form asks for it.
     struct CoverTarget
     {
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
+        std::uint32_t& Landing;
     };
+
+    // The label a form's access to the guest's memory names, where the block goes on if
+    // the access faults: Cover has the block leave there, with the fault the thread's stop.
+    inline std::uint32_t landingOf(CoverTarget& target)
+    {
+        if (target.Landing == NoLabel)
+        {
+            target.Landing = target.Out.label();
+        }
+        return target.Landing;
+    }
 
     // A way to lower a bIL operation: whether it takes the one at an index, which reads the
     // source and nothing else, what choosing it costs against the others that take it, and

@@ -48,20 +48,29 @@ namespace bjit
             // they are dropped, down to the sentinel, and the write is made again. See
             // ExecutionStubTable. The stack's guard page is not set again, so a thread recovers
             // from this once.
-            if (s_Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && s_Cache->guestAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
-            {
-                CONTEXT* registers = exception->ContextRecord;
-                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
-                return EXCEPTION_CONTINUE_EXECUTION;
-            }
-            FaultKind kind;
-            if (!s_Cache || !faultKind(exception->ExceptionRecord->ExceptionCode, kind))
+            if (!s_Cache)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             CONTEXT* registers = exception->ContextRecord;
-            const auto address = s_Cache->guestAddressAt(static_cast<std::uintptr_t>(registers->Rip));
-            if (!address)
+            const std::optional<FaultSite> site = s_Cache->faultSiteAt(static_cast<std::uintptr_t>(registers->Rip));
+            // Lowered code pushes no return frames, and faults only in its guarded
+            // accesses, whose landings it leaves by.
+            if (site && site->How == FaultSite::Resume::Nowhere)
+            {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            if (site && site->How == FaultSite::Resume::ExitStub && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW)
+            {
+                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            FaultKind kind;
+            if (!faultKind(exception->ExceptionRecord->ExceptionCode, kind))
+            {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            if (!site)
             {
                 // The interpreter's access to guest memory: back to where it was armed.
                 // longjmp unwinds out of the exception's dispatch as an __except does.
@@ -77,7 +86,7 @@ namespace bjit
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             auto* context = reinterpret_cast<ThreadContext*>(registers->R15);
-            context->EIP = *address;
+            context->EIP = site->Instruction;
             context->Stop = StopReason::Fault;
             context->Fault = kind;
             context->FaultAddress = 0;
@@ -85,7 +94,7 @@ namespace bjit
             {
                 context->FaultAddress = static_cast<Address>(exception->ExceptionRecord->ExceptionInformation[1]);
             }
-            registers->Rip = reinterpret_cast<DWORD64>(s_ExitStub);
+            registers->Rip = site->How == FaultSite::Resume::Landing ? static_cast<DWORD64>(site->Landing) : reinterpret_cast<DWORD64>(s_ExitStub);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }

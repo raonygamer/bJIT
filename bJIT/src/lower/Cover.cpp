@@ -92,10 +92,11 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
         }
-        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {} }, .GenericForms = 0 };
+        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .LabelCount = 0 }, .GenericForms = 0 };
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf };
+        std::uint32_t landing = NoLabel;
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .Landing = landing };
         const Host& host = source.Target;
         synchronize(out, host, boundary.Entry, boundary.Within);
         std::size_t marked = 0;
@@ -131,6 +132,14 @@ namespace bjit::lower
             {
                 covered.GenericForms++;
             }
+        }
+        // Where the forms' accesses to the guest's memory go on if they fault, after the
+        // terminator: the state is in the context there as where the block leaves through
+        // the dispatcher, and the fault is the thread's stop.
+        if (landing != NoLabel)
+        {
+            out.bind(landing);
+            out.exit(ExitCode::Stopped, ExitCondition::Always);
         }
         return covered;
     }

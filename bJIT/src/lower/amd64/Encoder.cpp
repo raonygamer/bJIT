@@ -117,11 +117,17 @@ namespace bjit::lower::amd64
             {
                 // The code points at them, so they must not move as they are added.
                 m_Out.Operations.reserve(lowering.Code.Calls.size());
+                m_Labels.reserve(lowering.Code.LabelCount);
+                for (std::uint32_t label = 0; label < lowering.Code.LabelCount; label++)
+                {
+                    m_Labels.push_back(assembler.new_label());
+                }
             }
 
             std::optional<Failure> run()
             {
                 const Block& block = m_Lowering.Code;
+                frame();
                 for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
                 {
                     const Instruction& instruction = block.Instructions[index];
@@ -132,6 +138,16 @@ namespace bjit::lower::amd64
                     }
                 }
                 leave();
+                // The landings are bound by now: each access's, as its offset.
+                for (std::size_t i = 0; i < m_Out.Accesses.size(); i++)
+                {
+                    const Label& landing = m_Labels[m_Landings[i]];
+                    if (!m_Assembler.code()->is_label_bound(landing))
+                    {
+                        return Failure{ .Stage = "encoder", .Operation = NoOperation, .Form = {}, .Reason = std::format("L{} is not bound", m_Landings[i]) };
+                    }
+                    m_Out.Accesses[i].Landing = static_cast<std::uint32_t>(m_Assembler.code()->label_offset(landing) - m_Start);
+                }
                 return std::nullopt;
             }
 
@@ -231,8 +247,7 @@ namespace bjit::lower::amd64
             static constexpr std::array<std::uint8_t, RegisterClassCount> SlotSizeTable = { 8, 16, 0, 0, 0, 0 };
 
             // Where a copy's operand that is not its register is, of a register of reg's
-            // class: memory as it says, or a spill slot's cell in the frame, which is made
-            // if it has not been.
+            // class: memory as it says, or a spill slot's cell in the frame.
             Problem placeOf(const Operand& operand, HostRegister reg, x86::Mem& memory)
             {
                 if (operand.Kind == OperandKind::Slot)
@@ -245,10 +260,6 @@ namespace bjit::lower::amd64
                     if (operand.Slot >= m_Lowering.SlotCount)
                     {
                         return std::format("s{} is not in the frame", operand.Slot);
-                    }
-                    if (!m_Framed)
-                    {
-                        frame();
                     }
                     memory = x86::ptr(x86::rsp, CellsOffset + CellSize * static_cast<std::int32_t>(operand.Slot), size);
                     return std::nullopt;
@@ -313,11 +324,13 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // Makes the frame, before the first call or use of a spill slot, and leaves the
-            // flags, which an instruction after it may read: MOV and LEA do. A block is
-            // entered with RSP EntryMisalignment below a 16-byte boundary, so the frame
-            // is that and whole cells below. Frames of more than a page read each page on
-            // the way down, for hosts whose stacks grow a page at a time.
+            // Makes the frame, where the block starts: every way through the block has it
+            // then, whichever label it comes by, and so has the code that leaves, whose
+            // record is in it. It leaves the flags, which the block has as it was entered
+            // with them: MOV and LEA do. A block is entered with RSP EntryMisalignment
+            // below a 16-byte boundary, so the frame is that and whole cells below. Frames
+            // of more than a page read each page on the way down, for hosts whose stacks
+            // grow a page at a time.
             void frame()
             {
                 const std::int32_t size = EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
@@ -333,15 +346,12 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Exit)), Scratch);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Current)), 0);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Journal)), 0);
-                m_Framed = true;
             }
+
+            using KindEncoder = Problem (Encoder::*)(const Instruction&);
 
             Problem call(const Instruction& instruction)
             {
-                if (!m_Framed)
-                {
-                    frame();
-                }
                 const GenericCall& generic = m_Lowering.Code.Calls[instruction.Detail];
                 // An operation without a result has the spare cell as its own, which no
                 // handler writes and nothing reads.
@@ -374,7 +384,7 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            Problem exit(const Instruction& instruction)
+            Problem exitRecorded(const Instruction& instruction)
             {
                 if (instruction.Condition == ExitCondition::Ended)
                 {
@@ -385,6 +395,33 @@ namespace bjit::lower::amd64
                 else if (!m_Last)
                 {
                     m_Assembler.jmp(m_Leave);
+                }
+                return std::nullopt;
+            }
+
+            // The stop is the thread's already, and the frame the stubs' leave drops.
+            Problem exitStopped(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit with the stop the thread's is not always taken";
+                }
+                m_Assembler.jmp(imm(m_Environment.LeaveStub));
+                return std::nullopt;
+            }
+
+            Problem exit(const Instruction& instruction)
+            {
+                // In ExitCode's order.
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped };
+                return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
+            }
+
+            Problem label(const Instruction& instruction)
+            {
+                if (instruction.Detail >= m_Labels.size() || m_Assembler.bind(m_Labels[instruction.Detail]) != asmjit::Error::kOk)
+                {
+                    return std::format("L{} cannot be bound", instruction.Detail);
                 }
                 return std::nullopt;
             }
@@ -426,7 +463,15 @@ namespace bjit::lower::amd64
                 {
                     return std::format("its memory is {} bytes, not {} bits", operand.Memory.Size, width);
                 }
-                out = x86::ptr(x86::gpq(operand.Memory.Base.Host.Number), operand.Memory.Displacement, operand.Memory.Size);
+                const x86::Gp base = x86::gpq(operand.Memory.Base.Host.Number);
+                // The guest's memory: its address is the register's 64 bits, a guest
+                // address zero-extended, from the guest's base where there is one.
+                if (operand.Memory.Guest && m_Environment.Based)
+                {
+                    out = x86::ptr(x86::gpq(Base.Number), base, 0, 0, operand.Memory.Size);
+                    return std::nullopt;
+                }
+                out = x86::ptr(base, operand.Memory.Displacement, operand.Memory.Size);
                 return std::nullopt;
             }
 
@@ -460,17 +505,27 @@ namespace bjit::lower::amd64
                         return std::format("{}'s operand {}: {}", known.Name, i, *problem);
                     }
                 }
+                const std::uint32_t start = offset();
                 if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), instruction.OperandCount) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", known.Name);
                 }
+                // One that may fault: its code, and the landing it names, whose offset is
+                // known once the block is encoded.
+                if (instruction.Landing != NoLabel)
+                {
+                    if (instruction.Landing >= m_Labels.size())
+                    {
+                        return std::format("{}'s landing L{} is not in the block", known.Name, instruction.Landing);
+                    }
+                    m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
+                    m_Landings.push_back(instruction.Landing);
+                }
                 return std::nullopt;
             }
 
-            using KindEncoder = Problem (Encoder::*)(const Instruction&);
-
             // In InstructionKind's order.
-            static constexpr std::array<KindEncoder, InstructionKindCount> KindTable = { &Encoder::copy, &Encoder::marker, &Encoder::call, &Encoder::exit, &Encoder::host };
+            static constexpr std::array<KindEncoder, InstructionKindCount> KindTable = { &Encoder::copy, &Encoder::marker, &Encoder::call, &Encoder::exit, &Encoder::host, &Encoder::label };
 
             x86::Assembler& m_Assembler;
             const Lowering& m_Lowering;
@@ -478,7 +533,10 @@ namespace bjit::lower::amd64
             Encoding& m_Out;
             std::size_t m_Start;
             Label m_Leave;
-            bool m_Framed = false;
+            // The block's labels, by their numbers, and for each of the guarded accesses
+            // told so far, the number of its landing.
+            std::vector<Label> m_Labels;
+            std::vector<std::uint32_t> m_Landings;
             // Whether the instruction being encoded is the block's last.
             bool m_Last = false;
         };

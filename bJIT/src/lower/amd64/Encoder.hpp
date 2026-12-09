@@ -3,6 +3,7 @@
 #include "bil/Interpreter.hpp"
 #include "lower/Failure.hpp"
 #include "lower/Lowering.hpp"
+#include "translate/CodeCache.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -36,23 +37,28 @@ namespace bjit::lower::amd64
         // The operations the code's calls give their handlers, which the code points at:
         // they stay where they are for as long as the code may run.
         std::vector<bil::Instruction> Operations;
+        // Each instruction that accesses the guest's memory, and its landing, in order.
+        std::vector<GuardedAccess> Accesses;
     };
 
     // Writes a lowered block's code with assembler, from where it is.
     //
-    // The code keeps a frame on the host's stack from its first call or its first use of a
-    // spill slot on: the interpreter's frame, the exit a handler records, and a cell for
-    // each spill slot. A block is entered as a function is after its call, the stack 8
-    // bytes below a 16-byte boundary (see ExecutionStubTable), and the frame's size leaves
-    // it on one; making the frame leaves the flags, which an instruction after it may
-    // read. A general register is a cell's Low in its slot, a vector one the whole cell.
-    // A call passes its handler the operation and that frame,
-    // as the interpreter's loop does; an exit as recorded has leaveAsRecorded make the
-    // record the thread's and goes to the stubs' leave, which drops the frame with the
-    // return frames.
+    // The code keeps a frame on the host's stack, made where the block starts: the
+    // interpreter's frame, the exit a handler records, and a cell for each spill slot. A
+    // block is entered as a function is after its call, the stack 8 bytes below a 16-byte
+    // boundary (see ExecutionStubTable), and the frame's size leaves it on one; making the
+    // frame leaves the flags, which the block has as it was entered with them. A general
+    // register is a cell's Low in its slot, a vector one the whole cell. A call passes its
+    // handler the operation and that frame, as the interpreter's loop does; an exit as
+    // recorded has leaveAsRecorded make the record the thread's and goes to the stubs'
+    // leave, which drops the frame with the return frames.
     //
     // An instruction of the host's is the one Instruction.hpp names, on its operands as
-    // Width and the host description's widths size them.
+    // Width and the host description's widths size them. The guest's memory is at its
+    // address, a register's 64 bits, from the guest's base where addressing is based. One
+    // that accesses it is told in Accesses with its landing, where the fault handler
+    // resumes the thread when the access faults, the stop the thread's by then; an exit
+    // with the stop the thread's goes to the stubs' leave as it is.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch

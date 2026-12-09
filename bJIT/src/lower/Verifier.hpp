@@ -27,9 +27,14 @@ namespace bjit::lower
     //   with its upper bits zeroed;
     // - a host instruction that reads the flags has them as a host instruction before it
     //   left them: no marker, call, exit or copy of the flags since;
+    // - a host instruction that accesses the guest's memory does so at the address an i32
+    //   holds, and names its landing, a label after it; no other instruction names one;
+    // - a label is bound once, and something goes to it: the instruction before it, or one
+    //   that names it; past it, a register counts as written only if it is whichever way
+    //   the label is reached;
     // - an exit taken where a call ended the block follows a call, and an exit as recorded
     //   has a call before it;
-    // - the block ends with an exit always taken, the only one.
+    // - the block ends with an exit always taken, and only a label follows another.
     // Until a block is placed it has no spill slot; once placed, no virtual register.
     std::expected<void, Violation> verify(const Block& block, const Host& host, bool placed = false);
 }

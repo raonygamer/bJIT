@@ -6,6 +6,8 @@
 #   lowered, lowered + coherence   lowered from bIL; must agree with interpreted exactly,
 #                                  undefined flags included, and coherence fails a test whose
 #                                  blocks differ from the interpreter's.
+#   lowered + based                lowered with based guest addressing, which the code's own
+#                                  accesses to guest memory go by; agrees with interpreted too.
 #   generic, generic + coherence   lowered with each of the lowering's optimizations off
 #                                  (--without): what the lowered modes stand on, which must
 #                                  agree with interpreted as they do.
@@ -38,10 +40,11 @@ declare -A modes=(
     [interpreted]="--interpreted"
     [lowered]="--lowered"
     [coherence]="--lowered --coherence"
+    [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms"
     [generic-coherence]="--lowered --without=forms --coherence"
 )
-order=(default based magnum interpreted lowered coherence generic generic-coherence)
+order=(default based magnum interpreted lowered coherence lowered-based generic generic-coherence)
 status=0
 
 sums() {
@@ -96,6 +99,7 @@ compare based default
 compare magnum default
 compare lowered interpreted
 compare coherence interpreted
+compare lowered-based interpreted
 compare generic interpreted
 compare generic-coherence interpreted
 

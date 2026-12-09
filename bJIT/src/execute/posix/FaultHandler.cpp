@@ -85,35 +85,36 @@ namespace bjit
         void handleSignal(int signal, siginfo_t* info, void* raw)
         {
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
-            if (s_Cache)
+            const std::optional<FaultSite> site = s_Cache ? s_Cache->faultSiteAt(programCounter(machine)) : std::nullopt;
+            if (site && site->How != FaultSite::Resume::Nowhere)
             {
-                if (const auto address = s_Cache->guestAddressAt(programCounter(machine)))
+                auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
+                // Return frames left by guest code that did not return ran out of host
+                // stack: they are dropped, down to the sentinel, and the write is made
+                // again. See ExecutionStubTable. Lowered code pushes none.
+                const std::uintptr_t stack = stackPointer(machine);
+                const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
+                if (site->How == FaultSite::Resume::ExitStub && signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                 {
-                    auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
-                    // Return frames left by guest code that did not return ran out of host
-                    // stack: they are dropped, down to the sentinel, and the write is made
-                    // again. See ExecutionStubTable.
-                    const std::uintptr_t stack = stackPointer(machine);
-                    const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
-                    if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
-                    {
-                        stackPointer(machine) = context->HostRSP - SentinelFrame;
-                        return;
-                    }
-                    context->EIP = *address;
-                    context->Stop = StopReason::Fault;
-                    context->Fault = faultKind(signal);
-                    context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
-                    programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                    stackPointer(machine) = context->HostRSP - SentinelFrame;
                     return;
                 }
+                // Directly translated code leaves by the exit stub, which stores the
+                // guest's registers; a lowered block's access by its landing, the guest's
+                // state where the block has it there.
+                context->EIP = site->Instruction;
+                context->Stop = StopReason::Fault;
+                context->Fault = faultKind(signal);
+                context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
+                programCounter(machine) = site->How == FaultSite::Resume::Landing ? site->Landing : reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                return;
             }
             // The interpreter's access to guest memory: back to where it was armed. The signal
             // is not blocked in the handler (SA_NODEFER), so leaving it by longjmp leaves the
-            // mask as it was.
+            // mask as it was. Not from lowered code, whose own accesses have their landings.
             FaultRecovery* recovery = FaultRecovery::current();
             const auto faulted = reinterpret_cast<std::uintptr_t>(info->si_addr);
-            if (recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - GuestSpace::base() <= UINT32_MAX)
+            if (!site && recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - GuestSpace::base() <= UINT32_MAX)
             {
                 recovery->Armed = false;
                 recovery->Kind = FaultKind::AccessViolation;

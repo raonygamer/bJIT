@@ -29,7 +29,7 @@ namespace bjit::lower
         // Whether an instruction of each kind runs host code that needs the host's own
         // control values, in InstructionKind's order. An instruction of the host's that a
         // form expands to does not: the forms so far are of integers.
-        constexpr std::array<bool (*)(const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &always, &whereAlwaysTaken, &never };
+        constexpr std::array<bool (*)(const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &always, &whereAlwaysTaken, &never, &never };
 
         Operand ownValue(const Host& host, const Home& control)
         {

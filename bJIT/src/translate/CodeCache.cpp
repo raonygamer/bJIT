@@ -173,6 +173,46 @@ namespace bjit
         return std::prev(instruction)->second;
     }
 
+    std::optional<FaultSite> CodeCache::faultSiteAt(std::uintptr_t pc) const
+    {
+        if (pc < m_LowestHost.load(std::memory_order_acquire) || pc >= m_HighestHost.load(std::memory_order_acquire))
+        {
+            return std::nullopt;
+        }
+        std::shared_lock lock(m_Mutex);
+        auto it = m_ByHostAddress.upper_bound(pc);
+        if (it == m_ByHostAddress.begin())
+        {
+            return std::nullopt;
+        }
+        const TranslatedBlock& block = *(--it)->second;
+        if (pc - block.HostStart >= block.HostSize)
+        {
+            return std::nullopt;
+        }
+        const auto offset = static_cast<std::uint32_t>(pc - block.HostStart);
+        auto instruction = std::upper_bound(block.Instructions.begin(), block.Instructions.end(), offset, [](std::uint32_t value, const auto& entry)
+        {
+            return value < entry.first;
+        });
+        const bool found = instruction != block.Instructions.begin();
+        if (!block.Lowered)
+        {
+            return found ? std::optional(FaultSite{ .Instruction = std::prev(instruction)->second, .How = FaultSite::Resume::ExitStub, .Landing = 0 }) : std::nullopt;
+        }
+        FaultSite site{ .Instruction = found ? std::prev(instruction)->second : block.Entry, .How = FaultSite::Resume::Nowhere, .Landing = 0 };
+        auto access = std::upper_bound(block.Accesses.begin(), block.Accesses.end(), offset, [](std::uint32_t value, const GuardedAccess& entry)
+        {
+            return value < entry.Start;
+        });
+        if (found && access != block.Accesses.begin() && offset < std::prev(access)->End)
+        {
+            site.How = FaultSite::Resume::Landing;
+            site.Landing = block.HostStart + std::prev(access)->Landing;
+        }
+        return site;
+    }
+
     std::vector<const TranslatedBlock*> CodeCache::invalidate(Address begin, Address end)
     {
         std::vector<const TranslatedBlock*> removed;

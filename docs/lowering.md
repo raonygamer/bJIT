@@ -25,7 +25,8 @@ or plain decisions with better ones.
   slots of the integer types and of i1, a bit of its byte; `add`, `sub`, `mul`, `and`, `or`,
   `xor`, `not` and `neg`; shifts and rotates by a constant; `zext`, `sext` and `trunc`;
   `extract` and `insert`; the six integer comparisons; the carry, borrow and overflow
-  flags; `select` of the integer types and i1. Every other operation has its generic form.
+  flags; `select` of the integer types and i1; `load` of the integer types, but a device's.
+  Every other operation has its generic form.
   `LoweringOptimization::Forms` switches them off (`--without=forms` in the tests and
   benchmarks), which leaves step 1's code.
 - Placement is the plain one: every virtual register in a spill slot, and an instruction's
@@ -127,9 +128,9 @@ defect makes a failure.
 operands and its effects:
 
 - kinds: host instruction, copy (one register class), guest-instruction marker (code map,
-  hooks, patch points), call (with a clobber mask), exit;
+  hooks, patch points), call (with a clobber mask), exit, label;
 - operands: virtual register, host register, immediate, memory (base and index virtual
-  registers, scale, displacement, whether guest-based), label;
+  registers, scale, displacement, whether the guest's);
 - effects, from the host description: registers read and written, flags read and written,
   control words read, memory loaded or stored, ordering, x87 stack effect;
 - the bIL operation it came from, as information for logs and dumps, never as input to a
@@ -159,11 +160,24 @@ left them, with nothing between that has its own way with them: a marker, a call
 a copy of the flags themselves. Copies of other registers, to and from slots too, leave
 them, and so does making the frame, so a placed `cmp` and its `setcc` still meet.
 
+**Memory** is addressed by a register, the host's or one of the block's own, which the
+instruction reads whatever it does with the memory. The guest's memory is at a guest
+address, an i32 in a register of the block's own, with no displacement: an address wraps
+at 32 bits, and the register holds it wrapped. The host reaches it by the guest's base
+where addressing is based. A host instruction that accesses it may fault, and names its
+**landing**: a label after it, where the block goes on if it does.
+
+**Labels** are numbered, and bound once, after every instruction that names them. An exit
+always taken ends the block or is followed by a label, which is reached only by what names
+it. The verifier follows that: at a label a register is written only if it is wherever the
+label is gone to from, so a landing cannot read what the access that faulted would have
+written, and the flags there are no instruction's.
+
 **Placed**, a block names no virtual register: each operand is a host register, memory, an
 immediate or a spill slot. The plain Placement gives every virtual register a slot of its
 own; around a host instruction it copies the operands read from their slots into the host's
 temporaries, which hold nothing between two instructions, and the operands written back
-after it. Calls take the slots themselves.
+after it; a register that addresses memory is read so. Calls take the slots themselves.
 
 ## Forms
 
@@ -209,19 +223,31 @@ through the block and its linked exits (2c), x87 values on the host's stack (5b)
 
 ## Frame and faults
 
-A block that calls handlers or has spill slots has a frame on the host's stack, below the
-return frames: the interpreter's frame, the exit a handler records, and the spill slots, a
-cell each. It is made at the first call or use of a slot, by instructions that leave the
-flags. On amd64 a block is entered as a function is after its call, the stack 8 bytes
-below a 16-byte boundary (the enter stub's frame ends on one, and the sentinel is under
-it), so the frame's size alone leaves the stack aligned for the handlers' calls; forms
-that push return frames will keep that. An exit through the dispatcher drops the frame
-with the return frames.
+A block has a frame on the host's stack, below the return frames: the interpreter's frame,
+the exit a handler records, and the spill slots, a cell each. It is made where the block
+starts, so every way through the block has it, by instructions that leave the flags the
+block was entered with. On amd64 a block is entered as a function is after its call, the
+stack 8 bytes below a 16-byte boundary (the enter stub's frame ends on one, and the
+sentinel is under it), so the frame's size alone leaves the stack aligned for the handlers'
+calls; forms that push return frames will keep that. An exit through the dispatcher drops
+the frame with the return frames.
 
 A handler's fault in guest memory is host code's fault. The dispatcher's loop recovers it as
 it does when interpreting, armed while lowered code runs and not while a binding or a hook
 does: the guest's state is in the context, and EIP too, which the block stores at each
 instruction before the instruction's handlers run.
+
+A fault in a block's own access to the guest's memory is an exit of the block. The encoder
+tells the code cache each such instruction's code and its landing (`GuardedAccess`); the
+fault handler, finding the program counter in one, makes the fault the thread's stop, at
+the guest instruction the code is of, and resumes the thread at the landing. Cover binds
+one landing for the block, after its last instruction, with an exit that leaves by the
+stubs' leave with the stop as it is (`ExitCode::Stopped`). It is an exit always taken like
+any other to the stages: FloatControl gives it the host's control values, and what was
+stored to the state before the access is there, as it is where the interpreter's handler
+faults. Nowhere else in a lowered block is a fault the guest's: the exit stub that recovers
+directly translated code would read the guest's registers from host registers that do not
+hold them, so such a fault is left to the host, a defect's crash.
 
 ## Host calls and hooks
 
@@ -259,7 +285,8 @@ Every phase step passes, before it is pushed:
    interpreted exactly, undefined flags included; the directly translated modes must equal
    one another, and are not compared with interpreted, as they leave undefined flags as the
    host does. Every mode runs twice, and a test whose checksum differs between its own runs
-   is listed and not compared. The same holds with each optimization switched off: the
+   is listed and not compared. The same holds with based guest addressing, which the
+   code's own accesses to guest memory go by, and with each optimization switched off: the
    script's `generic` modes run lowered `--without=forms`.
 3. **Coherence.** `--lowered --coherence` checks every lowered block's first runs against
    the interpreter, every slot of guest state but MXCSR's exception flags, and a test whose
