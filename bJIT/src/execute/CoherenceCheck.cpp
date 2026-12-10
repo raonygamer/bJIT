@@ -30,6 +30,7 @@ namespace bjit
         constexpr std::uint32_t ReportedRuns = 4;
 
         std::atomic<std::uint64_t> s_Differences{ 0 };
+        std::atomic<std::uint64_t> s_VendorDifferences{ 0 };
         std::atomic<std::uint64_t> s_Checks{ 0 };
 
         // The blocks captured, by every thread's check, by fingerprint: each once.
@@ -48,9 +49,19 @@ namespace bjit
         }
     }
 
+    std::string_view CoherenceCheck::vendorOf(const Reference& reference) noexcept
+    {
+        return reference.Vendor ? ", vendor's" : "";
+    }
+
     std::uint64_t coherenceDifferences() noexcept
     {
         return s_Differences.load(std::memory_order_relaxed);
+    }
+
+    std::uint64_t coherenceVendorDifferences() noexcept
+    {
+        return s_VendorDifferences.load(std::memory_order_relaxed);
     }
 
     std::uint64_t coherenceChecks() noexcept
@@ -86,7 +97,7 @@ namespace bjit
         Reference& reference = m_References[address];
         if (reference.Checked != checked.HostStart)
         {
-            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0, .ReadUnspecified = false, .Code = std::nullopt };
+            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0, .ReadUnspecified = false, .Code = std::nullopt, .Vendor = checked.Vendor };
             bil::Block code;
             auto lifted = m_Environment.BlockTranslator.lift(address, false, m_Capture.empty() ? nullptr : &code);
             if (lifted && *lifted && (*lifted)->Interpreted)
@@ -188,7 +199,7 @@ namespace bjit
                 capture(*reference);
             }
             reference->Reports++;
-            s_Differences.fetch_add(1, std::memory_order_relaxed);
+            (reference->Vendor ? s_VendorDifferences : s_Differences).fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -227,7 +238,7 @@ namespace bjit
                 }
                 if (reference.Reports < ReportedRuns)
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: {} lowered {} interpreted {}", m_Block, address, slot.Name, (actual[offset] & bit) != std::byte{ 0 } ? 1 : 0, (expected[offset] & bit) != std::byte{ 0 } ? 1 : 0);
+                    m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: {} lowered {} interpreted {}{}", m_Block, address, slot.Name, (actual[offset] & bit) != std::byte{ 0 } ? 1 : 0, (expected[offset] & bit) != std::byte{ 0 } ? 1 : 0, vendorOf(reference));
                 }
                 actual[offset] = (actual[offset] & ~bit) | (expected[offset] & bit);
                 differs = true;
@@ -251,7 +262,7 @@ namespace bjit
             }
             if (reference.Reports < ReportedRuns)
             {
-                m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: {} lowered {} interpreted {}", m_Block, address, slot.Name, hexOf({ actual + offset, size }), hexOf({ expected + offset, size }));
+                m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: {} lowered {} interpreted {}{}", m_Block, address, slot.Name, hexOf({ actual + offset, size }), hexOf({ expected + offset, size }), vendorOf(reference));
             }
             std::memcpy(actual + offset, expected + offset, size);
             differs = true;
@@ -345,7 +356,7 @@ namespace bjit
             }
             if (reference.Reports < ReportedRuns)
             {
-                m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: [0x{:08X}] lowered {} interpreted {}", m_Block, address, stored.At, hexOf({ actual, stored.Size }), hexOf({ stored.After.data(), stored.Size }));
+                m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X} → 0x{:08X}: [0x{:08X}] lowered {} interpreted {}{}", m_Block, address, stored.At, hexOf({ actual, stored.Size }), hexOf({ stored.After.data(), stored.Size }), vendorOf(reference));
             }
             std::memcpy(actual, stored.After.data(), stored.Size);
             GuestWrites::note(stored.At, stored.Size);

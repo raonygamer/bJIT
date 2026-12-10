@@ -207,6 +207,10 @@ namespace bjit::lower
         bool FoldsAddress = false;
         bool FoldsUnmarkedAddress = false;
         std::uint8_t Unread = 0;
+        // Whether its instruction's result is the vendor's in its last bits, as the x87's
+        // transcendentals are, where the interpreter's handler gives one of its own: the
+        // block it is in differs from the interpreter's there, and Covered::Vendor says so.
+        bool Vendor = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

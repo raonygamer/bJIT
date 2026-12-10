@@ -25,6 +25,9 @@ namespace bjit::lower::amd64
         // Where it leaves with the state at its homes, as directly translated code does:
         // from a linked exit's jump, until the dispatcher links it.
         void* ExitStub = nullptr;
+        // The exit stub's entry that stores the status flags from the host's first; null
+        // where the stubs have none, and the code stores them itself.
+        void* ExitStatusStub = nullptr;
         // Where a hooked instruction goes first, as the direct translator's does.
         void* HookStub = nullptr;
         // What a copy of the x87 stack to the context and from it calls: the stubs'

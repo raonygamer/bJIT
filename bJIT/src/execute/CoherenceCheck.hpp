@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -58,7 +59,12 @@ namespace bjit
             bool ReadUnspecified = false;
             // The bIL Block was prepared from, where blocks that differ are captured.
             std::optional<bil::Block> Code;
+            // TranslatedBlock::Vendor of the block checked.
+            bool Vendor = false;
         };
+
+        // What a line of a difference ends with, where the block is TranslatedBlock::Vendor.
+        static std::string_view vendorOf(const Reference& reference) noexcept;
 
         // A store of the interpreter's: where, and what it left there.
         struct Stored

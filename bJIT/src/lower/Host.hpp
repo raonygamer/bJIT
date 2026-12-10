@@ -176,8 +176,10 @@ namespace bjit::lower
         // its values has one, and else the first that has none. By the block alone, and
         // its markers, for what a hook or a watch may change between two operations. An
         // operation with a role is covered by a form that is in place, Form::InPlace.
-        // None where the host has no such home.
-        std::expected<StackCover, StackRefusal> (*CoverStack)(const bil::Block& code, std::span<const Marker> markers) = nullptr;
+        // Transcendentals have roles only where transcendentals says, by the host's own
+        // instructions, whose results are the vendor's: LoweringOptimization's. None where
+        // the host has no such home.
+        std::expected<StackCover, StackRefusal> (*CoverStack)(const bil::Block& code, std::span<const Marker> markers, bool transcendentals) = nullptr;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

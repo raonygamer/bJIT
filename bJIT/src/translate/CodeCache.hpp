@@ -123,6 +123,10 @@ namespace bjit
         // the last, invalidated with it: where its call's return goes on, whose
         // instructions write the flags before they read them. Empty where none.
         std::pair<Address, Address> Decided{};
+        // Where it is lowered, whether its code computes with an instruction of the
+        // host's whose result is the vendor's in its last bits, Form::Vendor: the
+        // coherence check counts what differs in it apart.
+        bool Vendor = false;
     };
 
     // What the host code at a program counter is to the fault handler: the guest

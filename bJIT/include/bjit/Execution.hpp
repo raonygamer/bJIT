@@ -87,8 +87,12 @@ namespace bjit
     BJIT_API CoherenceReference coherenceReference() noexcept;
 
     // How many checked runs of blocks, in the whole process, left state or memory that
-    // differed from the reference's.
+    // differed from the reference's: but those of blocks whose code computes with an
+    // instruction of the host's whose result is the vendor's in its last bits, as the
+    // x87's transcendentals are (LoweringOptimization::Transcendentals), which
+    // coherenceVendorDifferences counts. Both are logged.
     BJIT_API std::uint64_t coherenceDifferences() noexcept;
+    BJIT_API std::uint64_t coherenceVendorDifferences() noexcept;
 
     // How many runs of blocks, in the whole process, were checked against the reference:
     // none where nothing was checked, which no difference then tells of.
@@ -229,11 +233,18 @@ namespace bjit
         // An x87 entry computed with the top, the top dropped right after, the x87's
         // popping form: fmulp st(i), st0. Without it, the computation and fstp st0.
         Popped = 1u << 23,
+        // With InPlace, the x87's transcendentals computed on the host's stack by the
+        // host's own instructions, fsin, fcos, fsincos, fptan, f2xm1, fyl2x, fyl2xp1 and
+        // fpatan, as the guest's code does them: their last bits are the vendor's, not
+        // the interpreter's, and the coherence check counts what differs in such a block
+        // apart. Without it, the interpreter's handlers compute them, and a block with
+        // one stores the stack.
+        Transcendentals = 1u << 24,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

@@ -100,7 +100,7 @@ namespace bjit
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 24> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped" };
+        constexpr std::array<std::string_view, 25> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
@@ -276,7 +276,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion());
         if (Cache.describing())
         {
             describeCode();

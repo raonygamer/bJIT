@@ -349,6 +349,22 @@ namespace bjit::lower::amd64
         AbsoluteEntry,
         SquareRootEntry,
         RoundEntry,
+        // The top becomes itself scaled by entry 1 truncated to an integer, fscale's;
+        // its sine, its cosine, and its 2 to the power less one, rounded as the control
+        // word says, the vendor's in their last bits; its tangent, with 1 pushed after
+        // it, and its sine, with its cosine pushed after it, the same. And entry 1
+        // becomes itself times the base 2 logarithm of the top, or of the top plus one,
+        // or its arctangent over the top, and the top is popped, the same: fyl2x,
+        // fyl2xp1 and fpatan.
+        ScaleEntry,
+        SineEntry,
+        CosineEntry,
+        ExponentEntry,
+        TangentEntry,
+        SineCosineEntry,
+        LogarithmEntry,
+        LogarithmPlusOneEntry,
+        ArctangentEntry,
         // The flags become those of the top against the entry the immediate operand 1
         // numbers, as CompareFloats' are.
         CompareEntry,

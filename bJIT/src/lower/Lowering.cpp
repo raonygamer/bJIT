@@ -85,7 +85,7 @@ namespace bjit::lower
             {
                 return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = std::nullopt };
             }
-            auto roles = source.Target.CoverStack(source.Code, markers);
+            auto roles = source.Target.CoverStack(source.Code, markers, has(optimizations, LoweringOptimization::Transcendentals));
             if (!roles)
             {
                 return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = roles.error() };
@@ -125,7 +125,7 @@ namespace bjit::lower
         {
             return std::unexpected(std::move(covered.error()));
         }
-        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Stages = {} };
+        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Vendor = covered->Vendor, .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         stages.next(TranslationStage::Verify);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))

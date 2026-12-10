@@ -255,7 +255,7 @@ namespace bjit
     {
     }
 
-    std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 10> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -265,11 +265,16 @@ namespace bjit
         };
         return {
             part("bjit_enter", reinterpret_cast<const void*>(m_Enter), m_Exit),
+            part("bjit_exit_status", m_Exit, m_Exit),
             part("bjit_exit", m_Exit, m_Miss),
             part("bjit_indirect_miss", m_Miss, m_Sentinel),
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
             part("bjit_call_stub", m_Call, m_End),
+            // None here: the guest's x87 stack is never the host's.
+            part("bjit_leave", m_End, m_End),
+            part("bjit_store_stack", m_End, m_End),
+            part("bjit_load_stack", m_End, m_End),
         };
     }
 }

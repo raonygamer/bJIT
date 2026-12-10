@@ -327,6 +327,13 @@ namespace bjit
         a.call(field(offsetof(ThreadContext, Target), 8));
         a.jmp(sentinel);
 
+        // exitStatus: as exit, the status flags still in the host's; R14 is free.
+        Label exitStatus = a.new_label();
+        if (status)
+        {
+            a.bind(exitStatus);
+            storeStatus(a, x86::r14);
+        }
         // exit: R15 is the context, the guest's registers are live.
         a.bind(exit);
         storeRegisters(a);
@@ -541,6 +548,7 @@ namespace bjit
         ExecutionStubTable stubs;
         stubs.m_Enter = reinterpret_cast<EnterFunction>(base);
         stubs.m_Exit = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exit);
+        stubs.m_ExitStatus = status ? static_cast<std::uint8_t*>(base) + code.label_offset_from_base(exitStatus) : nullptr;
         stubs.m_Miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
         stubs.m_Sentinel = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(sentinel);
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
@@ -564,7 +572,7 @@ namespace bjit
         }
     }
 
-    std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 10> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -573,12 +581,17 @@ namespace bjit
             return Part{ name, from, reinterpret_cast<std::uintptr_t>(end) - from };
         };
         return {
-            part("bjit_enter", reinterpret_cast<const void*>(m_Enter), m_Exit),
+            part("bjit_enter", reinterpret_cast<const void*>(m_Enter), m_ExitStatus != nullptr ? m_ExitStatus : m_Exit),
+            part("bjit_exit_status", m_ExitStatus != nullptr ? m_ExitStatus : m_Exit, m_Exit),
             part("bjit_exit", m_Exit, m_Miss),
             part("bjit_indirect_miss", m_Miss, m_Sentinel),
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
-            part("bjit_call_stub", m_Call, m_End),
+            part("bjit_call_stub", m_Call, m_Leave),
+            part("bjit_leave", m_Leave, m_StoreStack),
+            part("bjit_store_stack", m_StoreStack, m_LoadStack),
+            // And the thunks the dispatcher calls, which keep the x87 the same ways.
+            part("bjit_load_stack", m_LoadStack, m_End),
         };
     }
 }

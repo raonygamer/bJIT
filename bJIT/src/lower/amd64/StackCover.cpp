@@ -22,10 +22,11 @@ namespace bjit::lower::amd64
         class StackCovering
         {
         public:
-            StackCovering(const bil::Block& code, std::span<const Marker> markers, const bil::SlotArray& stack) :
+            StackCovering(const bil::Block& code, std::span<const Marker> markers, const bil::SlotArray& stack, bool transcendentals) :
                 m_Code(code),
                 m_Markers(markers),
                 m_Stack(stack),
+                m_Transcendentals(transcendentals),
                 m_Uses(code.Operations.size(), 0),
                 m_Taken(code.Operations.size(), 0),
                 m_Roles(code.Operations.size(), NoStackRole)
@@ -188,13 +189,29 @@ namespace bjit::lower::amd64
                 return operation.DataType == bil::Type::F80 && std::ranges::find(Unary, operation.Code) != Unary.end();
             }
 
+            // The f80 functions the x87 has an instruction of, on the top or on the
+            // top and entry 1.
+            static bool isFunction(const bil::Operation& operation)
+            {
+                constexpr std::array Function = { bil::Opcode::FSin, bil::Opcode::FCos, bil::Opcode::FTan, bil::Opcode::FExp2, bil::Opcode::FLog2, bil::Opcode::FAtan2, bil::Opcode::FScale };
+                return operation.DataType == bil::Type::F80 && std::ranges::find(Function, operation.Code) != Function.end();
+            }
+
+            // The f80 one, which fptan pushes and f2xm1 and fyl2xp1 add.
+            static bool isOne(const bil::Operation& operation)
+            {
+                constexpr std::uint64_t Integer = std::uint64_t{ 1 } << 63;
+                constexpr std::uint32_t Exponent = 0x3FFF;
+                return isConstant(operation) && operation.Immediate == Integer && operation.Auxiliary == Exponent;
+            }
+
             // Whether the operation's value is nowhere of its own: an entry where it
             // is, one a push makes of what it reads, and one computed on an entry,
             // each taken by the roots that read it.
             bool isTaken(const bil::Operation& operation) const
             {
                 const bool entry = operation.Code == bil::Opcode::GetStateFromTop && namesStack(operation, m_Stack);
-                return entry || widens(operation) || converts(operation) || isConstant(operation) || isBinary(operation) || isUnary(operation);
+                return entry || widens(operation) || converts(operation) || isConstant(operation) || isBinary(operation) || isUnary(operation) || isFunction(operation);
             }
 
             // What the x87's arithmetic takes from memory beside an entry: an f32 or
@@ -309,7 +326,8 @@ namespace bjit::lower::amd64
 
             // Entry written becomes what the x87 computes on it, where its operands
             // are entries as they are at index, the top among them, or what it takes
-            // from memory.
+            // from memory; or a function of the x87's of the top, or of the top and
+            // entry 1.
             std::optional<StackIdiom> compute(std::uint32_t index)
             {
                 const std::uint32_t written = at(index).Auxiliary;
@@ -318,6 +336,16 @@ namespace bjit::lower::amd64
                 if (value >= index)
                 {
                     return std::nullopt;
+                }
+                const bool logarithm = computed.Code == bil::Opcode::FMul && computed.DataType == bil::Type::F80 && at(computed.Operands[1]).Code == bil::Opcode::FLog2;
+                if (written == 1 && (logarithm || computed.Code == bil::Opcode::FAtan2))
+                {
+                    return intoSecond(index);
+                }
+                const bool exponent = computed.Code == bil::Opcode::FSub && computed.DataType == bil::Type::F80 && at(computed.Operands[0]).Code == bil::Opcode::FExp2;
+                if (isFunction(computed) || exponent)
+                {
+                    return written == 0 ? function(index) : std::nullopt;
                 }
                 if (isUnary(computed))
                 {
@@ -365,6 +393,144 @@ namespace bjit::lower::amd64
                     take(value);
                 }
                 return idiom;
+            }
+
+            // The next operation of the stack after index, where it is one of Code that
+            // has no role yet, which nothing between sees.
+            std::optional<std::uint32_t> nextQuiet(std::uint32_t index, bil::Opcode code) const
+            {
+                const std::uint32_t next = nextOfStack(index);
+                if (next == m_Code.Operations.size() || at(next).Code != code || !namesStack(at(next), m_Stack) || m_Roles[next] != NoStackRole || !isQuiet(index, next))
+                {
+                    return std::nullopt;
+                }
+                return next;
+            }
+
+            // The top becomes what the x87 computes of it, or of it and entry 1, as
+            // they are at index: fscale; and with transcendentals, fsin, fcos, f2xm1,
+            // and fptan and fsincos, with the push after them theirs.
+            std::optional<StackIdiom> function(std::uint32_t index)
+            {
+                const std::uint32_t value = at(index).Operands[0];
+                const bil::Operation& computed = at(value);
+                const std::uint32_t operand = computed.Operands[0];
+                if (computed.Code == bil::Opcode::FScale)
+                {
+                    if (entryAt(operand, index) != 0u || entryAt(computed.Operands[1], index) != 1u)
+                    {
+                        return std::nullopt;
+                    }
+                    take(operand);
+                    take(computed.Operands[1]);
+                    take(value);
+                    return StackIdiom::ScaleTop;
+                }
+                if (!m_Transcendentals)
+                {
+                    return std::nullopt;
+                }
+                // f2xm1: the top's 2 to the power, less one.
+                if (computed.Code == bil::Opcode::FSub)
+                {
+                    const bil::Operation& power = at(operand);
+                    if (power.DataType != bil::Type::F80 || entryAt(power.Operands[0], index) != 0u || !isOne(at(computed.Operands[1])))
+                    {
+                        return std::nullopt;
+                    }
+                    take(power.Operands[0]);
+                    take(operand);
+                    take(computed.Operands[1]);
+                    take(value);
+                    return StackIdiom::TranscendentalTop;
+                }
+                if (entryAt(operand, index) != 0u || computed.Code == bil::Opcode::FExp2 || computed.Code == bil::Opcode::FLog2 || computed.Code == bil::Opcode::FAtan2)
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> push = nextQuiet(index, bil::Opcode::PushState);
+                const std::optional<std::uint32_t> pushed = push ? std::optional(at(*push).Operands[0]) : std::nullopt;
+                if (computed.Code == bil::Opcode::FTan)
+                {
+                    if (!pushed || !isOne(at(*pushed)))
+                    {
+                        return std::nullopt;
+                    }
+                    take(operand);
+                    take(value);
+                    take(*pushed);
+                    m_Roles[*push] = roleOf(StackIdiom::Pushed);
+                    return StackIdiom::TangentPushing;
+                }
+                take(operand);
+                take(value);
+                const bool cosine = pushed && computed.Code == bil::Opcode::FSin && at(*pushed).Code == bil::Opcode::FCos && at(*pushed).DataType == bil::Type::F80 && at(*pushed).Operands[0] == operand;
+                if (!cosine)
+                {
+                    return StackIdiom::TranscendentalTop;
+                }
+                take(operand);
+                take(*pushed);
+                m_Roles[*push] = roleOf(StackIdiom::Pushed);
+                return StackIdiom::SineCosinePushing;
+            }
+
+            // With transcendentals, entry 1 becomes what the x87 computes of it and the
+            // top, as they are at index, and the next operation of the stack pops the
+            // top, as fyl2x, fyl2xp1 and fpatan do.
+            std::optional<StackIdiom> intoSecond(std::uint32_t index)
+            {
+                const std::uint32_t value = at(index).Operands[0];
+                const bil::Operation& computed = at(value);
+                const std::optional<std::uint32_t> pop = nextQuiet(index, bil::Opcode::PopState);
+                if (!m_Transcendentals || !pop || computed.DataType != bil::Type::F80 || entryAt(computed.Operands[0], index) != 1u)
+                {
+                    return std::nullopt;
+                }
+                std::array<std::uint32_t, 4> read{};
+                std::uint32_t count = 0;
+                if (computed.Code == bil::Opcode::FAtan2)
+                {
+                    if (entryAt(computed.Operands[1], index) != 0u)
+                    {
+                        return std::nullopt;
+                    }
+                    read[count++] = computed.Operands[1];
+                }
+                else if (computed.Code == bil::Opcode::FMul && at(computed.Operands[1]).Code == bil::Opcode::FLog2)
+                {
+                    const std::uint32_t logarithm = computed.Operands[1];
+                    const std::uint32_t argument = at(logarithm).Operands[0];
+                    read[count++] = logarithm;
+                    const bil::Operation& added = at(argument);
+                    // fyl2xp1: of the top plus one.
+                    if (added.Code == bil::Opcode::FAdd && added.DataType == bil::Type::F80 && entryAt(added.Operands[0], index) == 0u && isOne(at(added.Operands[1])))
+                    {
+                        read[count++] = argument;
+                        read[count++] = added.Operands[0];
+                        read[count++] = added.Operands[1];
+                    }
+                    else if (entryAt(argument, index) == 0u)
+                    {
+                        read[count++] = argument;
+                    }
+                    else
+                    {
+                        return std::nullopt;
+                    }
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+                take(computed.Operands[0]);
+                for (std::uint32_t i = 0; i < count; i++)
+                {
+                    take(read[i]);
+                }
+                take(value);
+                m_Roles[*pop] = roleOf(StackIdiom::Popped);
+                return StackIdiom::IntoSecondPopping;
             }
 
             // Two entries compared, one of them the top, as they are at index; or the
@@ -472,6 +638,7 @@ namespace bjit::lower::amd64
             const bil::Block& m_Code;
             std::span<const Marker> m_Markers;
             const bil::SlotArray& m_Stack;
+            const bool m_Transcendentals;
             // How many operands of the block's operations each value is, and how many
             // of those an idiom's root reads in place.
             std::vector<std::uint32_t> m_Uses;
@@ -528,13 +695,13 @@ namespace bjit::lower::amd64
         }
     }
 
-    std::expected<StackCover, StackRefusal> coverStack(const bil::Block& code, std::span<const Marker> markers)
+    std::expected<StackCover, StackRefusal> coverStack(const bil::Block& code, std::span<const Marker> markers, bool transcendentals)
     {
         const bil::SlotArray* const stack = stackOf(code, host(false));
         if (stack == nullptr)
         {
             return std::unexpected(StackRefusal{ .Operation = NoOperation, .Reason = NoStack });
         }
-        return StackCovering(code, markers, *stack).run();
+        return StackCovering(code, markers, *stack, transcendentals).run();
     }
 }

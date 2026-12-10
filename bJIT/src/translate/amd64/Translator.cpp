@@ -2128,7 +2128,7 @@ namespace bjit
                 }
             }
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0 });
+        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0 });
         if (!encoding)
         {
             return failed(encoding.error());
@@ -2145,7 +2145,7 @@ namespace bjit
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the lowering of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         timing.stop();
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = std::move(encoding->ReturnChecks), .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses), .Probes = std::move(encoding->Probes), .Decided = decided };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = std::move(encoding->ReturnChecks), .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses), .Probes = std::move(encoding->Probes), .Decided = decided, .Vendor = lowering->Vendor };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;

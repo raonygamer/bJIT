@@ -91,6 +91,14 @@ namespace bjit
             return m_Exit;
         }
 
+        // With EdgeFlags::Status: as exitAddress, but with the status flags still in the
+        // host's, which it stores into the context's EFLAGS first, its other bits kept.
+        // Null otherwise.
+        void* exitStatusAddress() const noexcept
+        {
+            return m_ExitStatus;
+        }
+
         // Where indirect branches go when the target is not in the table: see BlockLinker.
         void* missAddress() const noexcept
         {
@@ -192,7 +200,7 @@ namespace bjit
         };
 
         // The stubs' code, by part.
-        std::array<Part, 6> parts() const noexcept;
+        std::array<Part, 10> parts() const noexcept;
 
     private:
         using StackFunction = void (*)(ThreadContext*);
@@ -204,6 +212,7 @@ namespace bjit
         SnapshotFunction m_SetAsideStack = nullptr;
         SnapshotFunction m_RestoreStack = nullptr;
         void* m_Exit = nullptr;
+        void* m_ExitStatus = nullptr;
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
         void* m_Call = nullptr;

@@ -40,6 +40,9 @@ namespace bjit::lower
         std::uint32_t GenericForms = 0;
         // Where the block has the guest's stack that the host keeps in its own.
         StackResidence Stack = StackResidence::Context;
+        // Whether a form it took is Form::Vendor: its results may differ from the
+        // interpreter's in their last bits.
+        bool Vendor = false;
         // The block after each stage that changed it, where they were asked for.
         std::vector<StageText> Stages;
     };

@@ -18,6 +18,8 @@ namespace bjit::lower
         std::uint32_t GenericForms = 0;
         // Which of the source's operations those are, in order.
         std::vector<std::uint32_t> GenericOperations;
+        // Whether a form it took is Form::Vendor.
+        bool Vendor = false;
     };
 
     // Whether forms has a form that is in place for every operation that has a role on

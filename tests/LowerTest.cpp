@@ -2710,8 +2710,11 @@ namespace bjit::tests
                 bool Resident;
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
+                // Whether its instructions are the vendor's in their last bits, which the
+                // interpreter's are not: resident only with Transcendentals.
+                bool Vendor = false;
             };
-            constexpr std::array<Case, 50> CaseTable = { {
+            constexpr std::array<Case, 59> CaseTable = { {
                 // fcomip st0, st1 as the lifter makes it: EFLAGS of the two, then a pop.
                 { [](bil::Builder& b)
             {
@@ -3157,6 +3160,76 @@ namespace bjit::tests
                 b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
             },
                   true, 1 },
+                // fscale: the top scaled by entry 1, exactly.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.binary(bil::Opcode::FScale, b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1)));
+            },
+                  true, 1 },
+                // fsin as the lifter makes it: the top's sine, and C0 to C3 cleared.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FSin, b.getStateFromTop(Stack, 0)));
+                for (std::uint32_t bit = 0; bit < 4; bit++)
+                {
+                    b.setState(lift::slots::C0 + bit, b.constant(bil::Type::I1, 0));
+                }
+            },
+                  true, 1, true },
+                // f2xm1: 2 to the power of the top, less one, rounded by the control word.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value power = b.unary(bil::Opcode::FExp2, b.getStateFromTop(Stack, 0));
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { power, b.constant80(0x8000000000000000, 0x3FFF), control }));
+            },
+                  true, 1, true },
+                // fptan: the tangent, then 1 pushed, one instruction.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FTan, b.getStateFromTop(Stack, 0)));
+                b.pushState(Stack, b.constant80(0x8000000000000000, 0x3FFF));
+            },
+                  true, 1, true },
+                // fsincos: the sine, then the cosine of the same pushed.
+                { [](bil::Builder& b)
+            {
+                const bil::Value angle = b.getStateFromTop(Stack, 0);
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FSin, angle));
+                b.pushState(Stack, b.unary(bil::Opcode::FCos, angle));
+            },
+                  true, 1, true },
+                // fyl2x: entry 1 times the top's base 2 logarithm, then the top popped.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value logarithm = b.unary(bil::Opcode::FLog2, b.getStateFromTop(Stack, 0));
+                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 1), logarithm, control }));
+                b.popState(Stack, 1);
+            },
+                  true, 1, true },
+                // fyl2xp1: of the top plus one.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value added = b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.constant80(0x8000000000000000, 0x3FFF), control });
+                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 1), b.unary(bil::Opcode::FLog2, added), control }));
+                b.popState(Stack, 1);
+            },
+                  true, 1, true },
+                // fpatan: entry 1's arctangent over the top, popped.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 1, b.binary(bil::Opcode::FAtan2, b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 0)));
+                b.popState(Stack, 1);
+            },
+                  true, 1, true },
+                // The tangent with nothing pushed after it has no instruction in place.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FTan, b.getStateFromTop(Stack, 0)));
+            },
+                  false, 0 },
             } };
             const auto isEntry = [](const Instruction& instruction)
             {
@@ -3195,7 +3268,16 @@ namespace bjit::tests
                     // Without the two, and without forms, it is the context's.
                     const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log, false);
                     held = held && plain && plain->Stack == StackResidence::Context;
-                    held = held && !both.difference(block, start, amd64::forms()).has_value();
+                    // A vendor's, only with Transcendentals; its last bits are the host's.
+                    if (made.Vendor)
+                    {
+                        constexpr LoweringOptimizations Exact = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transcendentals);
+                        held = held && lowering && lowering->Vendor && !residesInPlace(source, std::span(&marker, 1), amd64::forms(), Exact, log);
+                    }
+                    else
+                    {
+                        held = held && lowering && !lowering->Vendor && !both.difference(block, start, amd64::forms()).has_value();
+                    }
                 }
                 failures += held ? 0 : 1;
             }

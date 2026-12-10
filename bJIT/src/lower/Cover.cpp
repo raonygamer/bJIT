@@ -618,6 +618,7 @@ namespace bjit::lower
                 continue;
             }
             form->Expand(source, index, target);
+            covered.Vendor = covered.Vendor || form->Vendor;
             if (form == &GenericForm)
             {
                 covered.GenericForms++;

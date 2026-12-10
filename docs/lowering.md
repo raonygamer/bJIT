@@ -49,7 +49,9 @@ or plain decisions with better ones.
   and an exchange of the top with an entry, and since 5b-4d a comparison of the top with
   an entry and a read of the stack's top, and since 5b-4e of the top with memory, by
   `fcom` or `ficom` and the status word's condition bits, and since 5b-4f the top made an
-  integer, by `fist`, or `fistp` and `fisttp` with the guest's pop; any other block is stored as before, and the
+  integer, by `fist`, or `fistp` and `fisttp` with the guest's pop, and the x87's functions,
+  `fscale` and, with `LoweringOptimization::Transcendentals` (`--without=transcendentals`),
+  the transcendentals, the vendor's in their last bits; any other block is stored as before, and the
   log's `stack` lines say what refused it. Both are among the defaults since host code
   declares what it does to the x87 (`X87Use`). An entry computed with the top and the top
   dropped right after are the x87's popping form, `fmulp st(i), st0`, with
@@ -999,6 +1001,21 @@ exchange's writes. An integer read back is zero-extended to the whole register. 
 such a pop the block is stored: pushing a copy to pop it again takes an entry the guest
 never did, which a full stack has not.
 
+The x87's functions are its own instructions, which compute in place: `fscale` of the top
+by entry 1, exactly; and with `LoweringOptimization::Transcendentals`
+(`--without=transcendentals`), `fsin`, `fcos` and `f2xm1` of the top
+(`set[0] = fsub(fexp2(get[0]), 1)`), `fptan` and `fsincos`, whose push of 1, or of the
+cosine of the same angle, is the guest's next operation of the stack (`Pushed`), and
+`fyl2x`, `fyl2xp1` and `fpatan`, which write entry 1 and pop the top, the guest's pop
+`Popped` as a conversion's is. Each under the guest's control word, the host's. Their
+last bits are the vendor's: the interpreter computes the transcendentals as f64s, the
+host as the x87 it is, as directly translated code does. A form says so (`Form::Vendor`),
+the block says so (`TranslatedBlock::Vendor`), and the coherence check logs what differs
+in such a block, `vendor's`, and counts it apart (`coherenceVendorDifferences`), so that
+the gate fails only on what is exact. Without the switch, they are the handlers', and a
+block with one is stored, which costs an `fnsave` and an `frstor` each run: the intro's
+video decoder runs one in its inner loop.
+
 A value a push makes an entry of, an f80 made of a
 narrower float or an integer, or a constant, is taken by the push as an entry read is:
 it is nowhere, and the push's instruction makes it of what it is made of. So is what is
@@ -1013,8 +1030,7 @@ may take them in place, asks the lowering whether the block is resident
 block is lowered from what the passes make of the state operations, as before.
 
 **What makes a block stored.** An operation of the stack with no idiom: a handler that
-computes with an f80 (the transcendentals, until 6 gives them the host's instructions),
-a state operation of FPUTop, FPUTags or the registers, a value that needs a register of
+computes with an f80 (the transcendentals without `Transcendentals`, `fprem`), a state operation of FPUTop, FPUTags or the registers, a value that needs a register of
 the stack to be in (a copy between two entries neither of which is the top). Should the
 census ask for those, temporaries come after: in a register the block knows empty,
 because the guest popped it or is about to push it.

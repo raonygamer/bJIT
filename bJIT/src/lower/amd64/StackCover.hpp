@@ -56,7 +56,8 @@ namespace bjit::lower::amd64
         CompareInteger,
         // ftoi of the top rounded by the control word's RC, of 16 or 32 bits; of any,
         // where the next operation of the stack pops it; and ftoi of the top itself,
-        // truncated, so. Popped is that pop's: the instruction of the ftoi pops.
+        // truncated, so. Popped is that pop's: the instruction of the ftoi pops, as
+        // IntoSecondPopping's does.
         ConvertTop,
         ConvertTopPopped,
         TruncateTopPopped,
@@ -64,6 +65,25 @@ namespace bjit::lower::amd64
         // getstate of the stack's top: the host's, which is the guest's, read from
         // the status word.
         ReadTop,
+        // setstatefromtop of the top's value made the top scaled by entry 1's, truncated
+        // to an integer, as fscale makes it.
+        ScaleTop,
+        // With transcendentals, those of the host's own instructions, the vendor's in
+        // their last bits. setstatefromtop of the top's sine, cosine, or its 2 to the
+        // power less one, rounded by the control word: fsin, fcos, f2xm1.
+        TranscendentalTop,
+        // setstatefromtop of the top's tangent, or its sine, with the next operation of
+        // the stack a push of 1, or of the cosine of what the sine is of, which nothing
+        // between sees: fptan and fsincos, which push those. Pushed is that push's.
+        TangentPushing,
+        SineCosinePushing,
+        Pushed,
+        // setstatefromtop of entry 1's value made the product of entry 1 and the base 2
+        // logarithm of the top, or of the top plus one, or the arctangent of entry 1 over
+        // the top, rounded by the control word, with the next operation of the stack a
+        // pop of the top, which nothing between sees: fyl2x, fyl2xp1 and fpatan, which
+        // pop it. The pop's role is Popped.
+        IntoSecondPopping,
     };
 
     constexpr StackRole roleOf(StackIdiom idiom) noexcept
@@ -72,5 +92,5 @@ namespace bjit::lower::amd64
     }
 
     // Host::CoverStack, amd64's.
-    std::expected<StackCover, StackRefusal> coverStack(const bil::Block& code, std::span<const Marker> markers);
+    std::expected<StackCover, StackRefusal> coverStack(const bil::Block& code, std::span<const Marker> markers, bool transcendentals);
 }

@@ -254,6 +254,15 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFabs,
             x86::Inst::kIdFsqrt,
             x86::Inst::kIdFrndint,
+            x86::Inst::kIdFscale,
+            x86::Inst::kIdFsin,
+            x86::Inst::kIdFcos,
+            x86::Inst::kIdF2xm1,
+            x86::Inst::kIdFptan,
+            x86::Inst::kIdFsincos,
+            x86::Inst::kIdFyl2x,
+            x86::Inst::kIdFyl2xp1,
+            x86::Inst::kIdFpatan,
             x86::Inst::kIdFucomi,
             x86::Inst::kIdFcom,
             x86::Inst::kIdFicom,
@@ -851,10 +860,13 @@ namespace bjit::lower::amd64
 
             // Leaves for the dispatcher by the exit stub, to address, with where the jump
             // or the call the dispatcher links is: the status flags, which the host's hold,
-            // stored first, the context's other bits of EFLAGS kept.
+            // stored first, the context's other bits of EFLAGS kept, by the stub's entry
+            // that does, where it has one. Only until the exit is linked: then the jump goes
+            // to the next block, the flags still in the host's.
             void leaveToLink(Address address, const Label& site)
             {
-                if (m_Status)
+                const bool stubStores = m_Status && m_Environment.ExitStatusStub != nullptr;
+                if (m_Status && !stubStores)
                 {
                     m_Assembler.pushfq();
                     m_Assembler.pop(Scratch);
@@ -865,7 +877,7 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), address);
                 m_Assembler.lea(Scratch, x86::ptr(site));
                 m_Assembler.mov(contextField(offsetof(ThreadContext, ExitLink), 8), Scratch);
-                m_Assembler.jmp(imm(m_Environment.ExitStub));
+                m_Assembler.jmp(imm(stubStores ? m_Environment.ExitStatusStub : m_Environment.ExitStub));
             }
 
             // The jump the dispatcher links, with the frame dropped: E9 and a displacement

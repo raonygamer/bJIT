@@ -2510,6 +2510,67 @@ namespace bjit::lower::amd64
             entry(target, found->Instruction, index);
         }
 
+        // Whether the top's function the x87 computes rounds as the guest's control word
+        // as it is at index says, where the bIL has it rounded: f2xm1's subtraction, and
+        // fyl2x's and fyl2xp1's product and fyl2xp1's sum.
+        bool computesFunction(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& computed = computedAt(source, index);
+            const HostRegister control = source.Target.FloatControl.Register;
+            if (computed.Code == bil::Opcode::FSub || computed.Code == bil::Opcode::FMul)
+            {
+                if (!isControlAt(source, control, computed.Operands[2], index))
+                {
+                    return false;
+                }
+            }
+            if (computed.Code == bil::Opcode::FMul)
+            {
+                const bil::Operation& argument = source.Code.Operations[source.Code.Operations[computed.Operands[1]].Operands[0]];
+                return argument.Code != bil::Opcode::FAdd || isControlAt(source, control, argument.Operands[2], index);
+            }
+            return true;
+        }
+
+        template <StackRole Role>
+        bool computesFunctionAs(const CoverSource& source, std::uint32_t index)
+        {
+            return hasRole<Role>(source, index) && computesFunction(source, index);
+        }
+
+        // The x87's instruction of the function, by what is computed: of the top, or of
+        // the top and entry 1.
+        Code functionOf(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& computed = computedAt(source, index);
+            switch (computed.Code)
+            {
+            case bil::Opcode::FScale:
+                return Code::ScaleEntry;
+            case bil::Opcode::FSin:
+                return hasRole<roleOf(StackIdiom::SineCosinePushing)>(source, index) ? Code::SineCosineEntry : Code::SineEntry;
+            case bil::Opcode::FCos:
+                return Code::CosineEntry;
+            case bil::Opcode::FTan:
+                return Code::TangentEntry;
+            case bil::Opcode::FSub:
+                return Code::ExponentEntry;
+            case bil::Opcode::FAtan2:
+                return Code::ArctangentEntry;
+            default:
+                break;
+            }
+            const bil::Operation& logarithm = source.Code.Operations[computed.Operands[1]];
+            return source.Code.Operations[logarithm.Operands[0]].Code == bil::Opcode::FAdd ? Code::LogarithmPlusOneEntry : Code::LogarithmEntry;
+        }
+
+        // The function computed in place, under the guest's control word, the host's.
+        void expandFunction(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            entry(target, functionOf(source, index), index);
+        }
+
         // The instruction of the entry written that computes the value with the other
         // operand as Other is, Reversed where the top is first and not written, or
         // written and second.
@@ -2662,7 +2723,8 @@ namespace bjit::lower::amd64
             { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
             { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true },
             { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true },
-            { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true }
+            { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true },
+            { .Name = "fptan'd, fsincos'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Pushed)>, .Expand = &expandTaken, .InPlace = true }
         };
         constexpr Form SetStateFromTopFormTable[] = {
             { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true },
@@ -2674,8 +2736,15 @@ namespace bjit::lower::amd64
             { .Name = "fop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloat)>, .Expand = &expandComputeEntry<EntryOperand::Float, false>, .InPlace = true },
             { .Name = "fopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloatReversed)>, .Expand = &expandComputeEntry<EntryOperand::Float, true>, .InPlace = true },
             { .Name = "fiop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeInteger)>, .Expand = &expandComputeEntry<EntryOperand::Integer, false>, .InPlace = true },
-            { .Name = "fiopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeIntegerReversed)>, .Expand = &expandComputeEntry<EntryOperand::Integer, true>, .InPlace = true }
+            { .Name = "fiopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeIntegerReversed)>, .Expand = &expandComputeEntry<EntryOperand::Integer, true>, .InPlace = true },
+            { .Name = "fscale", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::ScaleTop)>, .Expand = &expandFunction, .InPlace = true },
+            { .Name = "fsin, fcos, f2xm1", .Cost = OneInstruction, .Matches = &computesFunctionAs<roleOf(StackIdiom::TranscendentalTop)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
+            { .Name = "fptan", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::TangentPushing)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
+            { .Name = "fsincos", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::SineCosinePushing)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
+            { .Name = "fyl2x, fyl2xp1, fpatan", .Cost = OneInstruction, .Matches = &computesFunctionAs<roleOf(StackIdiom::IntoSecondPopping)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true }
         };
+        // Of what the x87's functions compute, taken where their roots compute it.
+        constexpr Form FunctionFormTable[] = { TakenForm };
 
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
@@ -3102,6 +3171,13 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FNeg) = FNegFormTable;
             at(bil::Opcode::FAbs) = FAbsFormTable;
             at(bil::Opcode::FRound) = FRoundFormTable;
+            at(bil::Opcode::FSin) = FunctionFormTable;
+            at(bil::Opcode::FCos) = FunctionFormTable;
+            at(bil::Opcode::FTan) = FunctionFormTable;
+            at(bil::Opcode::FExp2) = FunctionFormTable;
+            at(bil::Opcode::FLog2) = FunctionFormTable;
+            at(bil::Opcode::FAtan2) = FunctionFormTable;
+            at(bil::Opcode::FScale) = FunctionFormTable;
             at(bil::Opcode::FConvert) = FConvertFormTable;
             at(bil::Opcode::GetStateAt) = GetStateAtFormTable;
             at(bil::Opcode::SetStateAt) = SetStateAtFormTable;
