@@ -1307,12 +1307,91 @@ namespace bjit::lower::amd64
         constexpr Form VFMulFormTable[] = { { "mulps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::MultiplySingleLanes> } };
         constexpr Form VFDivFormTable[] = { { "divps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::DivideSingleLanes> } };
         constexpr Form VFSqrtFormTable[] = { { "sqrtps", OneInstruction, &roundsSingleLanes<1>, &expandSquareRoot<Code::SquareRootSingleLanes> } };
-        constexpr Form VMinFormTable[] = { { "minps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MinimumSingleLanes> } };
-        constexpr Form VMaxFormTable[] = { { "maxps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MaximumSingleLanes> } };
+        // Integer lanes by SSE2's instructions, which MMX's operations lift to: only the
+        // lanes amd64 has an instruction for before SSE4.1, the handler's otherwise.
+        constexpr bil::LaneFormat ByteLanes = bil::LaneFormat::I8x16;
+        constexpr bil::LaneFormat WordLanes = bil::LaneFormat::I16x8;
+        constexpr bil::LaneFormat DoublewordLanes = bil::LaneFormat::I32x4;
+        constexpr bil::LaneFormat QuadwordLanes = bil::LaneFormat::I64x2;
+        constexpr Form VMinFormTable[] = {
+            { "minps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MinimumSingleLanes> },
+            { "pminsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MinimumWords> }
+        };
+        constexpr Form VMaxFormTable[] = {
+            { "maxps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MaximumSingleLanes> },
+            { "pmaxsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MaximumWords> }
+        };
+        constexpr Form VMinUnsignedFormTable[] = { { "pminub", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::MinimumBytesUnsigned> } };
+        constexpr Form VMaxUnsignedFormTable[] = { { "pmaxub", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::MaximumBytesUnsigned> } };
+        constexpr Form VAddFormTable[] = {
+            { "paddb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytes> },
+            { "paddw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWords> },
+            { "paddd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::AddDoublewords> },
+            { "paddq", TwoInstructions, &takesLanes<QuadwordLanes>, &expandVectorBinary<Code::AddQuadwords> }
+        };
+        constexpr Form VSubFormTable[] = {
+            { "psubb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytes> },
+            { "psubw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWords> },
+            { "psubd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::SubtractDoublewords> },
+            { "psubq", TwoInstructions, &takesLanes<QuadwordLanes>, &expandVectorBinary<Code::SubtractQuadwords> }
+        };
+        constexpr Form VMulFormTable[] = { { "pmullw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsLow> } };
+        constexpr Form VMulHighFormTable[] = { { "pmulhw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsHigh> } };
+        constexpr Form VMulHighUnsignedFormTable[] = { { "pmulhuw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsHighUnsigned> } };
+        constexpr Form VMulAddPairsFormTable[] = { { "pmaddwd", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyAddWords> } };
+        constexpr Form VAddSaturateFormTable[] = {
+            { "paddsb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytesSaturated> },
+            { "paddsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWordsSaturated> }
+        };
+        constexpr Form VAddSaturateUnsignedFormTable[] = {
+            { "paddusb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytesSaturatedUnsigned> },
+            { "paddusw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWordsSaturatedUnsigned> }
+        };
+        constexpr Form VSubSaturateFormTable[] = {
+            { "psubsb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytesSaturated> },
+            { "psubsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWordsSaturated> }
+        };
+        constexpr Form VSubSaturateUnsignedFormTable[] = {
+            { "psubusb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytesSaturatedUnsigned> },
+            { "psubusw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWordsSaturatedUnsigned> }
+        };
+        constexpr Form VAverageUnsignedFormTable[] = {
+            { "pavgb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AverageBytes> },
+            { "pavgw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AverageWords> }
+        };
+        constexpr Form VSumAbsoluteDifferencesFormTable[] = { { "psadbw", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SumAbsoluteDifferences> } };
+        constexpr Form VCmpEqualFormTable[] = {
+            { "pcmpeqb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::CompareEqualBytes> },
+            { "pcmpeqw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::CompareEqualWords> },
+            { "pcmpeqd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::CompareEqualDoublewords> }
+        };
+        constexpr Form VCmpGreaterFormTable[] = {
+            { "pcmpgtb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::CompareGreaterBytes> },
+            { "pcmpgtw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::CompareGreaterWords> },
+            { "pcmpgtd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::CompareGreaterDoublewords> }
+        };
+        // By the lanes they narrow.
+        constexpr Form VPackSignedFormTable[] = {
+            { "packsswb", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::PackWordsSigned> },
+            { "packssdw", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::PackDoublewordsSigned> }
+        };
+        constexpr Form VPackUnsignedFormTable[] = { { "packuswb", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::PackWordsUnsigned> } };
         constexpr Form VFCmpFormTable[] = { { "cmpps", TwoInstructions, &takesSingleLane, &expandCompareSingleLanes } };
         constexpr Form VShuffleFormTable[] = { { "shufps", TwoInstructions, &shufflesSingleLanes, &expandShuffleSingleLanes } };
-        constexpr Form VUnpackLowFormTable[] = { { "unpcklps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackLowSingleLanes> } };
-        constexpr Form VUnpackHighFormTable[] = { { "unpckhps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackHighSingleLanes> } };
+        constexpr Form VUnpackLowFormTable[] = {
+            { "unpcklps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackLowSingleLanes> },
+            { "punpcklbw", TwoInstructions, &takesLanes<bil::LaneFormat::I8x16>, &expandVectorBinary<Code::UnpackLowBytes> },
+            { "punpcklwd", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandVectorBinary<Code::UnpackLowWords> },
+            { "punpckldq", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandVectorBinary<Code::UnpackLowDoublewords> },
+            { "punpcklqdq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandVectorBinary<Code::UnpackLowQuadwords> }
+        };
+        constexpr Form VUnpackHighFormTable[] = {
+            { "unpckhps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackHighSingleLanes> },
+            { "punpckhbw", TwoInstructions, &takesLanes<bil::LaneFormat::I8x16>, &expandVectorBinary<Code::UnpackHighBytes> },
+            { "punpckhwd", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandVectorBinary<Code::UnpackHighWords> },
+            { "punpckhdq", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandVectorBinary<Code::UnpackHighDoublewords> },
+            { "punpckhqdq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandVectorBinary<Code::UnpackHighQuadwords> }
+        };
         constexpr Form SignMaskFormTable[] = { { "movmskps", OneInstruction, &takesSingleLane, &expandSignMaskSingleLanes } };
         constexpr Form VAndFormTable[] = { { "andps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndVector> } };
         constexpr Form VOrFormTable[] = { { "orps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::OrVector> } };
@@ -1451,6 +1530,24 @@ namespace bjit::lower::amd64
             at(bil::Opcode::VFSqrt) = VFSqrtFormTable;
             at(bil::Opcode::VMin) = VMinFormTable;
             at(bil::Opcode::VMax) = VMaxFormTable;
+            at(bil::Opcode::VMinUnsigned) = VMinUnsignedFormTable;
+            at(bil::Opcode::VMaxUnsigned) = VMaxUnsignedFormTable;
+            at(bil::Opcode::VAdd) = VAddFormTable;
+            at(bil::Opcode::VSub) = VSubFormTable;
+            at(bil::Opcode::VMul) = VMulFormTable;
+            at(bil::Opcode::VMulHigh) = VMulHighFormTable;
+            at(bil::Opcode::VMulHighUnsigned) = VMulHighUnsignedFormTable;
+            at(bil::Opcode::VMulAddPairs) = VMulAddPairsFormTable;
+            at(bil::Opcode::VAddSaturate) = VAddSaturateFormTable;
+            at(bil::Opcode::VAddSaturateUnsigned) = VAddSaturateUnsignedFormTable;
+            at(bil::Opcode::VSubSaturate) = VSubSaturateFormTable;
+            at(bil::Opcode::VSubSaturateUnsigned) = VSubSaturateUnsignedFormTable;
+            at(bil::Opcode::VAverageUnsigned) = VAverageUnsignedFormTable;
+            at(bil::Opcode::VSumAbsoluteDifferences) = VSumAbsoluteDifferencesFormTable;
+            at(bil::Opcode::VCmpEqual) = VCmpEqualFormTable;
+            at(bil::Opcode::VCmpGreater) = VCmpGreaterFormTable;
+            at(bil::Opcode::VPackSigned) = VPackSignedFormTable;
+            at(bil::Opcode::VPackUnsigned) = VPackUnsignedFormTable;
             at(bil::Opcode::VFCmp) = VFCmpFormTable;
             at(bil::Opcode::VShuffle) = VShuffleFormTable;
             at(bil::Opcode::VUnpackLow) = VUnpackLowFormTable;

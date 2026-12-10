@@ -140,6 +140,66 @@ namespace bjit::lower::amd64
         // The general register operand 0 becomes the sign bits of operand 1's four f32
         // lanes, the lowest lane's lowest.
         SignMaskSingleLanes,
+        // Integer lanes of operand 0's 128 bits and operand 1's, the result in operand 0:
+        // bytes of 8 bits, words of 16, doublewords of 32 and quadwords of 64. Sums and
+        // differences that wrap.
+        AddBytes,
+        AddWords,
+        AddDoublewords,
+        AddQuadwords,
+        SubtractBytes,
+        SubtractWords,
+        SubtractDoublewords,
+        SubtractQuadwords,
+        // The low and the high word of each pair of words' product, signed, and the high
+        // word of it unsigned; and each two adjacent words' signed products summed into a
+        // doubleword.
+        MultiplyWordsLow,
+        MultiplyWordsHigh,
+        MultiplyWordsHighUnsigned,
+        MultiplyAddWords,
+        // Sums and differences held to the lane's range: signed, and unsigned.
+        AddBytesSaturated,
+        AddWordsSaturated,
+        AddBytesSaturatedUnsigned,
+        AddWordsSaturatedUnsigned,
+        SubtractBytesSaturated,
+        SubtractWordsSaturated,
+        SubtractBytesSaturatedUnsigned,
+        SubtractWordsSaturatedUnsigned,
+        // (a + b + 1) / 2, unsigned.
+        AverageBytes,
+        AverageWords,
+        // For each 64-bit half, the sum of the absolute differences of its unsigned bytes,
+        // in its low 16 bits, the rest of the half zero.
+        SumAbsoluteDifferences,
+        // All ones in a lane where operand 0's equals operand 1's, and where it is the
+        // greater, signed; zero elsewhere.
+        CompareEqualBytes,
+        CompareEqualWords,
+        CompareEqualDoublewords,
+        CompareGreaterBytes,
+        CompareGreaterWords,
+        CompareGreaterDoublewords,
+        // Operand 0's lanes then operand 1's, each narrowed to half its width, held to
+        // the signed range, and words to the unsigned range of a byte.
+        PackWordsSigned,
+        PackDoublewordsSigned,
+        PackWordsUnsigned,
+        // The lanes of operand 0's low (high) half and operand 1's, interleaved, operand
+        // 0's first.
+        UnpackLowBytes,
+        UnpackLowWords,
+        UnpackLowDoublewords,
+        UnpackHighBytes,
+        UnpackHighWords,
+        UnpackHighDoublewords,
+        UnpackHighQuadwords,
+        // The lesser and the greater of each pair of signed words, and of unsigned bytes.
+        MinimumWords,
+        MaximumWords,
+        MinimumBytesUnsigned,
+        MaximumBytesUnsigned,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

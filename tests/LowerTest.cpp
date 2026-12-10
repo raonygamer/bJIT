@@ -1427,6 +1427,67 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_IntegerLaneFormsAgree("amd64's forms of a v128's integer lanes leave what the interpreter leaves, at the ends of each lane's range", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            struct Lanewise
+            {
+                bil::Opcode Code;
+                bil::LaneFormat Lanes;
+            };
+            constexpr bil::LaneFormat Bytes = bil::LaneFormat::I8x16;
+            constexpr bil::LaneFormat Words = bil::LaneFormat::I16x8;
+            constexpr bil::LaneFormat Doublewords = bil::LaneFormat::I32x4;
+            constexpr bil::LaneFormat Quadwords = bil::LaneFormat::I64x2;
+            constexpr Lanewise OperationTable[] = {
+                { bil::Opcode::VAdd, Bytes }, { bil::Opcode::VAdd, Words }, { bil::Opcode::VAdd, Doublewords }, { bil::Opcode::VAdd, Quadwords }, { bil::Opcode::VSub, Bytes }, { bil::Opcode::VSub, Words }, { bil::Opcode::VSub, Doublewords }, { bil::Opcode::VSub, Quadwords }, { bil::Opcode::VMul, Words }, { bil::Opcode::VMulHigh, Words }, { bil::Opcode::VMulHighUnsigned, Words }, { bil::Opcode::VMulAddPairs, Words }, { bil::Opcode::VAddSaturate, Bytes }, { bil::Opcode::VAddSaturate, Words }, { bil::Opcode::VAddSaturateUnsigned, Bytes }, { bil::Opcode::VAddSaturateUnsigned, Words }, { bil::Opcode::VSubSaturate, Bytes }, { bil::Opcode::VSubSaturate, Words }, { bil::Opcode::VSubSaturateUnsigned, Bytes }, { bil::Opcode::VSubSaturateUnsigned, Words }, { bil::Opcode::VAverageUnsigned, Bytes }, { bil::Opcode::VAverageUnsigned, Words }, { bil::Opcode::VSumAbsoluteDifferences, Bytes }, { bil::Opcode::VCmpEqual, Bytes }, { bil::Opcode::VCmpEqual, Words }, { bil::Opcode::VCmpEqual, Doublewords }, { bil::Opcode::VCmpGreater, Bytes }, { bil::Opcode::VCmpGreater, Words }, { bil::Opcode::VCmpGreater, Doublewords }, { bil::Opcode::VPackSigned, Words }, { bil::Opcode::VPackSigned, Doublewords }, { bil::Opcode::VPackUnsigned, Words }, { bil::Opcode::VUnpackLow, Bytes }, { bil::Opcode::VUnpackLow, Words }, { bil::Opcode::VUnpackLow, Doublewords }, { bil::Opcode::VUnpackLow, Quadwords }, { bil::Opcode::VUnpackHigh, Bytes }, { bil::Opcode::VUnpackHigh, Words }, { bil::Opcode::VUnpackHigh, Doublewords }, { bil::Opcode::VUnpackHigh, Quadwords }, { bil::Opcode::VMin, Words }, { bil::Opcode::VMax, Words }, { bil::Opcode::VMinUnsigned, Bytes }, { bil::Opcode::VMaxUnsigned, Bytes }
+            };
+            // XMM2 becomes what the operation makes of XMM0 and XMM1.
+            const auto blockOf = [](const Lanewise& operation)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                b.setState(lift::slots::XMM + 2, b.vector(operation.Code, operation.Lanes, { b.getState(lift::slots::XMM), b.getState(lift::slots::XMM + 1) }));
+                b.jump(0x12000);
+                return block;
+            };
+            // Bytes at the ends of the signed and unsigned ranges and beside them, which
+            // make words and wider lanes at theirs too, each against each as the shift
+            // turns XMM1's; then bytes of a generator's.
+            constexpr std::array<std::uint8_t, 16> EdgeTable = { 0x00, 0x01, 0x7F, 0x80, 0xFF, 0xFE, 0x81, 0x7E, 0xFF, 0xFF, 0x00, 0x80, 0xFF, 0x7F, 0x00, 0x00 };
+            std::uint32_t failures = 0;
+            const auto run = [&]
+            {
+                for (const Lanewise& operation : OperationTable)
+                {
+                    const bil::Block block = blockOf(operation);
+                    failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                }
+            };
+            for (std::size_t shift = 0; shift < EdgeTable.size(); shift++)
+            {
+                for (std::size_t i = 0; i < EdgeTable.size(); i++)
+                {
+                    start.XMM[0][i] = EdgeTable[i];
+                    start.XMM[1][i] = EdgeTable[(i + shift) % EdgeTable.size()];
+                }
+                run();
+            }
+            std::uint32_t seed = 0x2545F491;
+            for (std::size_t round = 0; round < 16; round++)
+            {
+                for (std::size_t i = 0; i < 32; i++)
+                {
+                    seed = seed * 1664525 + 1013904223;
+                    start.XMM[i / 16][i % 16] = static_cast<std::uint8_t>(seed >> 24);
+                }
+                run();
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
         const TestCase s_SingleComparisonFormsAgree("amd64's forms of f32 comparisons, lesser and greater, and conversions leave what the interpreter leaves, NaNs and values out of range too", []
         {
             BothWays both;

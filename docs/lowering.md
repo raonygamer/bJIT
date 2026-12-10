@@ -89,7 +89,14 @@ or plain decisions with better ones.
   0's and its two high ones operand 1's, `vunpacklo` and `vunpackhi` of f32 lanes by
   `unpcklps` and `unpckhps`, and `signmask` of them by `movmskps` (4a-6). `frecip`, `frsqrt`
   and their lanes' stay the handler's: bIL has the console's estimates, and a host's `rcpps`
-  and `rsqrtps` are its own;
+  and `rsqrtps` are its own; a v128's integer lanes, which MMX's operations lift to, by
+  SSE2's instructions where amd64 has one for the lanes before SSE4.1: `vadd` and `vsub`
+  (`paddb` to `paddq`, `psubb` to `psubq`), their saturating ones of bytes and words,
+  `vmul`, `vmulhi`, `vmulhiu` and `vmaddpairs` of words, `vavgu`, `vsad`, `vcmpeq` and
+  `vcmpgt` of bytes, words and doublewords, `vpacks` and `vpacku`, `vunpacklo` and
+  `vunpackhi` of every lane, `vmin` and `vmax` of words and `vminu` and `vmaxu` of bytes
+  (4b-1). An MMX register is its i64 slot in the context still, moved to a vector
+  register and back around each operation;
   the four f32 comparisons, `ucomiss` and a read of its flags, two for equal; `itof` of an
   i32 or an i64 to an f32 rounded by the guest's MXCSR, `cvtsi2ss`, and `ftoi` of an f32 to
   an i32 or an i64, `cvttss2si` (4a-3); `load` and `store` of an f32 and of a v128, `movss`
@@ -822,8 +829,8 @@ translator, warm-up included, and the time to Press Start.
 | 4a-4 | XMM registers resident within a block |
 | 4a-5 | packed f32 arithmetic, which bIL rounds in its environment since; lesser, greater and bitwise forms |
 | 4a-6 | packed comparisons, shuffles and unpacks, sign masks |
-| 4a-7 | rounded conversions; the i64 lanes MOVLPS, MOVHPS and their like move |
-| 4b | MMX's x87 effect in bIL, then MMX as SSE2 |
+| 4b-1 | MMX as SSE2, its x87 effect being bIL's already: integer lanes' sums, products, comparisons, packs and unpacks |
+| 4b-2 | lanes' shifts, word shuffles and moves, conversions |
 | 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
