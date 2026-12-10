@@ -1,5 +1,6 @@
 #include "lower/Lowering.hpp"
 
+#include "bil/Flags.hpp"
 #include "lower/Allocation.hpp"
 #include "lower/Boundary.hpp"
 #include "lower/Cover.hpp"
@@ -132,6 +133,14 @@ namespace bjit::lower
         for (const std::uint32_t index : generic)
         {
             const bil::Operation& operation = source.Code.Operations[index];
+            // A flagsof by its kind, and whether its operand 1 is a constant.
+            if (operation.Code == bil::Opcode::FlagsOf)
+            {
+                const bil::FlagsDefinition& definition = bil::definitionOf(bil::kindOf(operation.Auxiliary));
+                const bool constant = definition.DataOperands > 1 && source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const;
+                log.print(LogCategory::Lowering, "{} 0x{:08X}: generic {}.{}.{}{}", CoverStage, start, bil::info(operation.Code).Name, definition.Name, bil::typeName(bil::widthOf(operation.Auxiliary)), constant ? " by a constant" : "");
+                continue;
+            }
             log.print(LogCategory::Lowering, "{} 0x{:08X}: generic {}.{}", CoverStage, start, bil::info(operation.Code).Name, bil::typeName(operation.DataType));
         }
 
