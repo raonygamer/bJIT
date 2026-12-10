@@ -2132,6 +2132,87 @@ namespace bjit::lower::amd64
             }
         }
 
+        // The slot of guest state CL is the low byte of, where the i32 shift's count is
+        // that byte masked to 5 bits, of the value the slot holds there: where it was set
+        // last before the shift, or read with none set since. bIL's i32 shifts count
+        // modulo 32, as the host's by CL do.
+        std::optional<std::uint32_t> countSlot(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const auto operationOf = [&](std::uint32_t value) -> const bil::Operation&
+            {
+                return operations[value];
+            };
+            const bil::Operation& masked = operationOf(operations[index].Operands[1]);
+            if (operations[index].DataType != bil::Type::I32 || masked.Code != bil::Opcode::And || operationOf(masked.Operands[1]).Code != bil::Opcode::Const || operationOf(masked.Operands[1]).Immediate != 31)
+            {
+                return std::nullopt;
+            }
+            const bil::Operation& widened = operationOf(masked.Operands[0]);
+            if (widened.Code != bil::Opcode::ZeroExtend || operationOf(widened.Operands[0]).Code != bil::Opcode::Extract)
+            {
+                return std::nullopt;
+            }
+            const bil::Operation& low = operationOf(widened.Operands[0]);
+            if (low.Immediate != 0 || low.Auxiliary != 8 || operationOf(low.Operands[0]).DataType != bil::Type::I32)
+            {
+                return std::nullopt;
+            }
+            const auto home = std::ranges::find(source.Target.Homes, CountRegister, &Home::Register);
+            if (home == source.Target.Homes.end())
+            {
+                return std::nullopt;
+            }
+            // Whether a slot overlaps the home's bytes.
+            const auto overlaps = [&](const bil::Slot& slot)
+            {
+                return slot.Home.Offset < home->Offset + home->Size && home->Offset < slot.Home.Offset + sizeOf(slot);
+            };
+            const std::uint32_t counted = low.Operands[0];
+            for (std::uint32_t at = index; at-- > 0;)
+            {
+                const bil::Operation& operation = operations[at];
+                if (operation.Code == bil::Opcode::SetState && overlaps(slotOf(source, at)))
+                {
+                    const bool whole = slotOf(source, at).Home.Offset == home->Offset && sizeOf(slotOf(source, at)) == home->Size;
+                    return whole && operation.Operands[0] == counted ? std::optional(static_cast<std::uint32_t>(operation.Immediate)) : std::nullopt;
+                }
+                if (operation.Code != bil::Opcode::SetState && (bil::effects(operation.Code) & static_cast<bil::Effects>(bil::Effect::WritesState)) != 0)
+                {
+                    return std::nullopt;
+                }
+            }
+            const bil::Operation& read = operationOf(counted);
+            if (read.Code != bil::Opcode::GetState || slotOf(source, counted).Home.Offset != home->Offset || sizeOf(slotOf(source, counted)) != home->Size)
+            {
+                return std::nullopt;
+            }
+            return static_cast<std::uint32_t>(read.Immediate);
+        }
+
+        bool shiftsByCount(const CoverSource& source, std::uint32_t index)
+        {
+            return shiftsByRegister(source, index) && countSlot(source, index).has_value();
+        }
+
+        // By CL where the count's slot is resident, ECX's home, the shift by CL of a copy
+        // of operand 0; else by Fallback, of the slot read from its home in the context.
+        template <Code Instruction, Code Fallback>
+        void expandShiftByCount(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = source.Code.Layout->slot(*countSlot(source, index));
+            const std::uint32_t result = define(source, index, target);
+            if (residentOf(source, slot, target, false, index) == CountRegister)
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+                target.Out.host(codeOf(Instruction), HalfWidth, { virtualOperand(result, Access::ReadWrite), hostOperand(CountRegister, Access::Read) }, index);
+                return;
+            }
+            const std::uint32_t count = target.Out.add(bil::Type::I32);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(count, Access::Write), memoryOperand(homeOf(source, slot, target, false, index), Access::Read) }, index);
+            target.Out.host(codeOf(Fallback), HalfWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), virtualOperand(count, Access::Read) }, index);
+        }
+
         // To an i32: a mov of the low 32 bits, which clears the rest.
         void expandTruncateHalf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -3308,14 +3389,17 @@ namespace bjit::lower::amd64
         // register's: the rotates have no such instruction, and are the handler's.
         constexpr Form ShiftLeftFormTable[] = {
             { "shl by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftLeft>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
+            { .Name = "shl by cl", .Cost = TwoInstructions, .Matches = &shiftsByCount, .Expand = &expandShiftByCount<Code::ShiftLeftByCount, Code::ShiftLeftBy>, .Unread = SecondOperand },
             { "shlx", FourInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftLeftBy, false, true> }
         };
         constexpr Form ShiftRightFormTable[] = {
             { "shr by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRight>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
+            { .Name = "shr by cl", .Cost = TwoInstructions, .Matches = &shiftsByCount, .Expand = &expandShiftByCount<Code::ShiftRightByCount, Code::ShiftRightBy>, .Unread = SecondOperand },
             { "shrx", ThreeInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightBy, false, false> }
         };
         constexpr Form ShiftRightArithmeticFormTable[] = {
             { "sar by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::ShiftRightArithmetic>, NoConditionRead, ConditionLeft::None, &shiftImmediates },
+            { .Name = "sar by cl", .Cost = TwoInstructions, .Matches = &shiftsByCount, .Expand = &expandShiftByCount<Code::ShiftRightArithmeticByCount, Code::ShiftRightArithmeticBy>, .Unread = SecondOperand },
             { "sarx", FiveInstructions, &shiftsByRegister, &expandShiftByRegister<Code::ShiftRightArithmeticBy, true, true> }
         };
         constexpr Form RotateLeftFormTable[] = { { "rol by constant", TwoInstructions, &shiftsByConstant, &expandShiftByConstant<Code::RotateLeft>, NoConditionRead, ConditionLeft::None, &shiftImmediates } };

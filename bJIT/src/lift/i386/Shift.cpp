@@ -36,20 +36,30 @@ namespace bjit::lift
         {
             return Outcome::Continue;
         }
-        const Value wideCount = zeroExtend(count, 64);
-        Value result;
+        const bool arithmetic = mnemonic == ZYDIS_MNEMONIC_SAR;
+        Opcode opcode = Opcode::ShiftLeft;
         bil::FlagsKind kind = bil::FlagsKind::ShiftLeft;
-        if (mnemonic == ZYDIS_MNEMONIC_SHL)
+        if (arithmetic)
         {
-            result = truncate(b().binary(Opcode::ShiftLeft, zeroExtend(value, 64), wideCount), width);
+            opcode = Opcode::ShiftRightArithmetic;
+            kind = bil::FlagsKind::ShiftRightArithmetic;
+        }
+        else if (mnemonic != ZYDIS_MNEMONIC_SHL)
+        {
+            opcode = Opcode::ShiftRight;
+            kind = bil::FlagsKind::ShiftRight;
+        }
+        // Of 32 bits, the masked count is less than the width: the shift's own. A
+        // narrower value is shifted in 64 bits, which keep what it shifts out.
+        Value result;
+        if (width == 32)
+        {
+            result = b().binary(opcode, value, count);
         }
         else
         {
-            const bool arithmetic = mnemonic == ZYDIS_MNEMONIC_SAR;
-            const Opcode right = arithmetic ? Opcode::ShiftRightArithmetic : Opcode::ShiftRight;
             const Value extended = arithmetic ? signExtend(value, 64) : zeroExtend(value, 64);
-            result = truncate(b().binary(right, extended, wideCount), width);
-            kind = arithmetic ? bil::FlagsKind::ShiftRightArithmetic : bil::FlagsKind::ShiftRight;
+            result = truncate(b().binary(opcode, extended, zeroExtend(count, 64)), width);
         }
         write(destination, result);
         setFlagsOf(kind, { value, truncate(count, width) });

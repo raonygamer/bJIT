@@ -445,6 +445,11 @@ namespace bjit::lower::amd64
         // imul, whose flags the interpreter computes on the flags before too: SF, ZF,
         // AF and PF are unspecified, and some hosts keep them.
         MultiplyPassing,
+        // Operand 0 shifted by CL, operand 1, the host's register, modulo 32: SHL, SHR
+        // and SAR by CL; the flags written.
+        ShiftLeftByCount,
+        ShiftRightByCount,
+        ShiftRightArithmeticByCount,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,
