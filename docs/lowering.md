@@ -34,7 +34,8 @@ or plain decisions with better ones.
   control word.
 - bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below, and since
   5b-2 the lifter's x87 instructions are those. `magnum::optimize` expands them first,
-  so the lowering sees what it did before.
+  so the lowering sees what it did before. Since 5b-3a the stubs have the two thunks
+  that residency converts with; nothing calls them yet.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -842,6 +843,70 @@ not say stays state operations of FPUTop, FPUTags and the registers: FFREE, FINC
 FDECSTP, FXAM's tag, the status word's top, FNINIT, the environment loaded and stored,
 FRSTOR's registers, and MMX.
 
+#### Residency, as designed (5b-3 on)
+
+Not built yet; each paragraph is a step or a decision of one.
+
+**The contract.** At every edge of a lowered block the host's x87 holds the guest's: its
+top is the guest's, physical register for physical register, and a register is tagged
+empty exactly where the guest's entry holds no value. C0 to C3 and the MMX registers stay
+in the context. The context's FPR, FPUTop and FPUTags are stale while that holds.
+
+**Stubs carry it.** Where lowered code meets other code, a stub converts: `enter` loads
+the host's x87 from the context, `exit` stores it and leaves the host's stack empty, and
+the hook and call stubs do both around the host code they run. Between lowered blocks,
+by linked exits, the indirect table and return frames, nothing converts. The stubs'
+`leave`, which a block goes to with all of guest state in the context, converts nothing:
+the x87 is a part of the Boundary, a home of a register class of its own, in the context
+where the block leaves through the dispatcher and around every call of a handler, which
+the host's convention lets use the x87 and enter with its stack empty.
+
+**Two thunks convert.** One stores the host's x87 to the context and leaves the stack
+empty, one loads it; a block calls them where Boundary brings the part, and the stubs
+where they carry it. Both keep every register, the flags (LAHF and SETO, no `popfq`) and
+the control word. The image is FNSAVE's and FRSTOR's, which touch nothing of SSE: its
+registers are in stack order, copied to and from the context's by their physical numbers
+from the top, and its tag word's two bits a register are FPUTags' one, by shifts and
+masks either way, which every amd64 host has. They are `ExecutionStubTable`'s
+`storeStackAddress` and `loadStackAddress`, null on a host without an x87.
+
+**A block is resident or stored, whole.** A block that touches no x87 state and has no
+f80 passes the host's x87 through untouched. One that does is first lowered resident: its
+stack operations stay, and Stacking keeps the guest's entries where they are. Where that
+cannot be done (below), the block is lowered again stored: its stack operations expanded,
+the host's x87 stored to the context by a thunk before the block's first instruction of
+x87 and loaded by one before every way out, and in between what the lowering did before
+5b, on an empty host stack. Stored is the foundation, always correct and two thunks
+slower; `LoweringOptimization::Resident` off leaves every block that uses x87 stored. A
+count of stored blocks drives them to none, as the generic forms' did.
+
+**Resident, Stacking allocates the stack.** It follows what each register of the host's
+stack holds: an entry of the guest's, a value of the block's, both, or nothing. The
+guest's operations mostly rename: a read is the register's value, a write or a push makes
+the register that holds the value the entry, a pop leaves the entry's register to be
+emptied. Operands are brought to where an instruction takes them by `fxch`, copied by
+`fld st(i)` where they are read again, and an exchange of two entries is a renaming too.
+At an edge the renaming is undone: every entry is in its register, the registers of
+entries that hold nothing are empty, and the host's top is the guest's.
+
+**What a temporary may use.** A push by the host needs the register above the top free.
+It is free where the block knows it empty (the guest popped it, or the host did), and
+where it is dead: the guest writes it, by a push, before anything can see it, and then
+`ffree` empties it first, which is what the guest's push does to it anyway. An entry the
+block has not touched may hold a value and is never used. With no register free the block
+is stored. So instructions that need no temporary matter: arithmetic on the entries in
+place, with an operand in memory (`fadd m32`), comparisons that pop nothing.
+
+**What makes a block stored.** A handler that reads or writes x87 state or computes with
+an f80 (the transcendentals, until 6 gives them the host's instructions), a state
+operation of FPUTop, FPUTags or the registers that no resident form takes, and a
+temporary with no register free.
+
+**What bIL gives up.** An entry that holds no value has no value to speak of: the
+interpreter keeps what it last held, the host's register may hold a temporary's remains,
+and a read of it gives either. The coherence check compares only entries that hold one.
+A push onto an entry that holds a value still writes over it, exactly.
+
 ### The environment
 
 A bIL float operation names the environment it rounds in, a value. The host's instruction
@@ -949,6 +1014,9 @@ translator, warm-up included, and the time to Press Start.
 | 5a-5 | Stacking's kept version: values on the stack from what makes them to what reads them, within a block |
 | 5b-1 | bIL's stack operations, and their expansion to state operations |
 | 5b-2 | the lifter's x87 stack through them, expanded before the passes |
+| 5b-3a | the thunks that store the host's x87 to the context and load it |
+| 5b-3b | the x87 as a part of the boundary: the stubs carry it, blocks store it |
+| 5b-4 | resident blocks: Stacking keeps the guest's entries on the host's stack |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

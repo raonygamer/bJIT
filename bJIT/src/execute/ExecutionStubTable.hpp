@@ -102,6 +102,25 @@ namespace bjit
             return m_Leave;
         }
 
+        // Code that calls here, with the context where the stubs keep it, moves the guest's
+        // floating-point stack between the context and the host's own, on hosts that have
+        // one: null elsewhere. Both keep every register, the flags and the host's
+        // floating-point control word, and use the host's stack below the caller's.
+        //
+        // storeStack takes the host's stack as the guest's, its top and its empty registers
+        // the guest's: it writes FPR, FPUTop and FPUTags from it and leaves the host's
+        // stack empty. loadStack takes the host's stack empty and makes it the guest's from
+        // the three. Neither touches FPUStatus.
+        void* storeStackAddress() const noexcept
+        {
+            return m_StoreStack;
+        }
+
+        void* loadStackAddress() const noexcept
+        {
+            return m_LoadStack;
+        }
+
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -121,6 +140,8 @@ namespace bjit
         void* m_Call = nullptr;
         void* m_Leave = nullptr;
         void* m_Sentinel = nullptr;
+        void* m_StoreStack = nullptr;
+        void* m_LoadStack = nullptr;
         // Where the stubs' code ends.
         void* m_End = nullptr;
     };
