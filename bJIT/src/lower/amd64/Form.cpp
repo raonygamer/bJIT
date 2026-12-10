@@ -1451,7 +1451,7 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const bil::Type from = operandType(source, index, 0);
-            return operation.DataType == bil::Type::F80 && bil::isIn(from, StackIntegerMask) && operation.Auxiliary == bil::bitWidth(from);
+            return operation.DataType == bil::Type::F80 && bil::isIn(from, StackIntegerMask);
         }
 
         void expandConvertToFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -1468,7 +1468,7 @@ namespace bjit::lower::amd64
         {
             static const bool Truncates = HostFeatures::detect().SSE3;
             const bil::Operation& operation = source.Code.Operations[index];
-            return Truncates && operandType(source, index, 0) == bil::Type::F80 && bil::isIn(operation.DataType, WideTypeMask) && operation.Auxiliary == bil::bitWidth(operation.DataType);
+            return Truncates && operandType(source, index, 0) == bil::Type::F80 && bil::isIn(operation.DataType, WideTypeMask);
         }
 
         void expandTruncateFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)

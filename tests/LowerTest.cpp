@@ -1545,15 +1545,16 @@ namespace bjit::tests
             b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FNeg, bil::Type::F80, { left }));
             b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FAbs, bil::Type::F80, { left }));
             b.setStateAt(lift::slots::FPR, at(4), b.emit(bil::Opcode::FRound, bil::Type::F80, { left, mode }));
-            b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { left }, 0, 32));
-            b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { left }, 0, 64));
+            // The conversions as the lifter makes them, with no width of their own.
+            b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { left }));
+            b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { left }));
             b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { left, right }));
             b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { left, right }));
             b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { left, right }));
             b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { left, right }));
-            b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }, 0, 32));
-            b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }, 0, 64));
-            b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }, 0, 16));
+            b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
+            b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }));
+            b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }));
             const bil::Value number = b.getState(lift::slots::EBX);
             b.setStateAt(lift::slots::FPR, b.emit(bil::Opcode::Add, bil::Type::I32, { number, at(1) }), b.getStateAt(lift::slots::FPR, number));
             b.jump(0x12000);
