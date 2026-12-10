@@ -1616,8 +1616,60 @@ namespace bjit::lower::amd64
             return source.Code.Operations[source.Code.Operations[index].Operands[1]].Code == bil::Opcode::Const ? SecondImmediate : std::uint8_t{ 0 };
         }
 
+        // The flagsof of the same kind, operands and 32 bits soon after a shift or a rotate
+        // by a constant of its own, whose flags before the block has by then: the host's
+        // instruction leaves both, from those flags. Its index, where there is one.
+        std::optional<std::uint32_t> fusedShiftFlags(const CoverSource& source, std::uint32_t index, bil::FlagsKind kind, const CoverTarget& target)
+        {
+            const bil::Operation& computed = source.Code.Operations[index];
+            const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
+            for (std::uint32_t later = index + 1; later < count && later - index <= FusionReach; later++)
+            {
+                const bil::Operation& operation = source.Code.Operations[later];
+                if (operation.Code != bil::Opcode::FlagsOf || bil::kindOf(operation.Auxiliary) != kind || bil::widthOf(operation.Auxiliary) != bil::Type::I32 || target.RegisterOf[later] != NoRegister)
+                {
+                    continue;
+                }
+                if (operation.Operands[0] == computed.Operands[0] && operation.Operands[1] == computed.Operands[1] && operation.Operands[2] < index)
+                {
+                    return later;
+                }
+            }
+            return std::nullopt;
+        }
+
+        // The flagsof kind and the instruction that leaves its flags, of a shift's or a
+        // rotate's Instruction.
+        template <Code Instruction>
+        constexpr std::pair<bil::FlagsKind, Code> passingOf() noexcept
+        {
+            if constexpr (Instruction == Code::ShiftLeft)
+            {
+                return { bil::FlagsKind::ShiftLeft, Code::ShiftLeftPassing };
+            }
+            else if constexpr (Instruction == Code::ShiftRight)
+            {
+                return { bil::FlagsKind::ShiftRight, Code::ShiftRightPassing };
+            }
+            else if constexpr (Instruction == Code::ShiftRightArithmetic)
+            {
+                return { bil::FlagsKind::ShiftRightArithmetic, Code::ShiftRightArithmeticPassing };
+            }
+            else if constexpr (Instruction == Code::RotateLeft)
+            {
+                return { bil::FlagsKind::RotateLeft, Code::RotateLeftPassing };
+            }
+            else
+            {
+                return { bil::FlagsKind::RotateRight, Code::RotateRightPassing };
+            }
+        }
+
         // By Instruction, in the type's own bits, by the count modulo them, as bIL counts:
         // the host's instruction would take a count past them modulo its own 32 or 64.
+        // Where the block's forms fuse, of 32 bits by a count not zero, a flagsof of it
+        // soon after is the flags the instruction leaves from those before: one
+        // instruction, the flagsof's own form then making nothing.
         template <Code Instruction>
         void expandShiftByConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -1626,6 +1678,16 @@ namespace bjit::lower::amd64
             const auto count = static_cast<unsigned>(knownOperand(source, index, 1).value_or(0) % width);
             const std::uint32_t result = define(source, index, target);
             const Operand value = operandOf(source, index, 0, target);
+            constexpr std::pair<bil::FlagsKind, Code> Passing = passingOf<Instruction>();
+            if (const std::optional<std::uint32_t> later = target.Fuses && width == HalfWidth && count != 0 ? fusedShiftFlags(source, index, Passing.first, target) : std::nullopt)
+            {
+                const std::uint32_t before = target.RegisterOf[source.Code.Operations[*later].Operands[2]];
+                const std::uint32_t flags = target.Out.add(bil::Type::Flags);
+                target.RegisterOf[*later] = flags;
+                target.Out.copy(virtualOperand(result, Access::Write), value, index);
+                target.Out.passing(before, flags, codeOf(Passing.second), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(count) }, index);
+                return;
+            }
             // Left by 1 to 3 bits, of 32 or 64, an address's scale: LEA, which leaves the
             // flags. Whatever the guest's shift leaves of them is its flagsof's.
             if (Instruction == Code::ShiftLeft && count >= 1 && count <= 3 && (width == HalfWidth || width == FullWidth) && value.Kind == OperandKind::Virtual)

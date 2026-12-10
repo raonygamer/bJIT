@@ -305,6 +305,10 @@ linked jump. Where it went otherwise than planned:
   | hookInstruction loop | 119.6 | 83.9 | -30% |
   | macro, ms a pass | 17.18 | 16.52 | -4% |
   | others | | | within ±3% |
+- A shift or a rotate by a constant, of 32 bits, and its flagsof soon after are one
+  instruction where the forms fuse (`fused`): the value's own instruction had overwritten
+  the flags before, which the flagsof reads, so Settle kept them through LAHF and SAHF.
+  The macro program, median of three: 16.97 to 15.58 ms a pass (-8%); others within ±2%.
 
 ## 2. Calls and returns
 

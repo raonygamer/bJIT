@@ -3905,6 +3905,47 @@ namespace bjit::tests
                     }
                 }
             }
+            // With the shift's or the rotate's value too, which leaves the flags of the
+            // same instruction, where the forms fuse.
+            constexpr std::array<std::pair<bil::Opcode, bil::FlagsKind>, 5> ValuedTable = { { { bil::Opcode::ShiftLeft, bil::FlagsKind::ShiftLeft }, { bil::Opcode::ShiftRight, bil::FlagsKind::ShiftRight }, { bil::Opcode::ShiftRightArithmetic, bil::FlagsKind::ShiftRightArithmetic }, { bil::Opcode::RotateLeft, bil::FlagsKind::RotateLeft }, { bil::Opcode::RotateRight, bil::FlagsKind::RotateRight } } };
+            const auto valuedOf = [](bil::Opcode code, bil::FlagsKind kind, std::uint32_t constant)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value value = b.getState(lift::slots::EAX);
+                const bil::Value count = b.constant(bil::Type::I32, constant);
+                const bil::Value before = b.getState(lift::slots::Status);
+                b.setState(lift::slots::EAX, b.binary(code, value, count));
+                b.setState(lift::slots::Status, b.flagsOf(kind, { value, count }, before));
+                b.jump(0x12000);
+                return block;
+            };
+            for (const auto& [code, kind] : ValuedTable)
+            {
+                for (const std::uint32_t constant : ConstantTable)
+                {
+                    const bil::Block block = valuedOf(code, kind, constant);
+                    for (const std::uint32_t value : ValueTable)
+                    {
+                        run(block, value);
+                    }
+                }
+            }
+            const bil::Block rotated = valuedOf(bil::Opcode::RotateLeft, bil::FlagsKind::RotateLeft, 3);
+            const auto prepared = bil::Interpreter::prepare(rotated);
+            BJIT_CHECK(prepared);
+            if (prepared)
+            {
+                const auto covered = cover({ .Code = rotated, .Prepared = *prepared, .Target = amd64::host() }, {}, boundary(amd64::host()), amd64::forms(), true, false, true, true);
+                BJIT_CHECK(covered);
+                if (!covered)
+                {
+                    return;
+                }
+                const std::string text = print(covered->Code, amd64::host());
+                BJIT_CHECK(text.find("rol passing.32") != std::string::npos && text.find("  rol.32") == std::string::npos);
+            }
         });
 
         const TestCase s_FusesFlags("A carry, an overflow and a comparison with zero read the flags of the instruction that computed what they are of, where it computes in the type's own bits", []
