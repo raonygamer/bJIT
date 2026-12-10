@@ -571,7 +571,7 @@ stop then carries.
 
 ### Tested on amd64 before aarch64
 
-A setting, not an optimization: `Expansion::All` has the lowering expand every
+A setting, not an optimization: `LoweringExpansion::All` has the lowering expand every
 operation an expansion exists for, on amd64 too, legal or not. A gate mode runs the
 tests so, lowered and coherence-checked, so every expansion is checked on the host we
 have before a host needs it.
@@ -580,7 +580,7 @@ have before a host needs it.
 
 1. The interpreter's defined bits of each flags value; coherence under them, and its
    report of a read of an unspecified flag.
-2. `Host::Legality`, the lowering's copy, its preparation again, and `Expansion::All`;
+2. `Host::Legality`, the lowering's copy, its preparation again, and `LoweringExpansion::All`;
    amd64's table all whole, nothing expanded by default.
 3. The flags kinds' expansions, each through the gate's expanded mode.
 4. aarch64's table and forms, with its lowering.
@@ -595,12 +595,19 @@ have before a host needs it.
   once a block as its own kind of report, not a difference: on amd64 the interpreter's
   unspecified flags are the host's, so such a read is still coherent. Coherence and the
   tests' both-ways comparison take the status slot under the defined bits. A lowered
-  block's frame keeps no note, and its flags no undefined bits.
+  block's frame keeps no note, and its flags no undefined bits. BLACK's boot to Press Start
+  reads no unspecified flag.
+- Step 2 is done. `Host::Legal` is the legality table, none on amd64: every operation
+  whole. `lower::expand` (lower/Expansion.cpp) copies a block with each operation its
+  table expands, or with `LoweringExpansion::All` (`setLoweringExpansion`, the tests'
+  `--expand-all`) each that has an expansion, rewritten by it; the translator prepares
+  the copy again and lowers it, and the interpreter's block stays as Magnum left it. No
+  expansion exists yet, so no block is copied.
 
 ### Done when
 
 Every expansion passes the expanded gate mode and a coherence-checked boot with
-`Expansion::All`; amd64's default code is unchanged; aarch64 lowers BLACK through its
+`LoweringExpansion::All`; amd64's default code is unchanged; aarch64 lowers BLACK through its
 table.
 
 ## Order

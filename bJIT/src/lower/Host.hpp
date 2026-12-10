@@ -103,11 +103,22 @@ namespace bjit::lower
     // would leave the register's other bits, which a virtual register holds as zero.
     constexpr std::uint8_t NarrowestRegisterWrite = 32;
 
+    // How a host takes a bIL operation: whole, by a form of its own or the handler's call,
+    // or expanded into simpler bIL first.
+    enum class Legality : std::uint8_t
+    {
+        Whole,
+        Expanded
+    };
+
     // What the stages that are not a host's own know of the host they lower for. Each
     // host's is in its folder: amd64/Host.cpp.
     struct Host
     {
         std::string_view Name;
+        // Its legality table, docs/semantics.md section 7: for an operation, by its opcode,
+        // its type and, for a flagsof, its kind. None where it takes every one whole.
+        Legality (*Legal)(const bil::Operation& operation) = nullptr;
         // The host's instructions, by their codes.
         std::span<const HostInstruction> Instructions;
         // The conditions its conditional instructions read the flags by, by their numbers:

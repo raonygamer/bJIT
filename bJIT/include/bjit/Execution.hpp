@@ -223,6 +223,23 @@ namespace bjit
     BJIT_API void setLoweringOptimizations(LoweringOptimizations optimizations) noexcept;
     BJIT_API LoweringOptimizations loweringOptimizations() noexcept;
 
+    // Which bIL operations the lowering expands into simpler ones before it covers a block,
+    // docs/semantics.md section 7. A setting, not an optimization: what runs is as right
+    // either way.
+    enum class LoweringExpansion : std::uint8_t
+    {
+        // Those the host's legality table expands, for want of a form.
+        Legal,
+        // Every operation an expansion exists for, legal or not: for testing the
+        // expansions on a host that needs none of them.
+        All
+    };
+
+    // Chooses the expansion, for the whole process, as setLoweringOptimizations does the
+    // optimizations. LoweringExpansion::Legal, as it starts.
+    BJIT_API void setLoweringExpansion(LoweringExpansion expansion) noexcept;
+    BJIT_API LoweringExpansion loweringExpansion() noexcept;
+
     // The guest's registers at the point execution stopped.
     struct RegisterState
     {

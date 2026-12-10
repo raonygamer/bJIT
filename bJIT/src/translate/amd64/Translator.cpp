@@ -3,6 +3,7 @@
 #include "bil/Printer.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
+#include "lower/Expansion.hpp"
 #include "lower/Lowering.hpp"
 #include "lower/amd64/Encoder.hpp"
 #include "lower/amd64/Form.hpp"
@@ -2062,7 +2063,22 @@ namespace bjit
             m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, entry, operation, failure.Reason);
             return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}\n{}", entry, failure.Stage, operation, failure.Reason, bil::print(lifted->Code)));
         };
-        auto lowering = lower::lower({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+        // The lowering's own copy, where it expands operations: prepared again, for the
+        // generic forms of what its expansions made. The interpreter's stays as it was.
+        const std::optional<bil::Block> expanded = lower::expand(lifted->Code, lower::amd64::host(), m_Expansion);
+        std::optional<bil::PreparedBlock> reprepared;
+        if (expanded)
+        {
+            auto prepared = bil::Interpreter::prepare(*expanded);
+            if (!prepared)
+            {
+                return fail(ErrorCode::Unsupported, std::format("the block at {:#x}, expanded, is not valid bIL: {}\n{}", entry, prepared.error().Message, bil::print(*expanded)));
+            }
+            reprepared = std::move(*prepared);
+        }
+        const bil::Block& lowered = expanded ? *expanded : lifted->Code;
+        const bil::PreparedBlock& loweredPrepared = reprepared ? *reprepared : lifted->Prepared;
+        auto lowering = lower::lower({ .Code = lowered, .Prepared = loweredPrepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
         if (!lowering)
         {
             return failed(lowering.error());
