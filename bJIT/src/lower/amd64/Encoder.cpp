@@ -174,6 +174,20 @@ namespace bjit::lower::amd64
             x86::Inst::kIdPmaxsw,
             x86::Inst::kIdPminub,
             x86::Inst::kIdPmaxub,
+            x86::Inst::kIdPsllw,
+            x86::Inst::kIdPslld,
+            x86::Inst::kIdPsllq,
+            x86::Inst::kIdPsrlw,
+            x86::Inst::kIdPsrld,
+            x86::Inst::kIdPsrlq,
+            x86::Inst::kIdPsraw,
+            x86::Inst::kIdPsrad,
+            x86::Inst::kIdPshuflw,
+            x86::Inst::kIdPextrw,
+            x86::Inst::kIdPinsrw,
+            x86::Inst::kIdCvtdq2ps,
+            x86::Inst::kIdCvtps2dq,
+            x86::Inst::kIdCvttps2dq,
             x86::Inst::kIdNone
         };
 

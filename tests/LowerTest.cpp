@@ -1488,6 +1488,113 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
         });
 
+        const TestCase s_LaneShiftFormsAgree("amd64's forms of lanes' shifts, word shuffles and moves, and lanes' conversions leave what the interpreter leaves, counts past a lane's width too", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            std::uint32_t seed = 0x9E3779B9;
+            for (std::size_t i = 0; i < 16; i++)
+            {
+                seed = seed * 1664525 + 1013904223;
+                start.XMM[0][i] = static_cast<std::uint8_t>(seed >> 24);
+            }
+            // The highest lane negative, for the arithmetic shifts.
+            start.XMM[0][15] = 0x80;
+            const auto finished = [](const bil::Block& block, bil::Builder& b) -> const bil::Block&
+            {
+                b.jump(0x12000);
+                return block;
+            };
+            std::uint32_t failures = 0;
+            const auto check = [&](const bil::Block& block, std::uint32_t generic = AllFormed)
+            {
+                failures += bil::verify(block) && both.agree(block, start, amd64::forms(), generic) ? 0 : 1;
+            };
+            struct Lanewise
+            {
+                bil::Opcode Code;
+                bil::LaneFormat Lanes;
+            };
+            constexpr Lanewise ShiftTable[] = {
+                { bil::Opcode::VShiftLeft, bil::LaneFormat::I16x8 }, { bil::Opcode::VShiftLeft, bil::LaneFormat::I32x4 }, { bil::Opcode::VShiftLeft, bil::LaneFormat::I64x2 }, { bil::Opcode::VShiftRight, bil::LaneFormat::I16x8 }, { bil::Opcode::VShiftRight, bil::LaneFormat::I32x4 }, { bil::Opcode::VShiftRight, bil::LaneFormat::I64x2 }, { bil::Opcode::VShiftRightArithmetic, bil::LaneFormat::I16x8 }, { bil::Opcode::VShiftRightArithmetic, bil::LaneFormat::I32x4 }
+            };
+            // The count a constant, and ECX's, which is 5 times the constant here.
+            constexpr std::array<std::uint64_t, 12> CountTable = { 0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 0x100000001 };
+            for (const Lanewise& shift : ShiftTable)
+            {
+                for (const std::uint64_t count : CountTable)
+                {
+                    bil::Block constant{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                    bil::Builder c(constant);
+                    c.setSource(0x11000);
+                    c.setState(lift::slots::XMM + 2, c.vector(shift.Code, shift.Lanes, { c.getState(lift::slots::XMM), c.constant(bil::Type::I64, count) }));
+                    check(finished(constant, c));
+
+                    start.GPR[lift::slots::ECX] = static_cast<std::uint32_t>(count * 5);
+                    bil::Block counted{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                    bil::Builder r(counted);
+                    r.setSource(0x11000);
+                    const bil::Value wide = r.emit(bil::Opcode::ZeroExtend, bil::Type::I64, { r.getState(lift::slots::ECX) });
+                    r.setState(lift::slots::XMM + 2, r.vector(shift.Code, shift.Lanes, { r.getState(lift::slots::XMM), wide }));
+                    check(finished(counted, r));
+                }
+            }
+            BJIT_CHECK(failures == 0);
+            // PSHUFW's shuffles, the high words kept; and one that moves them, the handler's.
+            for (const std::uint64_t order : { std::uint64_t{ 0x76543210 }, std::uint64_t{ 0x76540123 }, std::uint64_t{ 0x76543300 }, std::uint64_t{ 0x76541302 } })
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::VShuffle, bil::LaneFormat::I16x8, { whole, whole }, order));
+                check(finished(block, b));
+            }
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::VShuffle, bil::LaneFormat::I16x8, { whole, whole }, 0x01234567));
+                check(finished(block, b), AllFormed + 1);
+            }
+            BJIT_CHECK(failures == 0);
+            // Each word out to EAX, and EDX's low word in.
+            start.GPR[lift::slots::EDX] = 0xDEADBEEF;
+            for (std::uint64_t lane = 0; lane < 8; lane++)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                const bil::Value word = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::I16x8, { whole }, lane);
+                b.setState(lift::slots::EAX, b.emit(bil::Opcode::ZeroExtend, bil::Type::I32, { word }));
+                const bil::Value low = b.emit(bil::Opcode::Truncate, bil::Type::I16, { b.getState(lift::slots::EDX) });
+                b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::I16x8, { whole, low }, lane));
+                check(finished(block, b));
+            }
+            BJIT_CHECK(failures == 0);
+            // Doublewords to singles and back, in each rounding, and truncated: values
+            // that round, that do not fit, and a NaN.
+            const std::array<float, 4> singleTable = { 2.5f, -3.5f, 3e9f, std::numeric_limits<float>::quiet_NaN() };
+            const std::array<std::int32_t, 4> integerTable = { 16777217, -16777219, 0x7FFFFFFF, -5 };
+            std::memcpy(&start.XMM[0][0], singleTable.data(), 16);
+            std::memcpy(&start.XMM[1][0], integerTable.data(), 16);
+            for (const std::uint32_t control : { 0x1F80u, 0x3F80u, 0x5F80u, 0x7F80u })
+            {
+                start.MXCSR = control;
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::MXCSR) }, 13, 2);
+                b.setState(lift::slots::XMM + 2, b.vector(bil::Opcode::VIntToFloat, bil::LaneFormat::I32x4, { b.getState(lift::slots::XMM + 1), mode }));
+                b.setState(lift::slots::XMM + 3, b.vector(bil::Opcode::VFloatToInt, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM), mode }));
+                b.setState(lift::slots::XMM + 4, b.vector(bil::Opcode::VFloatToInt, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM), b.constant(bil::Type::I32, 3) }));
+                check(finished(block, b));
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
         const TestCase s_SingleComparisonFormsAgree("amd64's forms of f32 comparisons, lesser and greater, and conversions leave what the interpreter leaves, NaNs and values out of range too", []
         {
             BothWays both;

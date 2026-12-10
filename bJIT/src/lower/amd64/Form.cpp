@@ -900,17 +900,23 @@ namespace bjit::lower::amd64
 
         constexpr bil::TypeMask WideTypeMask = bil::maskOf(bil::Type::I32) | bil::maskOf(bil::Type::I64);
 
+        // Whether the rounding mode value is the RC of the guest's MXCSR as it is at
+        // index: its two bits from bit 13.
+        bool isControlRounding(const CoverSource& source, std::uint32_t value, std::uint32_t index)
+        {
+            constexpr std::uint64_t RoundingBit = 13;
+            constexpr std::uint32_t RoundingBits = 2;
+            const bil::Operation& mode = source.Code.Operations[value];
+            return mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, source.Target.VectorControl.Register, mode.Operands[0], index);
+        }
+
         // Whether it makes an f32 of an i32 or an i64, rounded as the guest's MXCSR as it
         // is there says: the mode, operand 1, is that register's RC, its two bits from
         // bit 13. cvtsi2ss rounds by the host's MXCSR, which then holds the guest's.
         bool convertsToSingle(const CoverSource& source, std::uint32_t index)
         {
-            constexpr std::uint64_t RoundingBit = 13;
-            constexpr std::uint32_t RoundingBits = 2;
             const bil::Operation& operation = source.Code.Operations[index];
-            const bil::Operation& mode = source.Code.Operations[operation.Operands[1]];
-            return operation.DataType == bil::Type::F32 && bil::isIn(operandType(source, index, 0), WideTypeMask) && mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits &&
-                   isControlAt(source, source.Target.VectorControl.Register, mode.Operands[0], index);
+            return operation.DataType == bil::Type::F32 && bil::isIn(operandType(source, index, 0), WideTypeMask) && isControlRounding(source, operation.Operands[1], index);
         }
 
         void expandConvertToSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -1023,6 +1029,99 @@ namespace bjit::lower::amd64
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::ShuffleSingleLanes), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target), immediateOperand(picks) }, index);
+        }
+
+        // The count, an i64, moved to a vector register, and the lanes shifted by it there:
+        // SSE2's shifts count as bIL's do.
+        template <Code Instruction>
+        void expandShiftLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t count = target.Out.add(bil::Type::V128);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(count, Access::Write), operandOf(source, index, 1, target) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(count, Access::Read) }, index);
+        }
+
+        // Whether it is pshuflw's shuffle of words: the four low ones from operand 0's
+        // low four, the four high ones operand 0's own.
+        bool shufflesLowWords(const CoverSource& source, std::uint32_t index)
+        {
+            constexpr unsigned HalfCount = 4;
+            const bil::Operation& operation = source.Code.Operations[index];
+            if (!takesLanes<bil::LaneFormat::I16x8>(source, index))
+            {
+                return false;
+            }
+            for (unsigned lane = 0; lane < HalfCount; lane++)
+            {
+                if (shuffleLane(operation, lane) >= HalfCount || shuffleLane(operation, lane + HalfCount) != lane + HalfCount)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void expandShuffleLowWords(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            constexpr unsigned HalfCount = 4;
+            constexpr unsigned PickBits = 2;
+            const bil::Operation& operation = source.Code.Operations[index];
+            std::int64_t picks = 0;
+            for (unsigned lane = 0; lane < HalfCount; lane++)
+            {
+                picks |= static_cast<std::int64_t>(shuffleLane(operation, lane)) << (PickBits * lane);
+            }
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::ShuffleLowWords), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), immediateOperand(picks) }, index);
+        }
+
+        // pextrw, which leaves the word zero-extended in the general register.
+        void expandExtractWord(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto lane = static_cast<std::int64_t>(source.Code.Operations[index].Immediate);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::ExtractWord), HalfWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), immediateOperand(lane) }, index);
+        }
+
+        // pinsrw, which takes the general register's low 16 bits.
+        void expandInsertWord(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto lane = static_cast<std::int64_t>(source.Code.Operations[index].Immediate);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::InsertWord), HalfWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target), immediateOperand(lane) }, index);
+        }
+
+        // Whether a lanes' conversion rounds as the guest's MXCSR as it is there says, and
+        // whether it truncates: its mode the constant for toward zero.
+        bool convertsLanesByControl(const CoverSource& source, std::uint32_t index)
+        {
+            return isControlRounding(source, source.Code.Operations[index].Operands[1], index);
+        }
+
+        bool truncatesLanes(const CoverSource& source, std::uint32_t index)
+        {
+            constexpr std::uint64_t TowardZero = 3;
+            const bil::Operation& mode = source.Code.Operations[source.Code.Operations[index].Operands[1]];
+            return mode.Code == bil::Opcode::Const && (mode.Immediate & TowardZero) == TowardZero;
+        }
+
+        // cvtdq2ps and cvtps2dq, with the guest's MXCSR in the host's.
+        template <Code Instruction>
+        void expandConvertLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.VectorControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // cvttps2dq, whatever MXCSR holds.
+        void expandTruncateLanes(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::TruncateSinglesToDoublewords), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
         // movmskps into the i32's register.
@@ -1286,14 +1385,16 @@ namespace bjit::lower::amd64
         constexpr Form ExtractLaneFormTable[] = {
             { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle },
             { "pshufd, movd", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandExtractInteger<WordMove, WordPicks> },
-            { "pshufd, movq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandExtractInteger<QuadwordMove, QuadwordPicks> }
+            { "pshufd, movq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandExtractInteger<QuadwordMove, QuadwordPicks> },
+            { "pextrw", OneInstruction, &takesLanes<bil::LaneFormat::I16x8>, &expandExtractWord }
         };
         // Of another lane, the handler's still.
         constexpr Form InsertLaneFormTable[] = {
             { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle },
             { "movd, movss", ThreeInstructions, &insertsLane<bil::LaneFormat::I32x4, 0>, &expandInsertLowInteger<WordMove, Code::MoveLowSingle>, NoConditionRead, ConditionLeft::None, &insertImmediates },
             { "movq, movsd", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 0>, &expandInsertLowInteger<QuadwordMove, Code::MoveLowDouble>, NoConditionRead, ConditionLeft::None, &insertImmediates },
-            { "movq, punpcklqdq", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 1>, &expandInsertHighQuadword }
+            { "movq, punpcklqdq", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 1>, &expandInsertHighQuadword },
+            { "pinsrw", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandInsertWord }
         };
         constexpr Form FAddFormTable[] = { { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> } };
         constexpr Form FSubFormTable[] = { { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> } };
@@ -1376,8 +1477,31 @@ namespace bjit::lower::amd64
             { "packssdw", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::PackDoublewordsSigned> }
         };
         constexpr Form VPackUnsignedFormTable[] = { { "packuswb", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::PackWordsUnsigned> } };
+        // No bytes' shifts, and no quadwords' arithmetic one, before AVX-512.
+        constexpr Form VShiftLeftFormTable[] = {
+            { "movq, psllw", ThreeInstructions, &takesLanes<WordLanes>, &expandShiftLanes<Code::ShiftWordsLeft> },
+            { "movq, pslld", ThreeInstructions, &takesLanes<DoublewordLanes>, &expandShiftLanes<Code::ShiftDoublewordsLeft> },
+            { "movq, psllq", ThreeInstructions, &takesLanes<QuadwordLanes>, &expandShiftLanes<Code::ShiftQuadwordsLeft> }
+        };
+        constexpr Form VShiftRightFormTable[] = {
+            { "movq, psrlw", ThreeInstructions, &takesLanes<WordLanes>, &expandShiftLanes<Code::ShiftWordsRight> },
+            { "movq, psrld", ThreeInstructions, &takesLanes<DoublewordLanes>, &expandShiftLanes<Code::ShiftDoublewordsRight> },
+            { "movq, psrlq", ThreeInstructions, &takesLanes<QuadwordLanes>, &expandShiftLanes<Code::ShiftQuadwordsRight> }
+        };
+        constexpr Form VShiftRightArithmeticFormTable[] = {
+            { "movq, psraw", ThreeInstructions, &takesLanes<WordLanes>, &expandShiftLanes<Code::ShiftWordsRightArithmetic> },
+            { "movq, psrad", ThreeInstructions, &takesLanes<DoublewordLanes>, &expandShiftLanes<Code::ShiftDoublewordsRightArithmetic> }
+        };
+        constexpr Form VIntToFloatFormTable[] = { { "cvtdq2ps", OneInstruction, &convertsLanesByControl, &expandConvertLanes<Code::ConvertDoublewordsToSingles> } };
+        constexpr Form VFloatToIntFormTable[] = {
+            { "cvttps2dq", OneInstruction, &truncatesLanes, &expandTruncateLanes },
+            { "cvtps2dq", OneInstruction, &convertsLanesByControl, &expandConvertLanes<Code::ConvertSinglesToDoublewords> }
+        };
         constexpr Form VFCmpFormTable[] = { { "cmpps", TwoInstructions, &takesSingleLane, &expandCompareSingleLanes } };
-        constexpr Form VShuffleFormTable[] = { { "shufps", TwoInstructions, &shufflesSingleLanes, &expandShuffleSingleLanes } };
+        constexpr Form VShuffleFormTable[] = {
+            { "shufps", TwoInstructions, &shufflesSingleLanes, &expandShuffleSingleLanes },
+            { "pshuflw", OneInstruction, &shufflesLowWords, &expandShuffleLowWords }
+        };
         constexpr Form VUnpackLowFormTable[] = {
             { "unpcklps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackLowSingleLanes> },
             { "punpcklbw", TwoInstructions, &takesLanes<bil::LaneFormat::I8x16>, &expandVectorBinary<Code::UnpackLowBytes> },
@@ -1548,6 +1672,11 @@ namespace bjit::lower::amd64
             at(bil::Opcode::VCmpGreater) = VCmpGreaterFormTable;
             at(bil::Opcode::VPackSigned) = VPackSignedFormTable;
             at(bil::Opcode::VPackUnsigned) = VPackUnsignedFormTable;
+            at(bil::Opcode::VShiftLeft) = VShiftLeftFormTable;
+            at(bil::Opcode::VShiftRight) = VShiftRightFormTable;
+            at(bil::Opcode::VShiftRightArithmetic) = VShiftRightArithmeticFormTable;
+            at(bil::Opcode::VIntToFloat) = VIntToFloatFormTable;
+            at(bil::Opcode::VFloatToInt) = VFloatToIntFormTable;
             at(bil::Opcode::VFCmp) = VFCmpFormTable;
             at(bil::Opcode::VShuffle) = VShuffleFormTable;
             at(bil::Opcode::VUnpackLow) = VUnpackLowFormTable;

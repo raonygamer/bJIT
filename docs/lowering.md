@@ -95,7 +95,12 @@ or plain decisions with better ones.
   `vmul`, `vmulhi`, `vmulhiu` and `vmaddpairs` of words, `vavgu`, `vsad`, `vcmpeq` and
   `vcmpgt` of bytes, words and doublewords, `vpacks` and `vpacku`, `vunpacklo` and
   `vunpackhi` of every lane, `vmin` and `vmax` of words and `vminu` and `vmaxu` of bytes
-  (4b-1). An MMX register is its i64 slot in the context still, moved to a vector
+  (4b-1); `vshl`, `vshr` and `vsar` of words, doublewords and quadwords by `psllw` and so
+  on, the count moved to a vector register, which counts as bIL does past a lane's width;
+  `vshuffle` of words by `pshuflw` where the four high ones stay, as PSHUFW lifts;
+  `extractlane` and `insertlane` of a word by `pextrw` and `pinsrw`; `vitof` by `cvtdq2ps`
+  and `vftoi` by `cvtps2dq` where the mode is the guest's MXCSR's as it is there, and by
+  `cvttps2dq` where it is toward zero (4b-2). An MMX register is its i64 slot in the context still, moved to a vector
   register and back around each operation;
   the four f32 comparisons, `ucomiss` and a read of its flags, two for equal; `itof` of an
   i32 or an i64 to an f32 rounded by the guest's MXCSR, `cvtsi2ss`, and `ftoi` of an f32 to

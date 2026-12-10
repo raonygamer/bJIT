@@ -200,6 +200,33 @@ namespace bjit::lower::amd64
         MaximumWords,
         MinimumBytesUnsigned,
         MaximumBytesUnsigned,
+        // Each of operand 0's lanes shifted by the count in operand 1's low 64 bits: zero
+        // for a count of the lane's width or more, or the lane's sign for an arithmetic
+        // shift right.
+        ShiftWordsLeft,
+        ShiftDoublewordsLeft,
+        ShiftQuadwordsLeft,
+        ShiftWordsRight,
+        ShiftDoublewordsRight,
+        ShiftQuadwordsRight,
+        ShiftWordsRightArithmetic,
+        ShiftDoublewordsRightArithmetic,
+        // Operand 0's four low words become those of operand 1's four the immediate
+        // operand 2 picks, two bits a word from the lowest; its four high words operand
+        // 1's.
+        ShuffleLowWords,
+        // The general register operand 0 becomes the word of operand 1 the immediate
+        // operand 2 numbers, zero above it; and that word of operand 0 becomes the general
+        // register operand 1's low 16 bits.
+        ExtractWord,
+        InsertWord,
+        // Operand 0's four f32 lanes become operand 1's four signed doublewords, rounded
+        // as MXCSR says; and its four doublewords operand 1's f32 lanes, rounded as MXCSR
+        // says and truncated toward zero, the most negative value for a NaN or one out
+        // of range.
+        ConvertDoublewordsToSingles,
+        ConvertSinglesToDoublewords,
+        TruncateSinglesToDoublewords,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
