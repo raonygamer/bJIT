@@ -214,6 +214,36 @@ translated code under coherence checking. Coherence compares the defined flags, 
 reports a read of an unspecified one as its own kind of report, with the instruction
 that left it.
 
+### Implementation, by file
+
+Old assumptions are removed as each part lands, not kept beside the new ones.
+
+1. `bil/Type.hpp`: `Type::Flags`. `bil/Opcode.hpp`: `FlagsOf` (kind in Auxiliary,
+   operands as its operation's, the previous flags last where it preserves any),
+   `Condition` (the i386 condition number in Immediate, i1), `FlagBit`, `FlagsFrom`; the
+   definitions table (per kind and flag: computed, preserved or unspecified, and the
+   formula). `AddCarry`, `AddOverflow`, `SubBorrow` and `SubOverflow` stay only for the
+   expansion. Verifier and Printer (printing u/p/x from the table).
+2. `lift/i386/GuestLayout.cpp`: one `Status` slot in place of CF, PF, AF, ZF, SF and OF,
+   kept in the context's EFLAGS. `lift/i386/Lifter.hpp/.cpp`: `flag`/`setFlag`/
+   `setResultFlags`/`setAdjustFlag`/`setFlagUnlessZero` and `condition` give way to one
+   FlagsOf per instruction and `Condition`. Then Arithmetic, Shift, Control, String, X87
+   (FCOMI) and RuleLifting.
+3. `bil/Interpreter.cpp`: the flags value as EFLAGS's bits; FlagsOf from the table, its
+   unspecified flags from the host's instruction on amd64; Condition, FlagBit, FlagsFrom.
+4. The optimizer's dead state elimination: flags liveness per reader (conditions read
+   what they test, preserving FlagsOf what they preserve).
+5. Lowering: `lower/Block.hpp`'s Flags class becomes the guest's flags value with one
+   register; `lower/amd64/Host.hpp` (the flags no home today: RFLAGS becomes EFLAGS's
+   home) and `lower/Boundary.*` (Entry and Linked in the home, Dispatched in the context);
+   `lower/amd64/Form.cpp` pairs a result and its FlagsOf into one host instruction, and
+   FlagsOf alone into CMP or TEST; `lower/Schedule.cpp` keeps a flags value's readers
+   before anything that overwrites RFLAGS; `lower/Allocation.cpp` recomputes or keeps
+   conditions in a general register where two are live; `lower/Settle.cpp` and
+   `lower/Demand.cpp` lose what they did for per-flag slots.
+6. The suite in every mode with the coherence gate; then the release benchmark against
+   direct, with the sse scalar loop's dump.
+
 ### Done when
 
 - The suite passes in every mode, with the coherence gate, as before.
