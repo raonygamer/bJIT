@@ -4,7 +4,6 @@
 #include "bil/Flags.hpp"
 #include "lower/Host.hpp"
 
-#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <span>
@@ -222,15 +221,20 @@ namespace bjit::lower
 
     std::optional<bil::Block> expand(const bil::Block& code, const Host& host, LoweringExpansion expansion)
     {
-        const auto expanded = [&](const bil::Operation& operation)
+        const auto expanded = [&](std::uint32_t index)
         {
-            if (!expandable(operation))
+            if (!expandable(code.Operations[index]))
             {
                 return false;
             }
-            return expansion == LoweringExpansion::All || (host.Legal != nullptr && host.Legal(operation) == Legality::Expanded);
+            return expansion == LoweringExpansion::All || (host.Legal != nullptr && host.Legal(code, index) == Legality::Expanded);
         };
-        if (std::ranges::none_of(code.Operations, expanded))
+        bool any = false;
+        for (std::uint32_t index = 0; index < code.Operations.size() && !any; index++)
+        {
+            any = expanded(index);
+        }
+        if (!any)
         {
             return std::nullopt;
         }
@@ -248,7 +252,7 @@ namespace bjit::lower
             {
                 operands[i] = bil::Value{ moved[operation.Operands[i]] };
             }
-            if (expanded(operation))
+            if (expanded(index))
             {
                 builder.setSource(operation.Source);
                 moved[index] = expanderOf(operation)(builder, operation, std::span(operands).first(count)).Index;

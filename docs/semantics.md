@@ -653,8 +653,9 @@ operation's index. aarch64's table:
   in integer operations. The interpreter then runs the x87 in f64 too, as with the flags'
   clear convention: a setting `LoweringExpansion::All` takes on amd64, so the expansion is
   checked there exactly first.
-- Vector operations NEON has an instruction for: whole; the others (PMADDWD's pairs,
-  PSADBW, the packs with saturation NEON lacks) expanded into lane operations.
+- Vector operations NEON has an instruction for, or a short sequence a form makes
+  (PMADDWD by SMULL and ADDP, PSADBW by UABDL and an add across): whole; any other
+  expanded into lane operations.
 - Copies, fills, barriers and the transcendentals: whole, by the handler's call.
 
 **Steps**, each gated by the twelve modes on the device, with coherence:

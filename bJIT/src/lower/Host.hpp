@@ -116,9 +116,10 @@ namespace bjit::lower
     struct Host
     {
         std::string_view Name;
-        // Its legality table, docs/semantics.md section 7: for an operation, by its opcode,
-        // its type and, for a flagsof, its kind. None where it takes every one whole.
-        Legality (*Legal)(const bil::Operation& operation) = nullptr;
+        // Its legality table, docs/semantics.md section 7: for the operation at index of
+        // code, by its opcode, its type, for a flagsof its kind, and what its users read of
+        // it. None where it takes every one whole.
+        Legality (*Legal)(const bil::Block& code, std::uint32_t index) = nullptr;
         // The host's instructions, by their codes.
         std::span<const HostInstruction> Instructions;
         // The conditions its conditional instructions read the flags by, by their numbers:
