@@ -495,7 +495,12 @@ whole, never a load and a store.
   of DIV and IDIV 90, flagsof 69 (shifts by a register count, multiplies, bit scans),
   the x87's transcendentals 18, barriers 22. Their host forms take operands in fixed
   registers (RSI, RDI and RCX; RAX and RDX; CL), which allocation does not place yet:
-  with the heavier lowering work of section 7.
+  with the heavier lowering work of section 7. BT of a bit a register numbers is
+  `bt r, r` on the flags before; none of the 69 at boot were one.
+- An expansion of the other flag kinds into bIL cannot leave the unspecified flags the
+  interpreter takes from the host's instruction (IMUL's, BSF's, a shift's past the
+  width): it waits for step 0's capture and replay of unspecified values under
+  coherence, which section 7 needs for aarch64 too.
 
 ## 7. Expansion
 
