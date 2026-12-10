@@ -886,6 +886,35 @@ brought to where the block has it as soon as it is elsewhere, lazy or not, since
 reads it by its bytes in the host's. A copy of it is where Stacking has the host's stack
 empty of the block's own values, and the verifier holds it to that.
 
+**Where the stack is outside lowered code (5b-5).** A round trip of the thunks costs as
+much as tens of lowered instructions, and the stubs converted at every exit and call:
+the warm benchmark ran 8% slower with the stack resident, a third of its time in the
+thunks. The stack now stays in the host's x87 outside lowered code in two places only,
+and converts at every other. The context says where it is (`ThreadContext::FloatStackHome`):
+`enter` and the call stub load it where it is in the context, the thunks keep the field.
+
+1. *The dispatcher's own path back into lowered code*: an exit whose next block is
+   translated already, with nothing to link, and entering it. The loop stores the stack
+   before anything else it does: translating, linking (once an exit), interpreting, a
+   coherence check, a service, every host function the call stub runs, and
+   every stop, which returns to the embedder (a kernel call that nothing binds is one).
+   bJIT's library has x87 code (libstdc++'s formatter of `long double`, and GCC's `fprem`
+   for an interpreter handler's `fmod`), none on that path.
+2. *A host function bound or hooked with `X87Use::None`*: it neither reads the guest's x87
+   state nor runs an x87 instruction, nor does anything it calls, directly or not. Every
+   other binding is `X87Use::Any`, the default, and finds the stack in the context and
+   the host's empty, as the host's convention has it. A hook layer under it, reached by
+   `callOriginal`, is judged by its own. A guest call such a function makes runs on the
+   stack where it is; one that returns into a frame of `X87Use::Any` stores it again.
+   Instruction hooks run where the lowering's own values may be on the stack, and
+   convert, as before.
+
+Where it re-enters lowered code with the stack still in the host's, a debug build
+compares FNSAVE's whole image, the registers' bits, the control, status and tag words and
+the last instruction's addresses, with the one it took where the stack left lowered code,
+and stops the thread with an error where they differ: any x87 instruction between,
+balanced or not, changes the addresses. Release builds trust the declarations.
+
 **Two thunks convert.** One stores the host's x87 to the context and leaves the stack
 empty, one loads it; a block calls them where Boundary brings the part, and the stubs
 where they carry it. Both keep every register, the flags (LAHF and SETO, no `popfq`) and
@@ -1102,6 +1131,8 @@ translator, warm-up included, and the time to Press Start.
 | 5b-4d | in-place comparisons of the top with an entry, by `fucomi`; the stack's top read from the status word |
 | 5b-4e | in-place comparisons of the top with memory, by `fcom` and `ficom` and the status word |
 | 5b-4f | in-place integers of the top, by `fist`, and `fistp` or `fisttp` with the guest's pop |
+| 5b-5a | the stack stays in the host's on the dispatcher's path back into lowered code; FloatStackHome; the debug comparison |
+| 5b-5b | `X87Use::None` bindings and hooks keep it there |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

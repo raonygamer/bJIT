@@ -250,6 +250,11 @@ namespace bjit
         return stubs;
     }
 
+    // No x87 here: the guest's stack is always in the context.
+    void ExecutionStubTable::homeStack(ThreadContext&) const
+    {
+    }
+
     std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.

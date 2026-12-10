@@ -219,6 +219,65 @@ namespace bjit::tests
             }
         });
 
+        // Calls the load thunk as a host function, and leaves the stack in the host's.
+        using Load = void (*)(ThreadContext*);
+
+        Load assembleLoad(JitRuntime& runtime, const ExecutionStubTable& stubs)
+        {
+            CodeHolder code;
+            code.init(runtime.environment());
+            x86::Assembler a(&code);
+            a.push(x86::r15);
+            a.mov(x86::r15, amd64::hostArgument(0));
+            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.loadStackAddress()));
+            a.call(x86::r10);
+            a.pop(x86::r15);
+            a.ret();
+            Load load = nullptr;
+            BJIT_CHECK(runtime.add(&load, &code) == asmjit::Error::kOk);
+            return load;
+        }
+
+        const TestCase s_Home("homeStack stores the stack the load thunk left in the host's, and FloatStackHome follows it", []
+        {
+            JitRuntime runtime;
+            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Context, EdgeStack::Carried);
+            BJIT_CHECK(stubs);
+            if (!stubs)
+            {
+                return;
+            }
+            const Load load = assembleLoad(runtime, *stubs);
+            if (load == nullptr)
+            {
+                return;
+            }
+            std::mt19937 random(0x8A);
+            for (std::uint32_t round = 0; round < 200; round++)
+            {
+                ThreadContext start = anyStack(random);
+                start.FPUControl = 0x037F;
+                ThreadContext context = start;
+                load(&context);
+                // The host's stack is the guest's until homeStack: nothing here computes
+                // on the x87.
+                const bool resident = context.FloatStackHome == StackHome::Host;
+                ExecutionStubTable::StackImage first;
+                ExecutionStubTable::StackImage second;
+                const bool taken = stubs->snapshotStack(first) && stubs->snapshotStack(second);
+                stubs->homeStack(context);
+                BJIT_CHECK(resident);
+                BJIT_CHECK(taken && first == second);
+                BJIT_CHECK(context.FloatStackHome == StackHome::Context);
+                BJIT_CHECK(context.FPUTop == start.FPUTop);
+                BJIT_CHECK(context.FPUTags == start.FPUTags);
+                for (std::uint32_t number = 0; number < 8; number++)
+                {
+                    BJIT_CHECK(held(context, number) == held(start, number));
+                }
+            }
+        });
+
         const TestCase s_HostPop("a sum the host pops to between the stack thunks is the guest's, one entry up", []
         {
             JitRuntime runtime;

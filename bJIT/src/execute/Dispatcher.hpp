@@ -65,6 +65,11 @@ namespace bjit
     // Nested loops link and look up as the outermost does; the guest's return from a
     // nested call misses, as nothing is at NestedReturnAddress.
     //
+    // Translated code with EdgeStack::Carried leaves the guest's x87 stack in the host's.
+    // It stays there only on the loop's path from an exit to a block translated already
+    // and back into it: everything else, translating, linking, services, host functions,
+    // stops and returns to the caller, first stores it into the context.
+    //
     // The guest escapes a nested call when it unwinds its stack above the call's frame. That
     // is seen when it next leaves translated code, for the dispatcher or host code: until
     // then it runs as it would, on its own stack.
@@ -146,7 +151,16 @@ namespace bjit
         // Clears what translated code left pending, for the loop to go on at EIP.
         std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
-        Result<const TranslatedBlock*> blockAt(Address address, bool bypass) const;
+        // Stores the guest's x87 stack into the context where translated code left it in the
+        // host's: before anything but the loop's path back into translated code, which may
+        // use the host's. See FloatStackHome.
+        void homeStack();
+        // Debug builds: notes the host's x87 state where control left translated code with
+        // the guest's stack in it, and checks that nothing changed it until control goes
+        // back or the stack is stored. A change fails the thread; false then.
+        void noteResidentStack();
+        bool keptResidentStack();
+        Result<const TranslatedBlock*> blockAt(Address address, bool bypass);
         // Interpreted: runs what is bound at address, its hooks and its block, with recovery
         // armed around the block. Returns whether the thread goes on.
         bool interpret(Address address, bool bypass, FaultRecovery& recovery);
@@ -168,5 +182,9 @@ namespace bjit
         bil::Interpreter m_Interpreter;
         // Where blocks are checked against a reference.
         std::optional<CoherenceCheck> m_Coherence;
+#ifndef NDEBUG
+        // The host's x87 state that noteResidentStack noted, until checked.
+        std::optional<ExecutionStubTable::StackImage> m_ResidentStack;
+#endif
     };
 }

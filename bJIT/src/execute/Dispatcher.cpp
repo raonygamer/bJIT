@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <csetjmp>
 #include <cstring>
+#include <format>
 #include <span>
 #include <utility>
 
@@ -217,6 +218,17 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
+        // Every way out of the loop leaves the guest's x87 stack in the context.
+        struct Homing
+        {
+            Dispatcher& Owner;
+
+            ~Homing()
+            {
+                Owner.homeStack();
+            }
+        } homing{ *this };
+
         // Interpreted or lowered, a fault in guest memory that the interpreter or one of its
         // handlers took comes back here, from any block this loop runs; a nested loop's own
         // come back to it. Lowered code has stored the instruction's address in EIP.
@@ -234,6 +246,9 @@ namespace bjit
                 }
                 context.Fault = recovery.Kind;
                 context.FaultAddress = recovery.FaultAddress;
+                // Host code that lowered code called faulted, and longjmp left the handler's
+                // x87, not the guest's: its stack is what was stored last.
+                context.FloatStackHome = StackHome::Context;
                 stop(StopReason::Fault);
                 return LoopEnd::Stopped;
             }
@@ -255,6 +270,7 @@ namespace bjit
             const std::uintptr_t exitLink = std::exchange(context.ExitLink, 0);
             if (m_Coherence)
             {
+                homeStack();
                 m_Coherence->verify(context, address);
             }
             if (escapeESP)
@@ -309,6 +325,8 @@ namespace bjit
             // Checked, each block comes back here until it has been checked enough.
             else if (exitLink != 0 && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
+                // Once an exit, and not on the loop's path back.
+                homeStack();
                 const bool linked = m_Environment.Links.link(exitLink, next);
                 if (linked)
                 {
@@ -341,9 +359,14 @@ namespace bjit
             context.CallStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.callAddress());
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
+            if (!keptResidentStack())
+            {
+                return LoopEnd::Stopped;
+            }
             recovery.Armed = lowered;
             m_Environment.Stubs.enter(context);
             recovery.Armed = false;
+            noteResidentStack();
             if (context.Stop != StopReason::None)
             {
                 stop(context.Stop);
@@ -351,6 +374,7 @@ namespace bjit
             }
             if (context.Service != ServiceRequest::None)
             {
+                homeStack();
                 serve(context.Service);
             }
         }
@@ -389,6 +413,8 @@ namespace bjit
         {
             return leave();
         }
+        // Host functions may use the host's x87.
+        homeStack();
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
@@ -588,12 +614,13 @@ namespace bjit
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass) const
+    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass)
     {
         if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
         {
             return cached;
         }
+        homeStack();
         TranslationOptions options;
         options.Bypass = bypass;
         magnum::Optimizer* optimizer = m_Environment.Optimizer;
@@ -709,8 +736,61 @@ namespace bjit
         return &m_Environment.Cache.insert(std::move(**lifted), m_Environment.Watches).first;
     }
 
+    void Dispatcher::homeStack()
+    {
+        ThreadContext& context = *m_Context;
+        if (context.FloatStackHome != StackHome::Host)
+        {
+            return;
+        }
+        if (keptResidentStack())
+        {
+            m_Environment.Stubs.homeStack(context);
+        }
+    }
+
+    void Dispatcher::noteResidentStack()
+    {
+#ifndef NDEBUG
+        if (m_Context->FloatStackHome == StackHome::Host)
+        {
+            ExecutionStubTable::StackImage image;
+            if (m_Environment.Stubs.snapshotStack(image))
+            {
+                m_ResidentStack = image;
+            }
+        }
+#endif
+    }
+
+    bool Dispatcher::keptResidentStack()
+    {
+#ifndef NDEBUG
+        // The whole image: the control, status and tag words, the registers, and the last
+        // instruction's addresses, which any x87 computation sets.
+        const std::optional<ExecutionStubTable::StackImage> noted = std::exchange(m_ResidentStack, std::nullopt);
+        ExecutionStubTable::StackImage image;
+        if (!noted || m_Context->FloatStackHome != StackHome::Host || !m_Environment.Stubs.snapshotStack(image) || image == *noted)
+        {
+            return true;
+        }
+        // Stored anyway, so that the host's stack is empty again.
+        m_Environment.Stubs.homeStack(*m_Context);
+        m_Stop = fail(ErrorCode::InvalidArgument, std::format("x87 changed outside translated code with the guest's stack resident in it, before 0x{:08X}", m_Context->EIP));
+        return false;
+#else
+        return true;
+#endif
+    }
+
     void Dispatcher::stop(StopReason reason)
     {
+        homeStack();
+        if (m_Stop && !*m_Stop)
+        {
+            // The stack's check failed.
+            return;
+        }
         const ThreadContext& context = *m_Context;
         StopInfo info{};
         info.Reason = reason;

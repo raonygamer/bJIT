@@ -15,6 +15,15 @@ namespace bjit
         ReadTimeStampCounter
     };
 
+    // Where the guest's x87 stack is while translated code that carries it in the host's
+    // (EdgeStack::Carried) does not run: in the context's FPR, FPUTop and FPUTags, or still
+    // in the host's own, as at that code's edges. The stubs' thunks keep it.
+    enum class StackHome : std::uint8_t
+    {
+        Context,
+        Host
+    };
+
     // The state of one guest thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on amd64
     // and X27 on aarch64, so its layout is part of their ABI. EFLAGS is in the i386's form also
@@ -81,7 +90,7 @@ namespace bjit
         // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         // abridged tag byte has them.
         std::uint8_t FPUTags;
-        std::uint8_t Reserved;
+        StackHome FloatStackHome;
         // The host's FPCR while translated code runs with the guest's, which follows MXCSR.
         std::uint64_t HostFPCR;
     };

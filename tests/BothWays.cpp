@@ -168,6 +168,8 @@ namespace bjit::tests
         lowered.IndirectTable = reinterpret_cast<std::uint64_t>(edge.Table.data());
         lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(stubs.missAddress());
         stubs.enter(lowered);
+        // As the dispatcher does before anything but the next block.
+        stubs.homeStack(lowered);
         m_Runtime._release(host);
         const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
 

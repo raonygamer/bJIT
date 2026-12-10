@@ -19,7 +19,8 @@
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
 // is RFLAGS, or with EdgeFlags::Context stays in the context, the host's direction flag
-// clear throughout. Translated code keeps the guest's x87 in the host's.
+// clear throughout. Translated code keeps the guest's x87 in the host's, and with
+// EdgeStack::Carried, the context's FloatStackHome says where it is outside that code.
 namespace bjit
 {
     namespace
@@ -178,6 +179,7 @@ namespace bjit
                 a.mov(contextRegister(8, 2), x86::dx);
                 nextRegister(a);
             }
+            a.mov(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Context));
             closeThunk(a);
         }
 
@@ -218,7 +220,19 @@ namespace bjit
                 nextRegister(a);
             }
             a.frstor(x86::ptr(x86::rsp));
+            a.mov(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Host));
             closeThunk(a);
+        }
+
+        // Calls load where the guest's stack is in the context, and goes on where it is in
+        // the host's already. CMP changes the flags, which both callers load after.
+        void loadUnlessHome(x86::Assembler& a, const Label& load)
+        {
+            Label home = a.new_label();
+            a.cmp(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Host));
+            a.je(home);
+            a.call(load);
+            a.bind(home);
         }
     }
 
@@ -260,10 +274,11 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-        // The host's convention has its x87 stack empty here.
+        // The guest's stack is in the context, with the host's empty as its convention has
+        // it, or still in the host's, where the dispatcher left it there: see FloatStackHome.
         if (stacked)
         {
-            a.call(load);
+            loadUnlessHome(a, load);
         }
         for (std::uint32_t i = 0; i < 8; i++)
         {
@@ -295,10 +310,8 @@ namespace bjit
             // The host ABIs require the direction flag clear.
             a.cld();
         }
-        if (stacked)
-        {
-            a.call(store);
-        }
+        // The guest's stack stays where it is, with the host's control word: the dispatcher
+        // stores it before anything that may use the host's.
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -360,9 +373,11 @@ namespace bjit
             {
                 a.cld();
             }
-            // The host's code finds the guest's x87 stack in the context, and the host's
-            // empty; what it leaves in the context is the guest's after.
-            if (stacked)
+            // Hooks find the guest's x87 stack in the context, and the host's empty. The
+            // host functions bound to a call may find it in the host's: the dispatcher
+            // stores it before those that may use the host's. Either way, it is loaded
+            // after from where it was left.
+            if (stacked && anywhere)
             {
                 a.call(store);
             }
@@ -393,7 +408,7 @@ namespace bjit
             a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
             if (stacked)
             {
-                a.call(load);
+                loadUnlessHome(a, load);
             }
             for (std::uint32_t i = 0; i < 8; i++)
             {
@@ -439,6 +454,22 @@ namespace bjit
         a.bind(load);
         loadStack(a);
 
+        // homeStack(ThreadContext*): store, called as a host function.
+        Label home = a.new_label();
+        a.bind(home);
+        a.push(s_Context);
+        a.mov(s_Context, amd64::hostArgument(0));
+        a.call(store);
+        a.pop(s_Context);
+        a.ret();
+
+        // snapshotStack(StackImage*): the x87's state, left as it was.
+        Label snapshot = a.new_label();
+        a.bind(snapshot);
+        a.fnsave(x86::ptr(amd64::hostArgument(0)));
+        a.frstor(x86::ptr(amd64::hostArgument(0)));
+        a.ret();
+
         void* base = nullptr;
         if (errors.Failed)
         {
@@ -458,8 +489,18 @@ namespace bjit
         stubs.m_Leave = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(leave);
         stubs.m_StoreStack = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(store);
         stubs.m_LoadStack = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(load);
+        stubs.m_HomeStack = reinterpret_cast<StackFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(home));
+        stubs.m_SnapshotStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(snapshot));
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
+    }
+
+    void ExecutionStubTable::homeStack(ThreadContext& context) const
+    {
+        if (context.FloatStackHome == StackHome::Host)
+        {
+            m_HomeStack(&context);
+        }
     }
 
     std::array<ExecutionStubTable::Part, 6> ExecutionStubTable::parts() const noexcept

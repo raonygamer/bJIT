@@ -56,9 +56,12 @@ namespace bjit
         // alone. The direct translators' code, which has it in the host's throughout, and
         // lowered code that has it in the context.
         Kept,
-        // In the host's at the code's edges, and in the context outside it: enter loads
-        // it, exit stores it, and the hook and call stubs do both around the host's code.
-        // Lowered code with LoweringOptimization::Resident.
+        // In the host's at the code's edges, and outside the code where the context's
+        // FloatStackHome says, which the stack thunks keep: enter and the call stub load it
+        // where it is in the context, and the hook stub stores it around the hooks. Exit and
+        // the call stub leave it in the host's, for the dispatcher to store, with homeStack,
+        // before anything that may use the host's. Lowered code with
+        // LoweringOptimization::Resident.
         Carried
     };
 
@@ -134,6 +137,28 @@ namespace bjit
             return m_LoadStack;
         }
 
+        // storeStack for host code: the guest's stack, where FloatStackHome says it is in the
+        // host's, into the context, with the host's left empty, as the host's convention
+        // has it. Nothing elsewhere, and on hosts without one, whose FloatStackHome stays
+        // Context.
+        void homeStack(ThreadContext& context) const;
+
+        // The host's floating-point state as FNSAVE writes it, on hosts that have one: the
+        // control, status and tag words, the last instruction's addresses and the registers.
+        using StackImage = std::array<std::uint8_t, 108>;
+
+        // Writes the host's floating-point state into image and leaves it as it was: false,
+        // and image untouched, on hosts without one.
+        bool snapshotStack(StackImage& image) const
+        {
+            if (m_SnapshotStack == nullptr)
+            {
+                return false;
+            }
+            m_SnapshotStack(&image);
+            return true;
+        }
+
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -146,7 +171,12 @@ namespace bjit
         std::array<Part, 6> parts() const noexcept;
 
     private:
+        using StackFunction = void (*)(ThreadContext*);
+        using SnapshotFunction = void (*)(StackImage*);
+
         EnterFunction m_Enter = nullptr;
+        StackFunction m_HomeStack = nullptr;
+        SnapshotFunction m_SnapshotStack = nullptr;
         void* m_Exit = nullptr;
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;
