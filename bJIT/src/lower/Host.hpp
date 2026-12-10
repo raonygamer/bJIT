@@ -1,10 +1,13 @@
 #pragma once
 
+#include "bil/Block.hpp"
 #include "lower/Block.hpp"
 #include "lower/Builder.hpp"
+#include "lower/StackCover.hpp"
 
 #include <array>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
 #include <string_view>
@@ -137,6 +140,14 @@ namespace bjit::lower
         void (*Stack)(Block& block, std::uint32_t& slots, bool kept) = nullptr;
         // How many registers the host's x87 stack has.
         std::uint8_t StackDepth = 0;
+        // Which of a bIL block's operations the host does in place on its own stack,
+        // where it has the guest's there, a home of RegisterClass::FloatStack: the role
+        // of each, where every operation that names the guest's stack or computes with
+        // its values has one, and else the first that has none. By the block alone, and
+        // its markers, for what a hook or a watch may change between two operations. An
+        // operation with a role is covered by a form that is in place, Form::InPlace.
+        // None where the host has no such home.
+        std::expected<StackCover, StackRefusal> (*CoverStack)(const bil::Block& code, std::span<const Marker> markers) = nullptr;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

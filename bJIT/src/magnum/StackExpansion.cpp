@@ -105,9 +105,14 @@ namespace bjit::magnum
         };
     }
 
+    bool hasStackOperations(const bil::Block& block)
+    {
+        return std::ranges::any_of(block.Operations, &isFromTop, &Operation::Code);
+    }
+
     void expandStackOperations(bil::Block& block)
     {
-        if (std::ranges::none_of(block.Operations, &isFromTop, &Operation::Code))
+        if (!hasStackOperations(block))
         {
             return;
         }

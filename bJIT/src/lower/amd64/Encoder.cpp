@@ -223,8 +223,25 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFstp,
             x86::Inst::kIdFld,
             x86::Inst::kIdFstp,
+            x86::Inst::kIdFld,
+            x86::Inst::kIdFst,
+            x86::Inst::kIdFstp,
             x86::Inst::kIdNone
         };
+
+        // Whether an instruction is of the guest's entries: its operand that is the
+        // host's stack as one has no encoding, and an immediate of it numbers a register
+        // of the stack from the top.
+        constexpr std::array<bool, CodeCount> makeEntryTable() noexcept
+        {
+            std::array<bool, CodeCount> table{};
+            table[codeOf(Code::CopyEntry)] = true;
+            table[codeOf(Code::StoreEntry)] = true;
+            table[codeOf(Code::DropEntry)] = true;
+            return table;
+        }
+
+        constexpr auto EntryTable = makeEntryTable();
 
         // asmjit's instruction for a conditional one of Code's, of each condition: none of
         // the others has one here. Condition is numbered as asmjit's are, amd64's own way.
@@ -880,6 +897,39 @@ namespace bjit::lower::amd64
             // In OperandKind's order.
             static constexpr std::array<OperandEncoder, OperandKindCount> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::encodeSlot, &Encoder::encodeLabel };
 
+            // An instruction of the guest's entries: the host's stack as one is what
+            // the encoding is of, and names nothing; an immediate is the register of
+            // the stack it numbers from the top; and one that names no register is of
+            // the top.
+            Problem entry(const Instruction& instruction)
+            {
+                const lower::Host& description = amd64::host();
+                std::array<asmjit::Operand, MaxOperandCount> operands{};
+                std::uint32_t count = 0;
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind == OperandKind::Host && operand.Host == FloatStack)
+                    {
+                        continue;
+                    }
+                    if (operand.Kind != OperandKind::Immediate || operand.Immediate < 0 || operand.Immediate >= description.StackDepth)
+                    {
+                        return std::format("{}'s operand {} numbers no register of the x87 stack", nameOf(description, instruction), i);
+                    }
+                    operands[count++] = x86::st(static_cast<std::uint32_t>(operand.Immediate));
+                }
+                if (count == 0)
+                {
+                    operands[count++] = x86::st(0);
+                }
+                if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), count) != asmjit::Error::kOk)
+                {
+                    return std::format("{} has no encoding with its operands", nameOf(description, instruction));
+                }
+                return std::nullopt;
+            }
+
             Problem host(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host();
@@ -888,6 +938,10 @@ namespace bjit::lower::amd64
                     return std::format("instruction {} is not amd64's", instruction.Code);
                 }
                 const HostInstruction& known = description.Instructions[instruction.Code];
+                if (EntryTable[instruction.Code])
+                {
+                    return entry(instruction);
+                }
                 std::array<asmjit::Operand, MaxOperandCount> operands{};
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
                 {

@@ -2621,6 +2621,158 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_ComputesInPlace("A block whose operations of the x87 stack each have an instruction of the host's in place computes on the guest's stack in the host's, and any other stores it", []
+        {
+            const Host& host = amd64::host();
+            BothWays both;
+            ThreadContext start = startingState();
+            // The four entries from the top hold a value, in registers 5, 6, 7 and 0: a
+            // block may push four more.
+            start.FPUTop = 5;
+            start.FPUTags = 0xE1;
+            for (std::size_t number = 0; number < 8; number++)
+            {
+                setFloat(start, number, 0x8000000000000000 | (std::uint64_t{ number + 1 } << 8), static_cast<std::uint16_t>(0x3FFF + number));
+            }
+            constexpr std::uint32_t Stack = lift::slots::FPR;
+            using Build = void (*)(bil::Builder&);
+            struct Case
+            {
+                Build Make;
+                bool Resident;
+                // How many instructions of the guest's entries the block is, resident.
+                std::size_t Entries;
+            };
+            constexpr std::array<Case, 10> CaseTable = { {
+                { [](bil::Builder& b)
+            {
+                b.popState(Stack, 1);
+            },
+                  true, 1 },
+                { [](bil::Builder& b)
+            {
+                b.popState(Stack, 3);
+            },
+                  true, 3 },
+                { [](bil::Builder& b)
+            {
+                b.pushState(Stack, b.getStateFromTop(Stack, 0));
+                b.pushState(Stack, b.getStateFromTop(Stack, 3));
+            },
+                  true, 2 },
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 2, b.getStateFromTop(Stack, 0));
+                b.setStateFromTop(Stack, 0, b.getStateFromTop(Stack, 0));
+            },
+                  true, 2 },
+                // An entry that holds no value is written, and holds one.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 6, b.getStateFromTop(Stack, 0));
+            },
+                  true, 1 },
+                { [](bil::Builder& b)
+            {
+                b.pushState(Stack, b.getStateFromTop(Stack, 1));
+                b.setStateFromTop(Stack, 3, b.getStateFromTop(Stack, 0));
+                b.popState(Stack, 1);
+                b.setState(lift::slots::EDX, b.getState(lift::slots::ECX));
+            },
+                  true, 3 },
+                // One read pushed twice is the entry it was only for the first push.
+                { [](bil::Builder& b)
+            {
+                const bil::Value read = b.getStateFromTop(Stack, 0);
+                b.pushState(Stack, read);
+                b.pushState(Stack, read);
+            },
+                  false, 0 },
+                // An entry written with one that is not the top's would need a register.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.getStateFromTop(Stack, 2));
+            },
+                  false, 0 },
+                // The stack's top written is no operation from it.
+                { [](bil::Builder& b)
+            {
+                b.popState(Stack, 1);
+                b.setState(lift::slots::FPUTop, b.constant(bil::Type::I32, 3));
+            },
+                  false, 0 },
+                // A value computed of an entry has no instruction in place yet.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
+            },
+                  false, 0 },
+            } };
+            const auto isEntry = [](const Instruction& instruction)
+            {
+                constexpr std::array Codes = { amd64::codeOf(amd64::Code::CopyEntry), amd64::codeOf(amd64::Code::StoreEntry), amd64::codeOf(amd64::Code::DropEntry) };
+                return instruction.Kind == InstructionKind::Host && std::ranges::find(Codes, instruction.Code) != Codes.end();
+            };
+            const Log log;
+            const Marker marker{ .At = 0x11000, .Next = 0x11000, .Hooked = false, .Watched = false };
+            std::uint32_t failures = 0;
+            for (const Case& made : CaseTable)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                made.Make(b);
+                b.jump(0x12000);
+                const auto prepared = bil::Interpreter::prepare(block);
+                bool held = bil::verify(block) && prepared;
+                if (held)
+                {
+                    const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
+                    const auto lowering = lower::lower(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log, false);
+                    held = lowering.has_value() && residesInPlace(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log) == made.Resident;
+                    if (lowering)
+                    {
+                        const std::vector<Instruction>& instructions = lowering->Code.Instructions;
+                        held = held && lowering->Stack == (made.Resident ? StackResidence::Resident : StackResidence::Stored);
+                        held = held && static_cast<std::size_t>(std::ranges::count_if(instructions, isEntry)) == made.Entries;
+                        // Resident, the stack is copied nowhere: the block is entered
+                        // and left with it in the host's.
+                        held = held && (!made.Resident || std::ranges::none_of(instructions, movesStack));
+                    }
+                    // Without the two, and without forms, it is the context's.
+                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations, log, false);
+                    held = held && plain && plain->Stack == StackResidence::Context;
+                    held = held && !both.difference(block, start, amd64::forms()).has_value();
+                }
+                failures += held ? 0 : 1;
+            }
+            BJIT_CHECK(failures == 0);
+
+            // Where a hook may run between a read of an entry and what takes it, the
+            // entry may be another's by then: the block is stored.
+            bil::Block hooked{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(hooked);
+            b.setSource(0x11000);
+            const bil::Value read = b.getStateFromTop(Stack, 0);
+            b.setSource(0x11002);
+            b.pushState(Stack, read);
+            b.jump(0x12000);
+            const auto prepared = bil::Interpreter::prepare(hooked);
+            BJIT_CHECK(bil::verify(hooked) && prepared);
+            if (prepared)
+            {
+                const CoverSource source{ .Code = hooked, .Prepared = *prepared, .Target = host };
+                const std::array<Marker, 2> passed = { { { .At = 0x11000, .Next = 0x11002, .Hooked = false, .Watched = false }, { .At = 0x11002, .Next = 0x11004, .Hooked = false, .Watched = false } } };
+                std::array<Marker, 2> seen = passed;
+                seen[1].Hooked = true;
+                BJIT_CHECK(residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations, log));
+                BJIT_CHECK(!residesInPlace(source, seen, amd64::forms(), AllLoweringOptimizations, log));
+                // Nor without the switch, or without the stubs that carry the stack.
+                BJIT_CHECK(!residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log));
+                BJIT_CHECK(!residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident), log));
+            }
+        });
+
         const TestCase s_CoversLoads("A load's form names the block's landing, where Cover has the block leave with the stop the thread's", []
         {
             const bil::Block block = loadingBlock();

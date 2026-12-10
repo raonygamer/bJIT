@@ -130,7 +130,7 @@ namespace bjit::tests
 // --based runs every test with based guest addressing, --magnum with blocks optimized as
 // they are translated, --interpreted with guest code interpreted, --lowered with every
 // block lowered from bIL, --without=<name> with that one of the lowering's optimizations
-// off ("forms") and --with=<name> with one on that does not start so ("resident"), and --coherence, with --lowered, with lowered blocks checked against the
+// off ("forms") and --with=<name> with one on that does not start so ("resident", "inplace"), and --coherence, with --lowered, with lowered blocks checked against the
 // interpreter: a test whose blocks differ from it fails, and --capture=<folder> captures
 // those blocks there. --checksums prints each test's checksum of what its guest runs left.
 // --only=<text> runs only the tests whose names contain text.

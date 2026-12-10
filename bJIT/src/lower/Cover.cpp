@@ -107,24 +107,50 @@ namespace bjit::lower
             }
         }
 
+        // Whether the operation at index has a role on the host's stack: only a form
+        // that is in place takes it then, and such a form takes no other.
+        bool isOnStack(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Stack != nullptr && source.Stack->Of[index] != NoStackRole;
+        }
+
         // The cheapest of its opcode's forms that takes the operation at index, or else the
-        // generic form.
+        // generic form. Of an operation on the host's stack, the cheapest that is in
+        // place, or none: its handler would find the stack in the context.
         const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms)
         {
+            const bool placed = isOnStack(source, index);
             const Form* chosen = nullptr;
             for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
-                if ((chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
+                if (form.InPlace == placed && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
                     chosen = &form;
                 }
             }
-            if (chosen == nullptr && GenericForm.Matches(source, index))
+            if (chosen == nullptr && !placed && GenericForm.Matches(source, index))
             {
                 chosen = &GenericForm;
             }
             return chosen;
         }
+    }
+
+    bool takesInPlace(const CoverSource& given, const StackCover& cover, const FormTable& forms)
+    {
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = &cover };
+        if (cover.Of.size() != source.Code.Operations.size())
+        {
+            return false;
+        }
+        for (std::uint32_t index = 0; index < cover.Of.size(); index++)
+        {
+            if (isOnStack(source, index) && choose(source, index, forms) == nullptr)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric, .ConditionsRead = 0, .Left = ConditionLeft::None };
@@ -359,11 +385,15 @@ namespace bjit::lower
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
-        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers };
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers, .Stack = given.Stack };
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
+        }
+        if (source.Stack != nullptr && source.Stack->Of.size() != count)
+        {
+            return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations have a role on the stack, of {}", source.Stack->Of.size(), count) });
         }
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {} };
         Builder out(covered.Code);

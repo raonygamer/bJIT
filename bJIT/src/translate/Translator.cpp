@@ -221,7 +221,7 @@ namespace bjit
         return std::nullopt;
     }
 
-    Result<Translator::LiftedBlock> Translator::liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst) const
+    Result<Translator::LiftedBlock> Translator::liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack) const
     {
         static_cast<void>(decode(entry, decoded, hookedFirst));
         LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0 };
@@ -255,7 +255,7 @@ namespace bjit
         {
             lifted.Unoptimized = block;
         }
-        magnum::optimize(block);
+        magnum::optimize(block, stack);
         auto prepared = bil::Interpreter::prepare(block);
         if (!prepared)
         {

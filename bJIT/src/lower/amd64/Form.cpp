@@ -1,6 +1,8 @@
 #include "lower/amd64/Form.hpp"
 
+#include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "lower/amd64/StackCover.hpp"
 #include "memory/WriteWatch.hpp"
 #include "translate/HostFeatures.hpp"
 
@@ -1592,6 +1594,65 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::StoreFloat), FloatWidth, { memoryOperand(element, Access::Write), operandOf(source, index, 1, target) }, index);
         }
 
+        // Whether the operation has the role on the host's stack, where the block
+        // computes on the guest's there in place.
+        template <StackRole Role>
+        bool hasRole(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Stack != nullptr && source.Stack->Of[index] == Role;
+        }
+
+        // A value the roots that read it take where it is: nothing of its own.
+        void expandTaken(const CoverSource&, std::uint32_t, CoverTarget&)
+        {
+        }
+
+        // The bits of the number of an entry from the top.
+        constexpr std::uint8_t EntryWidth = 8;
+
+        // An instruction of the guest's entries, on the host's stack as one.
+        void entry(CoverTarget& target, Code code, std::uint32_t index)
+        {
+            target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite) }, index);
+        }
+
+        void entry(CoverTarget& target, Code code, std::uint32_t position, std::uint32_t index)
+        {
+            target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(position) }, index);
+        }
+
+        // The entry, numbered from the top, that the operation's operand reads.
+        std::uint32_t entryRead(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[operand]].Auxiliary;
+        }
+
+        // The top popped, once for each entry the operation pops.
+        void expandDropEntries(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            for (std::uint32_t popped = 0; popped < source.Code.Operations[index].Auxiliary; popped++)
+            {
+                entry(target, Code::DropEntry, index);
+            }
+        }
+
+        // A copy of the entry the operation's value reads, pushed.
+        void expandPushEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            entry(target, Code::CopyEntry, entryRead(source, index, 0), index);
+        }
+
+        // The entry the operation writes becomes the top's value.
+        void expandStoreTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            entry(target, Code::StoreEntry, source.Code.Operations[index].Auxiliary, index);
+        }
+
+        constexpr Form GetStateFromTopFormTable[] = { { .Name = "entry in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true } };
+        constexpr Form PopStateFormTable[] = { { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true } };
+        constexpr Form PushStateFormTable[] = { { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true } };
+        constexpr Form SetStateFromTopFormTable[] = { { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true } };
+
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
             { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector },
@@ -1956,6 +2017,10 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FConvert) = FConvertFormTable;
             at(bil::Opcode::GetStateAt) = GetStateAtFormTable;
             at(bil::Opcode::SetStateAt) = SetStateAtFormTable;
+            at(bil::Opcode::GetStateFromTop) = GetStateFromTopFormTable;
+            at(bil::Opcode::SetStateFromTop) = SetStateFromTopFormTable;
+            at(bil::Opcode::PushState) = PushStateFormTable;
+            at(bil::Opcode::PopState) = PopStateFormTable;
             at(bil::Opcode::IntToFloat) = IntToFloatFormTable;
             at(bil::Opcode::FloatToInt) = FloatToIntFormTable;
             at(bil::Opcode::FCmpEqual) = FCmpEqualFormTable;

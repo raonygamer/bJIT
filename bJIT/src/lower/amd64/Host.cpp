@@ -3,6 +3,7 @@
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/HostCall.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "lower/amd64/StackCover.hpp"
 #include "lower/amd64/Stacking.hpp"
 
 #include <algorithm>
@@ -91,6 +92,7 @@ namespace bjit::lower::amd64
         constexpr RegisterClass Vector = RegisterClass::Vector;
         constexpr RegisterClass General = RegisterClass::General;
         constexpr RegisterClass Float = RegisterClass::Float;
+        constexpr RegisterClass Stack = RegisterClass::FloatStack;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
@@ -256,6 +258,9 @@ namespace bjit::lower::amd64
             { "fstp st0", 0, {}, {}, Leaves, {}, false, {}, 1, 0 },
             { "fld st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 0, 1 },
             { "fstp st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 1, 0 },
+            { "fld entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
+            { "fst entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
+            { "fstp entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 
@@ -347,6 +352,7 @@ namespace bjit::lower::amd64
             .Opposite = &opposite,
             .Stack = &stack,
             .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
+            .CoverStack = &coverStack,
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,

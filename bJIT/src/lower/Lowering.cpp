@@ -20,6 +20,7 @@ namespace bjit::lower
 {
     namespace
     {
+        constexpr std::string_view StackStage = "stack";
         constexpr std::string_view CoverStage = "cover";
         constexpr std::string_view ScheduleStage = "schedule";
         constexpr std::string_view SettleStage = "settle";
@@ -54,20 +55,73 @@ namespace bjit::lower
         }
     }
 
-    std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
+    namespace
     {
-        const Address start = source.Code.Start;
-        // Where the stubs carry the guest's stack in the host's, a block that touches it
-        // has it stored to the context first: its operations are of the context's.
-        const StackResidence stack = !has(optimizations, LoweringOptimization::Resident) ? StackResidence::Context : touchesStack(source.Code, source.Target) ? StackResidence::Stored
-                                                                                                                                                              : StackResidence::Passed;
-        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack);
+        // Where a block has the guest's stack, and the role of each operation where it
+        // computes on it in place; where it does not and might have, why.
+        struct StackPlace
+        {
+            StackResidence Residence = StackResidence::Context;
+            std::optional<StackCover> Cover;
+            std::optional<StackRefusal> Refusal;
+        };
+
+        // Where the stubs carry the guest's stack in the host's, a block that touches
+        // it has it stored to the context first, its operations the context's, but
+        // where the host does each in place and the forms have that.
+        StackPlace placeStack(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations)
+        {
+            if (!has(optimizations, LoweringOptimization::Resident))
+            {
+                return { .Residence = StackResidence::Context, .Cover = std::nullopt, .Refusal = std::nullopt };
+            }
+            if (!touchesStack(source.Code, source.Target))
+            {
+                return { .Residence = StackResidence::Passed, .Cover = std::nullopt, .Refusal = std::nullopt };
+            }
+            if (!has(optimizations, LoweringOptimization::InPlace) || !has(optimizations, LoweringOptimization::Forms) || source.Target.CoverStack == nullptr)
+            {
+                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = std::nullopt };
+            }
+            auto roles = source.Target.CoverStack(source.Code, markers);
+            if (!roles)
+            {
+                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = roles.error() };
+            }
+            if (!takesInPlace(source, *roles, forms))
+            {
+                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = StackRefusal{ .Operation = NoOperation, .Reason = "the forms have none in place for a role" } };
+            }
+            return { .Residence = StackResidence::Resident, .Cover = std::move(*roles), .Refusal = std::nullopt };
+        }
+    }
+
+    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log)
+    {
+        const StackPlace stack = placeStack(source, markers, forms, optimizations);
+        // The census of what keeps blocks from computing in place: the operation, by
+        // its opcode and type, and what of it.
+        if (stack.Refusal)
+        {
+            const bool named = stack.Refusal->Operation < source.Code.Operations.size();
+            const bil::Operation* const operation = named ? &source.Code.Operations[stack.Refusal->Operation] : nullptr;
+            log.print(LogCategory::Lowering, "{} 0x{:08X}: stored, {}.{}: {}", StackStage, source.Code.Start, named ? bil::info(operation->Code).Name : std::string_view("none"), named ? bil::typeName(operation->DataType) : std::string_view("none"), stack.Refusal->Reason);
+        }
+        return stack.Residence == StackResidence::Resident;
+    }
+
+    std::expected<Lowering, Failure> lower(const CoverSource& given, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
+    {
+        const Address start = given.Code.Start;
+        const StackPlace stack = placeStack(given, markers, forms, optimizations);
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = stack.Cover ? &*stack.Cover : nullptr };
+        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack.Residence);
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused));
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));
         }
-        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stages = {} };
+        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
         {

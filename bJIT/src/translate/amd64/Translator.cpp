@@ -2016,23 +2016,44 @@ namespace bjit
         // A hooked instruction stays in its block: bIL has a barrier at it, and its marker
         // has the code go to the hook stub.
         std::vector<DecodedInstruction>& decoded = s_Decoded;
-        auto lifted = liftBlock(entry, decoded, false);
+        std::vector<lower::Marker> markers;
+        const auto mark = [&](std::uint32_t count)
+        {
+            markers.clear();
+            markers.reserve(std::max<std::size_t>(count, 1));
+            for (const DecodedInstruction& instruction : std::span(decoded).first(count))
+            {
+                markers.push_back({ .At = instruction.Address, .Next = instruction.next(), .Hooked = instruction.Hooked, .Watched = instruction.Watched });
+            }
+            if (markers.empty())
+            {
+                // What does not decode stops the thread there; a watch still finds its
+                // place.
+                markers.push_back({ .At = entry, .Next = entry, .Hooked = false, .Watched = m_Watches.contains(entry) });
+            }
+        };
+        // Where the lowering may compute on the guest's stack in the host's, the block
+        // is lifted with its operations from the stack's top as they are; and again
+        // with them expanded where it does not, for the passes to follow what they are
+        // made of.
+        constexpr auto InPlace = static_cast<LoweringOptimizations>(LoweringOptimization::Resident) | static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
+        const bool kept = (m_Optimizations & InPlace) == InPlace;
+        auto lifted = liftBlock(entry, decoded, false, kept ? magnum::StackOperations::Kept : magnum::StackOperations::Expanded);
         if (!lifted)
         {
             return std::unexpected(std::move(lifted.error()));
         }
+        mark(lifted->InstructionCount);
+        if (kept && magnum::hasStackOperations(lifted->Code) && !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), m_Optimizations, m_Log))
+        {
+            lifted = liftBlock(entry, decoded, false, magnum::StackOperations::Expanded);
+            if (!lifted)
+            {
+                return std::unexpected(std::move(lifted.error()));
+            }
+            mark(lifted->InstructionCount);
+        }
         const std::span<const DecodedInstruction> instructions = std::span(decoded).first(lifted->InstructionCount);
-        std::vector<lower::Marker> markers;
-        markers.reserve(std::max<std::size_t>(instructions.size(), 1));
-        for (const DecodedInstruction& instruction : instructions)
-        {
-            markers.push_back({ .At = instruction.Address, .Next = instruction.next(), .Hooked = instruction.Hooked, .Watched = instruction.Watched });
-        }
-        if (markers.empty())
-        {
-            // What does not decode stops the thread there; a watch still finds its place.
-            markers.push_back({ .At = entry, .Next = entry, .Hooked = false, .Watched = m_Watches.contains(entry) });
-        }
 
         const bool dumped = dumping();
         const auto failed = [&](const lower::Failure& failure)

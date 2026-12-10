@@ -530,16 +530,11 @@ namespace bjit::tests
                     const Shape shape = info(operation.Code).Shape;
                     return shape == Shape::GetStateFromTop || shape == Shape::SetStateFromTop || shape == Shape::PushState || shape == Shape::PopState;
                 }));
-                // The passes on the operations themselves, which optimize expands first.
+                // The passes on the operations themselves, kept for a lowering that takes
+                // them on its host's stack.
                 Block optimized = block;
-                magnum::forwardState(optimized);
-                magnum::forwardMemory(optimized);
-                magnum::eliminateDeadOperations(optimized);
-                magnum::eliminateDeadState(optimized);
-                magnum::eliminateDeadOperations(optimized);
-                magnum::simplify(optimized);
-                magnum::numberValues(optimized);
-                magnum::eliminateDeadOperations(optimized);
+                magnum::optimize(optimized, magnum::StackOperations::Kept);
+                BJIT_CHECK(verify(optimized));
                 Block both = expanded;
                 magnum::optimize(both);
                 State entered{};

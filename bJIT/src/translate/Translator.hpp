@@ -2,6 +2,7 @@
 
 #include "bil/Block.hpp"
 #include "bil/Interpreter.hpp"
+#include "magnum/BlockPass.hpp"
 #include "magnum/EntryCounterTable.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
@@ -175,8 +176,9 @@ namespace bjit
 
         // Decodes the block at entry into decoded and lifts it, the rules' bIL in place of
         // the instructions they take, with Magnum's passes over it. A hooked instruction
-        // but the first ends the block before it where hookedFirst.
-        Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst) const;
+        // but the first ends the block before it where hookedFirst. The operations from
+        // a stack's top are left as stack says.
+        Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack = magnum::StackOperations::Expanded) const;
 
         // Asks rules about each of block's instructions, and marks those they take.
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;

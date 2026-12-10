@@ -2,6 +2,8 @@
 
 #include "bil/Block.hpp"
 
+#include <cstdint>
+
 // Magnum's passes on bIL: each takes a lifted block and leaves an equivalent one, for every
 // host's lowering and the interpreter alike. They know no host: what a host's instructions
 // make cheap is the lowering's to choose.
@@ -60,6 +62,20 @@ namespace bjit::magnum
     // again in order.
     void eliminateDeadOperations(bil::Block& block);
 
+    // Whether the block has an operation from a stack's top.
+    bool hasStackOperations(const bil::Block& block);
+
+    // What optimize leaves of the operations from a stack's top.
+    enum class StackOperations : std::uint8_t
+    {
+        // The state operations they are made of, which the passes then follow: for the
+        // interpreter, and for a lowering that keeps no stack of its host's for the
+        // guest's.
+        Expanded,
+        // As they are, for a lowering that takes them on its host's stack.
+        Kept
+    };
+
     // The passes every lifted block runs, in order.
-    void optimize(bil::Block& block);
+    void optimize(bil::Block& block, StackOperations stack = StackOperations::Expanded);
 }

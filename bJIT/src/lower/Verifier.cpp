@@ -417,6 +417,16 @@ namespace bjit::lower
             {
                 return std::format("{} leaves the x87 stack more than its {} registers", name, host.StackDepth);
             }
+            // One of the host's stack as one is of the guest's entries, which are where
+            // it numbers them only with none of the block's own values above them.
+            const auto isStack = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack;
+            };
+            if (progress.Depth != 0 && std::any_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isStack))
+            {
+                return std::format("{} is of the guest's entries, with {} values of the block's on the x87 stack", name, progress.Depth);
+            }
             const auto isLabel = [](const Operand& operand)
             {
                 return operand.Kind == OperandKind::Label;

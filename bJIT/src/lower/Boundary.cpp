@@ -29,19 +29,39 @@ namespace bjit::lower
             held.Slot[part] = !home || (both && held.Slot[part]);
         }
 
-        // Whether one of the block's operations of guest state names a slot of the
-        // stack's: one of its entries, its top, or which of them hold a value.
-        bool namesStack(const bil::Operation& operation, const bil::SlotArray& stack)
+    }
+
+    bool namesStack(const bil::Operation& operation, const bil::SlotArray& stack)
+    {
+        const auto named = static_cast<std::uint32_t>(operation.Immediate);
+        if (operation.Code == bil::Opcode::GetState || operation.Code == bil::Opcode::SetState)
         {
-            const auto named = static_cast<std::uint32_t>(operation.Immediate);
-            if (operation.Code == bil::Opcode::GetState || operation.Code == bil::Opcode::SetState)
-            {
-                return named == stack.Top || named == stack.Held || (named >= stack.First && named - stack.First < stack.Length);
-            }
-            // The operations on an array name it by its first slot.
-            constexpr bil::Opcode OfArray[] = { bil::Opcode::GetStateAt, bil::Opcode::SetStateAt, bil::Opcode::GetStateFromTop, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
-            return std::ranges::find(OfArray, operation.Code) != std::end(OfArray) && named == stack.First;
+            return named == stack.Top || named == stack.Held || (named >= stack.First && named - stack.First < stack.Length);
         }
+        // The operations on an array name it by its first slot.
+        constexpr bil::Opcode OfArray[] = { bil::Opcode::GetStateAt, bil::Opcode::SetStateAt, bil::Opcode::GetStateFromTop, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
+        return std::ranges::find(OfArray, operation.Code) != std::end(OfArray) && named == stack.First;
+    }
+
+    const bil::SlotArray* stackOf(const bil::Block& code, const Host& host)
+    {
+        const auto home = std::ranges::find(host.Homes, RegisterClass::FloatStack, [](const Home& part)
+        {
+            return part.Register.Class;
+        });
+        if (home == host.Homes.end())
+        {
+            return nullptr;
+        }
+        const bil::SlotArray* stack = nullptr;
+        for (const bil::SlotArray& array : code.Layout->arrays())
+        {
+            if (array.isStack() && code.Layout->slot(array.First).Home.Offset == home->Offset)
+            {
+                stack = &array;
+            }
+        }
+        return stack;
     }
 
     Boundary boundary(const Host& host, bool resident, bool lazy, StackResidence stack)
@@ -64,11 +84,11 @@ namespace bjit::lower
             changed[i] = host.Clobbered(reg);
             // The guest's stack: in the context at every edge where the stubs do not
             // carry it, and in the host's through a block only where the block leaves
-            // it alone.
+            // it alone or computes on it in place.
             if (reg.Class == RegisterClass::FloatStack)
             {
                 edges[i] = stack == StackResidence::Context ? Location::Slot : Location::Home;
-                within[i] = stack == StackResidence::Passed ? Location::Home : Location::Slot;
+                within[i] = stack == StackResidence::Passed || stack == StackResidence::Resident ? Location::Home : Location::Slot;
                 moved[i] = stack != StackResidence::Context;
             }
         }
@@ -77,23 +97,15 @@ namespace bjit::lower
 
     bool touchesStack(const bil::Block& code, const Host& host)
     {
-        const auto home = std::ranges::find(host.Homes, RegisterClass::FloatStack, [](const Home& part)
+        const bool carried = std::ranges::any_of(host.Homes, [](const Home& part)
         {
-            return part.Register.Class;
+            return part.Register.Class == RegisterClass::FloatStack;
         });
-        if (home == host.Homes.end())
+        if (!carried)
         {
             return false;
         }
-        // The stack the home is of: the one whose entries are where the home's bytes are.
-        const bil::SlotArray* stack = nullptr;
-        for (const bil::SlotArray& array : code.Layout->arrays())
-        {
-            if (array.isStack() && code.Layout->slot(array.First).Home.Offset == home->Offset)
-            {
-                stack = &array;
-            }
-        }
+        const bil::SlotArray* stack = stackOf(code, host);
         for (const bil::Operation& operation : code.Operations)
         {
             if (classOf(operation.DataType) == RegisterClass::Float || (stack != nullptr && namesStack(operation, *stack)))

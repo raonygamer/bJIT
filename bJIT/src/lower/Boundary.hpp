@@ -59,7 +59,10 @@ namespace bjit::lower
         Passed,
         // In the host's at the stubs' edges, and in the context within a block that
         // touches it: stored where the block starts, loaded where it goes on to another.
-        Stored
+        Stored,
+        // In the host's at the stubs' edges and within a block that computes on it in
+        // place.
+        Resident
     };
 
     // The contract: the stubs' at entry, where a hook or a watch sees and at a linked exit,
@@ -68,6 +71,15 @@ namespace bjit::lower
     // stay in their homes. Lazy, a part is brought only where something needs it. The
     // guest's stack is where stack says.
     Boundary boundary(const Host& host, bool resident = false, bool lazy = false, StackResidence stack = StackResidence::Context);
+
+    // The stack of the block's layout that the host has a home for, a part of
+    // RegisterClass::FloatStack: the one whose entries are where the home's bytes are.
+    // None where the host has no such home, or the layout no such stack.
+    const bil::SlotArray* stackOf(const bil::Block& code, const Host& host);
+
+    // Whether the operation, one of guest state, names a slot of the stack's: one of its
+    // entries, its top, or which of them hold a value.
+    bool namesStack(const bil::Operation& operation, const bil::SlotArray& stack);
 
     // Whether the block touches the guest's stack that the host has a home for, or
     // computes with the values that are on the host's: an operation of a type whose

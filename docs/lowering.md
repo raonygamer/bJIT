@@ -38,7 +38,12 @@ or plain decisions with better ones.
   that residency converts with, and since 5b-3b `LoweringOptimization::Resident`
   (`--with=resident`, not among the defaults yet) has the guest's x87 stack in the
   host's at a block's edges: the stubs carry it, a block that does not touch it passes
-  it through, and one that does stores it first and loads it where it goes on.
+  it through, and one that does stores it first and loads it where it goes on. Since
+  5b-4a `LoweringOptimization::InPlace` (`--with=inplace`, on Resident, not among the
+  defaults either) has a block compute in the host's stack where the host's
+  `CoverStack` has an idiom for each of its stack operations, which so far are a pop,
+  a push of an entry and an entry written with the top; any other block is stored as
+  before, and the log's `stack` lines say what refused it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -885,41 +890,64 @@ masks either way, which every amd64 host has. They are `ExecutionStubTable`'s
 
 **A block is resident or stored, whole.** A block that touches no x87 state and has no
 f80 passes the host's x87 through untouched (`touchesStack`, `StackResidence::Passed`).
-One that does is first lowered resident: its
-stack operations stay, and Stacking keeps the guest's entries where they are. Where that
-cannot be done (below), the block is lowered again stored: its stack operations expanded,
-the host's x87 stored to the context by a thunk before the block's first instruction of
-x87 and loaded by one before every way out, and in between what the lowering did before
-5b, on an empty host stack. Stored is the foundation, always correct and two thunks
-slower than the stack in the context throughout; until 5b-4 every block that uses x87 is
-stored. A count of stored blocks drives them to none, as the generic forms' did.
+One that does is resident where every one of its operations of the stack has an
+instruction of the host's that does it in place (below), and stored otherwise: its stack
+operations expanded, the host's x87 stored to the context by a thunk before the block's
+first instruction of x87 and loaded by one before every way out, and in between what the
+lowering did before 5b, on an empty host stack. Stored is the foundation, always correct
+and two thunks slower than the stack in the context throughout. A census of what makes
+blocks stored drives them to none, as the generic forms' did.
 
-**Resident, Stacking allocates the stack.** It follows what each register of the host's
-stack holds: an entry of the guest's, a value of the block's, both, or nothing. The
-guest's operations mostly rename: a read is the register's value, a write or a push makes
-the register that holds the value the entry, a pop leaves the entry's register to be
-emptied. Operands are brought to where an instruction takes them by `fxch`, copied by
-`fld st(i)` where they are read again, and an exchange of two entries is a renaming too.
-At an edge the renaming is undone: every entry is in its register, the registers of
-entries that hold nothing are empty, and the host's top is the guest's.
+**Resident, the block computes in place (5b-4).** `LoweringOptimization::InPlace`
+(`--with=inplace`), a switch of its own over Resident: without it every block that
+touches the stack is stored. A resident block has the guest's stack in the host's
+throughout (`StackResidence::Resident`), and no x87 value of its own: no register of the
+host's stack is known free, since the guest may hold a value in all eight, so nothing is
+pushed that the guest does not push. Each operation of the stack is an instruction of
+the x87 on the entries where they are, an idiom: `fld st(j)` for a push of an entry,
+`fst st(i)` for an entry written with the top's, `fstp st0` for a pop, `fadd st(i), st0`
+for an entry written with its sum with the top, `fld` and `fild` of memory for a push of
+what a narrower float or an integer becomes, and so on, one for each instruction the x87
+has. The stack's own bookkeeping, its top and which entries hold a value, is the
+processor's.
 
-**What a temporary may use.** A push by the host needs the register above the top free.
-It is free where the block knows it empty (the guest popped it, or the host did), and
-where it is dead: the guest writes it, by a push, before anything can see it, and then
-`ffree` empties it first, which is what the guest's push does to it anyway. An entry the
-block has not touched may hold a value and is never used. With no register free the block
-is stored. So instructions that need no temporary matter: arithmetic on the entries in
-place, with an operand in memory (`fadd m32`), comparisons that pop nothing.
+The host says which operations it takes so (`Host::CoverStack`, `amd64/StackCover.cpp`),
+from bIL alone: for each operation a role, the idiom it is the root of, or that its
+value is read in place by one. A root is an operation that changes the stack or leaves a
+value that is no f80; the operations whose f80 it computes with are taken by it, and have
+no register and no instruction. A read of an entry is taken where the entry is still
+what was read when the root's instruction runs: no operation between the two writes the
+stack, and no instruction a hook or a watch may see starts between them. The block is
+resident where every operation that names the stack or has an f80 is a root or taken by
+every operation that reads it, and the forms have an in-place form (`Form::InPlace`) for
+each, which Cover then holds the block to. Otherwise it is stored, and the log says which
+operation made it so. The idioms are forms as any other: an in-place instruction names
+the host's stack as one, an operand of `RegisterClass::FloatStack`, so nothing is
+scheduled across it, and the verifier has none of the block's own values on the stack
+where one is.
 
-**What makes a block stored.** A handler that reads or writes x87 state or computes with
-an f80 (the transcendentals, until 6 gives them the host's instructions), a state
-operation of FPUTop, FPUTags or the registers that no resident form takes, and a
-temporary with no register free.
+An instruction that exchanges with a register that is not the stack's, an integer or a
+narrower float, goes through memory, as the x87 has it: Stacking has the register stored
+to its own slot before the instruction, or loaded from it after.
+
+The translator lifts a block with its stack operations as they are where the lowering
+may take them in place, asks the lowering whether the block is resident
+(`residesInPlace`), and lifts it again with them expanded where it is not: a stored
+block is lowered from what the passes make of the state operations, as before.
+
+**What makes a block stored.** An operation of the stack with no idiom: a handler that
+computes with an f80 (the transcendentals, until 6 gives them the host's instructions),
+a state operation of FPUTop, FPUTags or the registers, a value that needs a register of
+the stack to be in (a copy between two entries neither of which is the top). Should the
+census ask for those, temporaries come after: in a register the block knows empty,
+because the guest popped it or is about to push it.
 
 **What bIL gives up.** An entry that holds no value has no value to speak of: the
-interpreter keeps what it last held, the host's register may hold a temporary's remains,
-and a read of it gives either. The coherence check compares only entries that hold one.
-A push onto an entry that holds a value still writes over it, exactly.
+interpreter keeps what it last held, and the host's instruction that reads an empty
+register computes with a NaN. And a push onto an entry that holds a value, which bIL has
+written over, leaves a NaN there in the host's. Neither happens in code compiled for the
+console, which never overflows the stack nor reads what it did not write; which entries
+hold a value is the same either way.
 
 ### The environment
 
@@ -1030,7 +1058,10 @@ translator, warm-up included, and the time to Press Start.
 | 5b-2 | the lifter's x87 stack through them, expanded before the passes |
 | 5b-3a | the thunks that store the host's x87 to the context and load it |
 | 5b-3b | the x87 as a part of the boundary: the stubs carry it, blocks store it |
-| 5b-4 | resident blocks: Stacking keeps the guest's entries on the host's stack |
+| 5b-4a | resident blocks compute in place: the host's stack cover, in-place forms, the block lifted again where it is stored; pops, pushes of an entry, an entry written with the top |
+| 5b-4b | in-place arithmetic, signs and exchanges |
+| 5b-4c | in-place pushes from memory, integers and constants; stores, integer stores |
+| 5b-4d | in-place comparisons and the status word; BLACK's stored blocks to none |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

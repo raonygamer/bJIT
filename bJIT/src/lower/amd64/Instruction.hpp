@@ -295,6 +295,14 @@ namespace bjit::lower::amd64
         // is pushed, a copy of it; and that register becomes the top, which is popped.
         CopyStack,
         ReplaceStack,
+        // Of the guest's entries, where its stack is in the host's: operand 0 is the
+        // host's stack as one, FloatStack, which holds none of the block's own values
+        // there, and an immediate numbers an entry from the top. A copy of the entry
+        // operand 1 numbers is pushed; the entry operand 1 numbers becomes the top's
+        // value, and holds one; and the top is popped.
+        CopyEntry,
+        StoreEntry,
+        DropEntry,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

@@ -25,6 +25,9 @@ namespace bjit::lower
         const bil::PreparedBlock& Prepared;
         const Host& Target;
         std::span<const Marker> Markers{};
+        // Where the block computes on the guest's stack in the host's, in place: the
+        // role of each operation there. None otherwise.
+        const StackCover* Stack = nullptr;
     };
 
     // An i1 value as the host's flags have it: set where the flags register says so by
@@ -138,7 +141,9 @@ namespace bjit::lower
     // has it registered. And the operands of the operation at index that it takes as
     // immediates of its instructions, a bit each, which it so needs in no register:
     // constants its instructions can hold. A constant that every user takes so has no
-    // register, and no instruction of its own.
+    // register, and no instruction of its own. And whether it is in place: of an
+    // operation that has a role on the host's stack, CoverSource::Stack, which only such
+    // a form takes, and which it takes by that role.
     struct Form
     {
         std::string_view Name;
@@ -148,6 +153,7 @@ namespace bjit::lower
         std::uint8_t ConditionsRead = 0;
         ConditionLeft Left = ConditionLeft::None;
         std::uint8_t (*ImmediatesRead)(const CoverSource& source, std::uint32_t index) = nullptr;
+        bool InPlace = false;
     };
 
     // The forms a host has, by the opcode of the operation each takes: Cover asks only an

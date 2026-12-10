@@ -20,6 +20,11 @@ namespace bjit::lower
         std::vector<std::uint32_t> GenericOperations;
     };
 
+    // Whether forms has a form that is in place for every operation that has a role on
+    // the host's stack by cover: the block may then be covered with the guest's stack
+    // there throughout, as source with that cover.
+    bool takesInPlace(const CoverSource& source, const StackCover& cover, const FormTable& forms);
+
     // Covers source's operations with forms, each by the cheapest of its opcode's in forms
     // that takes it, or else by the generic form, in bIL's order, and expands them into a
     // block. The block starts by bringing guest state from where boundary has it at entry

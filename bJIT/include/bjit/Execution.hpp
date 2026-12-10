@@ -164,14 +164,19 @@ namespace bjit
         // the context at every edge, and the host's is empty there. Not among the
         // defaults yet: until blocks compute in place on it, it costs what it saves.
         Resident = 1u << 13,
+        // With Resident, a block whose operations of the guest's x87 stack each have an
+        // instruction of the host's that does it where the entries are computes on the
+        // host's stack in place, and stores nothing. Without it, every block that
+        // touches the stack stores it. Not among the defaults yet, as Resident.
+        InPlace = 1u << 14,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFF;
 
     // The ones chosen as the process starts.
-    inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident);
+    inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

@@ -38,9 +38,19 @@ namespace bjit::lower
         std::uint32_t SlotCount = 0;
         // How many operations the generic form took.
         std::uint32_t GenericForms = 0;
+        // Where the block has the guest's stack that the host keeps in its own.
+        StackResidence Stack = StackResidence::Context;
         // The block after each stage that changed it, where they were asked for.
         std::vector<StageText> Stages;
     };
+
+    // Whether lower has the block compute on the guest's stack in the host's, in place:
+    // with LoweringOptimization::Resident and InPlace, where the host has a role for
+    // every operation of the stack's and forms a form in place for each. A block that
+    // is not, and has operations from the stack's top, is better lowered with them
+    // expanded: lower takes them as they are by their handlers. Tells log which
+    // operation keeps a block from it, and why.
+    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log);
 
     // Runs the stages on source, in the order docs/lowering.md gives, the verifier after
     // each: Boundary, Cover with the host's forms and the generic form, Schedule, Settle,

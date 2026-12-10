@@ -17,8 +17,10 @@
 #                                  registers without registers and stack; writes without writes,
 #                                  targets and kept. Which switch of a mode that differs it is, a run
 #                                  with one --without tells. A switch that does not start on
-#                                  (resident) is on (--with) in lowered + based, plain-boundary
-#                                  and plain-writes, and off in the others.
+#                                  is on (--with) in some modes and off in the others:
+#                                  resident in lowered + based, plain-boundary and
+#                                  plain-writes, and inplace, which stands on it, in the
+#                                  first and the last of those.
 #
 # The directly translated modes are not compared with interpreted: they leave the flags the
 # i386 leaves undefined as the host's instructions do, where bIL defines them.
@@ -48,12 +50,12 @@ declare -A modes=(
     [interpreted]="--interpreted"
     [lowered]="--lowered"
     [coherence]="--lowered --coherence"
-    [lowered-based]="--lowered --based --with=resident"
+    [lowered-based]="--lowered --based --with=resident --with=inplace"
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --with=resident --coherence"
     [plain-registers]="--lowered --without=registers --without=stack --coherence"
-    [plain-writes]="--lowered --without=writes --without=targets --without=kept --with=resident --coherence"
+    [plain-writes]="--lowered --without=writes --without=targets --without=kept --with=resident --with=inplace --coherence"
 )
 order=(default based magnum interpreted lowered coherence lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)
 status=0
