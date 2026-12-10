@@ -207,8 +207,14 @@ namespace bjit
         });
         if (found && access != block.Accesses.begin() && offset < std::prev(access)->End)
         {
+            const std::uint32_t landing = std::prev(access)->Landing;
+            if (landing == ExitLanding || landing == ExitStatusLanding)
+            {
+                site.How = landing == ExitLanding ? FaultSite::Resume::Exit : FaultSite::Resume::ExitStatus;
+                return site;
+            }
             site.How = FaultSite::Resume::Landing;
-            site.Landing = block.HostStart + std::prev(access)->Landing;
+            site.Landing = block.HostStart + landing;
             return site;
         }
         auto probe = std::upper_bound(block.Probes.begin(), block.Probes.end(), offset, [](std::uint32_t value, const StackProbe& entry)

@@ -14,7 +14,7 @@
 #   plain-registers                modes, so that a stage's switches go together: generic is
 #   plain-writes                   without forms; conditions without flags, demand, immediates, fused,
 #                                  schedule and status; boundary without homes, transitions, calls,
-#                                  found, resident and inplace; registers without registers, stack,
+#                                  found, resident, inplace and landings; registers without registers, stack,
 #                                  inplace, frames, popped and
 #                                  transcendentals; writes without writes, targets and kept. Which
 #                                  switch of a mode that differs it is, a run with one --without
@@ -56,7 +56,7 @@ declare -A modes=(
     [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
-    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=resident --without=inplace --coherence"
+    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=resident --without=inplace --without=landings --coherence"
     [plain-registers]="--lowered --without=registers --without=stack --without=inplace --without=frames --without=popped --without=transcendentals --without=addresses --without=indexed --without=absolute --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --coherence"
     [expanded]="--lowered --expand-all --coherence"

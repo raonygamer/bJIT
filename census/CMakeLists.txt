@@ -1,0 +1,10 @@
+add_executable(bJITCensus src/Main.cpp)
+target_compile_features(bJITCensus PRIVATE cxx_std_23)
+target_link_libraries(bJITCensus PRIVATE bJIT::bJIT)
+# A position-dependent executable would load inside the guest's address range.
+set_target_properties(bJITCensus PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Census)
+if(MSVC)
+    target_compile_options(bJITCensus PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(bJITCensus PRIVATE -Wall -Wextra -Wpedantic)
+endif()

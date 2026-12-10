@@ -5,6 +5,7 @@
 #include "execute/ThreadContext.hpp"
 #include "lower/Expansion.hpp"
 #include "lower/Lowering.hpp"
+#include "lower/Printer.hpp"
 #include "lower/amd64/Encoder.hpp"
 #include "lower/amd64/Form.hpp"
 #include "lower/amd64/Host.hpp"
@@ -2011,7 +2012,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey) const
     {
         if (!bypass && m_Bindings.contains(entry))
         {
@@ -2057,7 +2058,13 @@ namespace bjit
         if (kept && magnum::hasStackOperations(lifted->Code))
         {
             const Throughput::Stages residence(TranslationStage::Residence);
-            stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log);
+            std::optional<lower::StackRefusal> refusal;
+            stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
+            if (survey != nullptr && refusal)
+            {
+                const std::string operation = refusal->Operation == lower::NoOperation ? std::string("the block") : bil::printOperation(lifted->Code, refusal->Operation);
+                survey->Refusal = std::format("{}: {}", operation, refusal->Reason);
+            }
         }
         if (stored)
         {
@@ -2108,9 +2115,9 @@ namespace bjit
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        // Lowered code reads the flags it is entered with into their slot, so the check
-        // leaves them as they are.
-        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, true);
+        // The check leaves the flags as they are where code entered here may read them
+        // before it writes them, as the direct translator's does.
+        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(instructions));
         if (!check)
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
@@ -2128,7 +2135,7 @@ namespace bjit
                 }
             }
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0 });
+        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr });
         if (!encoding)
         {
             return failed(encoding.error());
@@ -2164,6 +2171,41 @@ namespace bjit
             dump(block, instructions, std::move(segments), std::move(stages), reinterpret_cast<std::uintptr_t>(host), code.code_size(), false);
         }
         Throughput::finish(started, guestBytes(instructions), m_Log);
+        if (survey != nullptr)
+        {
+            surveyLowering(*survey, lowered, *lowering, encoding->Offsets, block);
+        }
         return block;
+    }
+
+    void Translator::surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> offsets, const TranslatedBlock& block) const
+    {
+        constexpr std::array<std::string_view, 4> ResidenceNameTable = { "context", "passed", "stored", "resident" };
+        survey.Bytes = static_cast<std::uint32_t>(block.HostSize + (block.HostStart - block.IndirectStart));
+        survey.EntryBytes = static_cast<std::uint32_t>(block.HostStart - block.IndirectStart);
+        survey.Residence = ResidenceNameTable[static_cast<std::size_t>(lowering.Stack)];
+        survey.Vendor = lowering.Vendor;
+        survey.Operations.reserve(code.Operations.size());
+        for (std::uint32_t index = 0; index < code.Operations.size(); index++)
+        {
+            const lower::Form* form = index < lowering.Forms.size() ? lowering.Forms[index] : nullptr;
+            survey.Operations.push_back({ .Text = bil::printOperation(code, index), .Form = form != nullptr ? form->Name : std::string_view(), .Source = code.Operations[index].Source });
+        }
+        // The encoder's offsets: each instruction's start, then the end of the last, then
+        // the end of what follows it.
+        const std::size_t count = lowering.Code.Instructions.size();
+        if (offsets.size() != count + 2)
+        {
+            return;
+        }
+        survey.FrameBytes = count == 0 ? offsets[count] : offsets[0];
+        survey.LeaveBytes = offsets[count + 1] - offsets[count];
+        survey.HostInstructions.reserve(count);
+        const lower::Host& host = lower::amd64::host(m_Based);
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            const std::uint32_t operation = lowering.Code.Instructions[index].Operation;
+            survey.HostInstructions.push_back({ .Text = lower::printInstruction(lowering.Code, host, index, &code), .Bytes = offsets[index + 1] - offsets[index], .Operation = operation == lower::NoOperation ? NoSurveyedOperation : operation });
+        }
     }
 }

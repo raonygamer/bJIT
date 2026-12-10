@@ -185,6 +185,8 @@ namespace bjit::lower
         return true;
     }
 
+    const Form FoldedForm{ .Name = "folded into an address", .Cost = 0, .Matches = nullptr, .Expand = nullptr };
+
     const Form GenericForm{ .Name = "generic", .Cost = GenericCost, .Matches = &matchesAny, .Expand = &expandGeneric, .ConditionsRead = 0, .Left = ConditionLeft::None };
 
     bool matchesExit(const CoverSource&, std::uint32_t)
@@ -521,7 +523,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -535,7 +537,7 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations have a role on the stack, of {}", source.Stack->Of.size(), count) });
         }
-        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {} };
+        Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {}, .Vendor = false, .Forms = {} };
         Builder out(covered.Code);
         std::vector<std::uint32_t> registerOf(count, NoRegister);
         std::vector<FlagRead> conditionOf(count);
@@ -629,6 +631,14 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} bits of guest state deferred past the block's end", deferring.size()) });
         }
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            if (wanted.Folded[index])
+            {
+                chosen[index] = &FoldedForm;
+            }
+        }
+        covered.Forms = std::move(chosen);
         // Lazy, EIP is guest state as any other, stored only where something reads it: at
         // the marker of an instruction that is seen or that calls a handler before the
         // next one.
@@ -652,9 +662,27 @@ namespace bjit::lower
         // terminator: the state is brought to the context there, from where it is at the
         // accesses, as where the block leaves through the dispatcher, and the fault is
         // the thread's stop.
+        // Where guest state is at the access as a linked exit has it, the stubs' exit
+        // stores it: from the host's flags, too, where they are the status, as found.
+        const auto linked = [&](const Residence& held)
+        {
+            for (std::size_t part = 0; part < boundary.Linked.size(); part++)
+            {
+                if (boundary.Linked[part] == Location::Home ? !held.Home[part] : !held.Slot[part])
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
         for (Landing& landing : landings)
         {
             out.bind(landing.Label);
+            if (shared && linked(landing.Held) && (!landing.Status.Stale || found))
+            {
+                out.exit(ExitCode::Faulted, ExitCondition::Always, NoOperation, landing.Status.Stale ? 1u : 0u);
+                continue;
+            }
             // The status flags are the landing's own: where every access that goes there
             // has them standing, the host's flags are them, and Settle restores them
             // where one has not. Found, the host's flags as the access left them.

@@ -7,6 +7,7 @@
 #include <bjit/HostCall.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
+#include <bjit/Survey.hpp>
 #include <bjit/xbe/XBEImage.hpp>
 
 #include <cstddef>
@@ -211,6 +212,12 @@ namespace bjit
 
         // The loaded guest instruction at address, if it decodes.
         BJIT_API std::optional<DisassembledInstruction> disassemble(Address address) const;
+
+        // What the block at entry is lowered and translated directly, each translation
+        // timed and then freed: nothing runs it, and the cache is left as it was. For a
+        // census of a title's code, with ExecutionMode::Lowered, on one thread while no
+        // other translates: the times are what every thread translated in between.
+        BJIT_API Result<BlockSurvey> survey(Address entry);
 
         // Diagnostics
 

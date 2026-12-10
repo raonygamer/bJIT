@@ -47,6 +47,8 @@ namespace bjit::lower::amd64
         // Whether an entry computed with the top, the top dropped right after, is the
         // x87's popping form, see LoweringOptimization::Popped.
         bool Popped = false;
+        // Where the offsets of the block's instructions are asked for, as Encoding has them.
+        bool Offsets = false;
     };
 
     // What the encoder tells of the code it wrote. Offsets are from where the code starts.
@@ -65,6 +67,10 @@ namespace bjit::lower::amd64
         std::vector<ReturnCheck> ReturnChecks;
         // Each read of the host's stack below where the code goes on, in order.
         std::vector<StackProbe> Probes;
+        // Where EncoderEnvironment::Offsets asks for them: where each of the lowering's
+        // instructions starts, and after them where the code after the last does, and its
+        // end. An instruction encoded with the one before it starts where that one ends.
+        std::vector<std::uint32_t> Offsets;
     };
 
     // Writes a lowered block's code with assembler, from where it is.

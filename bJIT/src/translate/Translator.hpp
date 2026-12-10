@@ -11,6 +11,7 @@
 
 #include <bjit/Error.hpp>
 #include <bjit/Execution.hpp>
+#include <bjit/Survey.hpp>
 
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
@@ -32,6 +33,11 @@ namespace bjit
     class TranslationDump;
     struct DumpedSegment;
     struct DumpedStage;
+
+    namespace lower
+    {
+        struct Lowering;
+    }
 
     // How a block is translated.
     struct TranslationOptions
@@ -81,14 +87,19 @@ namespace bjit
         // where bypass; empty when entry is not loaded guest code. See docs/lowering.md. A
         // bound address's block is the call to what is bound, as translate's. A block the
         // lowering fails on fails here: nothing translates it in another way. Unsupported
-        // where the host has no lowering; see lowers.
-        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass) const;
+        // where the host has no lowering; see lowers. Where survey is given, it has what
+        // the lowering made of the block, as far as it got; see Recompiler::survey.
+        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
         // instruction starts the block it is in, for the hooks to run before the block.
         // Where kept is given, the bIL the interpreter's form is prepared from is left there.
         Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass, bil::Block* kept = nullptr) const;
+
+        // Fills survey with what lower made of the block whose bIL was code: the lowering,
+        // the encoder's offsets of its instructions, and the block placed.
+        void surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> offsets, const TranslatedBlock& block) const;
 
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;

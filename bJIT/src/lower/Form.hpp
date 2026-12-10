@@ -230,6 +230,10 @@ namespace bjit::lower
     // the handler ended the block. It costs more than any form a host has.
     extern const Form GenericForm;
 
+    // What Covered::Forms names for an operation an access folded into its address: no
+    // form of its own, and no instruction.
+    extern const Form FoldedForm;
+
     // What a form that leaves the block for a guest address the dispatcher may link it to
     // ends with, for the operation at index: guest state brought to where the boundary has
     // it at a linked exit, then that exit.

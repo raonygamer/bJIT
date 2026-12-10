@@ -12,7 +12,7 @@ namespace bjit::lower
     namespace
     {
         // In ExitCode's order.
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect", "dispatched", "stop", "call", "callindirect", "return" };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect", "dispatched", "stop", "call", "callindirect", "return", "faulted" };
 
         std::string printNone(const Operand&, const Host&)
         {
@@ -134,7 +134,7 @@ namespace bjit::lower
         }
 
         // What an exit's Detail is, in ExitCode's order.
-        constexpr std::array<std::string (*)(const Block&, const Instruction&), ExitCodeCount> ExitDetailTable = { &printNoDetail, &printNoDetail, &printTarget, &printNoDetail, &printTarget, &printStop, &printCall, &printReturns, &printNoDetail };
+        constexpr std::array<std::string (*)(const Block&, const Instruction&), ExitCodeCount> ExitDetailTable = { &printNoDetail, &printNoDetail, &printTarget, &printNoDetail, &printTarget, &printStop, &printCall, &printReturns, &printNoDetail, &printNoDetail };
 
         std::string printExit(const Block& block, const Instruction& instruction, const Host&)
         {

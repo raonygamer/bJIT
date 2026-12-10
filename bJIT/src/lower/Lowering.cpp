@@ -98,9 +98,13 @@ namespace bjit::lower
         }
     }
 
-    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log)
+    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, std::optional<StackRefusal>* refusal)
     {
         const StackPlace stack = placeStack(source, markers, forms, optimizations);
+        if (refusal != nullptr)
+        {
+            *refusal = stack.Refusal;
+        }
         // The census of what keeps blocks from computing in place: the operation, by
         // its opcode and type, and what of it.
         if (stack.Refusal)
@@ -120,12 +124,12 @@ namespace bjit::lower
         stages.next(TranslationStage::Cover);
         const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = stack.Cover ? &*stack.Cover : nullptr };
         const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack.Residence);
-        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute));
+        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute), has(optimizations, LoweringOptimization::Landings));
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));
         }
-        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Vendor = covered->Vendor, .Stages = {} };
+        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Vendor = covered->Vendor, .Forms = std::move(covered->Forms), .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         stages.next(TranslationStage::Verify);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))

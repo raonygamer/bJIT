@@ -19,6 +19,22 @@ namespace bjit
     {
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
+        void* s_ExitStatusStub = nullptr;
+
+        // Where a fault at site goes on, the stop recorded.
+        std::uintptr_t resumeAt(const FaultSite& site)
+        {
+            switch (site.How)
+            {
+            case FaultSite::Resume::Landing:
+                return site.Landing;
+            case FaultSite::Resume::ExitStatus:
+                return reinterpret_cast<std::uintptr_t>(s_ExitStatusStub);
+            default:
+                return reinterpret_cast<std::uintptr_t>(s_ExitStub);
+            }
+        }
+
         void* s_Handle = nullptr;
 
         bool faultKind(DWORD code, FaultKind& kind)
@@ -173,12 +189,12 @@ namespace bjit
             {
                 context->FaultAddress = static_cast<Address>(exception->ExceptionRecord->ExceptionInformation[1]);
             }
-            registers->Rip = site->How == FaultSite::Resume::Landing ? static_cast<DWORD64>(site->Landing) : reinterpret_cast<DWORD64>(s_ExitStub);
+            registers->Rip = static_cast<DWORD64>(resumeAt(*site));
             return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
 
-    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub)
+    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub, void* exitStatusStub)
     {
         if (s_Cache)
         {
@@ -186,6 +202,7 @@ namespace bjit
         }
         s_Cache = &cache;
         s_ExitStub = exitStub;
+        s_ExitStatusStub = exitStatusStub;
         s_Handle = AddVectoredExceptionHandler(1, handleException);
         if (!s_Handle)
         {
@@ -207,6 +224,7 @@ namespace bjit
         s_Handle = nullptr;
         s_Cache = nullptr;
         s_ExitStub = nullptr;
+        s_ExitStatusStub = nullptr;
         m_Installed = false;
     }
 }

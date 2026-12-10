@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Solution root: the bJIT library and its runner executable.
+# Solution root: the bJIT library, its runner executable and its census.
 project(bJITSolution LANGUAGES C CXX)
 
 option(BJIT_BUILD_SHARED "Also build bJIT as a .so or .dll" ${PROJECT_IS_TOP_LEVEL})
 option(BJIT_BUILD_RUNNER "Build the bJIT runner executable" ${PROJECT_IS_TOP_LEVEL})
+option(BJIT_BUILD_CENSUS "Build the census of a title's lowered code" ${PROJECT_IS_TOP_LEVEL})
 option(BJIT_BUILD_TESTS "Register bJIT tests" ${PROJECT_IS_TOP_LEVEL})
 option(BJIT_BUILD_BENCHMARKS "Build the synthetic benchmark" ${PROJECT_IS_TOP_LEVEL})
 
@@ -35,6 +36,10 @@ if(BJIT_BUILD_RUNNER)
     if(PROJECT_IS_TOP_LEVEL)
         set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT bJITRunner)
     endif()
+endif()
+
+if(BJIT_BUILD_CENSUS)
+    add_subdirectory(census)
 endif()
 
 if(BJIT_BUILD_TESTS)

@@ -59,8 +59,9 @@ namespace bjit
     // fault in the thread's context (R15) and resumes at the exit stub, which returns to the
     // dispatcher. A lowered block keeps the guest's state where the exit stub would not find
     // it: a fault in one of its guarded accesses resumes at that access's landing in the
-    // block, which leaves as the block has the state there, and one anywhere else in it is
-    // not the guest's. Access violations in guest memory under an armed FaultRecovery, in
+    // block, which leaves as the block has the state there, or where the block has it there
+    // as a linked exit does, at the exit stub, or exitStatusStub where the host's flags are
+    // the status; one anywhere else in it is not the guest's. Access violations in guest memory under an armed FaultRecovery, in
     // host code that is no block's, go back to it. Exceptions elsewhere go to the handlers
     // installed before.
     //
@@ -69,7 +70,7 @@ namespace bjit
     class FaultHandler
     {
     public:
-        static Result<FaultHandler> install(const CodeCache& cache, void* exitStub);
+        static Result<FaultHandler> install(const CodeCache& cache, void* exitStub, void* exitStatusStub);
 
         FaultHandler() = default;
         FaultHandler(FaultHandler&& other) noexcept;

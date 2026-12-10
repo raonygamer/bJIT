@@ -43,6 +43,8 @@ namespace bjit::lower
         // Whether a form it took is Form::Vendor: its results may differ from the
         // interpreter's in their last bits.
         bool Vendor = false;
+        // Covered::Forms: the form each of the source's operations took.
+        std::vector<const Form*> Forms;
         // The block after each stage that changed it, where they were asked for.
         std::vector<StageText> Stages;
     };
@@ -53,7 +55,8 @@ namespace bjit::lower
     // is not, and has operations from the stack's top, is better lowered with them
     // expanded: lower takes them as they are by their handlers. Tells log which
     // operation keeps a block from it, and why.
-    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log);
+    // Where refusal is given, it becomes what keeps the block from it, if anything does.
+    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, std::optional<StackRefusal>* refusal = nullptr);
 
     // Runs the stages on source, in the order docs/lowering.md gives, the verifier after
     // each: Boundary, Cover with the host's forms and the generic form, Schedule, Settle,

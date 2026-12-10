@@ -323,10 +323,15 @@ namespace bjit::lower
         // where the call that made the return frame comes back, or to the stubs' sentinel,
         // which goes on as an exit to a computed address. Guest state is as at a linked
         // exit.
-        Return
+        Return,
+        // A fault's landing, with the stop already the thread's: through the stubs' exit,
+        // which stores guest state from where a linked exit has it, and the status flags
+        // from the host's where Detail is one. The encoder writes none of it where it is
+        // all of the landing: the fault handler goes on at the stub itself.
+        Faulted
     };
 
-    constexpr std::size_t ExitCodeCount = 9;
+    constexpr std::size_t ExitCodeCount = 10;
 
     enum class ExitCondition : std::uint8_t
     {

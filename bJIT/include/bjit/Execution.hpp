@@ -240,11 +240,16 @@ namespace bjit
         // apart. Without it, the interpreter's handlers compute them, and a block with
         // one stores the stack.
         Transcendentals = 1u << 24,
+        // A fault's landing where guest state is at the access as at a linked exit: no
+        // code of the block's, the fault handler having the thread go on at the stubs'
+        // exit, which stores it, as a directly translated block's fault does. Without
+        // it, each such landing is the block's own code that stores it.
+        Landings = 1u << 25,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

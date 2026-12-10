@@ -57,6 +57,12 @@ namespace bjit
     // Host code of a lowered block that may fault, [Start, End) in offsets from the block's
     // HostStart, and where the block goes on if it does: at Landing, with the fault the
     // thread's stop. See FaultHandler.
+    // A GuardedAccess's Landing that is no code of the block's: the stubs' exit, which
+    // stores the guest's state from where a linked exit has it; and its entry that stores
+    // the status flags from the host's first.
+    inline constexpr std::uint32_t ExitLanding = UINT32_MAX;
+    inline constexpr std::uint32_t ExitStatusLanding = UINT32_MAX - 1;
+
     struct GuardedAccess
     {
         std::uint32_t Start;
@@ -140,6 +146,11 @@ namespace bjit
             ExitStub,
             // At Landing, in the block: a lowered block's guarded access.
             Landing,
+            // A lowered block's guarded access whose landing is the stubs' exit, see
+            // ExitLanding: by the exit stub, or by its entry that stores the status flags
+            // from the host's first.
+            Exit,
+            ExitStatus,
             // Where it was, the return frames dropped, as TranslatedBlock::Probes says,
             // where the host's stack ran out: a lowered block's read of it.
             Unwind,

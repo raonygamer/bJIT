@@ -84,6 +84,7 @@ set(BJIT_SOURCES
     src/support/Log.cpp
     src/support/Throughput.cpp
     src/translate/BlockLinker.cpp
+    src/translate/BlockSurvey.cpp
     src/translate/CodeCache.cpp
     src/translate/InstructionHookTable.cpp
     src/translate/MarkPlan.cpp

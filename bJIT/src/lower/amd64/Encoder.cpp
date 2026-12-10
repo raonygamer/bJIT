@@ -390,6 +390,7 @@ namespace bjit::lower::amd64
                     m_Labels.push_back(assembler.new_label());
                 }
                 m_Named.assign(lowering.Code.LabelCount, false);
+                m_Exits.assign(lowering.Code.LabelCount, 0);
                 m_Framed = !environment.Frames || lowering.SlotCount != 0 || std::ranges::any_of(lowering.Code.Instructions, [](const Instruction& instruction)
                 {
                     return instruction.Kind == InstructionKind::Call || (instruction.Kind == InstructionKind::Exit && instruction.Exit == ExitCode::Recorded);
@@ -400,10 +401,19 @@ namespace bjit::lower::amd64
             {
                 const Block& block = m_Lowering.Code;
                 frame();
+                if (m_Environment.Offsets)
+                {
+                    m_Out.Offsets.reserve(block.Instructions.size() + 2);
+                }
                 for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
                 {
                     const Instruction& instruction = block.Instructions[index];
                     m_Last = index + 1 == block.Instructions.size();
+                    if (m_Environment.Offsets)
+                    {
+                        m_Out.Offsets.resize(index, offset());
+                        m_Out.Offsets.push_back(offset());
+                    }
                     if (m_Environment.Popped && !m_Last)
                     {
                         const std::optional<bool> fused = popped(instruction, block.Instructions[index + 1]);
@@ -417,15 +427,25 @@ namespace bjit::lower::amd64
                             continue;
                         }
                     }
+                    m_Before = index == 0 ? nullptr : &block.Instructions[index - 1];
                     if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
                     {
                         return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
                     }
                 }
+                if (m_Environment.Offsets)
+                {
+                    m_Out.Offsets.resize(block.Instructions.size(), offset());
+                    m_Out.Offsets.push_back(offset());
+                }
                 // Where its exits as recorded go, if it has any: the last falls into it.
                 if (m_Records)
                 {
                     leave();
+                }
+                if (m_Environment.Offsets)
+                {
+                    m_Out.Offsets.push_back(offset());
                 }
                 // The labels that instructions named are bound by now.
                 for (std::uint32_t label = 0; label < m_Labels.size(); label++)
@@ -438,7 +458,8 @@ namespace bjit::lower::amd64
                 // Each access's landing, as its offset.
                 for (std::size_t i = 0; i < m_Out.Accesses.size(); i++)
                 {
-                    m_Out.Accesses[i].Landing = static_cast<std::uint32_t>(m_Assembler.code()->label_offset(m_Labels[m_Landings[i]]) - m_Start);
+                    const std::uint32_t exit = m_Exits[m_Landings[i]];
+                    m_Out.Accesses[i].Landing = exit != 0 ? exit : static_cast<std::uint32_t>(m_Assembler.code()->label_offset(m_Labels[m_Landings[i]]) - m_Start);
                 }
                 return std::nullopt;
             }
@@ -1049,6 +1070,28 @@ namespace bjit::lower::amd64
 
             // The guest's state is in the context, and so is the address it goes on at
             // from here: the stubs' leave drops the frame.
+            // A fault's landing by the stubs' exit: where it is all of its landing, no code,
+            // the access's landing the stub itself; else a jump to it.
+            Problem exitFaulted(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit by the stubs' exit is not always taken";
+                }
+                void* const stub = instruction.Detail != 0 ? m_Environment.ExitStatusStub : m_Environment.ExitStub;
+                if (stub == nullptr)
+                {
+                    return "the stubs have no exit that stores the status flags";
+                }
+                if (m_Before != nullptr && m_Before->Kind == InstructionKind::Label && m_Before->Detail < m_Exits.size())
+                {
+                    m_Exits[m_Before->Detail] = instruction.Detail != 0 ? ExitStatusLanding : ExitLanding;
+                    return std::nullopt;
+                }
+                m_Assembler.jmp(imm(stub));
+                return std::nullopt;
+            }
+
             Problem exitDispatched(const Instruction& instruction)
             {
                 if (instruction.Condition != ExitCondition::Always)
@@ -1084,7 +1127,7 @@ namespace bjit::lower::amd64
             Problem exit(const Instruction& instruction)
             {
                 // In ExitCode's order.
-                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect, &Encoder::exitDispatched, &Encoder::exitStop, &Encoder::exitCall, &Encoder::exitCallIndirect, &Encoder::exitReturn };
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect, &Encoder::exitDispatched, &Encoder::exitStop, &Encoder::exitCall, &Encoder::exitCallIndirect, &Encoder::exitReturn, &Encoder::exitFaulted };
                 return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
             }
 
@@ -1539,6 +1582,11 @@ namespace bjit::lower::amd64
             std::vector<Label> m_Labels;
             std::vector<bool> m_Named;
             std::vector<std::uint32_t> m_Landings;
+            // Of each label, where it is a landing that is the stubs' exit alone: the
+            // access's Landing for it, ExitLanding or ExitStatusLanding; else zero.
+            std::vector<std::uint32_t> m_Exits;
+            // The instruction before the one being encoded, if any.
+            const Instruction* m_Before = nullptr;
             // Whether the instruction being encoded is the block's last.
             bool m_Last = false;
             // Whether an exit as recorded was encoded.

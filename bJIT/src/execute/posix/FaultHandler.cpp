@@ -104,6 +104,21 @@ namespace bjit
 
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
+        void* s_ExitStatusStub = nullptr;
+
+        // Where a fault at site goes on, the stop recorded.
+        std::uintptr_t resumeAt(const FaultSite& site)
+        {
+            switch (site.How)
+            {
+            case FaultSite::Resume::Landing:
+                return site.Landing;
+            case FaultSite::Resume::ExitStatus:
+                return reinterpret_cast<std::uintptr_t>(s_ExitStatusStub);
+            default:
+                return reinterpret_cast<std::uintptr_t>(s_ExitStub);
+            }
+        }
         std::array<struct sigaction, s_Signals.size()> s_Previous{};
 
         FaultKind faultKind(int signal)
@@ -149,7 +164,7 @@ namespace bjit
                 context->Stop = StopReason::Fault;
                 context->Fault = faultKind(signal);
                 context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
-                programCounter(machine) = site->How == FaultSite::Resume::Landing ? site->Landing : reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                programCounter(machine) = resumeAt(*site);
                 return;
             }
             // The interpreter's access to guest memory, or that of a handler lowered code
@@ -178,7 +193,7 @@ namespace bjit
         }
     }
 
-    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub)
+    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub, void* exitStatusStub)
     {
         if (s_Cache)
         {
@@ -186,6 +201,7 @@ namespace bjit
         }
         s_Cache = &cache;
         s_ExitStub = exitStub;
+        s_ExitStatusStub = exitStatusStub;
         struct sigaction action{};
         action.sa_sigaction = handleSignal;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -201,6 +217,7 @@ namespace bjit
                 }
                 s_Cache = nullptr;
                 s_ExitStub = nullptr;
+                s_ExitStatusStub = nullptr;
                 return fail(ErrorCode::OutOfMemory, std::format("cannot install the fault handler: {}", std::strerror(error)));
             }
         }
@@ -221,6 +238,7 @@ namespace bjit
         }
         s_Cache = nullptr;
         s_ExitStub = nullptr;
+        s_ExitStatusStub = nullptr;
         m_Installed = false;
     }
 }

@@ -13,6 +13,7 @@
 #include "memory/GuestMemory.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/BlockSurvey.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
@@ -100,7 +101,7 @@ namespace bjit
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 25> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals" };
+        constexpr std::array<std::string_view, 26> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals", "landings" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
@@ -269,7 +270,7 @@ namespace bjit
             return std::unexpected(std::move(stubs.error()));
         }
         Stubs.emplace(*stubs);
-        auto faults = FaultHandler::install(Cache, Stubs->exitAddress());
+        auto faults = FaultHandler::install(Cache, Stubs->exitAddress(), Stubs->exitStatusAddress());
         if (!faults)
         {
             return std::unexpected(std::move(faults.error()));
@@ -696,6 +697,20 @@ namespace bjit
             return std::nullopt;
         }
         return DisassembledInstruction{ .Address = address, .Length = instruction.length, .Text = text };
+    }
+
+    Result<BlockSurvey> Recompiler::survey(Address entry)
+    {
+        if (executionMode() != ExecutionMode::Lowered)
+        {
+            return fail(ErrorCode::Unsupported, "a survey lowers: it needs ExecutionMode::Lowered");
+        }
+        auto environment = m_State->environment();
+        if (!environment)
+        {
+            return std::unexpected(std::move(environment.error()));
+        }
+        return surveyBlock((*environment)->BlockTranslator, entry);
     }
 
     void Recompiler::setLog(LogSink sink, LogCategories categories)
