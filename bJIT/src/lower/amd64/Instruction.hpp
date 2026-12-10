@@ -450,6 +450,9 @@ namespace bjit::lower::amd64
         ShiftLeftByCount,
         ShiftRightByCount,
         ShiftRightArithmeticByCount,
+        // The general register operand 0 becomes all ones where the carry flag is set and
+        // zero where it is clear: SBB of it from itself, which the encoder names twice.
+        BorrowMask,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,

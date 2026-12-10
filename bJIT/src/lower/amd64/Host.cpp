@@ -341,6 +341,7 @@ namespace bjit::lower::amd64
             { "shl by cl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Reg } },
             { "shr by cl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Reg } },
             { "sar by cl", 2, { RW, R }, { 0, 8 }, Writes, { Place, Reg } },
+            { "sbb itself", 1, { W }, {}, ReadsAndWrites, { Reg } },
             { "readflags", 1, { W }, { 64 }, Reads, { Reg } },
             { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },
             { "enterflags", 0, {}, {}, Writes, {} },

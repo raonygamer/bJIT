@@ -286,6 +286,28 @@ namespace bjit::magnum
             return constantOf(block, operation.Operands[0]) != 0 ? operation.Operands[1] : operation.Operands[2];
         }
 
+        // sub(x, x): zero, rewritten in place. sub(0, zext(b)) of an i1 b: sext(b), all ones
+        // where b is set; i386's SBB of a register from itself is sub(sub(x, x), zext(CF)).
+        std::uint32_t difference(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            if (operation.Operands[0] == operation.Operands[1])
+            {
+                operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = operation.Source };
+                return Unchanged;
+            }
+            const Operation& subtracted = block.Operations[operation.Operands[1]];
+            const bool zero = isConstant(block, operation.Operands[0]) && constantOf(block, operation.Operands[0]) == 0;
+            if (zero && subtracted.Code == Opcode::ZeroExtend && block.Operations[subtracted.Operands[0]].DataType == Type::I1)
+            {
+                const std::uint32_t bit = subtracted.Operands[0];
+                operation.Code = Opcode::SignExtend;
+                operation.Operands = {};
+                operation.Operands[0] = bit;
+            }
+            return Unchanged;
+        }
+
         // and(and(x, a), b) where b keeps every bit of a: and(x, a). The x87's register
         // indices are masked so at each read.
         std::uint32_t mask(bil::Block& block, std::uint32_t at)
@@ -431,6 +453,7 @@ namespace bjit::magnum
             { Opcode::ZeroExtend, extend, true },
             { Opcode::SignExtend, extend, true },
             { Opcode::And, mask, false },
+            { Opcode::Sub, difference, false },
             { Opcode::UnpackF80, unpack, true },
             { Opcode::ExtractLane, extractLane, true },
             { Opcode::InsertLane, insertLane, true },

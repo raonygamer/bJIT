@@ -303,6 +303,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdShl,
             x86::Inst::kIdShr,
             x86::Inst::kIdSar,
+            x86::Inst::kIdSbb,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
@@ -1620,9 +1621,10 @@ namespace bjit::lower::amd64
                 }
                 const std::uint32_t start = offset();
                 // The ones whose encodings name their one operand twice: a register
-                // cleared by itself.
+                // cleared by itself, or less itself and the carry.
                 std::uint32_t count = instruction.OperandCount;
-                if ((instruction.Code == codeOf(Code::ZeroVector) || instruction.Code == codeOf(Code::Zero)) && count == 1)
+                const bool itself = instruction.Code == codeOf(Code::ZeroVector) || instruction.Code == codeOf(Code::Zero) || instruction.Code == codeOf(Code::BorrowMask);
+                if (itself && count == 1)
                 {
                     operands[count++] = operands[0];
                 }

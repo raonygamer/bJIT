@@ -1971,12 +1971,30 @@ namespace bjit::lower::amd64
             narrow(target.Out, result, type, index);
         }
 
-        // Of an i1: 0, or every bit of the type, which is its negation.
+        // Of an i1: 0, or every bit of the type, which is its negation. Of one the flags
+        // hold as the carry, of 32 bits or 64: sbb of the result from itself, from those
+        // flags.
         void expandSignExtendBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
+            const FlagRead held = heldOf(source, index, 0, target);
+            if (held.Flags != NoRegister && held.Condition == conditionOf(Condition::Below) && computedWidth(type) == bil::bitWidth(type))
+            {
+                const std::uint32_t result = define(source, index, target);
+                target.Out.passing(held.Flags, target.Out.flags(), codeOf(Code::BorrowMask), computedWidth(type), { virtualOperand(result, Access::Write) }, index);
+                return;
+            }
+            // Another condition, or a narrower type: the bit read from the flags first.
+            Operand bit = operandOf(source, index, 0, target);
+            if (held.Flags != NoRegister)
+            {
+                const std::uint32_t made = target.Out.add(bil::Type::I32);
+                target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(made, Access::Write), immediateOperand(0) }, index);
+                target.Out.conditional(codeOf(Code::Set), held.Condition, ByteWidth, { virtualOperand(made, Access::ReadWrite) }, index, held.Flags);
+                bit = virtualOperand(made, Access::Read);
+            }
             const std::uint32_t result = define(source, index, target);
-            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.copy(virtualOperand(result, Access::Write), bit, index);
             target.Out.host(codeOf(Code::Neg), computedWidth(type), { virtualOperand(result, Access::ReadWrite) }, index);
             narrow(target.Out, result, type, index);
         }
@@ -3547,7 +3565,7 @@ namespace bjit::lower::amd64
             { .Name = "movsx", .Cost = TwoInstructions, .Matches = &extends<NarrowTypeMask, HalfTypeMask>, .Expand = &expandSignExtend<Code::MovSignExtend>, .FoldsLoad = FirstOperand },
             { "movsx to 64", OneInstruction, &extends<NarrowTypeMask, bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendFull> },
             { "movsxd", OneInstruction, &extends<bil::maskOf(bil::Type::I32), bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendHalf> },
-            { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit }
+            { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit, ConditionRead, ConditionLeft::None }
         };
         constexpr Form AddCarryFormTable[] = { { "adc, setb", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::Add, Condition::Below>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
         constexpr Form AddOverflowFormTable[] = { { "adc, seto", FiveInstructions, &compares<bil::IntegerTypeMask>, &expandCarried<Code::AddCarry, Code::Add, Condition::Overflow>, NoConditionRead, ConditionLeft::Own, &carriedImmediates } };
