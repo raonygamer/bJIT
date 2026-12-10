@@ -326,6 +326,13 @@ namespace bjit::lower::amd64
             return isZeroVector(source, index);
         }
 
+        // Whether it is a v128 xored with itself, which is zero.
+        bool xorsItself(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.DataType == bil::Type::V128 && operation.Operands[0] == operation.Operands[1];
+        }
+
         // pxor. Nothing, where every form that reads the zero has it in its instruction.
         void expandZeroVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -432,15 +439,25 @@ namespace bjit::lower::amd64
             return operation.DataType == bil::Type::F32 && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[Environment], index);
         }
 
+        Memory accessedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target);
+
         // The result becomes operand 0, then itself and operand 1 by Instruction, with
         // the guest's MXCSR in the host's. The instruction has the NaN of its first
-        // operand where both are one, as bIL has: the operands keep their order.
+        // operand where both are one, as bIL has: the operands keep their order. Operand
+        // 1 loaded is the instruction's memory operand, where Demand folds the load in.
         template <Code Instruction>
         void expandRoundedBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.VectorControl.Register, index);
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            if (const std::uint32_t load = target.Wanted.Loads[index]; load != Demand::NoFold)
+            {
+                const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 1)));
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(width / 8), target);
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
@@ -2983,22 +3000,22 @@ namespace bjit::lower::amd64
             { "pinsrw", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandInsertWord }
         };
         constexpr Form FAddFormTable[] = {
-            { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4 },
+            { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 add", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::AddFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FSubFormTable[] = {
-            { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4 },
+            { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 sub", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::SubtractFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FMulFormTable[] = {
-            { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4 },
+            { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 mul", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::MultiplyFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FDivFormTable[] = {
-            { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4 },
+            { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 div", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::DivideFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
@@ -3125,7 +3142,10 @@ namespace bjit::lower::amd64
         constexpr Form SignMaskFormTable[] = { { "movmskps", OneInstruction, &takesSingleLane, &expandSignMaskSingleLanes } };
         constexpr Form VAndFormTable[] = { { "andps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndVector> } };
         constexpr Form VOrFormTable[] = { { "orps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::OrVector> } };
-        constexpr Form VXorFormTable[] = { { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> } };
+        constexpr Form VXorFormTable[] = {
+            { .Name = "xorps of itself", .Cost = OneInstruction, .Matches = &xorsItself, .Expand = &expandZeroVector, .Unread = FirstOperand | SecondOperand },
+            { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> }
+        };
         constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
         constexpr Form IntToFloatFormTable[] = {
             { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToSingle, .Expand = &expandConvertToSingle, .Unread = 2 },
