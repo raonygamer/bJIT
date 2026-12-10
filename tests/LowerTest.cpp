@@ -2643,7 +2643,7 @@ namespace bjit::tests
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
             };
-            constexpr std::array<Case, 43> CaseTable = { {
+            constexpr std::array<Case, 50> CaseTable = { {
                 // fcomip st0, st1 as the lifter makes it: EFLAGS of the two, then a pop.
                 { [](bil::Builder& b)
             {
@@ -2743,6 +2743,70 @@ namespace bjit::tests
                 const bil::Value control = b.getState(lift::slots::FPUControl);
                 const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
                 b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), b.getStateFromTop(Stack, 0) }));
+            },
+                  false, 0 },
+                // fistp m64 as the lifter makes it: the top rounded by RC, then popped.
+                { [](bil::Builder& b)
+            {
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
+                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
+                b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { rounded }));
+                b.popState(Stack, 1);
+            },
+                  true, 1 },
+                // fist m32 and fist m16, the top left.
+                { [](bil::Builder& b)
+            {
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
+                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
+                b.setState(lift::slots::EAX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { rounded }));
+                const bil::Value again = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
+                b.setState(lift::slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::FloatToInt, bil::Type::I16, { again })));
+            },
+                  true, 2 },
+                // fisttp m32, then a pop of two: the top's and the next's.
+                { [](bil::Builder& b)
+            {
+                b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { b.getStateFromTop(Stack, 0) }));
+                b.popState(Stack, 2);
+            },
+                  true, 2 },
+                // A NaN pushed and made an i16 by fistp: the integer indefinite.
+                { [](bil::Builder& b)
+            {
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
+                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
+                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
+                b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::FloatToInt, bil::Type::I16, { rounded })));
+                b.popState(Stack, 1);
+            },
+                  true, 2 },
+                // An i64 of the top that no pop follows has no instruction in place.
+                { [](bil::Builder& b)
+            {
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
+                b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode }) }));
+            },
+                  false, 0 },
+                // Nor one whose pop has a read of the stack before it.
+                { [](bil::Builder& b)
+            {
+                b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { b.getStateFromTop(Stack, 0) }));
+                b.setState(lift::slots::EAX, b.getState(lift::slots::FPUTop));
+                b.popState(Stack, 1);
+            },
+                  false, 0 },
+                // The top read between an exchange's two writes, where bIL has it half
+                // done: no fxch.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                b.setStateFromTop(Stack, 1, top);
+                const bil::Value between = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), control });
+                b.setStateFromTop(Stack, 0, below);
+                b.setState(lift::slots::EDX, b.convert(bil::Opcode::Bitcast, bil::Type::I32, between));
             },
                   false, 0 },
                 // Two entries neither of which is the top have no comparison in place.

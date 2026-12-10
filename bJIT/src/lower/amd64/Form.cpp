@@ -1763,29 +1763,75 @@ namespace bjit::lower::amd64
             return isControlAt(source, source.Target.FloatControl.Register, computed.Operands[2], index);
         }
 
-        // Whether it computes on the top by the guest's control word as it is at
-        // index: a sign's change and clearing need none, a square root rounds by the
-        // word, and a rounding to an integer by its RC, as roundsFloatByControl's.
-        bool computesOnTop(const CoverSource& source, std::uint32_t index)
+        // Whether an FRound rounds by the RC of the guest's control word as it is at
+        // index: its mode, operand 1, is those bits of it, as roundsFloatByControl's.
+        bool roundsByControlAt(const CoverSource& source, const bil::Operation& rounded, std::uint32_t index)
         {
             constexpr std::uint64_t RoundingBit = 10;
             constexpr std::uint32_t RoundingBits = 2;
+            const bil::Operation& mode = source.Code.Operations[rounded.Operands[1]];
+            return mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, source.Target.FloatControl.Register, mode.Operands[0], index);
+        }
+
+        // Whether it computes on the top by the guest's control word as it is at
+        // index: a sign's change and clearing need none, a square root rounds by the
+        // word, and a rounding to an integer by its RC.
+        bool computesOnTop(const CoverSource& source, std::uint32_t index)
+        {
             if (!hasRole<roleOf(StackIdiom::ComputeTop)>(source, index))
             {
                 return false;
             }
             const bil::Operation& computed = computedAt(source, index);
-            const HostRegister control = source.Target.FloatControl.Register;
             if (computed.Code == bil::Opcode::FSqrt)
             {
-                return isControlAt(source, control, computed.Operands[1], index);
+                return isControlAt(source, source.Target.FloatControl.Register, computed.Operands[1], index);
             }
             if (computed.Code == bil::Opcode::FRound)
             {
-                const bil::Operation& mode = source.Code.Operations[computed.Operands[1]];
-                return mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, control, mode.Operands[0], index);
+                return roundsByControlAt(source, computed, index);
             }
             return true;
+        }
+
+        // Whether it makes an integer of the top rounded by the guest's control word's
+        // RC as it is at index: fist and fistp round so.
+        template <StackRole Role>
+        bool convertsTop(const CoverSource& source, std::uint32_t index)
+        {
+            return hasRole<Role>(source, index) && roundsByControlAt(source, source.Code.Operations[source.Code.Operations[index].Operands[0]], index);
+        }
+
+        // Whether it makes an integer of the top truncated, by fisttp: only where the
+        // processor has it, HostFeatures::SSE3; else the block is stored.
+        bool truncatesTop(const CoverSource& source, std::uint32_t index)
+        {
+            static const bool Truncates = HostFeatures::detect().SSE3;
+            return Truncates && hasRole<roleOf(StackIdiom::TruncateTopPopped)>(source, index);
+        }
+
+        // The integer, in its register, by Stored: fist, fistp, or fisttp, which
+        // truncates and has no need of the control word.
+        template <Code Stored, bool Rounds>
+        void expandConvertTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if constexpr (Rounds)
+            {
+                controlHome(source, target, source.Target.FloatControl.Register, index);
+            }
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
+            const std::uint32_t result = define(source, index, target);
+            entry(target, Stored, width, virtualOperand(result, Access::Write), index);
+        }
+
+        // A pop whose first entry the instruction of an ftoi before it popped: the
+        // others, if any.
+        void expandPopped(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            for (std::uint32_t popped = 1; popped < source.Code.Operations[index].Auxiliary; popped++)
+            {
+                entry(target, Code::DropEntry, index);
+            }
         }
 
         void expandComputeTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -1938,7 +1984,10 @@ namespace bjit::lower::amd64
         constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
 
         constexpr Form GetStateFromTopFormTable[] = { TakenForm };
-        constexpr Form PopStateFormTable[] = { { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true } };
+        constexpr Form PopStateFormTable[] = {
+            { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true },
+            { .Name = "fistp'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Popped)>, .Expand = &expandPopped, .InPlace = true }
+        };
         constexpr Form PushStateFormTable[] = {
             { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
             { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true },
@@ -2136,7 +2185,10 @@ namespace bjit::lower::amd64
         };
         constexpr Form FloatToIntFormTable[] = {
             { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle },
-            { "x87 fisttp", ThreeInstructions, &truncatesFloat, &expandTruncateFloat }
+            { "x87 fisttp", ThreeInstructions, &truncatesFloat, &expandTruncateFloat },
+            { .Name = "fist m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTop)>, .Expand = &expandConvertTop<Code::StoreEntryInteger, true>, .InPlace = true },
+            { .Name = "fistp m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTopPopped)>, .Expand = &expandConvertTop<Code::StoreEntryIntegerPopped, true>, .InPlace = true },
+            { .Name = "fisttp m", .Cost = TwoInstructions, .Matches = &truncatesTop, .Expand = &expandConvertTop<Code::StoreEntryTruncatedPopped, false>, .InPlace = true }
         };
         constexpr Form FNegFormTable[] = { { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> }, TakenForm };
         constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> }, TakenForm };

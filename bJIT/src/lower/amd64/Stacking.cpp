@@ -365,7 +365,8 @@ namespace bjit::lower::amd64
 
             // A register the instruction writes is Written's memory, the slot, then
             // loaded from there by a load that writes all of it: a vector register's
-            // rest zero, a general one's bits above the instruction's.
+            // rest zero, a general one's bits above the instruction's, by movzx of 16
+            // bits and a mov of 32, which zeroes the upper half, or of 64.
             template <Code Written>
             bool writeFloat(const Instruction& instruction)
             {
@@ -389,9 +390,11 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
+                constexpr std::uint8_t WordWidth = 32;
                 const std::uint32_t slot = held();
+                const Code load = instruction.Width < WordWidth ? Code::MovZeroExtend : Code::Mov;
                 m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
-                m_Out.host(codeOf(Code::MovZeroExtend), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(load), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
                 return true;
             }
 
@@ -404,6 +407,9 @@ namespace bjit::lower::amd64
                 table[codeOf(Code::PushEntryInteger)] = &EntryExchange::readInteger;
                 table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::writeFloat<Code::StoreEntryFloatToMemory>;
                 table[codeOf(Code::StoreEntryStatus)] = &EntryExchange::writeInteger<Code::StoreEntryStatusToMemory>;
+                table[codeOf(Code::StoreEntryInteger)] = &EntryExchange::writeInteger<Code::StoreEntryIntegerToMemory>;
+                table[codeOf(Code::StoreEntryIntegerPopped)] = &EntryExchange::writeInteger<Code::StoreEntryIntegerPoppedToMemory>;
+                table[codeOf(Code::StoreEntryTruncatedPopped)] = &EntryExchange::writeInteger<Code::StoreEntryTruncatedPoppedToMemory>;
                 for (std::size_t code = codeOf(Code::AddEntryOfFloat); code <= codeOf(Code::DivideEntryOfFloatReversed); code++)
                 {
                     table[code] = &EntryExchange::readFloat;

@@ -101,6 +101,33 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // Whether nothing between from and to names the stack or may write it, and
+            // no instruction a hook or a watch may see starts after from's, up to to's
+            // own: where from's instruction does to's too, nothing sees the stack as
+            // it is between the two in bIL.
+            bool isQuiet(std::uint32_t from, std::uint32_t to) const
+            {
+                for (std::uint32_t between = from + 1; between < to; between++)
+                {
+                    if (namesStack(at(between), m_Stack) || writesStack(at(between)))
+                    {
+                        return false;
+                    }
+                }
+                return isUnseen(from, to);
+            }
+
+            // The next operation after index that names the stack or may write it.
+            std::uint32_t nextOfStack(std::uint32_t index) const
+            {
+                std::uint32_t next = index + 1;
+                while (next < m_Code.Operations.size() && !namesStack(at(next), m_Stack) && !writesStack(at(next)))
+                {
+                    next++;
+                }
+                return next;
+            }
+
             // The entry, numbered from the top, that value is a read of, where it is
             // still that entry's value at root.
             std::optional<std::uint32_t> entryAt(std::uint32_t value, std::uint32_t root) const
@@ -251,9 +278,10 @@ namespace bjit::lower::amd64
                 return compute(index);
             }
 
-            // Entry written becomes entry read's value, and the next operation that
-            // writes the stack has entry read become written's, as both were at index:
-            // one of the two is the top.
+            // Entry written becomes entry read's value, and the next operation of the
+            // stack has entry read become written's, as both were at index: one of the
+            // two is the top. Nothing between reads the stack, which has the exchange
+            // done there and half done in bIL.
             std::optional<StackIdiom> exchange(std::uint32_t index)
             {
                 const bil::Operation& first = at(index);
@@ -263,18 +291,14 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                std::uint32_t next = index + 1;
-                while (next < m_Code.Operations.size() && !writesStack(at(next)))
-                {
-                    next++;
-                }
+                const std::uint32_t next = nextOfStack(index);
                 if (next == m_Code.Operations.size() || m_Roles[next] != NoStackRole)
                 {
                     return std::nullopt;
                 }
                 const bil::Operation& second = at(next);
                 const bool matched = second.Code == bil::Opcode::SetStateFromTop && namesStack(second, m_Stack) && second.Auxiliary == *read;
-                if (!matched || entryAt(second.Operands[0], index) != written || !isUnseen(index, next))
+                if (!matched || entryAt(second.Operands[0], index) != written || !isQuiet(index, next))
                 {
                     return std::nullopt;
                 }
@@ -377,6 +401,48 @@ namespace bjit::lower::amd64
                 return *first == 0 ? StackIdiom::CompareTopFirst : StackIdiom::CompareTopSecond;
             }
 
+            // The top made a signed integer: rounded by FRound, as fist and fistp do,
+            // or truncated, as fisttp does. The x87 has no fist of 64 bits nor any
+            // fisttp that leaves the top, so those take the pop that is the next
+            // operation of the stack, which nothing between sees.
+            std::optional<StackIdiom> convert(std::uint32_t index)
+            {
+                constexpr bil::TypeMask Integer = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32) | bil::maskOf(bil::Type::I64);
+                constexpr bil::TypeMask Narrower = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32);
+                const bil::Operation& operation = at(index);
+                const std::uint32_t value = operation.Operands[0];
+                if (!bil::isIn(operation.DataType, Integer) || !isFloat(value))
+                {
+                    return std::nullopt;
+                }
+                const bool rounds = at(value).Code == bil::Opcode::FRound;
+                const std::uint32_t read = rounds ? at(value).Operands[0] : value;
+                if (entryAt(read, index) != 0u)
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t next = nextOfStack(index);
+                const bool popped = next < m_Code.Operations.size() && at(next).Code == bil::Opcode::PopState && namesStack(at(next), m_Stack) && m_Roles[next] == NoStackRole && isQuiet(index, next);
+                if (!popped && (!rounds || !bil::isIn(operation.DataType, Narrower)))
+                {
+                    return std::nullopt;
+                }
+                if (popped)
+                {
+                    m_Roles[next] = roleOf(StackIdiom::Popped);
+                }
+                if (rounds)
+                {
+                    take(value);
+                }
+                take(read);
+                if (!rounds)
+                {
+                    return StackIdiom::TruncateTopPopped;
+                }
+                return popped ? StackIdiom::ConvertTopPopped : StackIdiom::ConvertTop;
+            }
+
             // The stack's top read; which entries hold a value is not the host's to say
             // so cheaply.
             std::optional<StackIdiom> read(std::uint32_t index)
@@ -400,6 +466,7 @@ namespace bjit::lower::amd64
                 table[static_cast<std::size_t>(bil::Opcode::FCmpLessEqual)] = &StackCovering::compare;
                 table[static_cast<std::size_t>(bil::Opcode::FCmpEqual)] = &StackCovering::compare;
                 table[static_cast<std::size_t>(bil::Opcode::GetState)] = &StackCovering::read;
+                table[static_cast<std::size_t>(bil::Opcode::FloatToInt)] = &StackCovering::convert;
                 return table;
             }
 

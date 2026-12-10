@@ -54,6 +54,13 @@ namespace bjit::lower::amd64
         // status word's condition bits of the two.
         CompareFloat,
         CompareInteger,
+        // ftoi of the top rounded by the control word's RC, of 16 or 32 bits; of any,
+        // where the next operation of the stack pops it; and ftoi of the top itself,
+        // truncated, so. Popped is that pop's: the instruction of the ftoi pops.
+        ConvertTop,
+        ConvertTopPopped,
+        TruncateTopPopped,
+        Popped,
         // getstate of the stack's top: the host's, which is the guest's, read from
         // the status word.
         ReadTop,

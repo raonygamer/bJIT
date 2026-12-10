@@ -48,7 +48,8 @@ or plain decisions with better ones.
   an integer from memory, either way round, the top's sign, square root and rounding,
   and an exchange of the top with an entry, and since 5b-4d a comparison of the top with
   an entry and a read of the stack's top, and since 5b-4e of the top with memory, by
-  `fcom` or `ficom` and the status word's condition bits; any other block is stored as before, and the
+  `fcom` or `ficom` and the status word's condition bits, and since 5b-4f the top made an
+  integer, by `fist`, or `fistp` and `fisttp` with the guest's pop; any other block is stored as before, and the
   log's `stack` lines say what refused it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
@@ -950,6 +951,14 @@ NaN; with the invalid operation masked, the result is the same, and a guest that
 it has the host's instruction raise it, as its own `fcom` does. Each bIL comparison is
 its own instruction: three of them compare three times.
 
+The top made an integer is `fist` of the slot, rounded by RC; of 64 bits there is only
+`fistp`, and truncated only `fisttp` (where the processor has SSE3), which pop. Those take
+the guest's own pop where it is the next operation of the stack, with nothing between that
+names it (`Popped`): the conversion's instruction pops there, as `fxch` is both of an
+exchange's writes. An integer read back is zero-extended to the whole register. Without
+such a pop the block is stored: pushing a copy to pop it again takes an entry the guest
+never did, which a full stack has not.
+
 A value a push makes an entry of, an f80 made of a
 narrower float or an integer, or a constant, is taken by the push as an entry read is:
 it is nowhere, and the push's instruction makes it of what it is made of. So is what is
@@ -1092,7 +1101,7 @@ translator, warm-up included, and the time to Press Start.
 | 5b-4c | in-place arithmetic of entries and of the top with memory, either way round; the top's sign, square root and rounding; exchanges |
 | 5b-4d | in-place comparisons of the top with an entry, by `fucomi`; the stack's top read from the status word |
 | 5b-4e | in-place comparisons of the top with memory, by `fcom` and `ficom` and the status word |
-| 5b-4f | in-place integer stores; BLACK's last stored blocks but the transcendentals |
+| 5b-4f | in-place integers of the top, by `fist`, and `fistp` or `fisttp` with the guest's pop |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

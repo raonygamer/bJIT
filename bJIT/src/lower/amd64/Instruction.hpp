@@ -360,10 +360,22 @@ namespace bjit::lower::amd64
         // are the top, zero-extended to 32 bits. Stacking makes it
         // StoreEntryStatusToMemory and a load: it has no encoding of its own.
         StoreEntryStatus,
-        // StoreEntryFloat's and StoreEntryStatus' own: the Width bits of memory operand
-        // 1 become the top as an f32 or an f64, and the status word, and nothing else
-        // does.
+        // The general register operand 1, all 64 bits, becomes the top as a signed
+        // integer of Width bits, 16, 32 or 64, zero-extended: rounded as the
+        // control word's rounding says, of 16 or 32 bits only; so, and the top popped;
+        // and truncated, and the top popped. An f80 out of the integer's range, or a
+        // NaN, is its least, the integer indefinite. Stacking makes each its
+        // ToMemory's and a load: none has an encoding of its own.
+        StoreEntryInteger,
+        StoreEntryIntegerPopped,
+        StoreEntryTruncatedPopped,
+        // StoreEntryFloat's, StoreEntryInteger's and the others' own: the Width bits of
+        // memory operand 1 become the top as an f32 or an f64, as an integer so, and
+        // the status word, and nothing else does.
         StoreEntryFloatToMemory,
+        StoreEntryIntegerToMemory,
+        StoreEntryIntegerPoppedToMemory,
+        StoreEntryTruncatedPoppedToMemory,
         StoreEntryStatusToMemory,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,

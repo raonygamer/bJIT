@@ -291,7 +291,13 @@ namespace bjit::lower::amd64
             { "fcom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
             { "ficom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
             { "fnstsw entry to", 2, { RW, W }, { 0, 32 }, Leaves, { Reg, Reg }, false, { Stack, General } },
+            { "fist entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
+            { "fistp entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
+            { "fisttp entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
             { "fst entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
+            { "fist entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
+            { "fistp entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
+            { "fisttp entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "fnstsw entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
