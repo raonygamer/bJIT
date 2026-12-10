@@ -441,16 +441,31 @@ namespace bjit::lower::amd64
 
         Memory accessedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target);
 
+        // The vector whose lowest f32 lane the value extracts, where it is such an
+        // extraction; NoFold otherwise.
+        std::uint32_t lowLaneOf(const CoverSource& source, std::uint32_t value)
+        {
+            const bil::Operation& operation = source.Code.Operations[value];
+            const bool lowest = operation.Code == bil::Opcode::ExtractLane && static_cast<bil::LaneFormat>(operation.Auxiliary) == bil::LaneFormat::F32x4 && operation.Immediate == 0;
+            return lowest ? operation.Operands[0] : Demand::NoFold;
+        }
+
         // The result becomes operand 0, then itself and operand 1 by Instruction, with
         // the guest's MXCSR in the host's. The instruction has the NaN of its first
         // operand where both are one, as bIL has: the operands keep their order. Operand
         // 1 loaded is the instruction's memory operand, where Demand folds the load in.
+        //
+        // Where operand 0 is a vector's lowest f32 lane, the result is a copy of that
+        // vector: its other lanes are nothing to the f32, and an insert of the result back
+        // into that lane is the same register (insertsComputedLane).
         template <Code Instruction>
         void expandRoundedBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.VectorControl.Register, index);
             const std::uint32_t result = define(source, index, target);
-            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            const std::uint32_t vector = lowLaneOf(source, source.Code.Operations[index].Operands[0]);
+            const Operand first = vector != Demand::NoFold ? virtualOperand(target.RegisterOf[vector], Access::Read) : operandOf(source, index, 0, target);
+            target.Out.copy(virtualOperand(result, Access::Write), first, index);
             if (const std::uint32_t load = target.Wanted.Loads[index]; load != Demand::NoFold)
             {
                 const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 1)));
@@ -459,6 +474,27 @@ namespace bjit::lower::amd64
                 return;
             }
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+        }
+
+        // Whether the insert puts into a vector's lowest f32 lane an f32's sum,
+        // difference, product or quotient of that lane, which expandRoundedBinary
+        // computes on a copy of the vector: the insert is that register.
+        bool insertsComputedLane(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& insert = source.Code.Operations[index];
+            if (!insertsLowSingle(source, index))
+            {
+                return false;
+            }
+            const std::uint32_t computed = insert.Operands[1];
+            const bil::Opcode code = source.Code.Operations[computed].Code;
+            const bool rounded = code == bil::Opcode::FAdd || code == bil::Opcode::FSub || code == bil::Opcode::FMul || code == bil::Opcode::FDiv;
+            return rounded && roundsSingle<2>(source, computed) && lowLaneOf(source, source.Code.Operations[computed].Operands[0]) == insert.Operands[0];
+        }
+
+        void expandInsertComputedLane(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            target.RegisterOf[index] = target.RegisterOf[source.Code.Operations[index].Operands[1]];
         }
 
         // Whether it is f32 lanes' arithmetic rounded in the guest's MXCSR as it is there,
@@ -3216,6 +3252,7 @@ namespace bjit::lower::amd64
         };
         // Of another lane, the handler's still.
         constexpr Form InsertLaneFormTable[] = {
+            { .Name = "computed in the lowest lane", .Cost = 0, .Matches = &insertsComputedLane, .Expand = &expandInsertComputedLane },
             { .Name = "movss from guest", .Cost = OneInstruction, .Matches = &insertsLoadedLane<bil::LaneFormat::I32x4>, .Expand = &expandInsertLoadedLane<WordMove, Code::LoadSingle>, .ImmediatesRead = &insertImmediates, .FoldsLoad = SecondOperand },
             { .Name = "movsd from guest", .Cost = OneInstruction, .Matches = &insertsLoadedLane<bil::LaneFormat::I64x2>, .Expand = &expandInsertLoadedLane<QuadwordMove, Code::LoadDouble>, .ImmediatesRead = &insertImmediates, .FoldsLoad = SecondOperand },
             { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle },

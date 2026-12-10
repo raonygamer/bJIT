@@ -540,9 +540,12 @@ namespace bjit::lower
                     {
                         continue;
                     }
+                    // A read of guest state between, such as the environment's, orders
+                    // nothing against the load.
                     const bool alone = std::ranges::none_of(operations.begin() + load + 1, operations.begin() + index, [](const bil::Operation& between)
                     {
-                        return bil::effects(between.Code) != 0;
+                        const bil::Effects effects = bil::effects(between.Code);
+                        return effects != 0 && effects != bil::effectsOf({ bil::Effect::ReadsState });
                     });
                     if (alone)
                     {
