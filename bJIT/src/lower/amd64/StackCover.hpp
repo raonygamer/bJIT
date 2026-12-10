@@ -14,6 +14,8 @@ namespace bjit::lower::amd64
     {
         // popstate: the top popped, once for each entry.
         Drop = FirstStackIdiom,
+        // holdstate of no entry: every entry freed, the top kept.
+        FreeEntries,
         // pushstate of an entry read from the top: a copy of it pushed.
         PushEntry,
         // setstatefromtop of the top's value: the entry becomes it.

@@ -1117,6 +1117,17 @@ namespace bjit::bil
             return instruction + 1;
         }
 
+        const Instruction* holdState(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const StackAccess stack = stackOf(instruction, frame);
+            const std::uint32_t top = stack.top();
+            for (std::uint32_t i = 0; i <= stack.Mask; i++)
+            {
+                stack.hold(stack.numberOf(top, i), i < stack.Given);
+            }
+            return instruction + 1;
+        }
+
         const Instruction* constant(const Instruction* instruction, Frame& frame) noexcept
         {
             frame.Values[instruction->Result] = { instruction->Immediate, 0 };
@@ -1344,6 +1355,7 @@ namespace bjit::bil
             table[at(Opcode::SetStateFromTop)] = bySize<SetStateFromTop>();
             table[at(Opcode::PushState)] = bySize<PushState>();
             table[at(Opcode::PopState)] = every(&popState);
+            table[at(Opcode::HoldState)] = every(&holdState);
             table[at(Opcode::Extract)] = every(&extract);
             table[at(Opcode::Insert)] = every(&insert);
             table[at(Opcode::Add)] = integerRow<Binary<Add>>();
@@ -1560,7 +1572,7 @@ namespace bjit::bil
             table[at(Opcode::SetState)] = &slotAccess;
             table[at(Opcode::GetStateAt)] = &slotArrayAccess;
             table[at(Opcode::SetStateAt)] = &slotArrayAccess;
-            for (const Opcode code : { Opcode::GetStateFromTop, Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState })
+            for (const Opcode code : { Opcode::GetStateFromTop, Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState, Opcode::HoldState })
             {
                 table[at(code)] = &stackAccess;
             }

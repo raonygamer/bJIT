@@ -18,7 +18,7 @@ namespace bjit::magnum
 
         bool isFromTop(Opcode code)
         {
-            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState;
+            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState || code == Opcode::HoldState;
         }
 
         // A stack's operations as the ones they are made of, appended to a block.
@@ -59,6 +59,38 @@ namespace bjit::magnum
                     hold(entry(from, i), false);
                 }
                 moveTop(from, count);
+            }
+
+            // The count entries from the top hold a value, the others none: count bits
+            // from the top's, wrapping at the length, the bits past it kept. The bits
+            // twice over, shifted right by the length less the top, are them rotated
+            // left by the top; no shift reaches the 64 bits.
+            void holdOnly(std::uint32_t count)
+            {
+                const Type type = m_Layout.slot(m_Array.Held).DataType;
+                const std::uint64_t entries = (std::uint64_t{ 1 } << m_Array.Length) - 1;
+                const std::uint64_t all = ~std::uint64_t{ 0 } >> (64 - bitWidth(type));
+                // None or every entry: the same bits wherever the top is, and with no bit
+                // past the stack's to keep, a constant.
+                if (count == 0 || count == m_Array.Length)
+                {
+                    const std::uint64_t bits = count == 0 ? 0 : entries;
+                    if (entries == all)
+                    {
+                        m_Out.setState(m_Array.Held, m_Out.constant(type, bits));
+                        return;
+                    }
+                    const Value kept = m_Out.binary(Opcode::And, m_Out.getState(m_Array.Held), m_Out.constant(type, all & ~entries));
+                    m_Out.setState(m_Array.Held, m_Out.binary(Opcode::Or, kept, m_Out.constant(type, bits)));
+                    return;
+                }
+                const std::uint64_t held = (std::uint64_t{ 1 } << count) - 1;
+                const Value twice = m_Out.constant(Type::I64, held | (held << m_Array.Length));
+                const Value rest = m_Out.binary(Opcode::Sub, m_Out.constant(Type::I32, m_Array.Length), reduce(top()));
+                const Value rotated = m_Out.binary(Opcode::ShiftRight, twice, m_Out.convert(Opcode::ZeroExtend, Type::I64, rest));
+                const Value bits = type == Type::I64 ? rotated : m_Out.convert(Opcode::Truncate, type, rotated);
+                const Value kept = m_Out.binary(Opcode::And, m_Out.getState(m_Array.Held), m_Out.constant(type, all & ~entries));
+                m_Out.setState(m_Array.Held, m_Out.binary(Opcode::Or, kept, m_Out.binary(Opcode::And, bits, m_Out.constant(type, entries))));
             }
 
         private:
@@ -148,6 +180,9 @@ namespace bjit::magnum
                 break;
             case Opcode::PushState:
                 stack.push(value);
+                break;
+            case Opcode::HoldState:
+                stack.holdOnly(operation.Auxiliary);
                 break;
             default:
                 stack.pop(operation.Auxiliary);

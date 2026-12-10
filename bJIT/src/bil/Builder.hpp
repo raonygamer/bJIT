@@ -41,11 +41,13 @@ namespace bjit::bil
         Value getStateAt(std::uint32_t array, Value index);
         void setStateAt(std::uint32_t array, Value index, Value value);
         // Of the stack whose first slot is array: the entry position entries from its
-        // top, read and written; a value pushed; and count entries popped.
+        // top, read and written; a value pushed; count entries popped; and the stack's
+        // depth, count entries from the top holding a value.
         Value getStateFromTop(std::uint32_t array, std::uint32_t position);
         void setStateFromTop(std::uint32_t array, std::uint32_t position, Value value);
         void pushState(std::uint32_t array, Value value);
         void popState(std::uint32_t array, std::uint32_t count);
+        void holdState(std::uint32_t array, std::uint32_t count);
 
         Value extract(Type type, Value value, std::uint32_t offset, std::uint32_t width);
         Value insert(Value value, Value part, std::uint32_t offset, std::uint32_t width);

@@ -65,9 +65,10 @@ namespace bjit::bil
             {
                 return std::format("{} has no bit for each of the stack's {} entries", typeName(held), array.Length);
             }
-            // A pop's count, and any other's position.
+            // A pop's count, from one, a depth, from none, and any other's position.
             const bool pops = operation.Code == Opcode::PopState;
-            if (operation.Auxiliary >= array.Length + (pops ? 1u : 0u) || (pops && operation.Auxiliary == 0))
+            const bool counts = pops || operation.Code == Opcode::HoldState;
+            if (operation.Auxiliary >= array.Length + (counts ? 1u : 0u) || (pops && operation.Auxiliary == 0))
             {
                 return std::format("{} is not of the stack's {} entries", operation.Auxiliary, array.Length);
             }
@@ -185,6 +186,7 @@ namespace bjit::bil
                 }
                 return expectType(operand(0), block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the value");
             case Shape::PopState:
+            case Shape::HoldState:
                 return checkStack(block, operation);
             case Shape::Extract:
                 if (!isIn(operand(0), BitTypeMask) || operation.Auxiliary == 0 || operation.Auxiliary > width || operation.Immediate + operation.Auxiliary > bitWidth(operand(0)))

@@ -152,7 +152,7 @@ namespace bjit::magnum
                     indexed.push_back({ .Array = array.First, .At = *form, .Value = operation.Operands[1] });
                 }
             }
-            else if (operation.Code == Opcode::SetStateFromTop || operation.Code == Opcode::PushState || operation.Code == Opcode::PopState)
+            else if (operation.Code == Opcode::SetStateFromTop || operation.Code == Opcode::PushState || operation.Code == Opcode::PopState || operation.Code == Opcode::HoldState)
             {
                 // Which entry it writes the stack's top says, which the pass does not
                 // follow: any of the array's may be; the top and the bits that say which

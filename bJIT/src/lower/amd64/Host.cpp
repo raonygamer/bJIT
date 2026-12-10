@@ -268,6 +268,7 @@ namespace bjit::lower::amd64
             { "fld entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
             { "fst entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
             { "fstp entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
+            { "ffree entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
             { "fld entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
             { "fild entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
             { "fst entry to", 2, { RW, W }, {}, Leaves, { Reg, Reg }, false, { Stack, Vector } },

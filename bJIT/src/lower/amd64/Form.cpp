@@ -2840,6 +2840,16 @@ namespace bjit::lower::amd64
             }
         }
 
+        // Every entry freed: the stack's length of them, from the top.
+        void expandFreeEntries(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::SlotArray& stack = *source.Code.Layout->arrayAt(static_cast<std::uint32_t>(source.Code.Operations[index].Immediate));
+            for (std::uint32_t freed = 0; freed < stack.Length; freed++)
+            {
+                entry(target, Code::FreeEntry, freed, index);
+            }
+        }
+
         // A copy of the entry the operation's value reads, pushed.
         void expandPushEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -3289,6 +3299,9 @@ namespace bjit::lower::amd64
         constexpr Form PopStateFormTable[] = {
             { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true },
             { .Name = "fistp'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Popped)>, .Expand = &expandPopped, .InPlace = true }
+        };
+        constexpr Form HoldStateFormTable[] = {
+            { .Name = "ffree st", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::FreeEntries)>, .Expand = &expandFreeEntries, .InPlace = true }
         };
         constexpr Form PushStateFormTable[] = {
             { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
@@ -3786,6 +3799,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::SetStateFromTop) = SetStateFromTopFormTable;
             at(bil::Opcode::PushState) = PushStateFormTable;
             at(bil::Opcode::PopState) = PopStateFormTable;
+            at(bil::Opcode::HoldState) = HoldStateFormTable;
             at(bil::Opcode::IntToFloat) = IntToFloatFormTable;
             at(bil::Opcode::FloatToInt) = FloatToIntFormTable;
             at(bil::Opcode::FCmpEqual) = FCmpEqualFormTable;

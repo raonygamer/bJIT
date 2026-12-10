@@ -308,6 +308,8 @@ namespace bjit::lower::amd64
         CopyEntry,
         StoreEntry,
         DropEntry,
+        // The entry operand 1 numbers holds no value; the top stays.
+        FreeEntry,
         // And those that exchange with the entries what is not one, operand 1: memory,
         // or a register until Stacking has it exchanged through its slot. A vector
         // register's low Width bits or memory's are pushed, an f80, or an f32 or an f64

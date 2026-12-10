@@ -46,7 +46,7 @@ namespace bjit::magnum
         // write is known to cover.
         bool readsStack(Opcode code)
         {
-            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState;
+            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState || code == Opcode::HoldState;
         }
     }
 

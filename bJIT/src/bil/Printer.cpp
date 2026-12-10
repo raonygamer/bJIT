@@ -98,6 +98,7 @@ namespace bjit::bil
             std::format_to(out, "{} {}, {}", opcode.Name, arrayName(block, operation.Immediate), operand(0));
             break;
         case Shape::PopState:
+        case Shape::HoldState:
             std::format_to(out, "{} {}, {}", opcode.Name, arrayName(block, operation.Immediate), operation.Auxiliary);
             break;
         case Shape::Extract:

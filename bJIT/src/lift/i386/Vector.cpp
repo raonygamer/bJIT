@@ -80,7 +80,7 @@ namespace bjit::lift
     void Lifter::enterMMX()
     {
         b().setState(slots::FPUTop, constant(32, 0));
-        b().setState(slots::FPUTags, constant(8, 0xFF));
+        b().holdState(slots::FPR, 8);
     }
 
     Value Lifter::toVector(Value quadword)
@@ -268,7 +268,7 @@ namespace bjit::lift
         switch (mnemonic)
         {
         case ZYDIS_MNEMONIC_EMMS:
-            b().setState(slots::FPUTags, constant(8, 0));
+            b().holdState(slots::FPR, 0);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_LDMXCSR:
             b().setState(slots::MXCSR, b().load(Type::I32, address(first), ordering(first)));

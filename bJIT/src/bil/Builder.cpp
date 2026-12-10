@@ -84,6 +84,11 @@ namespace bjit::bil
         append({ .Code = Opcode::PopState, .Immediate = array, .Auxiliary = count });
     }
 
+    void Builder::holdState(std::uint32_t array, std::uint32_t count)
+    {
+        append({ .Code = Opcode::HoldState, .Immediate = array, .Auxiliary = count });
+    }
+
     Value Builder::extract(Type type, Value value, std::uint32_t offset, std::uint32_t width)
     {
         return append({ .Code = Opcode::Extract, .DataType = type, .Operands = { value.Index }, .Immediate = offset, .Auxiliary = width });

@@ -36,6 +36,10 @@ namespace bjit::bil
         // The Auxiliary entries from the top hold no value from here, and keep the ones
         // they had; the top moves up past them.
         PopState,
+        // Exactly the Auxiliary entries from the top hold a value from here, and the
+        // others none; every entry keeps what it had, and the top stays. The stack's
+        // depth: what FNINIT and EMMS leave, and what a guest's convention has at a call.
+        HoldState,
         // Auxiliary bits of operand 0 from bit Immediate, zero-extended to the operation's type.
         Extract,
         // Operand 0 with Auxiliary bits from bit Immediate replaced by operand 1's low bits.
@@ -379,6 +383,7 @@ namespace bjit::bil
         SetStateFromTop,
         PushState,
         PopState,
+        HoldState,
         Extract,
         Insert,
         // Operands and result of one type.
@@ -476,6 +481,7 @@ namespace bjit::bil
         { Opcode::SetStateFromTop, "setstatefromtop", Shape::SetStateFromTop, 1, false, false, AllTypeMask & ~maskOf(Type::I1) },
         { Opcode::PushState, "pushstate", Shape::PushState, 1, false, false, AllTypeMask & ~maskOf(Type::I1) },
         { Opcode::PopState, "popstate", Shape::PopState, 0, false, false, 0 },
+        { Opcode::HoldState, "holdstate", Shape::HoldState, 0, false, false, 0 },
         { Opcode::Extract, "extract", Shape::Extract, 1, true, false, BitTypeMask },
         { Opcode::Insert, "insert", Shape::Insert, 2, true, false, IntegerTypeMask },
         { Opcode::Add, "add", Shape::Binary, 2, true, false, IntegerTypeMask },
@@ -688,6 +694,7 @@ namespace bjit::bil
         at(Shape::SetStateFromTop) = effectsOf({ Effect::ReadsState, Effect::WritesState });
         at(Shape::PushState) = effectsOf({ Effect::ReadsState, Effect::WritesState });
         at(Shape::PopState) = effectsOf({ Effect::ReadsState, Effect::WritesState });
+        at(Shape::HoldState) = effectsOf({ Effect::ReadsState, Effect::WritesState });
         at(Shape::Load) = effectsOf({ Effect::AccessesMemory });
         at(Shape::Store) = effectsOf({ Effect::AccessesMemory });
         at(Shape::AtomicRMW) = effectsOf({ Effect::AccessesMemory });

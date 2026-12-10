@@ -39,7 +39,7 @@ namespace bjit::lower
             return named == stack.Top || named == stack.Held || (named >= stack.First && named - stack.First < stack.Length);
         }
         // The operations on an array name it by its first slot.
-        constexpr bil::Opcode OfArray[] = { bil::Opcode::GetStateAt, bil::Opcode::SetStateAt, bil::Opcode::GetStateFromTop, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
+        constexpr bil::Opcode OfArray[] = { bil::Opcode::GetStateAt, bil::Opcode::SetStateAt, bil::Opcode::GetStateFromTop, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState, bil::Opcode::HoldState };
         return std::ranges::find(OfArray, operation.Code) != std::end(OfArray) && named == stack.First;
     }
 

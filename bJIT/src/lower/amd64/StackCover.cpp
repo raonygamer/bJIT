@@ -68,7 +68,7 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                constexpr std::array Named = { bil::Opcode::SetState, bil::Opcode::SetStateAt, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
+                constexpr std::array Named = { bil::Opcode::SetState, bil::Opcode::SetStateAt, bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState, bil::Opcode::HoldState };
                 return namesStack(operation, m_Stack) || std::ranges::find(Named, operation.Code) == Named.end();
             }
 
@@ -149,6 +149,13 @@ namespace bjit::lower::amd64
             std::optional<StackIdiom> drop(std::uint32_t index)
             {
                 return namesStack(at(index), m_Stack) ? std::optional(StackIdiom::Drop) : std::nullopt;
+            }
+
+            // Every entry freed. The x87 has no instruction that makes an empty one
+            // hold a value, so of a depth only none is in place.
+            std::optional<StackIdiom> hold(std::uint32_t index)
+            {
+                return namesStack(at(index), m_Stack) && at(index).Auxiliary == 0 ? std::optional(StackIdiom::FreeEntries) : std::nullopt;
             }
 
             bool isFloat(std::uint32_t value) const
@@ -623,6 +630,7 @@ namespace bjit::lower::amd64
             {
                 std::array<Root, bil::OpcodeCount> table{};
                 table[static_cast<std::size_t>(bil::Opcode::PopState)] = &StackCovering::drop;
+                table[static_cast<std::size_t>(bil::Opcode::HoldState)] = &StackCovering::hold;
                 table[static_cast<std::size_t>(bil::Opcode::PushState)] = &StackCovering::push;
                 table[static_cast<std::size_t>(bil::Opcode::SetStateFromTop)] = &StackCovering::write;
                 table[static_cast<std::size_t>(bil::Opcode::FConvert)] = &StackCovering::narrow;

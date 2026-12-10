@@ -846,7 +846,7 @@ word as it is there, as below for MXCSR, and has it in the host's by `controlHom
 Between blocks the guest's x87 registers are to stay in the host's (5b), the host's top
 the guest's. The lowering learns of the stack from bIL alone, so bIL says it: a slot array
 may be a stack, of a slot that numbers the entry at its top and a slot whose bits say
-which entries hold a value, and four operations reach it from the top.
+which entries hold a value, and five operations reach it from the top.
 
 | Operation | Meaning |
 | --- | --- |
@@ -854,22 +854,28 @@ which entries hold a value, and four operations reach it from the top.
 | `setstatefromtop a[k], v` | that entry becomes `v`, and holds a value |
 | `pushstate a, v` | the top moves one entry down, which becomes `v` and holds a value |
 | `popstate a, n` | the `n` entries from the top hold none, and the top moves up past them |
+| `holdstate a, n` | the stack's depth: the `n` entries from the top hold a value and the others none; the top and every entry's value stay |
 
 Entries are numbered modulo the array's length, a power of two. Nothing faults: a push
 onto an entry that holds a value writes over it, and a read of one that holds none gives
 what it last held, as the lifter's own operations did.
 
-`magnum::expandStackOperations` rewrites the four as the `getstate`, `setstate`,
+`magnum::expandStackOperations` rewrites the five as the `getstate`, `setstate`,
 `getstateat` and `setstateat` that compute the same, which is both what they mean, checked
 against the interpreter's own handlers over random blocks, and the foundation under 5b: a
 lowering that keeps no host stack for the guest's expands them, and lowers what it did
 before. The passes take them as they are, without following the top: a write from the top
 may be of any entry.
 
-The i386 lifter reads, writes, pushes and pops the x87's registers by them. What they do
-not say stays state operations of FPUTop, FPUTags and the registers: FFREE, FINCSTP and
-FDECSTP, FXAM's tag, the status word's top, FNINIT, the environment loaded and stored,
-FRSTOR's registers, and MMX.
+The i386 lifter reads, writes, pushes and pops the x87's registers by them, and says the
+depth where the instruction sets it: none after FNINIT and EMMS, all eight on entering
+MMX. It does not say it at a call: MSVC's `_ftol` and `_CI` functions take their operands
+on the stack. What they do not say stays state operations of FPUTop, FPUTags and the
+registers: FFREE, FINCSTP and FDECSTP, FXAM's tag, the status word's top, FNINIT's and
+MMX's top, the environment loaded and stored, and FRSTOR's registers.
+
+Resident, `holdstate a, 0` is eight `ffree`s; the x87 has no instruction that makes an
+empty register hold a value, so any other depth is not in place.
 
 #### Residency, as designed (5b-3 on)
 

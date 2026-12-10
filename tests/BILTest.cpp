@@ -242,6 +242,23 @@ namespace bjit::tests
                 b.popState(layout().Stack, 4);
                 b.jump(0);
             }));
+            // A depth: from none to the stack's length.
+            BJIT_CHECK(!rejects([](Builder& b)
+            {
+                b.holdState(layout().Stack, 0);
+                b.holdState(layout().Stack, 4);
+                b.jump(0);
+            }));
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.holdState(layout().Stack, 5);
+                b.jump(0);
+            }));
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.holdState(layout().Seen, 0);
+                b.jump(0);
+            }));
             // An operand that is no earlier result.
             {
                 Block block{ .Layout = &layout().Layout };
@@ -394,12 +411,26 @@ namespace bjit::tests
             BJIT_CHECK(state.Stack[0] == 0x44 && state.Stack[1] == 0x1111 && state.Stack[2] == 0x55 && state.Stack[3] == 0x33);
             BJIT_CHECK(state.Seen[0] == 0x22 && state.Seen[1] == 0x1111);
 
+            // Two entries from the top at S3 hold a value, S3 and S0, wrapping, and S1 and
+            // S2 none; the bits past the stack's are kept, and the entries' values.
+            State held{};
+            held.Top = 3;
+            held.Held = 0xF6;
+            held.Stack[1] = 0x1111;
+            run(held, [](Builder& b, const TestLayout& l)
+            {
+                b.holdState(l.Stack, 2);
+                b.jump(0);
+            });
+            BJIT_CHECK(held.Top == 3 && held.Held == 0xF9 && held.Stack[1] == 0x1111);
+
             Block block{ .Layout = &layout().Layout, .Start = 0x11000 };
             Builder b(block);
             b.setSource(0x11000);
             b.pushState(layout().Stack, b.getStateFromTop(layout().Stack, 2));
             b.setStateFromTop(layout().Stack, 1, b.constant(Type::I64, 7));
             b.popState(layout().Stack, 2);
+            b.holdState(layout().Stack, 1);
             b.jump(0x11002);
             BJIT_CHECK(verify(block));
             const std::string_view expected =
@@ -410,6 +441,7 @@ namespace bjit::tests
                 "  %2 = const.i64 0x7\n"
                 "  setstatefromtop s6 (S)[1], %2\n"
                 "  popstate s6 (S), 2\n"
+                "  holdstate s6 (S), 1\n"
                 "  jump 0x00011002\n";
             BJIT_CHECK(print(block) == expected);
             if (print(block) != expected)
@@ -621,7 +653,7 @@ namespace bjit::tests
                 for (int step = 0; step < steps; step++)
                 {
                     b.setSource(0x1000 + static_cast<Address>(step));
-                    switch (below(20))
+                    switch (below(21))
                     {
                     case 0:
                     case 1:
@@ -664,6 +696,9 @@ namespace bjit::tests
                     case 18:
                         see(b.getState(l.Stack + below(4)));
                         break;
+                    case 19:
+                        b.holdState(l.Stack, below(5));
+                        break;
                     default:
                         if (below(3) == 0)
                         {
@@ -684,7 +719,7 @@ namespace bjit::tests
                 BJIT_CHECK(std::ranges::none_of(expanded.Operations, [](const Operation& operation)
                 {
                     const Shape shape = info(operation.Code).Shape;
-                    return shape == Shape::GetStateFromTop || shape == Shape::SetStateFromTop || shape == Shape::PushState || shape == Shape::PopState;
+                    return shape == Shape::GetStateFromTop || shape == Shape::SetStateFromTop || shape == Shape::PushState || shape == Shape::PopState || shape == Shape::HoldState;
                 }));
                 // The passes on the operations themselves, kept for a lowering that takes
                 // them on its host's stack.
@@ -733,7 +768,7 @@ namespace bjit::tests
             BJIT_CHECK(effects(Opcode::SetState) == Writes && effects(Opcode::SetStateAt) == Writes);
             // A stack's entries are found from its top, which is guest state.
             BJIT_CHECK(effects(Opcode::GetStateFromTop) == Reads);
-            for (const Opcode changing : { Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState })
+            for (const Opcode changing : { Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState, Opcode::HoldState })
             {
                 BJIT_CHECK(effects(changing) == (Reads | Writes));
             }

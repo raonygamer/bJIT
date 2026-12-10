@@ -258,7 +258,7 @@ namespace bjit::lower
         // value: the part where one of those two slots is its.
         const auto isOwn = [](bil::Opcode code)
         {
-            constexpr std::array Own = { bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
+            constexpr std::array Own = { bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState, bil::Opcode::HoldState };
             return std::ranges::find(Own, code) != Own.end();
         };
         const auto movesPart = [&](const bil::Operation& operation)

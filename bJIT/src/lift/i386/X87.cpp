@@ -291,7 +291,7 @@ namespace bjit::lift
     {
         b().setState(slots::FPUControl, constant(16, InitialControl));
         b().setState(slots::FPUTop, constant(32, 0));
-        b().setState(slots::FPUTags, constant(8, 0));
+        b().holdState(slots::FPR, 0);
         setConditions(false, false, false, false);
     }
 
