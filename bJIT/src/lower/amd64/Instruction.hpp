@@ -411,6 +411,10 @@ namespace bjit::lower::amd64
         // Operand 0 becomes operand 1 shifted left by the immediate operand 2, 1 to 3
         // bits, the flags left as they were: LEA of a scaled index.
         ScaleAddress,
+        // Operand 0 becomes operand 1 plus operand 2 shifted left by 0 to 3 bits, plus
+        // a displacement, the flags left as they were: LEA of a base and an index. The
+        // immediate operand 3 has the displacement in its low 32 bits, the shift above.
+        IndexAddress,
         // As ShiftLeft, ShiftRight, ShiftRightArithmetic, RotateLeft, RotateRight and
         // BitTest, reading the flags before: what the instruction leaves of
         // them, or leaves unspecified as the processor chooses, is of those. A flagsof's,

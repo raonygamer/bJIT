@@ -37,6 +37,9 @@ namespace bjit::lower
             std::uint32_t Added = UINT32_MAX;
             // Whether the address is Displacement alone, below 2 GB, Register NoFold.
             bool Absolute = false;
+            // Of an addition whose form computes it as LEA: whether the address is the
+            // whole sum, operand 1 too, Added not NoFold; its operands are read through it.
+            bool Sum = false;
         };
 
         std::vector<Address> Addresses;

@@ -207,6 +207,65 @@ namespace bjit::lower
 
     namespace
     {
+        // Demand::Address::Sum of the i32 addition at, whose flags nothing takes: a base,
+        // an index shifted left by 0 to 3 bits and a displacement, where more than one
+        // instruction's worth folds. Under a constant added, the address its other
+        // operand is, folded as an access's with a base; of two values, one a left shift
+        // of 1 to 3 bits used only there, the other plus a constant used only there.
+        // None otherwise, folded is left as it was.
+        Demand::Address foldSum(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t at, std::vector<bool>& folded)
+        {
+            const bil::Operation& sum = code.Operations[at];
+            const auto constantOf = [&](std::uint32_t value) -> std::optional<std::uint32_t>
+            {
+                const bil::Operation& operation = code.Operations[value];
+                return operation.Code == bil::Opcode::Const ? std::optional(static_cast<std::uint32_t>(operation.Immediate)) : std::nullopt;
+            };
+            const auto foldable = [&](std::uint32_t value, bil::Opcode opcode)
+            {
+                const bil::Operation& operation = code.Operations[value];
+                return operation.Code == opcode && operation.DataType == bil::Type::I32 && uses[value] == 1 && chosen[value] != &GenericForm && !flagsTaken(code, value);
+            };
+            if (sum.Code != bil::Opcode::Add || sum.DataType != bil::Type::I32 || flagsTaken(code, at))
+            {
+                return {};
+            }
+            if (const std::optional<std::uint32_t> added = constantOf(sum.Operands[1]))
+            {
+                std::vector<bool> trial = folded;
+                Demand::Address address = foldAddress(code, chosen, uses, sum.Operands[0], true, false, trial);
+                if (address.Register == Demand::NoFold || address.Added == Demand::NoFold)
+                {
+                    return {};
+                }
+                folded = std::move(trial);
+                address.Displacement = static_cast<std::int32_t>(static_cast<std::uint32_t>(address.Displacement) + *added);
+                address.Sum = true;
+                return address;
+            }
+            for (std::uint32_t side = 0; side < 2; side++)
+            {
+                const std::uint32_t shifted = sum.Operands[1 - side];
+                const bil::Operation& shift = code.Operations[shifted];
+                const std::optional<std::uint32_t> by = foldable(shifted, bil::Opcode::ShiftLeft) ? constantOf(shift.Operands[1]) : std::nullopt;
+                if (!by || *by < 1 || *by > 3)
+                {
+                    continue;
+                }
+                Demand::Address address{ .Register = shift.Operands[0], .Scale = static_cast<std::uint8_t>(*by), .Added = sum.Operands[side], .Sum = true };
+                folded[shifted] = true;
+                const bil::Operation& base = code.Operations[address.Added];
+                if (foldable(address.Added, bil::Opcode::Add) && constantOf(base.Operands[1]) && !constantOf(base.Operands[0]))
+                {
+                    folded[address.Added] = true;
+                    address.Displacement = static_cast<std::int32_t>(*constantOf(base.Operands[1]));
+                    address.Added = base.Operands[0];
+                }
+                return address;
+            }
+            return {};
+        }
+
         // The value a store's address is at constants from, and the sum of those, in 32
         // bits: through additions and subtractions of constants; a constant itself is
         // NoFold's.
@@ -416,6 +475,12 @@ namespace bjit::lower
                 {
                     read[marked.Base] = true;
                 }
+                if (address.Sum)
+                {
+                    read[address.Register] = true;
+                    read[address.Added] = true;
+                    continue;
+                }
                 const std::uint32_t operands = bil::operandCount(operation);
                 const std::uint8_t immediate = immediates && !kept && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
                 for (std::uint32_t operand = 0; operand < operands; operand++)
@@ -531,9 +596,17 @@ namespace bjit::lower
                 {
                     demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], indexed, absolute, demanded.Folded);
                 }
-                else if (form.FoldsOffset && operation.DataType == bil::Type::I32 && source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const)
+                else if (form.FoldsOffset && operation.DataType == bil::Type::I32)
                 {
-                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], false, false, demanded.Folded, false);
+                    const Demand::Address sum = indexed ? foldSum(source.Code, chosen, uses, static_cast<std::uint32_t>(index), demanded.Folded) : Demand::Address{};
+                    if (sum.Sum)
+                    {
+                        demanded.Addresses[index] = sum;
+                    }
+                    else if (source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const)
+                    {
+                        demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], false, false, demanded.Folded, false);
+                    }
                 }
             }
         }
@@ -552,6 +625,12 @@ namespace bjit::lower
             const bil::Operation& operation = source.Code.Operations[index];
             const Form& form = *chosen[index];
             demanded.Conditional[index] = form.Left == ConditionLeft::Own || (form.Left == ConditionLeft::Operand && demanded.Conditional[operation.Operands[0]]);
+            if (const Demand::Address& sum = demanded.Addresses[index]; sum.Sum)
+            {
+                demanded.Registered[sum.Register] = true;
+                demanded.Registered[sum.Added] = true;
+                continue;
+            }
             const std::uint32_t operands = bil::operandCount(operation);
             const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
             for (std::uint32_t operand = 0; operand < operands; operand++)

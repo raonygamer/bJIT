@@ -980,8 +980,15 @@ namespace bjit::lower::amd64
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
             // Where Demand folded the constants under operand 0, the value they are added to,
-            // and their sum: LEA's base and displacement.
+            // and their sum: LEA's base and displacement. Where it folded the whole sum, LEA
+            // of it, which leaves no flags: nothing takes those of it.
             const Demand::Address& folded = target.Wanted.Addresses[index];
+            if (folded.Sum)
+            {
+                const std::int64_t packed = static_cast<std::int64_t>((std::uint64_t{ folded.Scale } << 32) | static_cast<std::uint32_t>(folded.Displacement));
+                target.Out.host(codeOf(Code::IndexAddress), HalfWidth, { virtualOperand(result, Access::Write), virtualOperand(target.RegisterOf[folded.Added], Access::Read), virtualOperand(target.RegisterOf[folded.Register], Access::Read), immediateOperand(packed) }, index);
+                return;
+            }
             const bool offset = folded.Register != Demand::NoFold;
             const Operand first = offset ? virtualOperand(target.RegisterOf[folded.Register], Access::Read) : operandOf(source, index, 0, target);
             const std::optional<FlagsFusion> fused = target.Fuses ? fusedFlags(source, index, Instruction, target) : std::nullopt;

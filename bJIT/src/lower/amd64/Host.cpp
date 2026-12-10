@@ -321,6 +321,7 @@ namespace bjit::lower::amd64
             { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg } },
             { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Imm } },
             { "lea scaled", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Imm } },
+            { "lea indexed", 4, { W, R, R, R }, {}, Leaves, { Reg, Reg, Reg, Imm } },
             { "shl passing", 2, { RW, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },
             { "shr passing", 2, { RW, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },
             { "sar passing", 2, { RW, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },

@@ -283,6 +283,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdLea,
             x86::Inst::kIdLea,
             x86::Inst::kIdLea,
+            x86::Inst::kIdLea,
             x86::Inst::kIdShl,
             x86::Inst::kIdShr,
             x86::Inst::kIdSar,
@@ -1653,6 +1654,17 @@ namespace bjit::lower::amd64
                     // By 2, the register added to itself: no displacement to encode.
                     const x86::Gp index = x86::gpq(operands[1].as<x86::Gp>().id());
                     operands[1] = scale == 1 ? x86::ptr(index, index) : x86::ptr_abs(0, index, static_cast<std::uint32_t>(scale));
+                    count = 2;
+                }
+                if (instruction.Code == codeOf(Code::IndexAddress))
+                {
+                    const auto packed = static_cast<std::uint64_t>(instruction.Operands[3].Immediate);
+                    const auto shift = static_cast<std::uint32_t>(packed >> 32);
+                    if (count != 4 || !operands[1].is_reg() || !operands[2].is_reg() || shift > 3)
+                    {
+                        return std::format("{} adds no register to one scaled by 1 to 8", nameOf(description, instruction));
+                    }
+                    operands[1] = x86::ptr(x86::gpq(operands[1].as<x86::Gp>().id()), x86::gpq(operands[2].as<x86::Gp>().id()), shift, static_cast<std::int32_t>(static_cast<std::uint32_t>(packed)));
                     count = 2;
                 }
                 if (instruction.Code == codeOf(Code::AddAddress) || instruction.Code == codeOf(Code::AddAddressImmediate))
