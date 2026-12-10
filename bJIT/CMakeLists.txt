@@ -15,51 +15,19 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
     src/Recompiler.cpp
-    src/bil/Builder.cpp
-    src/bil/Estimate.cpp
-    src/bil/FlagIdiom.cpp
-    src/bil/Float80.cpp
-    src/bil/FloatUnit.cpp
-    src/bil/Interpreter.cpp
-    src/bil/Printer.cpp
-    src/bil/StateLayout.cpp
-    src/bil/ValueForm.cpp
-    src/bil/VectorUnit.cpp
-    src/bil/Verifier.cpp
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
-    src/execute/CoherenceCheck.cpp
     src/execute/Dispatcher.cpp
     src/execute/FaultHandler.cpp
     src/execute/InstructionContext.cpp
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
     src/hook/HookActivity.cpp
-    src/lift/i386/Arithmetic.cpp
-    src/lift/i386/Control.cpp
-    src/lift/i386/Lifter.cpp
-    src/lift/i386/RuleLifting.cpp
-    src/lift/i386/Shift.cpp
-    src/lift/i386/String.cpp
-    src/lift/i386/WideIdiom.cpp
-    src/lift/i386/StringIdiom.cpp
-    src/lift/i386/X87Idiom.cpp
-    src/lift/i386/GuestLayout.cpp
-    src/lift/i386/Vector.cpp
-    src/lift/i386/X87.cpp
     src/hook/HookManager.cpp
-    src/magnum/BlockPass.cpp
-    src/magnum/DeadOperationElimination.cpp
-    src/magnum/DeadStateElimination.cpp
     src/magnum/EntryCounterTable.cpp
-    src/magnum/InstructionIsolation.cpp
     src/magnum/Magnum.cpp
-    src/magnum/MemoryForwarding.cpp
     src/magnum/Optimizer.cpp
-    src/magnum/Simplification.cpp
-    src/magnum/ValueNumbering.cpp
     src/magnum/StackForwarding.cpp
-    src/magnum/StateForwarding.cpp
     src/memory/AddressReservation.cpp
     src/memory/CommitMap.cpp
     src/memory/GuestArena.cpp
@@ -91,7 +59,7 @@ else()
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp src/lower/amd64/BlockEmitter.cpp src/lower/amd64/BlockSelector.cpp src/execute/amd64/FloatState.cpp src/lower/amd64/InstructionLowering.cpp src/lower/amd64/Selector.cpp)
+    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 endif()
 
 # The static and shared libraries compile separately because their export decoration differs.

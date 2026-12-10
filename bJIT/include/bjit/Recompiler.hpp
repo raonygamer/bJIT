@@ -228,8 +228,8 @@ namespace bjit
         BJIT_API Result<void> setCodeMap(const std::filesystem::path& path);
 
         // Writes each block translated from now on to folder, made if missing: its guest
-        // instructions in i386.asm, the bIL lowered in bil.txt and its host code in amd64.asm
-        // or aarch64.asm, each instruction naming its lines in the other two as file:line.
+        // instructions in source.asm and its host code in target.asm, each instruction naming
+        // its line in the other as file:line.
         // Written on a thread of its own, which the translations never wait for; past a
         // backlog, blocks are left out and counted there. Once only; fails with
         // FileNotWritable where folder cannot be written.

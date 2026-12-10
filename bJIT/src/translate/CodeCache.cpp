@@ -73,11 +73,6 @@ namespace bjit
 
     void CodeCache::publish(const TranslatedBlock& stored, const WatchTable& watches)
     {
-        // An interpreted block has no host code to find, describe or watch.
-        if (stored.HostSize == 0)
-        {
-            return;
-        }
         m_ByHostAddress[stored.HostStart] = &stored;
         // Another thread translating the same entry waits on the lock, so none runs the
         // block before its hooks are in.

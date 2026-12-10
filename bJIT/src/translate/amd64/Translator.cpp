@@ -1,17 +1,7 @@
 #include "translate/Translator.hpp"
 
-#include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
-#include "execute/amd64/FloatState.hpp"
-#include "lift/i386/GuestLayout.hpp"
-#include "lift/i386/Lifter.hpp"
-#include "lift/i386/StringIdiom.hpp"
-#include "lower/amd64/BlockEmitter.hpp"
-#include "lower/amd64/BlockSelector.hpp"
-#include "lower/amd64/InstructionLowering.hpp"
-#include "lower/amd64/Selector.hpp"
-#include "magnum/BlockPass.hpp"
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
@@ -184,8 +174,7 @@ namespace bjit
                 m_Based(based),
                 m_Features(features),
                 m_Spans(spans),
-                m_ReturnChecks(returnChecks),
-                m_Checked(executionMode() == ExecutionMode::Lowered && coherenceReference() != CoherenceReference::None)
+                m_ReturnChecks(returnChecks)
             {
             }
 
@@ -390,7 +379,6 @@ namespace bjit
             // Returns as RET release does.
             void returnFrom(std::uint16_t release)
             {
-                storeHostFloat();
                 m_Assembler.mov(x86::r14d, stackSlot(0));
                 moveStack(4 + release);
                 m_Assembler.ret();
@@ -399,7 +387,6 @@ namespace bjit
             // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(Address address)
             {
-                storeHostFloat();
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
@@ -408,7 +395,6 @@ namespace bjit
             // to that block. See BlockLinker.
             void linkableExit(Address address)
             {
-                storeHostFloat();
                 alignLinkable();
                 Label jump = m_Assembler.new_label();
                 m_Assembler.bind(jump);
@@ -519,12 +505,6 @@ namespace bjit
             // for the dispatcher. See BlockLinker.
             void indirectExit()
             {
-                storeHostFloat();
-                if (m_Checked)
-                {
-                    m_Assembler.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss))));
-                    return;
-                }
                 const SpanScope scope(*this, CodePart::IndirectLookup);
                 m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
@@ -977,7 +957,6 @@ namespace bjit
                 {
                     return;
                 }
-                storeHostFloat();
                 if (target)
                 {
                     alignLinkable();
@@ -995,64 +974,6 @@ namespace bjit
                     m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
                 returnCheck();
-                loadHostFloat(m_HostFloat);
-            }
-
-            // In lowered blocks, around code that runs the guest's x87 or MMX instructions as
-            // the host's own: puts the state use needs into the host's, and takes it back.
-            void enterHostFloat(amd64::FloatUse use)
-            {
-                loadHostFloat(use);
-                m_HostFloat = use;
-            }
-
-            // ended: whether the code before left the block, its ways out having put the
-            // state back.
-            void leaveHostFloat(bool ended)
-            {
-                if (!ended)
-                {
-                    storeHostFloat();
-                }
-                m_HostFloat = amd64::FloatUse::None;
-            }
-
-            // Returns to the guest address in R14D, as the host returns.
-            void hostReturn()
-            {
-                storeHostFloat();
-                if (m_Checked)
-                {
-                    m_Assembler.jmp(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss))));
-                    return;
-                }
-                m_Assembler.ret();
-            }
-
-            // The state use names, from the context into the host's.
-            void loadHostFloat(amd64::FloatUse use)
-            {
-                if (use == amd64::FloatUse::X87)
-                {
-                    amd64::loadConditions(m_Assembler);
-                }
-                else if (use == amd64::FloatUse::MMX)
-                {
-                    amd64::loadMMX(m_Assembler);
-                }
-            }
-
-            // The state the host's holds, back into the context.
-            void storeHostFloat()
-            {
-                if (m_HostFloat == amd64::FloatUse::X87)
-                {
-                    amd64::storeConditions(m_Assembler);
-                }
-                else if (m_HostFloat == amd64::FloatUse::MMX)
-                {
-                    amd64::storeMMX(m_Assembler);
-                }
             }
 
             // Goes on at taken where condition holds, at notTaken otherwise, as a Jcc does.
@@ -1734,17 +1655,10 @@ namespace bjit
 
             x86::Assembler& m_Assembler;
             void* m_ExitStub;
-            // The guest's floating state the host's holds, in lowered blocks, for code that
-            // runs its instructions as the host's own: put back in the context before every
-            // way out, and taken again after a call.
-            amd64::FloatUse m_HostFloat = amd64::FloatUse::None;
             bool m_Based;
             HostFeatures m_Features;
             std::vector<CodeSpan>* m_Spans;
             std::vector<ReturnCheck>& m_ReturnChecks;
-            // Whether lowered blocks are checked against a reference: their indirect jumps
-            // and returns leave through the dispatcher, which checks a block where it ends.
-            bool m_Checked;
             std::vector<ColdPath> m_Cold;
 
             // Data a rule's code reads, placed after the block's code.
@@ -1868,383 +1782,6 @@ namespace bjit
             const TranslationContext& m_Context;
             bool m_Ended = false;
         };
-
-        // What an instruction is lowered into: the block's builder.
-        // A run of the block's instructions lowered whole: where each starts, and those it
-        // runs as the per-instruction lowering runs them.
-        class Segment
-        {
-        public:
-            virtual ~Segment() = default;
-
-            virtual void begin(std::uint32_t index) = 0;
-            virtual lower::amd64::Outcome genericLowering(std::uint32_t index) = 0;
-        };
-
-        // A segment's instructions, from the block's index First on, begun and given the
-        // generic lowering by the translation's own.
-        template <typename Begin, typename GenericLowering>
-        class InstructionSegment final : public Segment
-        {
-        public:
-            InstructionSegment(Begin& begin, GenericLowering& genericLowering, std::uint32_t first) noexcept :
-                m_Begin(begin),
-                m_GenericLowering(genericLowering),
-                m_First(first)
-            {
-            }
-
-            void begin(std::uint32_t index) override
-            {
-                m_Begin(m_First + index);
-            }
-
-            lower::amd64::Outcome genericLowering(std::uint32_t index) override
-            {
-                return m_GenericLowering(m_First + index);
-            }
-
-        private:
-            Begin& m_Begin;
-            GenericLowering& m_GenericLowering;
-            std::uint32_t m_First;
-        };
-
-        // Whether the instruction reads or writes C0 to C3, as it is lifted: where it is not
-        // lifted, whether it may.
-        bool usesConditions(const DecodedInstruction& instruction)
-        {
-            thread_local bil::Block s_Lifted;
-            s_Lifted.Layout = &lift::guestLayout();
-            s_Lifted.Start = instruction.Address;
-            s_Lifted.Operations.clear();
-            lift::Lifter lifter(s_Lifted);
-            if (lifter.lift(std::span(&instruction, 1)) == 0)
-            {
-                return true;
-            }
-            return std::ranges::any_of(s_Lifted.Operations, [](const bil::Operation& operation)
-            {
-                return (operation.Code == bil::Opcode::GetState || operation.Code == bil::Opcode::SetState) && operation.Immediate >= lift::slots::C0 && operation.Immediate <= lift::slots::C3;
-            });
-        }
-
-        // The guest's floating state an instruction run as the host's own reads or writes,
-        // where lowered code does not keep it in the host's: the MMX registers where it names
-        // one, as EMMS clears them; C0 to C3 where it is an x87 instruction, or saves or
-        // restores the x87's state, that uses them.
-        amd64::FloatUse floatUseOf(const DecodedInstruction& instruction)
-        {
-            const ZydisDecodedInstruction& decoded = instruction.Instruction;
-            const auto names = [&](ZydisRegisterClass kind)
-            {
-                for (std::uint8_t i = 0; i < decoded.operand_count; i++)
-                {
-                    const ZydisDecodedOperand& operand = instruction.Operands[i];
-                    if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && ZydisRegisterGetClass(operand.reg.value) == kind)
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            if (decoded.meta.isa_ext == ZYDIS_ISA_EXT_MMX || names(ZYDIS_REGCLASS_MMX))
-            {
-                return amd64::FloatUse::MMX;
-            }
-            if ((decoded.meta.isa_ext == ZYDIS_ISA_EXT_X87 || decoded.meta.isa_set == ZYDIS_ISA_SET_FXSAVE || names(ZYDIS_REGCLASS_X87)) && usesConditions(instruction))
-            {
-                return amd64::FloatUse::X87;
-            }
-            return amd64::FloatUse::None;
-        }
-
-        class LoweringTranslation final : public lower::amd64::BlockTranslation
-        {
-        public:
-            // after: the block's instructions after this one, or after the segment's.
-            LoweringTranslation(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> after, Segment* segment = nullptr) noexcept :
-                m_Builder(builder),
-                m_Translator(translator),
-                m_After(after),
-                m_Segment(segment)
-            {
-            }
-
-            void begin(std::uint32_t index) override
-            {
-                m_Segment->begin(index);
-            }
-
-            lower::amd64::Outcome genericLowering(std::uint32_t index) override
-            {
-                return m_Segment->genericLowering(index);
-            }
-
-            x86::Assembler& assembler() noexcept override
-            {
-                return m_Builder.assembler();
-            }
-
-            bool based() const noexcept override
-            {
-                return m_Builder.based();
-            }
-
-            bool flagsLiveAfter() const override
-            {
-                return m_Translator.flagsLiveAtEntry(m_After);
-            }
-
-            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
-            {
-                return m_Builder.constant(bytes, alignment);
-            }
-
-            void jump(Address target) override
-            {
-                m_Builder.linkableExit(target);
-            }
-
-            void exit(Address target) override
-            {
-                m_Builder.exitTo(target);
-            }
-
-            void branch(x86::CondCode condition, Address taken, Address notTaken) override
-            {
-                m_Builder.branchOn(condition, taken, notTaken);
-            }
-
-            void branchOnCount(Address zero, std::optional<x86::CondCode> condition, Address taken, Address notTaken) override
-            {
-                m_Builder.branchOnCount(zero, condition, taken, notTaken);
-            }
-
-            void preparePages(const x86::Mem& address, std::int32_t size) override
-            {
-                m_Builder.preparePagesOf(address, size);
-            }
-
-            void markPages(std::int32_t size) override
-            {
-                m_Builder.markPagesOf(size);
-            }
-
-            void prepareRange(const x86::Gp& start) override
-            {
-                m_Builder.prepareRangeOf(start);
-            }
-
-            void markRange(const x86::Gp& end, std::int32_t size) override
-            {
-                m_Builder.markRangeOf(end, size);
-            }
-
-            void indirect() override
-            {
-                m_Builder.indirectExit();
-            }
-
-            void call(std::optional<Address> target, Address next) override
-            {
-                m_Builder.callPushed(target, next, flagsLiveAfter());
-            }
-
-            void returnTo() override
-            {
-                m_Builder.hostReturn();
-            }
-
-            void stop(StopReason reason, Address address) override
-            {
-                m_Builder.stop(reason, address);
-            }
-
-        private:
-            BlockBuilder& m_Builder;
-            const Translator& m_Translator;
-            std::span<const DecodedInstruction> m_After;
-            Segment* m_Segment;
-        };
-
-        // The block's instruction at index lifted to bIL and lowered by patterns, or else operation by
-        // operation, where the lowering takes it; nothing where it does not, for the instruction to be
-        // translated as it is.
-        std::optional<lower::amd64::Outcome> lowered(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t& selected)
-        {
-            const DecodedInstruction& instruction = block[index];
-            thread_local bil::Block s_Lifted;
-            s_Lifted.Layout = &lift::guestLayout();
-            s_Lifted.Start = instruction.Address;
-            s_Lifted.Operations.clear();
-            lift::Lifter lifter(s_Lifted);
-            lifter.lift(std::span(&instruction, 1));
-            if (!lower::amd64::lowerable(s_Lifted))
-            {
-                return std::nullopt;
-            }
-            LoweringTranslation translation(builder, translator, block.subspan(index + 1));
-            const bool continues = !endsBlock(instruction.Instruction);
-            if (const std::optional<lower::amd64::Outcome> outcome = lower::amd64::selectInstruction(translation, s_Lifted, instruction.next(), continues))
-            {
-                selected++;
-                return outcome;
-            }
-            const Result<bil::PreparedBlock> prepared = bil::Interpreter::prepare(s_Lifted);
-            if (!prepared)
-            {
-                return std::nullopt;
-            }
-            return lower::amd64::lowerInstruction(translation, s_Lifted, *prepared, instruction.next(), continues);
-        }
-
-        // A rule's instructions, from index, as its bIL lowered operation by operation, where it has bIL
-        // the lowering takes; nothing where not.
-        std::optional<Outcome> loweredRule(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, const lift::RuleRun& run)
-        {
-            thread_local bil::Block s_Ruled;
-            s_Ruled.Layout = &lift::guestLayout();
-            s_Ruled.Operations.clear();
-            lift::Lifter lifter(s_Ruled);
-            if (!lifter.liftRun(block, run) || !lower::amd64::lowerable(s_Ruled))
-            {
-                return std::nullopt;
-            }
-            const Result<bil::PreparedBlock> prepared = bil::Interpreter::prepare(s_Ruled);
-            if (!prepared)
-            {
-                return std::nullopt;
-            }
-            const DecodedInstruction& last = block[index + run.Count - 1];
-            LoweringTranslation translation(builder, translator, block.subspan(index + run.Count));
-            const bool continues = !endsBlock(last.Instruction);
-            return lower::amd64::lowerInstruction(translation, s_Ruled, *prepared, last.next(), continues) == lower::amd64::Outcome::EndBlock ? Outcome::EndBlock : Outcome::Continue;
-        }
-
-        // What a block's lowered segments came to, for its log lines.
-        struct LoweringCounts
-        {
-            // Instructions run by the generic lowering.
-            std::uint32_t Generic = 0;
-            // bIL operations lifted, and left after Magnum's passes.
-            std::uint32_t Lifted = 0;
-            std::uint32_t Optimized = 0;
-        };
-
-        // The block's instructions from index up to the first that ends a bIL block, or up to
-        // end, lifted, optimized by Magnum and lowered whole, with those the block selector
-        // does not take run by segment as the per-instruction lowering runs them. count is
-        // how many it took. The bIL lowered goes to dumped where it is given.
-        lower::amd64::Outcome loweredSegment(BlockBuilder& builder, const Translator& translator, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t end, Segment& segment, std::uint32_t& count, LoweringCounts& counts, std::vector<DumpedSegment>* dumped)
-        {
-            const std::span<const DecodedInstruction> instructions = block.subspan(index, end - index);
-            thread_local bil::Block s_Lifted;
-            thread_local std::vector<Address> s_GenericLowering;
-            thread_local std::vector<lower::amd64::BlockInstruction> s_Instructions;
-            thread_local lower::amd64::MachineBlock s_Code;
-            std::vector<Address>& genericLowering = s_GenericLowering;
-            genericLowering.clear();
-            const auto lift = [&]
-            {
-                s_Lifted.Layout = &lift::guestLayout();
-                s_Lifted.Start = instructions.front().Address;
-                s_Lifted.Operations.clear();
-                lift::Lifter lifter(s_Lifted);
-                return lifter.lift(instructions);
-            };
-            count = lift();
-            s_Instructions.clear();
-            for (std::uint32_t i = 0; i < count; i++)
-            {
-                const DecodedInstruction& instruction = instructions[i];
-                s_Instructions.push_back({ .Source = instruction.Address, .Barrier = instruction.barrier(), .GenericLowering = false, .String = false, .Next = instruction.next() });
-            }
-            // The instructions the block selector has no patterns for: string instructions,
-            // which it selects as a whole from their operations, and the rest run as the
-            // per-instruction lowering runs them.
-            for (std::uint32_t first = 0, i = 0; first < s_Lifted.Operations.size(); i++)
-            {
-                std::uint32_t last = first;
-                while (last < s_Lifted.Operations.size() && s_Lifted.Operations[last].Source == s_Lifted.Operations[first].Source)
-                {
-                    last++;
-                }
-                const Address source = s_Lifted.Operations[first].Source;
-                while (s_Instructions[i].Source != source)
-                {
-                    i++;
-                }
-                if (!lower::amd64::selectable(s_Lifted, first, last))
-                {
-                    const lift::EntryTest none = [](std::uint32_t, std::uint32_t)
-                    {
-                        return false;
-                    };
-                    if (lift::matchString(s_Lifted, first, last, instructions[i].next(), none))
-                    {
-                        s_Instructions[i].String = true;
-                    }
-                    else
-                    {
-                        genericLowering.push_back(source);
-                    }
-                }
-                first = last;
-            }
-            for (;;)
-            {
-                for (lower::amd64::BlockInstruction& instruction : s_Instructions)
-                {
-                    instruction.GenericLowering = std::ranges::find(genericLowering, instruction.Source) != genericLowering.end();
-                    instruction.String = instruction.String && !instruction.GenericLowering;
-                }
-                magnum::isolateInstructions(s_Lifted, genericLowering);
-                const auto lifted = static_cast<std::uint32_t>(s_Lifted.Operations.size());
-                thread_local bil::Block s_Unoptimized;
-                if (dumped)
-                {
-                    s_Unoptimized = s_Lifted;
-                }
-                magnum::optimize(s_Lifted);
-                std::optional<std::uint32_t> failed = lower::amd64::selectBlock(s_Lifted, s_Instructions, builder.based(), builder.features(), s_Code);
-                if (!failed)
-                {
-                    LoweringTranslation translation(builder, translator, block.subspan(index + count), &segment);
-                    const DecodedInstruction& last = instructions[count - 1];
-                    const std::expected<lower::amd64::Outcome, std::uint32_t> emitted = lower::amd64::emitBlock(translation, s_Code, builder.based(), last.next(), !endsBlock(last.Instruction) || last.Instruction.meta.category == ZYDIS_CATEGORY_CALL);
-                    if (emitted)
-                    {
-                        if (dumped)
-                        {
-                            dumped->push_back({ .Lifted = s_Unoptimized, .Optimized = s_Lifted, .GenericLowering = genericLowering });
-                        }
-                        counts.Lifted += lifted;
-                        counts.Optimized += static_cast<std::uint32_t>(s_Lifted.Operations.size());
-                        counts.Generic += static_cast<std::uint32_t>(std::ranges::count_if(s_Instructions, [](const lower::amd64::BlockInstruction& instruction)
-                        {
-                            return instruction.GenericLowering;
-                        }));
-                        return *emitted;
-                    }
-                    failed = emitted.error();
-                }
-                // The generic lowering for the instruction whose code the selection could not have.
-                const Address address = instructions[*failed].Address;
-                if (std::ranges::find(genericLowering, address) != genericLowering.end())
-                {
-                    for (std::uint32_t i = 0; i < count; i++)
-                    {
-                        genericLowering.push_back(instructions[i].Address);
-                    }
-                }
-                else
-                {
-                    genericLowering.push_back(address);
-                }
-                lift();
-            }
-        }
 
         std::optional<Outcome> BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
@@ -2372,7 +1909,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -2400,9 +1937,8 @@ namespace bjit
         {
             rulings = rule(decoded, reading.rules());
         }
-        const bool lowering = loweringForced();
         std::vector<StackForwarding::Action> plan;
-        if (options.Optimize && !lowering)
+        if (options.Optimize)
         {
             plan = StackForwarding::plan(decoded);
         }
@@ -2414,7 +1950,7 @@ namespace bjit
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
         if (!check)
@@ -2456,71 +1992,23 @@ namespace bjit
                 assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
             }
         };
-        std::vector<DumpedSegment> segments;
-        std::vector<DumpedSegment>* dumped = dumping() ? &segments : nullptr;
         bool ended = false;
-        std::uint32_t loweredCount = 0;
-        std::uint32_t selectedCount = 0;
-        LoweringCounts counts;
         auto ruling = rulings.begin();
-        // Instruction index begun, and run as the per-instruction lowering runs it.
-        auto beginAt = [&](std::uint32_t index)
+        for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const DecodedInstruction& instruction = decoded[index];
             const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
-        };
-        // Runs an instruction of a lowered segment as the per-instruction lowering runs it, or
-        // as it is, the guest's floating state it uses in the host's meanwhile.
-        auto genericLoweringAt = [&](std::uint32_t index)
-        {
-            const DecodedInstruction& instruction = decoded[index];
-            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
-            builder.enterHostFloat(floatUseOf(instruction));
-            std::optional<lower::amd64::Outcome> outcome = lowered(builder, *this, decoded, index, selectedCount);
-            if (!outcome)
-            {
-                outcome = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, nullptr, marks[index], flagsLiveAfter) == Outcome::EndBlock ? lower::amd64::Outcome::EndBlock : lower::amd64::Outcome::Continue;
-            }
-            builder.leaveHostFloat(*outcome == lower::amd64::Outcome::EndBlock);
-            return *outcome;
-        };
-        for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
-        {
-            const DecodedInstruction& instruction = decoded[index];
-            if (lowering && (ruling == rulings.end() || ruling->Index != index))
-            {
-                const std::uint32_t segmentEnd = ruling != rulings.end() ? ruling->Index : static_cast<std::uint32_t>(decoded.size());
-                InstructionSegment segment(beginAt, genericLoweringAt, index);
-                std::uint32_t count = 0;
-                ended = loweredSegment(builder, *this, decoded, index, segmentEnd, segment, count, counts, dumped) == lower::amd64::Outcome::EndBlock;
-                index += count - 1;
-                loweredCount += count;
-                continue;
-            }
-            beginAt(index);
-            // In lowered blocks, a rule's code, and the instruction run as it is where the rule
-            // declines, find the guest's x87 state in the host's.
-            if (lowering)
-            {
-                builder.enterHostFloat(amd64::FloatUse::X87);
-            }
             if (ruling != rulings.end() && ruling->Index == index)
             {
-                // The rule's x86-64 translation, or else its bIL's, lowered operation by operation; or else
-                // its instructions as they are.
+                // The rule's translation, or else its instructions as they are.
                 const RuleContext context(decoded, index, m_Based, *this);
                 const std::uint32_t count = ruling->Count;
-                std::optional<Outcome> outcome = builder.ruled(*ruling->Rule, context, decoded, index, count);
-                if (!outcome)
-                {
-                    outcome = loweredRule(builder, *this, decoded, index, { .Index = index, .Count = count, .Rule = ruling->Rule, .Context = &context });
-                }
+                const std::optional<Outcome> outcome = builder.ruled(*ruling->Rule, context, decoded, index, count);
                 ++ruling;
                 if (outcome)
                 {
                     ended = *outcome == Outcome::EndBlock;
-                    builder.leaveHostFloat(ended);
                     index += count - 1;
                     continue;
                 }
@@ -2528,7 +2016,6 @@ namespace bjit
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
-            builder.leaveHostFloat(ended);
         }
         if (!ended)
         {
@@ -2565,12 +2052,6 @@ namespace bjit
         else
         {
             m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
-            if (lowering)
-            {
-                m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, loweredCount, counts.Lifted);
-                m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, counts.Lifted, counts.Optimized);
-                m_Log.print(LogCategory::Translation, "lowered 0x{:08X}: {} of {} instructions, {} generic, {} of those by patterns", entry, loweredCount, block.Instructions.size(), counts.Generic, selectedCount);
-            }
             if (stashed != 0 || rebuilt != 0)
             {
                 m_Log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
@@ -2580,7 +2061,7 @@ namespace bjit
         {
             magnum::countRewrites(stashed, rebuilt);
         }
-        dump(block, decoded, std::move(segments), reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+        dump(block, decoded, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
 

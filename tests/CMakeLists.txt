@@ -1,8 +1,8 @@
-set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp CommitMapTest.cpp BILTest.cpp LiftTest.cpp RuleTest.cpp Float80Test.cpp)
-# Patch points hooked with x86-64 jumps, Magnum's rewrites and the log of them are the
-# x86-64 translation's.
+set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEImageTest.cpp RecompilerTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp CommitMapTest.cpp)
+# Patch points hooked with x86-64 jumps, Magnum's rewrites and the log of them, and
+# translation rules, are the x86-64 translation's.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_TEST_SOURCES WatchTest.cpp MagnumTest.cpp LogTest.cpp)
+    list(APPEND BJIT_TEST_SOURCES WatchTest.cpp MagnumTest.cpp LogTest.cpp RuleTest.cpp)
 elseif(NOT WIN32)
     # The A64 translation's far links, on code mapped far apart with mmap.
     list(APPEND BJIT_TEST_SOURCES FarLinkTest.cpp)
@@ -16,11 +16,7 @@ target_include_directories(bJITTests PRIVATE ${PROJECT_SOURCE_DIR}/bJIT/src)
 set_target_properties(bJITTests PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Tests)
 add_test(NAME unit COMMAND bJITTests)
 add_test(NAME unit-based COMMAND bJITTests --based)
-add_test(NAME unit-interpreted COMMAND bJITTests --interpreted)
-add_test(NAME unit-interpreted-based COMMAND bJITTests --interpreted --based)
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
     add_test(NAME unit-magnum COMMAND bJITTests --magnum)
     add_test(NAME unit-magnum-based COMMAND bJITTests --based --magnum)
-    add_test(NAME unit-lowered COMMAND bJITTests --lowered)
-    add_test(NAME unit-lowered-based COMMAND bJITTests --lowered --based)
 endif()

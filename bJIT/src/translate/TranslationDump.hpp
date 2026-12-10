@@ -1,6 +1,5 @@
 #pragma once
 
-#include "bil/Block.hpp"
 #include "translate/CodeCache.hpp"
 
 #include <bjit/Memory.hpp>
@@ -31,17 +30,8 @@ namespace bjit
         std::array<std::uint8_t, 15> Bytes{};
     };
 
-    // bIL a block's instructions were lowered from, as lifted and after Magnum's passes, and
-    // the instructions among them that got the generic lowering.
-    struct DumpedSegment
-    {
-        bil::Block Lifted;
-        bil::Block Optimized;
-        std::vector<Address> GenericLowering;
-    };
-
-    // What one translation was made of: the guest's instructions, the bIL, and the host code
-    // as it was placed, before links patched its exits.
+    // What one translation was made of: the guest's instructions and the host code as it was
+    // placed, before links patched its exits.
     struct DumpedBlock
     {
         Address Entry = 0;
@@ -54,9 +44,7 @@ namespace bjit
         std::vector<std::pair<std::uint32_t, Address>> Instructions;
         std::vector<CodeSpan> Spans;
         std::vector<DumpedInstruction> Guest;
-        std::vector<DumpedSegment> Segments;
-        // Run by the interpreter, without host code; or translated again for Magnum.
-        bool Interpreted = false;
+        // Translated again for Magnum.
         bool Again = false;
     };
 
@@ -73,8 +61,7 @@ namespace bjit
 
     // Writes translations to a folder as they are made, each in a folder of its own named
     // after its entry (0x00011370, and 0x00011370.2 for its next translation): source.asm,
-    // the guest's code; lifted.bil and optimized.bil, its bIL before and after Magnum's
-    // passes, where it was lifted; and target.asm, the host's code, where it has some. Each
+    // the guest's code, and target.asm, the host's. Each
     // instruction names its lines in the other files (file:line). A translation another
     // thread made first is written too, though never run. linkings.json lists every
     // translation, the guest addresses its code exits to, and the exits linked to other
@@ -122,7 +109,6 @@ namespace bjit
             std::uintptr_t HostStart = 0;
             std::vector<std::pair<std::uint32_t, Address>> Instructions;
             std::vector<Address> Exits;
-            bool Interpreted = false;
         };
 
         void run();

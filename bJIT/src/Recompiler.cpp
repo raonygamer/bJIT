@@ -86,29 +86,6 @@ namespace bjit
             }
             return {};
         }
-
-        std::atomic<ExecutionMode> s_ExecutionMode = ExecutionMode::Translated;
-        std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
-    }
-
-    void setExecutionMode(ExecutionMode mode) noexcept
-    {
-        s_ExecutionMode.store(mode, std::memory_order_relaxed);
-    }
-
-    ExecutionMode executionMode() noexcept
-    {
-        return s_ExecutionMode.load(std::memory_order_relaxed);
-    }
-
-    void setCoherenceReference(CoherenceReference reference) noexcept
-    {
-        s_CoherenceReference.store(reference, std::memory_order_relaxed);
-    }
-
-    CoherenceReference coherenceReference() noexcept
-    {
-        return s_CoherenceReference.load(std::memory_order_relaxed);
     }
 
     // Members are destroyed in reverse order: the threads first, then what they run with.
@@ -200,8 +177,7 @@ namespace bjit
         {
             BlockTranslator->dumpTo(Dump);
         }
-        const ExecutionMode mode = executionMode();
-        if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground && mode == ExecutionMode::Translated)
+        if (Translator::optimizes() && magnum::mode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }
@@ -218,8 +194,6 @@ namespace bjit
             .Hooks = Activity,
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
-            .Mode = mode,
-            .Coherence = mode == ExecutionMode::Lowered ? coherenceReference() : CoherenceReference::None,
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
@@ -581,8 +555,7 @@ namespace bjit
     std::optional<Translation> Recompiler::translationAt(Address entry) const
     {
         const TranslatedBlock* block = m_State->Cache.find(entry);
-        // An interpreted block is no host code.
-        if (!block || block->Interpreted)
+        if (!block)
         {
             return std::nullopt;
         }

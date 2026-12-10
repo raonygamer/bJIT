@@ -26,7 +26,6 @@ namespace bjit
     class WatchTable;
     class Log;
     class TranslationDump;
-    struct DumpedSegment;
 
     // How a block is translated.
     struct TranslationOptions
@@ -69,11 +68,6 @@ namespace bjit
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
 
-        // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
-        // address where bypass; empty when entry is not loaded guest code. A hooked
-        // instruction starts the block it is in, for the hooks to run before the block.
-        Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass) const;
-
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;
 
@@ -99,10 +93,6 @@ namespace bjit
             return HostFeatures::Optimizes;
         }
 
-        // Whether every instruction is lifted to bIL and lowered wherever the lowering takes
-        // it, rather than re-encoded, and Magnum plans nothing: ExecutionMode::Lowered.
-        static bool loweringForced() noexcept;
-
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept
         {
@@ -114,12 +104,6 @@ namespace bjit
         {
             m_Dump.store(&dump, std::memory_order_release);
             recordSpans();
-        }
-
-        // Whether translations are dumped, for them to keep their bIL.
-        bool dumping() const noexcept
-        {
-            return m_Dump.load(std::memory_order_relaxed) != nullptr;
         }
 
         // Tells the dump, if any, that the exit at host address jump was linked to target's
@@ -150,17 +134,16 @@ namespace bjit
         // there and returns as the guest function would; see ExecutionStubTable.
         Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
 
-        // Decodes the block at entry, up to the first instruction that always ends it, and
-        // where hookedFirst, before a hooked instruction but the first.
-        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst = false) const;
+        // Decodes the block at entry, up to the first instruction that always ends it.
+        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
+
+        // Tells the dump, if any, of block, translated from instructions, its host code
+        // codeSize bytes at codeStart.
+        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
         // Follows the flags through block, depth calls in, with written those already
         // written: true where one of the rest is read first, false where all are written
         // first, none where the block ends first, with written then those it wrote too.
-        // Tells the dump, if any, of block, translated from instructions and segments, its
-        // host code codeSize bytes at codeStart.
-        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::vector<DumpedSegment> segments, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
-
         std::optional<bool> followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
         const ZydisDecoder& m_Decoder;

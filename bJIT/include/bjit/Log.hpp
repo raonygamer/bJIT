@@ -19,13 +19,11 @@ namespace bjit
         Invalidation = 1u << 2,
         // Exits linked to the blocks they reach. Frequent until the guest's code is warm.
         Linking = 1u << 3,
-        // Where a block differs from its reference; see CoherenceReference.
-        Coherence = 1u << 4,
     };
 
     using LogCategories = std::uint32_t;
 
-    inline constexpr LogCategories AllLogCategories = 0x1F;
+    inline constexpr LogCategories AllLogCategories = 0xF;
 
     constexpr LogCategories operator|(LogCategory a, LogCategory b) noexcept
     {

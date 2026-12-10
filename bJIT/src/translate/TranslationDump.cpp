@@ -1,6 +1,5 @@
 #include "translate/TranslationDump.hpp"
 
-#include "bil/Printer.hpp"
 #include "support/ThreadName.hpp"
 
 #include <Zydis/Zydis.h>
@@ -18,8 +17,6 @@ namespace bjit
     namespace
     {
         constexpr std::string_view SourceFile = "source.asm";
-        constexpr std::string_view LiftedFile = "lifted.bil";
-        constexpr std::string_view OptimizedFile = "optimized.bil";
         constexpr std::string_view TargetFile = "target.asm";
         constexpr std::string_view LinkingsFile = "linkings.json";
         constexpr std::string_view DroppedFile = "dropped.txt";
@@ -61,25 +58,6 @@ namespace bjit
             }
             text.resize(std::max(text.size(), width * 3), ' ');
             return text;
-        }
-
-        // bIL's lines, each instruction's operations after a line naming its address.
-        void printIL(Lines& lines, const bil::Block& block)
-        {
-            const std::string printed = bil::print(block);
-            for (std::size_t at = 0; at < printed.size();)
-            {
-                std::size_t end = printed.find('\n', at);
-                end = end == std::string::npos ? printed.size() : end;
-                const std::string_view line(printed.data() + at, end - at);
-                Address address = 0;
-                if (const std::size_t marker = line.find("; 0x"); marker != std::string_view::npos && std::sscanf(std::string(line.substr(marker + 2)).c_str(), "%x", &address) == 1)
-                {
-                    lines.mark(address);
-                }
-                lines.Text.emplace_back(line);
-                at = end + 1;
-            }
         }
 
         // The guest addresses a block's last instruction goes on to: its branch's target,
@@ -187,12 +165,7 @@ namespace bjit
 
     std::size_t TranslationDump::sizeOf(const DumpedBlock& block) noexcept
     {
-        std::size_t size = sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
-        for (const DumpedSegment& segment : block.Segments)
-        {
-            size += (segment.Lifted.Operations.size() + segment.Optimized.Operations.size()) * sizeof(bil::Operation) + segment.GenericLowering.size() * sizeof(Address);
-        }
-        return size;
+        return sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
     }
 
     void TranslationDump::run()
@@ -270,14 +243,6 @@ namespace bjit
         std::error_code error;
         std::filesystem::create_directories(path, error);
 
-        const auto generic = [&](Address address)
-        {
-            return std::ranges::any_of(block.Segments, [&](const DumpedSegment& segment)
-            {
-                return std::ranges::find(segment.GenericLowering, address) != segment.GenericLowering.end();
-            });
-        };
-
         // The guest's instructions.
         Lines source{ .Name = SourceFile, .Text = {}, .At = {} };
         ZydisDecoder decoder;
@@ -294,16 +259,7 @@ namespace bjit
                 ZydisFormatterFormatInstruction(&formatter, &decoded, operands, decoded.operand_count_visible, text, sizeof(text), instruction.Address, nullptr);
             }
             source.mark(instruction.Address);
-            source.Text.push_back(std::format("0x{:08X}  {} {}{}", instruction.Address, hex(std::span(instruction.Bytes).first(instruction.Length), 8), text, generic(instruction.Address) ? "  ; generic lowering" : ""));
-        }
-
-        // The bIL, before and after Magnum's passes.
-        Lines lifted{ .Name = LiftedFile, .Text = {}, .At = {} };
-        Lines optimized{ .Name = OptimizedFile, .Text = {}, .At = {} };
-        for (const DumpedSegment& segment : block.Segments)
-        {
-            printIL(lifted, segment.Lifted);
-            printIL(optimized, segment.Optimized);
+            source.Text.push_back(std::format("0x{:08X}  {} {}", instruction.Address, hex(std::span(instruction.Bytes).first(instruction.Length), 8), text));
         }
 
         // The host's code, each instruction's after a line naming its address, and the parts
@@ -368,17 +324,8 @@ namespace bjit
 
         // Each file's heading on its first line, then its lines, each instruction's with its
         // lines in the others.
-        const std::string heading = std::format("; block 0x{:08X}, translation {}{}{}", block.Entry, translation, block.Interpreted ? ", interpreted" : std::format(", at {:#x}, {} bytes", block.HostStart, block.Code.size()), block.Again ? ", again" : "");
-        std::vector<const Lines*> files{ &source };
-        if (!block.Segments.empty())
-        {
-            files.push_back(&lifted);
-            files.push_back(&optimized);
-        }
-        if (!block.Interpreted)
-        {
-            files.push_back(&target);
-        }
+        const std::string heading = std::format("; block 0x{:08X}, translation {}, at {:#x}, {} bytes{}", block.Entry, translation, block.HostStart, block.Code.size(), block.Again ? ", again" : "");
+        const std::array<const Lines*, 2> files{ &source, &target };
         for (const Lines* lines : files)
         {
             std::FILE* file = std::fopen((path / lines->Name).string().c_str(), "w");
@@ -417,16 +364,12 @@ namespace bjit
         record.CodeSize = block.Code.size();
         record.HostStart = block.HostStart;
         record.Instructions = block.Instructions;
-        record.Interpreted = block.Interpreted;
         if (!block.Guest.empty())
         {
             record.Exits = exitsOf(decoder, block.Guest.back());
         }
-        if (!block.Interpreted)
-        {
-            m_ByCode[block.CodeStart] = m_Written.size() - 1;
-            m_ByHostStart[block.HostStart] = m_Written.size() - 1;
-        }
+        m_ByCode[block.CodeStart] = m_Written.size() - 1;
+        m_ByHostStart[block.HostStart] = m_Written.size() - 1;
     }
 
     void TranslationDump::writeLinkings() const
@@ -453,7 +396,7 @@ namespace bjit
                 exits += std::format("{}\"0x{:08X}\"", exits.empty() ? "" : ", ", exit);
             }
             text += std::format("{}\n    {{ \"entry\": \"0x{:08X}\", \"folder\": \"{}\", ", i == 0 ? "" : ",", written.Entry, written.Folder);
-            text += written.Interpreted ? std::string("\"interpreted\": true, ") : std::format("\"host\": \"{:#x}\", \"size\": {}, ", written.HostStart, written.CodeSize);
+            text += std::format("\"host\": \"{:#x}\", \"size\": {}, ", written.HostStart, written.CodeSize);
             text += std::format("\"exits\": [{}] }}", exits);
         }
         text += "\n  ],\n  \"links\": [";

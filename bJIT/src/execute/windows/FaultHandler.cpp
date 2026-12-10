@@ -3,9 +3,6 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/CodeCache.hpp"
 
-#include <bjit/Execution.hpp>
-
-#include <csetjmp>
 #include <cstdint>
 
 #define WIN32_LEAN_AND_MEAN
@@ -63,17 +60,6 @@ namespace bjit
             const auto address = s_Cache->guestAddressAt(static_cast<std::uintptr_t>(registers->Rip));
             if (!address)
             {
-                // The interpreter's access to guest memory: back to where it was armed.
-                // longjmp unwinds out of the exception's dispatch as an __except does.
-                FaultRecovery* recovery = FaultRecovery::current();
-                const EXCEPTION_RECORD& record = *exception->ExceptionRecord;
-                if (recovery && recovery->Armed && kind == FaultKind::AccessViolation && record.NumberParameters >= 2 && record.ExceptionInformation[1] - GuestSpace::base() <= UINT32_MAX)
-                {
-                    recovery->Armed = false;
-                    recovery->Kind = kind;
-                    recovery->FaultAddress = static_cast<Address>(record.ExceptionInformation[1] - GuestSpace::base());
-                    std::longjmp(recovery->Point, 1);
-                }
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             auto* context = reinterpret_cast<ThreadContext*>(registers->R15);

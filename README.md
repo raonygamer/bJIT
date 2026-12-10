@@ -93,8 +93,8 @@ For an embedder or a mod that changes the guest's own behaviour, the Recompiler'
 A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of guest instructions its own way, where the embedder knows a faster translation than bJIT's: x87 math in SSE, for instance.
 
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
-- Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits.
-- Or its `translateIR` emits them as bIL, typed values the same on every host: operations, the guest's registers, the x87 stack, the instructions' memory operands and the block's exits. bIL is used wherever bJIT lifts guest code, interpreted and in lowered blocks, and on x86-64 where `translate` declines. bIL of the wrong types is not used, and the instructions are translated as they are.
+- Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits. Where it declines, the instructions are translated as they are.
+- Rules apply on amd64 hosts.
 - Rules are added and removed at any time with `addTranslationRule` and `removeTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.
@@ -110,19 +110,11 @@ The Recompiler also:
 
 For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read. Each guest instruction is named by its address, with the write marks, return checks and indirect lookups its translation adds, and the blocks' indirect entries and the execution stubs are each named apart, so that a profile tells the guest's own work from bJIT's.
 
-### Interpreting
-
-`setExecutionMode(ExecutionMode::Interpreted)` (`<bjit/Execution.hpp>`) has bJIT lift guest code to bIL and interpret it instead of translating it, for every thread from then on. It is off by default and much slower, and it is there to check the lifter on whole games before code is generated from bIL. Interpreted blocks are cached and invalidated like translated ones. They go through the same bound calls and instruction hooks, and a guest access that faults stops its thread at the instruction that made it. They have no host code, so watches report no patch points for them, and only translation rules' bIL applies to them.
-
-`setCoherenceReference(CoherenceReference::Interpreted)` checks lowered blocks against the interpreter as the guest runs. Before a block's first runs, the interpreter runs it on a copy of the thread's state, its stores journaled and undone; after it, each slot of guest state and each byte stored that differs is logged (`LogCategory::Coherence`) and made the interpreter's, so the guest runs on as the interpreter would have it. A block is linked once it has been checked, and runs on unchecked. While checking, indirect jumps and returns leave through the dispatcher, so that a block is checked where it ends. Blocks with a hooked instruction are not checked, nor what bIL does not keep: MXCSR's exception flags and the contents of x87 registers both states tag empty. It finds where the lowering differs from the lifter's meaning on whole games.
-
 ### Magnum
 
-Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the host without changing what the guest sees, and does nothing else. It owns three things: bIL's passes, when blocks are optimized, and the rewrites of the direct translator's code. Choosing, ordering and encoding host instructions, and assigning their registers, is the lowering's, which starts from the block Magnum's passes leave. The name is a revolver's.
+Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the host without changing what the guest sees, and does nothing else. It owns when blocks are optimized and the rewrites of the translator's code. The name is a revolver's.
 
-Its passes optimize bIL, the intermediate language blocks are lifted to (see [docs/bil-proposal.md](docs/bil-proposal.md)), and know no host. They forward guest state from where a block writes it to where it reads it and memory from where it is stored to where it is loaded, simplify what other operations already compute, and remove state nobody reads before it is written again and operations whose values are unused. On BLACK they remove 31% of the lifted operations. The interpreter and the lowerings run them.
-
-Its rewrite of the direct translator's code repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them.
+Its rewrite repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -182,7 +174,7 @@ bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and b
 ### Not yet
 
 - Not translated: ENTER and CPUID, instructions that read the auxiliary carry, SSE2 and later, and locked accesses not aligned to their size, which fault.
-- Magnum is x86-64 only. AArch64's direct translator does not apply translation rules, in either form, yet.
+- Magnum is x86-64 only. The aarch64 translator does not apply translation rules yet.
 
 ## Layout
 
@@ -190,12 +182,12 @@ bJIT's own tests pass on AArch64, with guest addressing at fixed addresses and b
 | --- | --- |
 | [bJIT/](bJIT/) | The library: static (`bJIT::bJIT`) and shared (`bJIT::Shared`) |
 | [runner/](runner/) | `bJITRunner <default.xbe> [--dump-translation FOLDER]`, linked statically against the library |
-| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based`, `--magnum`, `--interpreted`, `--lowered` and `--coherence` rerun them with based addressing, with Magnum, interpreted, with every instruction lowered from bIL, and with lowered blocks checked against the interpreter, skipping those that check what that mode does not emit |
-| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of guest code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--lowered`, `--coherence` (lowered blocks checked against the interpreter, logged to stderr), `--functions`, `--seed`, `--scale`, `--dump-translation FOLDER`. `baseline-amd64.txt` holds the direct amd64 translator's results, which the bIL lowering is measured against |
+| [tests/](tests/) | Unit tests on a synthetic XBE, no game media needed; `--based` and `--magnum` rerun them with based addressing and with Magnum |
+| [benchmarks/](benchmarks/) | `bJITBenchmark`: micro kernels of guest code patterns, and a macro program of tens of thousands of random functions over 32 MB of data that misses the caches; `--only NAME` for some kernels, `--functions`, `--seed`, `--scale`, `--dump-translation FOLDER`. `baseline-amd64.txt` holds the amd64 translator's results |
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 
-`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes each translation to a folder of its own, named after its entry (`0x00011370`, `0x00011370.2` for the next): `source.asm`, the guest's code; `lifted.bil` and `optimized.bil`, its bIL before and after Magnum's passes; and `target.asm`, the host's code. Each instruction names its lines in the other files by `file:line`. `linkings.json` lists every translation with the guest addresses it exits to, and every exit linked to another translation as the guest ran. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted in `dropped.txt` rather than make translation wait for the disk.
+`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes each translation to a folder of its own, named after its entry (`0x00011370`, `0x00011370.2` for the next): `source.asm`, the guest's code, and `target.asm`, the host's. Each instruction names its line in the other file by `file:line`. `linkings.json` lists every translation with the guest addresses it exits to, and every exit linked to another translation as the guest ran. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted in `dropped.txt` rather than make translation wait for the disk.
 
 ## Building
 

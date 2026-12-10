@@ -3,11 +3,8 @@
 #include "execute/ThreadContext.hpp"
 #include "translate/CodeCache.hpp"
 
-#include <bjit/Execution.hpp>
-
 #include <array>
 #include <cerrno>
-#include <csetjmp>
 #include <csignal>
 #include <cstdint>
 #include <cstring>
@@ -107,18 +104,6 @@ namespace bjit
                     programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
                     return;
                 }
-            }
-            // The interpreter's access to guest memory: back to where it was armed. The signal
-            // is not blocked in the handler (SA_NODEFER), so leaving it by longjmp leaves the
-            // mask as it was.
-            FaultRecovery* recovery = FaultRecovery::current();
-            const auto faulted = reinterpret_cast<std::uintptr_t>(info->si_addr);
-            if (recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - GuestSpace::base() <= UINT32_MAX)
-            {
-                recovery->Armed = false;
-                recovery->Kind = FaultKind::AccessViolation;
-                recovery->FaultAddress = static_cast<Address>(faulted - GuestSpace::base());
-                std::longjmp(recovery->Point, 1);
             }
             // Not translated code: hand the signal on as if bJIT were not there.
             for (std::size_t i = 0; i < s_Signals.size(); i++)

@@ -13,9 +13,7 @@
 #include <span>
 #include <string_view>
 
-// Translation rules in their bIL form, which every execution mode runs: the direct
-// translator lowers it operation by operation, the block lowering between its segments, and the
-// interpreter interprets it.
+// Translation rules: their x86-64 code in place of the instructions they take.
 //
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
@@ -24,13 +22,13 @@ namespace bjit::tests
 {
     namespace
     {
-        // A rule of only a bIL form, of count instructions at address.
-        class IRRule final : public TranslationRule
+        // A rule of count instructions at address, translated by body.
+        class TestRule final : public TranslationRule
         {
         public:
-            using Body = std::function<void(IREmitter&)>;
+            using Body = std::function<bool(TranslationEmitter&)>;
 
-            IRRule(Address address, std::uint32_t count, Body body) :
+            TestRule(Address address, std::uint32_t count, Body body) :
                 m_Address(address),
                 m_Count(count),
                 m_Body(std::move(body))
@@ -47,10 +45,9 @@ namespace bjit::tests
                 return context.instruction().Address == m_Address ? m_Count : 0;
             }
 
-            bool translateIR(IREmitter& emitter, std::uint32_t) const override
+            bool translate(TranslationEmitter& emitter, std::uint32_t) const override
             {
-                m_Body(emitter);
-                return true;
+                return m_Body(emitter);
             }
 
         private:
@@ -89,58 +86,28 @@ namespace bjit::tests
             0xC3,                               // ret
         };
 
-        const TestCase s_Registers("A rule's bIL reads and writes the guest's registers in place of its instructions", []
+        const TestCase s_Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
             Recompiler recompiler = loadCode(s_Add);
-            recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)
+            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
-                const IRValue eax = emitter.readRegister(ZYDIS_REGISTER_EAX);
-                emitter.writeRegister(ZYDIS_REGISTER_EAX, emitter.binary(IROperation::Mul, eax, emitter.constant(IRType::I32, 10)));
+                const asmjit::x86::Gp eax = emitter.hostRegister(ZYDIS_REGISTER_EAX);
+                emitter.assembler().imul(eax, eax, 10);
+                return true;
             }));
             const auto stop = run(recompiler);
             BJIT_CHECK(eaxOf(stop) == 50);
             BJIT_CHECK(stop && stop->Registers.EBX == 50);
         });
 
-        // 2.75 rounded by FISTP, to nearest, is 3.
-        constexpr std::uint8_t s_Store[] = {
-            0x68, 0x00, 0x00, 0x30, 0x40,       // push 2.75f
-            0xD9, 0x04, 0x24,                   // fld dword [esp]
-            0xDB, 0x1C, 0x24,                   // fistp dword [esp] (ruled)
-            0x58,                               // pop eax
-            0xD9, 0xE8,                         // fld1
-            0x6A, 0x00,                         // push 0
-            0xDB, 0x1C, 0x24,                   // fistp dword [esp]
-            0x5B,                               // pop ebx
-            0xC3,                               // ret
-        };
-
-        const TestCase s_X87("A rule's bIL pops the x87 stack and stores to its instruction's memory operand", []
+        const TestCase s_Declined("A rule that declines leaves its instructions as they are", []
         {
-            Recompiler recompiler = loadCode(s_Store);
-            recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 8, 1, [](IREmitter& emitter)
+            Recompiler recompiler = loadCode(s_Add);
+            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter&)
             {
-                // Truncated, as FISTTP does.
-                const IRValue top = emitter.readX87(0);
-                emitter.store(emitter.instruction().Operands[0], emitter.convert(IRConversion::FloatToInteger, IRType::I32, top));
-                emitter.popX87(1);
+                return false;
             }));
-            const auto stop = run(recompiler);
-            BJIT_CHECK(eaxOf(stop) == 2);
-            // The stack, popped, takes the next load at the same register.
-            BJIT_CHECK(stop && stop->Registers.EBX == 1);
-        });
-
-        const TestCase s_Invalid("A rule whose bIL is of the wrong types leaves its instructions as they are", []
-        {
-            Recompiler recompiler = loadCode(s_Store);
-            recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 8, 1, [](IREmitter& emitter)
-            {
-                // An F64 to a doubleword.
-                emitter.store(emitter.instruction().Operands[0], emitter.readX87(0));
-                emitter.popX87(1);
-            }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 3);
+            BJIT_CHECK(eaxOf(run(recompiler)) == 8);
         });
 
         constexpr std::uint8_t s_Return[] = {
@@ -148,22 +115,16 @@ namespace bjit::tests
             0xC3,                               // ret (ruled)
         };
 
-        const TestCase s_Ending("A rule's bIL ends the block its last instruction ends, or is not used", []
+        const TestCase s_Ending("A rule ends the block its last instruction ends", []
         {
             Recompiler recompiler = loadCode(s_Return);
-            const TranslationRuleID returns = recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)
+            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
-                emitter.writeRegister(ZYDIS_REGISTER_EAX, emitter.constant(IRType::I32, 9));
+                emitter.assembler().mov(emitter.hostRegister(ZYDIS_REGISTER_EAX), 9);
                 emitter.returnFromFunction(0);
+                return true;
             }));
             BJIT_CHECK(eaxOf(run(recompiler)) == 9);
-
-            BJIT_CHECK(recompiler.removeTranslationRule(returns));
-            recompiler.addTranslationRule(std::make_shared<IRRule>(s_Text + 5, 1, [](IREmitter& emitter)
-            {
-                emitter.writeRegister(ZYDIS_REGISTER_EAX, emitter.constant(IRType::I32, 9));
-            }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 7);
         });
     }
 }

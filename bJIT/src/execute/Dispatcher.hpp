@@ -1,10 +1,7 @@
 #pragma once
 
-#include "bil/Interpreter.hpp"
 #include "execute/BindingTable.hpp"
-#include "execute/CoherenceCheck.hpp"
 #include "execute/ExecutionStubTable.hpp"
-#include "execute/FaultHandler.hpp"
 #include "execute/ThreadContext.hpp"
 #include "hook/HookActivity.hpp"
 #include "magnum/Optimizer.hpp"
@@ -45,15 +42,10 @@ namespace bjit
         magnum::Optimizer* Optimizer;
         // When the guest's time-stamp counter was zero, for all its threads.
         std::chrono::steady_clock::time_point TimeStampEpoch;
-        // Whether blocks are translated or interpreted.
-        ExecutionMode Mode;
-        // What blocks are checked against, if anything.
-        CoherenceReference Coherence;
     };
 
     // Runs one guest thread: finds or translates the block at its EIP and enters it, and
-    // repeats until the thread stops. Interpreted, it finds or lifts the block and
-    // interprets it, and calls what is bound and runs hooks itself, before the block. Host functions bound to guest addresses and hooks on
+    // repeats until the thread stops. Host functions bound to guest addresses and hooks on
     // instructions run from translated code, through ExecutionStubTable's call and hook stubs,
     // and may call guest code in turn, which runs a nested loop on the same thread.
     //
@@ -74,10 +66,6 @@ namespace bjit
             m_Thread(thread),
             m_Hooks(environment.Hooks)
         {
-            if (environment.Coherence == CoherenceReference::Interpreted)
-            {
-                m_Coherence.emplace(environment);
-            }
         }
 
         Result<StopInfo> run(ThreadContext& context);
@@ -145,10 +133,6 @@ namespace bjit
         std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
         Result<const TranslatedBlock*> blockAt(Address address, bool bypass) const;
-        // Interpreted: runs what is bound at address, its hooks and its block, with recovery
-        // armed around the block. Returns whether the thread goes on.
-        bool interpret(Address address, bool bypass, FaultRecovery& recovery);
-        Result<const TranslatedBlock*> liftedBlockAt(Address address, bool bypass) const;
         void stop(StopReason reason);
 
         const ExecutionEnvironment& m_Environment;
@@ -163,8 +147,5 @@ namespace bjit
         std::optional<Address> m_Bypass;
         // The innermost nested loop's escapeESP.
         std::optional<Address> m_EscapeESP;
-        bil::Interpreter m_Interpreter;
-        // Where blocks are checked against a reference.
-        std::optional<CoherenceCheck> m_Coherence;
     };
 }

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "bil/Interpreter.hpp"
 #include "support/AddressMap.hpp"
 
 #include <bjit/Memory.hpp>
@@ -54,16 +53,7 @@ namespace bjit
         CodePart Part;
     };
 
-    // A block lifted to bIL, which the interpreter runs in place of host code.
-    struct InterpretedBlock
-    {
-        bil::PreparedBlock Code;
-        // The address after the block's first instruction, where hooks on it go on.
-        Address FirstNext;
-    };
-
-    // The translation of one block of guest code, entered at its first instruction: host
-    // code, or where guest code is interpreted, bIL, without host code.
+    // The translation of one block of guest code, entered at its first instruction.
     struct TranslatedBlock
     {
         Address Entry;
@@ -85,9 +75,6 @@ namespace bjit
         // The guest's own code at a bound address, which only CallFrame::callOriginal runs:
         // found by findBypass, never by find, so nothing links to it.
         bool Bypass = false;
-        // The block in bIL, where it is interpreted; HostStart and HostSize are zero then,
-        // and Instructions' host code offsets too.
-        std::optional<InterpretedBlock> Interpreted;
     };
 
     class WatchTable;

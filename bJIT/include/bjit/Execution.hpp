@@ -1,6 +1,5 @@
 #pragma once
 
-#include <bjit/Export.hpp>
 #include <bjit/Memory.hpp>
 
 #include <cstdint>
@@ -44,44 +43,6 @@ namespace bjit
         IllegalInstruction,
         Arithmetic
     };
-
-    // How guest code runs. Translated: as host code, block by block. Lowered: translated,
-    // with every instruction the lifter takes lifted to bIL and lowered rather than
-    // re-encoded, and Magnum planning nothing; amd64's only, Translated elsewhere.
-    // Interpreted: lifted to bIL and interpreted block by block, many times slower, for
-    // checking the lifter against whole games. Interpreted code is no translation: watched
-    // instructions get no patch points, and translation rules are not asked.
-    enum class ExecutionMode
-    {
-        Translated,
-        Lowered,
-        Interpreted
-    };
-
-    // Chooses how guest code runs, for the whole process: a Recompiler takes it when its
-    // guest first runs.
-    BJIT_API void setExecutionMode(ExecutionMode mode) noexcept;
-    BJIT_API ExecutionMode executionMode() noexcept;
-
-    // What the blocks the execution mode runs are checked against as the guest runs them.
-    // Interpreted, for Lowered only: before a block that the dispatcher enters, the
-    // interpreter runs it on a copy of the thread's state, and its stores to guest memory
-    // are undone; after the block, where the thread goes on where the interpreter's would,
-    // each slot of guest state and each byte the interpreter stored that differs is logged
-    // (LogCategory::Coherence) and made the interpreter's, so that the guest runs on as the
-    // interpreter would have it. A block is checked its first runs, unlinked, and then
-    // linked and run on unchecked. Slow, and other threads may see the interpreter's stores
-    // before they are undone: for finding where the lowering differs.
-    enum class CoherenceReference
-    {
-        None,
-        Interpreted
-    };
-
-    // Chooses the reference, for the whole process: a Recompiler takes it when its guest
-    // first runs.
-    BJIT_API void setCoherenceReference(CoherenceReference reference) noexcept;
-    BJIT_API CoherenceReference coherenceReference() noexcept;
 
     // The guest's registers at the point execution stopped.
     struct RegisterState
