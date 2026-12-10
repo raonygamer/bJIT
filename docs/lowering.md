@@ -46,8 +46,9 @@ or plain decisions with better ones.
   f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64,
   and since 5b-4c an entry's arithmetic with the top, of the top with an f32, an f64 or
   an integer from memory, either way round, the top's sign, square root and rounding,
-  and an exchange of the top with an entry; any other block is stored as before, and
-  the log's `stack` lines say what refused it.
+  and an exchange of the top with an entry, and since 5b-4d a comparison of the top with
+  an entry and a read of the stack's top; any other block is stored as before, and the
+  log's `stack` lines say what refused it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -933,7 +934,12 @@ where one is.
 An instruction that exchanges with a register that is not the stack's, an integer or a
 narrower float, goes through memory, as the x87 has it: Stacking has the register stored
 to a slot of its own before the instruction, or loaded from it after (`EntryExchange`),
-and the instruction is of the slot. A value a push makes an entry of, an f80 made of a
+and the instruction is of the slot. One that writes a register says what the register
+holds after, all of it: the f32's or f64's vector register with the rest zero, the
+status word zero-extended. It has no encoding; Stacking makes it an instruction that
+writes only the slot's bits, and a load that writes the whole register. Where its
+register is not one Stacking can exchange, it stays, and the verifier and the encoder
+refuse it: the block fails, rather than leave the rest of a register or slot stale. A value a push makes an entry of, an f80 made of a
 narrower float or an integer, or a constant, is taken by the push as an entry read is:
 it is nowhere, and the push's instruction makes it of what it is made of. So is what is
 computed on an entry, by the write of it: `set[i] = fop(get[i], get[0])` is
@@ -1073,7 +1079,8 @@ translator, warm-up included, and the time to Press Start.
 | 5b-4a | resident blocks compute in place: the host's stack cover, in-place forms, the block lifted again where it is stored; pops, pushes of an entry, an entry written with the top |
 | 5b-4b | in-place pushes of narrower floats, integers and constants, and the top stored narrower, through Stacking's slot: what BLACK's boot asks for first |
 | 5b-4c | in-place arithmetic of entries and of the top with memory, either way round; the top's sign, square root and rounding; exchanges |
-| 5b-4d | in-place integer stores, comparisons and the status word; BLACK's stored blocks to none |
+| 5b-4d | in-place comparisons of the top with an entry, by `fucomi`; the stack's top read from the status word |
+| 5b-4e | in-place comparisons with memory, integer stores, BLACK's last stored blocks but the transcendentals |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

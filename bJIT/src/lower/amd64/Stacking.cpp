@@ -302,8 +302,9 @@ namespace bjit::lower::amd64
 
         // Has the instructions of the guest's entries that exchange a register with
         // the stack exchange a slot with it, which the register is stored to before or
-        // loaded from after: the stack exchanges with memory only. One whose operand
-        // is memory already stays.
+        // loaded from after: the stack exchanges with memory only. One that reads
+        // memory already stays; one that writes a register has no encoding, and stays
+        // only where its register is none, for the verifier to name.
         class EntryExchange
         {
         public:
@@ -362,6 +363,10 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // A register the instruction writes is Written's memory, the slot, then
+            // loaded from there by a load that writes all of it: a vector register's
+            // rest zero, a general one's bits above the instruction's.
+            template <Code Written>
             bool writeFloat(const Instruction& instruction)
             {
                 const Operand& to = instruction.Operands[1];
@@ -371,8 +376,22 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 const std::uint32_t slot = held();
-                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
+                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
                 m_Out.host(codeOf(exchange->Load), exchange->Moved, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
+            template <Code Written>
+            bool writeInteger(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[1];
+                if (!isGeneral(to))
+                {
+                    return false;
+                }
+                const std::uint32_t slot = held();
+                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
+                m_Out.host(codeOf(Code::MovZeroExtend), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
                 return true;
             }
 
@@ -383,7 +402,8 @@ namespace bjit::lower::amd64
                 std::array<Expansion, CodeCount> table{};
                 table[codeOf(Code::PushEntryFloat)] = &EntryExchange::readFloat;
                 table[codeOf(Code::PushEntryInteger)] = &EntryExchange::readInteger;
-                table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::writeFloat;
+                table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::writeFloat<Code::StoreEntryFloatToMemory>;
+                table[codeOf(Code::StoreEntryStatus)] = &EntryExchange::writeInteger<Code::StoreEntryStatusToMemory>;
                 for (std::size_t code = codeOf(Code::AddEntryOfFloat); code <= codeOf(Code::DivideEntryOfFloatReversed); code++)
                 {
                     table[code] = &EntryExchange::readFloat;

@@ -1825,6 +1825,65 @@ namespace bjit::lower::amd64
             }
         }
 
+        // The flags of the top against the other entry the comparison reads: fucomi
+        // leaves them as ucomiss does.
+        std::uint32_t compareEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target, bool topFirst)
+        {
+            const std::uint32_t flags = target.Out.flags();
+            const std::uint32_t other = source.Code.Operations[index].Operands[topFirst ? 1 : 0];
+            target.Out.leaving(flags, codeOf(Code::CompareEntry), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(source.Code.Operations[other].Auxiliary) }, index);
+            return flags;
+        }
+
+        // A comparison that one condition of those flags is, which no NaN holds where
+        // it is false of one: with the top second, less is above, less or equal not
+        // below; and either way, unordered is parity.
+        template <Condition Holds, bool TopFirst>
+        void expandCompareEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = zeroed(source, index, target);
+            const std::uint32_t flags = compareEntry(source, index, target, TopFirst);
+            setWhere(target, flags, Holds, result, index);
+            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
+        }
+
+        // One that is a condition and no parity, two of the flags: with the top first,
+        // less is below, less or equal below or equal; and either way, equal is equal.
+        template <Condition Holds, bool TopFirst>
+        void expandOrderedEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            const std::uint32_t ordered = target.Out.add(bil::Type::I1);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(ordered, Access::Write), immediateOperand(0) }, index);
+            const std::uint32_t flags = compareEntry(source, index, target, TopFirst);
+            target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index, flags);
+            target.Out.conditional(codeOf(Code::Set), conditionOf(Condition::NotParity), ByteWidth, { virtualOperand(ordered, Access::ReadWrite) }, index, flags);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(ordered, Access::Read) }, index);
+        }
+
+        constexpr Form CompareTopFirstForm(std::string_view name, void (*expand)(const CoverSource&, std::uint32_t, CoverTarget&), ConditionLeft left)
+        {
+            return { .Name = name, .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareTopFirst)>, .Expand = expand, .ConditionsRead = NoConditionRead, .Left = left, .InPlace = true };
+        }
+
+        constexpr Form CompareTopSecondForm(std::string_view name, void (*expand)(const CoverSource&, std::uint32_t, CoverTarget&), ConditionLeft left)
+        {
+            return { .Name = name, .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareTopSecond)>, .Expand = expand, .ConditionsRead = NoConditionRead, .Left = left, .InPlace = true };
+        }
+
+        // The stack's top, the status word's bits 11 to 13.
+        void expandReadTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            constexpr std::int64_t TopBit = 11;
+            constexpr std::int64_t TopMask = 7;
+            constexpr std::uint8_t StatusWidth = 16;
+            const std::uint32_t result = define(source, index, target);
+            entry(target, Code::StoreEntryStatus, StatusWidth, virtualOperand(result, Access::Write), index);
+            target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopBit) }, index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopMask) }, index);
+        }
+
         constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
 
         constexpr Form GetStateFromTopFormTable[] = { TakenForm };
@@ -1857,7 +1916,8 @@ namespace bjit::lower::amd64
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
-            { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector }
+            { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector },
+            { .Name = "fnstsw top", .Cost = FourInstructions, .Matches = &hasRole<roleOf(StackIdiom::ReadTop)>, .Expand = &expandReadTop, .InPlace = true }
         };
         constexpr Form ExtractLaneFormTable[] = {
             { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle },
@@ -2096,19 +2156,27 @@ namespace bjit::lower::amd64
         constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::LessEqual>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
         constexpr Form FCmpEqualFormTable[] = {
             { "ucomiss, sete, setnp, and", SixInstructions, &comparesSingles, &expandEqualFloats<Code::CompareSingles, VectorWidth> },
-            { "x87 fucomip, sete, setnp, and", SevenInstructions, &comparesFloats, &expandEqualFloats<Code::CompareFloats, FloatWidth> }
+            { "x87 fucomip, sete, setnp, and", SevenInstructions, &comparesFloats, &expandEqualFloats<Code::CompareFloats, FloatWidth> },
+            CompareTopFirstForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, true>, ConditionLeft::None),
+            CompareTopSecondForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, false>, ConditionLeft::None)
         };
         constexpr Form FCmpLessFormTable[] = {
             { "ucomiss, seta", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
-            { "x87 fucomip, seta", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own }
+            { "x87 fucomip, seta", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
+            CompareTopFirstForm("fucomi, setb, setnp, and", &expandOrderedEntry<Condition::Below, true>, ConditionLeft::None),
+            CompareTopSecondForm("fucomi, seta", &expandCompareEntry<Condition::Above, false>, ConditionLeft::Own)
         };
         constexpr Form FCmpLessEqualFormTable[] = {
             { "ucomiss, setae", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
-            { "x87 fucomip, setae", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own }
+            { "x87 fucomip, setae", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
+            CompareTopFirstForm("fucomi, setbe, setnp, and", &expandOrderedEntry<Condition::BelowEqual, true>, ConditionLeft::None),
+            CompareTopSecondForm("fucomi, setae", &expandCompareEntry<Condition::NotBelow, false>, ConditionLeft::Own)
         };
         constexpr Form FCmpUnorderedFormTable[] = {
             { "ucomiss, setp", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
-            { "x87 fucomip, setp", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own }
+            { "x87 fucomip, setp", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
+            CompareTopFirstForm("fucomi, setp", &expandCompareEntry<Condition::Parity, true>, ConditionLeft::Own),
+            CompareTopSecondForm("fucomi, setp", &expandCompareEntry<Condition::Parity, false>, ConditionLeft::Own)
         };
         constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect, ConditionRead, ConditionLeft::None } };
         // imul has no form of 8 bits: the product's low half is the same computed in more.

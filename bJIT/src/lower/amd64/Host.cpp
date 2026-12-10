@@ -263,7 +263,7 @@ namespace bjit::lower::amd64
             { "fstp entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "fld entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
             { "fild entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fst entry to", 2, { RW, W }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
+            { "fst entry to", 2, { RW, W }, {}, Leaves, { Reg, Reg }, false, { Stack, Vector } },
             { "fxch entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
             { "fadd entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
             { "fsub entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
@@ -287,6 +287,10 @@ namespace bjit::lower::amd64
             { "fabs entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "fsqrt entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "frndint entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
+            { "fucomi entry", 2, { RW, R }, { 0, 8 }, Writes, { Reg, Imm }, false, { Stack } },
+            { "fnstsw entry to", 2, { RW, W }, { 0, 32 }, Leaves, { Reg, Reg }, false, { Stack, General } },
+            { "fst entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
+            { "fnstsw entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

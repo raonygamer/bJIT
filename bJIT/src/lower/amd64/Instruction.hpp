@@ -307,9 +307,10 @@ namespace bjit::lower::amd64
         // or a register until Stacking has it exchanged through its slot. A vector
         // register's low Width bits or memory's are pushed, an f80, or an f32 or an f64
         // made one, a NaN made quiet; a general register's Width bits or memory's, a
-        // signed integer of 16, 32 or 64, are pushed as the f80 they are; and operand 1
-        // becomes the top as an f32 or an f64 of Width bits, rounded as the control
-        // word's rounding says, the rest of a register zero.
+        // signed integer of 16, 32 or 64, are pushed as the f80 they are; and the vector
+        // register operand 1 becomes the top as an f32 or an f64 of Width bits, rounded
+        // as the control word's rounding says, the rest of it zero, which Stacking makes
+        // StoreEntryFloatToMemory and a load: it has no encoding of its own.
         PushEntryFloat,
         PushEntryInteger,
         StoreEntryFloat,
@@ -346,6 +347,18 @@ namespace bjit::lower::amd64
         AbsoluteEntry,
         SquareRootEntry,
         RoundEntry,
+        // The flags become those of the top against the entry the immediate operand 1
+        // numbers, as CompareFloats' are.
+        CompareEntry,
+        // The general register operand 1 becomes the status word, whose bits 11 to 13
+        // are the top, zero-extended to 32 bits. Stacking makes it
+        // StoreEntryStatusToMemory and a load: it has no encoding of its own.
+        StoreEntryStatus,
+        // StoreEntryFloat's and StoreEntryStatus' own: the Width bits of memory operand
+        // 1 become the top as an f32 or an f64, and the status word, and nothing else
+        // does.
+        StoreEntryFloatToMemory,
+        StoreEntryStatusToMemory,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

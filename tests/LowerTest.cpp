@@ -2643,7 +2643,70 @@ namespace bjit::tests
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
             };
-            constexpr std::array<Case, 33> CaseTable = { {
+            constexpr std::array<Case, 39> CaseTable = { {
+                // fcomip st0, st1 as the lifter makes it: EFLAGS of the two, then a pop.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, below });
+                b.setState(lift::slots::CF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
+                b.setState(lift::slots::ZF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
+                b.setState(lift::slots::PF, unordered);
+                b.popState(Stack, 1);
+            },
+                  true, 4 },
+                // An entry against the top, each way, and of one with itself.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value third = b.getStateFromTop(Stack, 2);
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { third, top }));
+                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { third, top }));
+                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { top, third }));
+                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, top }));
+                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { third, top }));
+            },
+                  true, 5 },
+                // A NaN pushed and compared with the top below it, every way.
+                { [](bil::Builder& b)
+            {
+                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
+                const bil::Value nan = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, below }));
+                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { below, nan }));
+                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { below, nan }));
+                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, below }));
+                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { below, nan }));
+                b.setState(lift::slots::AF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { below, nan }));
+            },
+                  true, 7 },
+                // fucompp, then fnstsw: C0, C2 and C3, two pops, and the top read.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, below });
+                b.setState(lift::slots::C0, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
+                b.setState(lift::slots::C0 + 2, unordered);
+                b.setState(lift::slots::C0 + 3, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
+                b.popState(Stack, 2);
+                b.setState(lift::slots::EDX, b.getState(lift::slots::FPUTop));
+            },
+                  true, 6 },
+                // Two entries neither of which is the top have no comparison in place.
+                { [](bil::Builder& b)
+            {
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 2) }));
+            },
+                  false, 0 },
+                // Nor which entries hold a value.
+                { [](bil::Builder& b)
+            {
+                b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.getState(lift::slots::FPUTags)));
+            },
+                  false, 0 },
                 // The top multiplied by an f32 and an f64, and less them, by an integer of
                 // 16 and of 32 bits, and those divided by it: each from memory.
                 { [](bil::Builder& b)
@@ -2915,7 +2978,7 @@ namespace bjit::tests
             } };
             const auto isEntry = [](const Instruction& instruction)
             {
-                return instruction.Kind == InstructionKind::Host && instruction.Code >= amd64::codeOf(amd64::Code::CopyEntry) && instruction.Code <= amd64::codeOf(amd64::Code::RoundEntry);
+                return instruction.Kind == InstructionKind::Host && instruction.Code >= amd64::codeOf(amd64::Code::CopyEntry) && instruction.Code <= amd64::codeOf(amd64::Code::StoreEntryStatusToMemory);
             };
             const Log log;
             const Marker marker{ .At = 0x11000, .Next = 0x11000, .Hooked = false, .Watched = false };

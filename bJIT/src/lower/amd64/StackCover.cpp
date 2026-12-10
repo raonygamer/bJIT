@@ -344,6 +344,34 @@ namespace bjit::lower::amd64
                 return idiom;
             }
 
+            // Two entries compared, one of them the top, as they are at index.
+            std::optional<StackIdiom> compare(std::uint32_t index)
+            {
+                const bil::Operation& operation = at(index);
+                const std::uint32_t left = operation.Operands[0];
+                const std::uint32_t right = operation.Operands[1];
+                if (!isFloat(left) || !isFloat(right))
+                {
+                    return std::nullopt;
+                }
+                const std::optional<std::uint32_t> first = entryAt(left, index);
+                const std::optional<std::uint32_t> second = entryAt(right, index);
+                if (!first || !second || (*first != 0 && *second != 0))
+                {
+                    return std::nullopt;
+                }
+                take(left);
+                take(right);
+                return *first == 0 ? StackIdiom::CompareTopFirst : StackIdiom::CompareTopSecond;
+            }
+
+            // The stack's top read; which entries hold a value is not the host's to say
+            // so cheaply.
+            std::optional<StackIdiom> read(std::uint32_t index)
+            {
+                return at(index).Immediate == m_Stack.Top ? std::optional(StackIdiom::ReadTop) : std::nullopt;
+            }
+
             using Root = std::optional<StackIdiom> (StackCovering::*)(std::uint32_t index);
 
             // The idiom an operation that names the stack or computes with its values
@@ -355,6 +383,11 @@ namespace bjit::lower::amd64
                 table[static_cast<std::size_t>(bil::Opcode::PushState)] = &StackCovering::push;
                 table[static_cast<std::size_t>(bil::Opcode::SetStateFromTop)] = &StackCovering::write;
                 table[static_cast<std::size_t>(bil::Opcode::FConvert)] = &StackCovering::narrow;
+                table[static_cast<std::size_t>(bil::Opcode::FCmpUnordered)] = &StackCovering::compare;
+                table[static_cast<std::size_t>(bil::Opcode::FCmpLess)] = &StackCovering::compare;
+                table[static_cast<std::size_t>(bil::Opcode::FCmpLessEqual)] = &StackCovering::compare;
+                table[static_cast<std::size_t>(bil::Opcode::FCmpEqual)] = &StackCovering::compare;
+                table[static_cast<std::size_t>(bil::Opcode::GetState)] = &StackCovering::read;
                 return table;
             }
 

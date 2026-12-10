@@ -45,6 +45,13 @@ namespace bjit::lower::amd64
         ComputeFloatReversed,
         ComputeInteger,
         ComputeIntegerReversed,
+        // fcmp of two entries, one of them the top: the flags of the top against the
+        // other, with the top the first operand or the second.
+        CompareTopFirst,
+        CompareTopSecond,
+        // getstate of the stack's top: the host's, which is the guest's, read from
+        // the status word.
+        ReadTop,
     };
 
     constexpr StackRole roleOf(StackIdiom idiom) noexcept

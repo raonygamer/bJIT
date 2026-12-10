@@ -228,7 +228,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFstp,
             x86::Inst::kIdFld,
             x86::Inst::kIdFild,
-            x86::Inst::kIdFst,
+            x86::Inst::kIdNone,
             x86::Inst::kIdFxch,
             x86::Inst::kIdFadd,
             x86::Inst::kIdFsub,
@@ -252,6 +252,10 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFabs,
             x86::Inst::kIdFsqrt,
             x86::Inst::kIdFrndint,
+            x86::Inst::kIdFucomi,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdFst,
+            x86::Inst::kIdFnstsw,
             x86::Inst::kIdNone
         };
 
@@ -261,7 +265,7 @@ namespace bjit::lower::amd64
         constexpr std::array<bool, CodeCount> makeEntryTable() noexcept
         {
             std::array<bool, CodeCount> table{};
-            for (std::size_t code = codeOf(Code::CopyEntry); code <= codeOf(Code::RoundEntry); code++)
+            for (std::size_t code = codeOf(Code::CopyEntry); code <= codeOf(Code::StoreEntryStatusToMemory); code++)
             {
                 table[code] = true;
             }
