@@ -190,7 +190,8 @@ namespace bjit::lower
     // register, and no instruction of its own. And whether it is in place: of an
     // operation that has a role on the host's stack, CoverSource::Stack, which only such
     // a form takes, and which it takes by that role. And whether it folds the address
-    // its operand 0 is into its access: Demand::Addresses.
+    // its operand 0 is into its access, Demand::Addresses: always, or, of a store, where
+    // the store leaves no write marks, which read the address in a register.
     struct Form
     {
         std::string_view Name;
@@ -202,7 +203,16 @@ namespace bjit::lower
         std::uint8_t (*ImmediatesRead)(const CoverSource& source, std::uint32_t index) = nullptr;
         bool InPlace = false;
         bool FoldsAddress = false;
+        bool FoldsUnmarkedAddress = false;
     };
+
+    // Whether a store leaves write marks: all but those through the guest's stack
+    // pointer, which is not tracked, where the marks are the direct translator's,
+    // LoweringOptimization::Marks.
+    inline bool leavesMarks(const bil::Operation& store, bool marks)
+    {
+        return !marks || (store.Auxiliary & bil::ThroughStackPointer) == 0;
+    }
 
     // The forms a host has, by the opcode of the operation each takes: Cover asks only an
     // operation's own of it. An empty table has every operation take the generic form.

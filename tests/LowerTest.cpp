@@ -3285,10 +3285,10 @@ namespace bjit::tests
             }
         });
 
-        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages", []
+        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages; only an unmarked store folds its address", []
         {
             const Host& host = amd64::host();
-            const auto textOf = [&](std::uint32_t facts, bool marks)
+            const auto textOf = [&](std::uint32_t facts, bool marks, bool addresses = false)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
                 bil::Builder b(block);
@@ -3301,7 +3301,7 @@ namespace bjit::tests
                 {
                     return std::string();
                 }
-                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, false, marks);
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, addresses, marks);
                 BJIT_CHECK(covered);
                 return covered ? print(covered->Code, host) : std::string();
             };
@@ -3312,6 +3312,15 @@ namespace bjit::tests
             BJIT_CHECK(!marked(textOf(bil::ThroughStackPointer, true)));
             BJIT_CHECK(marked(textOf(bil::ThroughStackPointer, false)));
             BJIT_CHECK(marked(textOf(0, true)));
+            const auto folded = [](const std::string& text)
+            {
+                const std::size_t at = text.find("guest[");
+                return at != std::string::npos && text.substr(at, text.find(']', at) - at).ends_with("+0x8");
+            };
+            BJIT_CHECK(folded(textOf(bil::ThroughStackPointer, true, true)));
+            BJIT_CHECK(!folded(textOf(bil::ThroughStackPointer, false, true)));
+            BJIT_CHECK(!folded(textOf(0, true, true)));
+            BJIT_CHECK(!folded(textOf(bil::ThroughStackPointer, true, false)));
         });
 
         const TestCase s_LoadFormsAgree("amd64's load forms read the guest's memory as the interpreter does, of each integer type", []

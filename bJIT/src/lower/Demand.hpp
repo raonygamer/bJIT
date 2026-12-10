@@ -45,6 +45,7 @@ namespace bjit::lower
     // immediates, as an immediate. Plain, every value is registered: what a form leaves
     // in the flags it makes a value of too. With addresses, a form that folds an address
     // takes the constants added to it and a left shift of 1 to 3 bits under them, where
-    // it is their only user, and so each of those is folded.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false);
+    // it is their only user, and so each of those is folded; a store's where it leaves
+    // no write marks, as marks has them.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false);
 }

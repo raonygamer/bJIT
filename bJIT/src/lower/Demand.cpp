@@ -81,7 +81,7 @@ namespace bjit::lower
         }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses)
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks)
     {
         const std::size_t count = source.Code.Operations.size();
         Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count) };
@@ -98,7 +98,8 @@ namespace bjit::lower
             }
             for (std::size_t index = 0; index < count; index++)
             {
-                if (chosen[index]->FoldsAddress)
+                const Form& form = *chosen[index];
+                if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(source.Code.Operations[index], marks)))
                 {
                     demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], demanded.Folded);
                 }

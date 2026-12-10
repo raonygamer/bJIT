@@ -547,7 +547,7 @@ namespace bjit::lower
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
             }
         }
-        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses);
+        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses, marks);
         std::vector<Landing> landings;
         Residence held = entered(boundary);
         std::vector<StateBit> deferring;

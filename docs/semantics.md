@@ -378,8 +378,12 @@ folds them instead (LoweringOptimization::Addresses, `--without=addresses`):
   instruction (Demand::Folded). One register per memory operand, as every stage has it.
 - Not with based guest addressing, whose base takes the address's 64-bit part
   (`amd64::encodable`).
-- Open: two registers (`[ebx+ecx*4+8]`), constant addresses, and stores, whose write
-  marks read the address in a register.
+- A store's address folds the same where the store leaves no write marks, which read
+  the address in a register: one through the guest's stack pointer, with the marks the
+  direct translator's (Form::FoldsUnmarkedAddress, `leavesMarks`). Release, lowered,
+  median of three: memory random 1.03 to 1.00 (-3%), others within ±2% (the hook
+  kernels are bimodal, as step 1 has it).
+- Open: two registers (`[ebx+ecx*4+8]`), constant addresses, and marked stores.
 
 Release, lowered, median of three: memory random 1.10 to 0.99 (-10%), memory sequential
 0.38 to 0.36 (-6%), call indirect 1.91 to 1.83 (-4%); the macro program 16.47 to 16.45 ms

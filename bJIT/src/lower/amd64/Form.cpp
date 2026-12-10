@@ -495,9 +495,9 @@ namespace bjit::lower::amd64
             return bil::isIn(operation.DataType, bil::IntegerTypeMask) && bil::orderingOf(operation.Auxiliary) != bil::Ordering::Device;
         }
 
-        // The guest's memory a load reads, at the address operand 0 is, folded where
-        // Demand folded it.
-        Memory loadedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target)
+        // The guest's memory an access reads or writes, at the address operand 0 is,
+        // folded where Demand folded it.
+        Memory accessedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target)
         {
             const Demand::Address& folded = target.Wanted.Addresses[index];
             if (folded.Register != Demand::NoFold)
@@ -513,7 +513,7 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const Memory memory = loadedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
+            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
         }
@@ -585,7 +585,7 @@ namespace bjit::lower::amd64
         // the block's marks are its.
         bool marks(const bil::Operation& store, const CoverTarget& target)
         {
-            return !target.Marks || (store.Auxiliary & bil::ThroughStackPointer) == 0;
+            return leavesMarks(store, target.Marks);
         }
 
         // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
@@ -597,11 +597,11 @@ namespace bjit::lower::amd64
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
             const unsigned size = width / 8;
-            const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
-            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(size)), Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
+            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(size), target);
+            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target, address, size, index);
+                markStore(target, target.RegisterOf[operation.Operands[0]], size, index);
             }
         }
 
@@ -621,7 +621,7 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const Memory memory = loadedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
+            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
         }
@@ -633,11 +633,11 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
-            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(width / 8)), Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
+            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
+            target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target, address, width / 8, index);
+                markStore(target, target.RegisterOf[operation.Operands[0]], width / 8, index);
             }
         }
 
@@ -2730,10 +2730,10 @@ namespace bjit::lower::amd64
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
         };
         constexpr Form StoreFormTable[] = {
-            { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore, NoConditionRead, ConditionLeft::None, &storeImmediates },
-            { "movss to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::F32>, &expandStoreVector<Code::StoreSingle> },
-            { "movsd to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::F64>, &expandStoreVector<Code::StoreDouble> },
-            { "movups to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::V128>, &expandStoreVector<Code::StoreVector> }
+            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true },
+            { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true },
+            { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true },
+            { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true }
         };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
