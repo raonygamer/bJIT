@@ -22,8 +22,11 @@ or plain decisions with better ones.
   Demand and Dependence have their first parts, below. Liveness is what Placement
   allocates by.
 - f80 sums, differences, products, quotients and square roots are the host's x87's since
-  5a-1, where they round in the guest's control word as it is there. Every other f80
-  operation is a handler's still.
+  5a-1, where they round in the guest's control word as it is there. Since 5a-2 so are an
+  f80's negation, absolute value, rounding to an integer in the control word's rounding,
+  its comparisons, its conversions from an integer and truncated to one, and the x87
+  registers read and written at a computed index. An f80 from or to another float type,
+  an f80 constant and the transcendentals are handlers' still.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -762,6 +765,15 @@ stack never holds more than it has, and it is empty at a marker, a call, an exit
 and whatever names a label or a landing. Once stacked, no instruction of x87 values is
 left; the encoder has none.
 
+What is not a value's goes through memory, as the x87 has it. An integer becomes an f80 by
+`fild` from the value's own slot, where Stacking first stores it; an f80 truncates by
+`fisttp` (SSE3) into a slot of Stacking's own, the block's last, which the register is then
+loaded from. A comparison pushes both values and leaves the host's flags by `fucomip`,
+which the comparison's form reads as it does `ucomiss`'s. An x87 register of the guest's
+is `fld` or `fstp` of its 10 bytes in the context: at a constant index the address is the
+context's, and at a computed one the form masks and scales the index into a register.
+A slot named by any other instruction of the host's is its cell as memory.
+
 An f80 operation's environment is the x87 control word, whose precision and rounding the
 host's x87 computes by: a form takes the operation where that value is the guest's control
 word as it is there, as below for MXCSR, and has it in the host's by `controlHome`.
@@ -867,6 +879,7 @@ translator, warm-up included, and the time to Press Start.
 | 4b-1 | MMX as SSE2, its x87 effect being bIL's already: integer lanes' sums, products, comparisons, packs and unpacks |
 | 4b-2 | lanes' shifts, word shuffles and moves, conversions |
 | 5a-1 | x87 values as instructions' operands, in their slots; Stacking's plain version; f80 arithmetic in the guest's control word |
+| 5a-2 | an f80's sign, rounding, comparisons and integer conversions; the x87 registers at a computed index; Stacking's own slot |
 | 5a | the other x87 forms, values kept on the stack, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |

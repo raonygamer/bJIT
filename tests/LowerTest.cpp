@@ -999,7 +999,10 @@ namespace bjit::tests
                 BJIT_CHECK(print(*placed, host).find("  subf80.80 s2, s0, s1\n") != std::string::npos);
                 const auto unstacked = verify(*placed, host, BlockStage::Stacked);
                 BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
-                host.Stack(*placed);
+                std::uint32_t slots = 3;
+                host.Stack(*placed, slots);
+                // No slot of Stacking's own: the stack exchanges no integer here.
+                BJIT_CHECK(slots == 3);
                 BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
                 BJIT_CHECK(print(*placed, host) == expected);
             }
@@ -1431,9 +1434,9 @@ namespace bjit::tests
             constexpr std::array<std::uint16_t, 3> PrecisionTable = { 0x007F, 0x027F, 0x037F };
             constexpr std::array<std::uint16_t, 4> RoundingTable = { 0x0000, 0x0400, 0x0800, 0x0C00 };
             constexpr std::array<bil::Opcode, 4> BinaryTable = { bil::Opcode::FAdd, bil::Opcode::FSub, bil::Opcode::FMul, bil::Opcode::FDiv };
-            // The x87 registers are an array's, which a handler reads and writes: two
-            // reads and a write.
-            constexpr std::uint32_t Accesses = 3;
+            // The x87 registers are an array's, read and written at the context's offsets
+            // of constant indexes.
+            constexpr std::uint32_t Accesses = AllFormed;
             // Register 2 becomes what the operation makes of registers 0 and 1.
             const auto blockOf = [](bil::Opcode code)
             {
@@ -1490,6 +1493,94 @@ namespace bjit::tests
             o.setStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 2), fresh);
             o.jump(0x12000);
             BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), Accesses + 1));
+        });
+
+        const TestCase s_FloatConversionFormsAgree("amd64's forms of an f80's sign, rounding, integers and comparisons, and of the x87 registers at a computed index, leave what the interpreter leaves", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            struct Float
+            {
+                std::uint64_t Significand;
+                std::uint16_t Top;
+            };
+            // Zeros, halves that round each way, the ends of an i32's range and an
+            // i64's and values past them, a denormal, the infinities and NaNs.
+            constexpr std::array<Float, 18> FloatTable = { {
+                { 0, 0 },
+                { 0, 0x8000 },
+                { 0x8000000000000000, 0x3FFF },
+                { 0xC000000000000000, 0x3FFF },
+                { 0xA000000000000000, 0x4000 },
+                { 0xA000000000000000, 0xC000 },
+                { 0xFFFFFFFF00000000, 0x401D },
+                { 0x8000000000000000, 0x401E },
+                { 0x8000000000000000, 0xC01E },
+                { 0x8000000080000000, 0xC01E },
+                { 0xFFFFFFFFFFFFFFFF, 0x403D },
+                { 0x8000000000000000, 0x403E },
+                { 0x8000000000000000, 0xC03E },
+                { 0x0000000000000001, 0x0000 },
+                { 0x8000000000000000, 0x7FFF },
+                { 0x8000000000000000, 0xFFFF },
+                { 0xC000000000001234, 0x7FFF },
+                { 0xA000000000005678, 0xFFFF },
+            } };
+            constexpr std::array<std::uint16_t, 4> RoundingTable = { 0x037F, 0x077F, 0x0B7F, 0x0F7F };
+            // Of registers 0 and 1: 2 to 4 become the first's negation, magnitude and
+            // rounding; EDX and MM0 its truncations; four flags its comparisons with the
+            // second; 5 to 7 the integers EAX, MM1 and ECX's low 16 bits hold; and the
+            // register after the one EBX numbers what that one holds.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const auto at = [&](std::uint64_t number)
+            {
+                return b.constant(bil::Type::I32, number);
+            };
+            const bil::Value left = b.getStateAt(lift::slots::FPR, at(0));
+            const bil::Value right = b.getStateAt(lift::slots::FPR, at(1));
+            const bil::Value control = b.getState(lift::slots::FPUControl);
+            const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FNeg, bil::Type::F80, { left }));
+            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FAbs, bil::Type::F80, { left }));
+            b.setStateAt(lift::slots::FPR, at(4), b.emit(bil::Opcode::FRound, bil::Type::F80, { left, mode }));
+            b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { left }, 0, 32));
+            b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { left }, 0, 64));
+            b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { left, right }));
+            b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { left, right }));
+            b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { left, right }));
+            b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { left, right }));
+            b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }, 0, 32));
+            b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }, 0, 64));
+            b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }, 0, 16));
+            const bil::Value number = b.getState(lift::slots::EBX);
+            b.setStateAt(lift::slots::FPR, b.emit(bil::Opcode::Add, bil::Type::I32, { number, at(1) }), b.getStateAt(lift::slots::FPR, number));
+            b.jump(0x12000);
+            BJIT_CHECK(bil::verify(block));
+            std::uint32_t failures = 0;
+            std::uint32_t run = 0;
+            for (const std::uint16_t rounding : RoundingTable)
+            {
+                start.FPUControl = rounding;
+                for (const Float& first : FloatTable)
+                {
+                    for (const Float& second : FloatTable)
+                    {
+                        setFloat(start, 0, first.Significand, first.Top);
+                        setFloat(start, 1, second.Significand, second.Top);
+                        // An index past the array's length too, and integers at the
+                        // ends of each width.
+                        start.GPR[lift::slots::EBX] = run * 3;
+                        start.GPR[lift::slots::EAX] = static_cast<std::uint32_t>(ValueTable[run % ValueTable.size()]);
+                        start.GPR[lift::slots::ECX] = static_cast<std::uint32_t>(ValueTable[(run / 3) % ValueTable.size()]);
+                        start.MM[1] = ValueTable[(run / 7) % ValueTable.size()];
+                        run++;
+                        failures += both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
         });
 
         const TestCase s_PackedFormsAgree("amd64's forms of f32 lanes' arithmetic, lesser and greater, and a v128's bits leave what the interpreter leaves, in every rounding the guest's MXCSR asks for", []

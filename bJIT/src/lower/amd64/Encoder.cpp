@@ -194,6 +194,14 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdFld,
             x86::Inst::kIdFstp,
             x86::Inst::kIdFaddp,
@@ -201,6 +209,13 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFmulp,
             x86::Inst::kIdFdivp,
             x86::Inst::kIdFsqrt,
+            x86::Inst::kIdFchs,
+            x86::Inst::kIdFabs,
+            x86::Inst::kIdFrndint,
+            x86::Inst::kIdFild,
+            x86::Inst::kIdFisttp,
+            x86::Inst::kIdFucomip,
+            x86::Inst::kIdFstp,
             x86::Inst::kIdNone
         };
 
@@ -861,6 +876,16 @@ namespace bjit::lower::amd64
                 if (instruction.Code == codeOf(Code::ZeroVector) && count == 1)
                 {
                     operands[count++] = operands[0];
+                }
+                // And those of the x87 stack whose encodings name one of its registers:
+                // the top against the one below it, and the top popped into itself.
+                if (instruction.Code == codeOf(Code::CompareStack) && count == 0)
+                {
+                    operands[count++] = x86::st(1);
+                }
+                if (instruction.Code == codeOf(Code::DropStack) && count == 0)
+                {
+                    operands[count++] = x86::st(0);
                 }
                 if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {

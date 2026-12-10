@@ -13,75 +13,218 @@ namespace bjit::lower::amd64
 {
     namespace
     {
-        // The bits of an f80, which the stack's pushes and pops are of.
+        // The bits of an f80, which the stack's pushes and pops of one are of.
         constexpr std::uint8_t FloatWidth = 80;
         // Of the stack's instructions that name no operand.
         constexpr std::uint8_t NoWidth = 0;
+        // Of Stacking's own slot: none yet.
+        constexpr std::uint32_t NoSlot = UINT32_MAX;
 
-        // For each instruction of x87 values, by its code, the stack's instruction that
-        // computes it: one that takes the values read off the top, the last read at the
-        // top, and leaves the value written there. Code::Count for every other.
-        constexpr std::array<Code, CodeCount> makeStackTable() noexcept
+        bool isSlot(const Operand& operand) noexcept
         {
-            std::array<Code, CodeCount> table{};
-            table.fill(Code::Count);
-            table[codeOf(Code::AddFloat)] = Code::AddStack;
-            table[codeOf(Code::SubtractFloat)] = Code::SubtractStack;
-            table[codeOf(Code::MultiplyFloat)] = Code::MultiplyStack;
-            table[codeOf(Code::DivideFloat)] = Code::DivideStack;
-            table[codeOf(Code::SquareRootFloat)] = Code::SquareRootStack;
-            return table;
+            return operand.Kind == OperandKind::Slot;
         }
 
-        constexpr auto StackTable = makeStackTable();
-
-        // The stack's instruction for one of the block's, where it is of x87 values that
-        // have their slots.
-        Code stackOf(const Instruction& instruction) noexcept
+        bool isGeneral(const Operand& operand) noexcept
         {
-            if (instruction.Kind != InstructionKind::Host || instruction.Code >= CodeCount)
+            return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::General;
+        }
+
+        // Makes the stack's instructions of one block's instructions of x87 values.
+        class PlainStacking
+        {
+        public:
+            PlainStacking(Block& block, std::uint32_t& slots) :
+                m_Block(block),
+                m_Out(block),
+                m_Slots(slots)
             {
-                return Code::Count;
             }
-            const auto isSlot = [](const Operand& operand)
+
+            void run();
+
+        private:
+            void push(std::uint32_t slot, std::uint32_t operation)
             {
-                return operand.Kind == OperandKind::Slot;
-            };
-            // One with a value that has no slot stays, for the verifier to name.
-            return std::all_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isSlot) ? StackTable[instruction.Code] : Code::Count;
+                m_Out.host(codeOf(Code::PushFloat), FloatWidth, { slotOperand(slot, Access::Read) }, operation);
+            }
+
+            void pop(std::uint32_t slot, std::uint32_t operation)
+            {
+                m_Out.host(codeOf(Code::PopFloat), FloatWidth, { slotOperand(slot, Access::Write) }, operation);
+            }
+
+            // The slot of Stacking's own, the block's last from the first time it is
+            // asked for.
+            std::uint32_t scratch()
+            {
+                if (m_Scratch == NoSlot)
+                {
+                    m_Scratch = m_Slots++;
+                }
+                return m_Scratch;
+            }
+
+            // The values read pushed in the operands' order, so that the last is at the
+            // top, the stack's instruction that leaves what it computes of them there,
+            // and that popped into the value written.
+            template <Code Computed>
+            bool compute(const Instruction& instruction)
+            {
+                if (!std::all_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isSlot))
+                {
+                    return false;
+                }
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    if (reads(instruction.Operands[i].Access))
+                    {
+                        push(instruction.Operands[i].Slot, instruction.Operation);
+                    }
+                }
+                m_Out.host(codeOf(Computed), NoWidth, {}, instruction.Operation);
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    if (writes(instruction.Operands[i].Access))
+                    {
+                        pop(instruction.Operands[i].Slot, instruction.Operation);
+                    }
+                }
+                return true;
+            }
+
+            // Operand 1 below operand 0, which is compared against it and popped; then
+            // operand 1 popped, by an instruction that leaves the flags.
+            bool compare(const Instruction& instruction)
+            {
+                if (!isSlot(instruction.Operands[0]) || !isSlot(instruction.Operands[1]))
+                {
+                    return false;
+                }
+                push(instruction.Operands[1].Slot, instruction.Operation);
+                push(instruction.Operands[0].Slot, instruction.Operation);
+                if (instruction.FlagsWritten != NoRegister)
+                {
+                    m_Out.leaving(instruction.FlagsWritten, codeOf(Code::CompareStack), NoWidth, {}, instruction.Operation);
+                }
+                else
+                {
+                    m_Out.host(codeOf(Code::CompareStack), NoWidth, {}, instruction.Operation);
+                }
+                m_Out.host(codeOf(Code::DropStack), NoWidth, {}, instruction.Operation);
+                return true;
+            }
+
+            // The integer stored to the slot of the value it becomes, pushed from there,
+            // and popped into the slot as that value.
+            bool convertInteger(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isSlot(to) || !isGeneral(from))
+                {
+                    return false;
+                }
+                m_Out.host(codeOf(Code::Mov), instruction.Width, { slotOperand(to.Slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(Code::PushInteger), instruction.Width, { slotOperand(to.Slot, Access::Read) }, instruction.Operation);
+                pop(to.Slot, instruction.Operation);
+                return true;
+            }
+
+            // The value pushed, popped truncated into Stacking's slot, and the register
+            // loaded from there.
+            bool truncate(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isGeneral(to) || !isSlot(from))
+                {
+                    return false;
+                }
+                const std::uint32_t held = scratch();
+                push(from.Slot, instruction.Operation);
+                m_Out.host(codeOf(Code::PopTruncated), instruction.Width, { slotOperand(held, Access::Write) }, instruction.Operation);
+                m_Out.host(codeOf(Code::Mov), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(held, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
+            // The memory's f80 pushed, and popped into the value's slot.
+            bool load(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isSlot(to) || from.Kind != OperandKind::Memory)
+                {
+                    return false;
+                }
+                m_Out.host(codeOf(Code::PushFloat), FloatWidth, { memoryOperand(from.Memory, Access::Read) }, instruction.Operation, instruction.Landing);
+                pop(to.Slot, instruction.Operation);
+                return true;
+            }
+
+            // The value pushed from its slot, and popped into the memory.
+            bool store(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (to.Kind != OperandKind::Memory || !isSlot(from))
+                {
+                    return false;
+                }
+                push(from.Slot, instruction.Operation);
+                m_Out.host(codeOf(Code::PopFloat), FloatWidth, { memoryOperand(to.Memory, Access::Write) }, instruction.Operation, instruction.Landing);
+                return true;
+            }
+
+            using Expansion = bool (PlainStacking::*)(const Instruction&);
+
+            // What each instruction of x87 values becomes, by its code: none for every
+            // other instruction.
+            static constexpr std::array<Expansion, CodeCount> makeExpansionTable() noexcept
+            {
+                std::array<Expansion, CodeCount> table{};
+                table[codeOf(Code::AddFloat)] = &PlainStacking::compute<Code::AddStack>;
+                table[codeOf(Code::SubtractFloat)] = &PlainStacking::compute<Code::SubtractStack>;
+                table[codeOf(Code::MultiplyFloat)] = &PlainStacking::compute<Code::MultiplyStack>;
+                table[codeOf(Code::DivideFloat)] = &PlainStacking::compute<Code::DivideStack>;
+                table[codeOf(Code::SquareRootFloat)] = &PlainStacking::compute<Code::SquareRootStack>;
+                table[codeOf(Code::NegateFloat)] = &PlainStacking::compute<Code::NegateStack>;
+                table[codeOf(Code::AbsoluteFloat)] = &PlainStacking::compute<Code::AbsoluteStack>;
+                table[codeOf(Code::RoundFloat)] = &PlainStacking::compute<Code::RoundStack>;
+                table[codeOf(Code::ConvertIntegerToFloat)] = &PlainStacking::convertInteger;
+                table[codeOf(Code::TruncateFloat)] = &PlainStacking::truncate;
+                table[codeOf(Code::CompareFloats)] = &PlainStacking::compare;
+                table[codeOf(Code::LoadFloat)] = &PlainStacking::load;
+                table[codeOf(Code::StoreFloat)] = &PlainStacking::store;
+                return table;
+            }
+
+            Block& m_Block;
+            Builder m_Out;
+            std::uint32_t& m_Slots;
+            std::uint32_t m_Scratch = NoSlot;
+        };
+
+        void PlainStacking::run()
+        {
+            static constexpr std::array<Expansion, CodeCount> ExpansionTable = makeExpansionTable();
+            std::vector<Instruction> instructions = std::exchange(m_Block.Instructions, {});
+            m_Block.Instructions.reserve(instructions.size());
+            for (const Instruction& instruction : instructions)
+            {
+                const Expansion expansion = instruction.Kind == InstructionKind::Host && instruction.Code < CodeCount ? ExpansionTable[instruction.Code] : nullptr;
+                // One that is not of x87 values stays, and so does one whose operands
+                // are not where Placement leaves them, for the verifier to name.
+                if (expansion == nullptr || !(this->*expansion)(instruction))
+                {
+                    m_Block.Instructions.push_back(instruction);
+                }
+            }
         }
     }
 
-    void stack(Block& block)
+    void stack(Block& block, std::uint32_t& slots)
     {
-        std::vector<Instruction> instructions = std::exchange(block.Instructions, {});
-        block.Instructions.reserve(instructions.size());
-        Builder out(block);
-        for (const Instruction& instruction : instructions)
-        {
-            const Code computed = stackOf(instruction);
-            if (computed == Code::Count)
-            {
-                block.Instructions.push_back(instruction);
-                continue;
-            }
-            for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
-            {
-                const Operand& operand = instruction.Operands[i];
-                if (reads(operand.Access))
-                {
-                    out.host(codeOf(Code::PushFloat), FloatWidth, { slotOperand(operand.Slot, Access::Read) }, instruction.Operation);
-                }
-            }
-            out.host(codeOf(computed), NoWidth, {}, instruction.Operation);
-            for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
-            {
-                const Operand& operand = instruction.Operands[i];
-                if (writes(operand.Access))
-                {
-                    out.host(codeOf(Code::PopFloat), FloatWidth, { slotOperand(operand.Slot, Access::Write) }, instruction.Operation);
-                }
-            }
-        }
+        PlainStacking(block, slots).run();
     }
 }

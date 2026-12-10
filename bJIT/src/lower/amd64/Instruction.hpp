@@ -236,8 +236,27 @@ namespace bjit::lower::amd64
         MultiplyFloat,
         DivideFloat,
         SquareRootFloat,
-        // Of the x87 stack, which Stacking makes those of. The 10 bytes of memory operand
-        // 0, an f80, are pushed; and the top is popped into them.
+        // Operand 0 becomes operand 1 with its sign changed, and cleared; and operand 1
+        // rounded to an integer as the control word's rounding says.
+        NegateFloat,
+        AbsoluteFloat,
+        RoundFloat,
+        // Operand 0 becomes the general register operand 1's Width bits, a signed integer
+        // of 16, 32 or 64, which every f80 holds exactly.
+        ConvertIntegerToFloat,
+        // The general register operand 0's Width bits, 32 or 64, become operand 1
+        // truncated toward zero: the most negative value for a NaN or one out of range.
+        // Only where the processor has FISTTP, HostFeatures::SSE3.
+        TruncateFloat,
+        // The flags become those of operand 0 against operand 1, as CompareSingles'.
+        CompareFloats,
+        // Operand 0 becomes the 10 bytes of memory operand 1; and the 10 bytes of memory
+        // operand 0 become operand 1.
+        LoadFloat,
+        StoreFloat,
+        // Of the x87 stack, which Stacking makes those of. Memory operand 0's Width bits
+        // are pushed, an f80 or an f32 or f64 made one; and the top is popped into them,
+        // rounded to an f32 or f64 as the control word's rounding says.
         PushFloat,
         PopFloat,
         // The top is popped, and the new top becomes itself and the old one added and so
@@ -246,8 +265,20 @@ namespace bjit::lower::amd64
         SubtractStack,
         MultiplyStack,
         DivideStack,
-        // The top becomes its square root, rounded so.
+        // The top becomes its square root, rounded so; itself with its sign changed, and
+        // cleared; and itself rounded to an integer.
         SquareRootStack,
+        NegateStack,
+        AbsoluteStack,
+        RoundStack,
+        // Memory operand 0's Width bits, a signed integer, are pushed; and the top is
+        // popped into them, truncated toward zero.
+        PushInteger,
+        PopTruncated,
+        // The flags become those of the top against the one below it, and the top is
+        // popped; and the top is popped, and is nothing's.
+        CompareStack,
+        DropStack,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
