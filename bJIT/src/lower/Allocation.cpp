@@ -21,6 +21,9 @@ namespace bjit::lower
         // Of Place::Slot: none yet.
         constexpr std::uint32_t NoSlot = UINT32_MAX;
 
+        // Of Allocation's home numbers: none.
+        constexpr std::uint32_t NoHome = UINT32_MAX;
+
         // Which register of the host's a virtual register is in, if any.
         enum class Holder : std::uint8_t
         {
@@ -46,16 +49,18 @@ namespace bjit::lower
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, Block& to) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
                 m_Targeted(targeted),
                 m_Kept(kept),
+                m_Borrowed(borrowed),
                 m_To(to),
                 m_Out(to),
                 m_Places(from.Registers.size()),
-                m_NextCall(from.Instructions.size() + 1, UINT32_MAX)
+                m_NextCall(from.Instructions.size() + 1, UINT32_MAX),
+                m_EndsIn(from.Registers.size(), NoHome)
             {
                 for (std::size_t index = from.Instructions.size(); index-- > 0;)
                 {
@@ -64,6 +69,20 @@ namespace bjit::lower
                 for (std::size_t held = 0; held < RegisterClassCount; held++)
                 {
                     m_Occupants[held].assign(host.Temporaries[held].size(), NoRegister);
+                }
+                for (const Instruction& instruction : from.Instructions)
+                {
+                    const Operand& to = instruction.Operands[0];
+                    const Operand& copied = instruction.Operands[1];
+                    if (instruction.Kind != InstructionKind::Copy || to.Kind != OperandKind::Host || copied.Kind != OperandKind::Virtual || m_EndsIn[copied.Virtual] != NoHome)
+                    {
+                        continue;
+                    }
+                    const auto home = std::ranges::find(host.Homes, to.Host, &Home::Register);
+                    if (home != host.Homes.end())
+                    {
+                        m_EndsIn[copied.Virtual] = static_cast<std::uint32_t>(home - host.Homes.begin());
+                    }
                 }
             }
 
@@ -601,9 +620,57 @@ namespace bjit::lower
                 return std::nullopt;
             }
 
+            // A home the register may be in from here to where it is last read, though its
+            // value does not end there: nothing needs the home's guest value meanwhile, no
+            // other virtual register is it, no call is between, and no instruction names it
+            // up to that read, nor writes before it a virtual register whose first copy to
+            // a home is to it.
+            std::optional<HostRegister> borrowable(std::uint32_t reg) const
+            {
+                const std::uint32_t last = m_Liveness.LastRead[reg];
+                if (!m_Borrowed || last == NeverRead || last <= m_Index || m_NextCall[m_Index] <= last)
+                {
+                    return std::nullopt;
+                }
+                for (std::size_t index = 0; index < m_Host.Homes.size(); index++)
+                {
+                    const HostRegister home = m_Host.Homes[index].Register;
+                    if (!isAlias(home, classOf(reg)) || !m_Liveness.homeFree(index, m_Index, last - 1) || std::ranges::any_of(m_Aliases, [&](std::uint32_t other)
+                    {
+                        return other != reg && m_Places[other].Register == home;
+                    }))
+                    {
+                        continue;
+                    }
+                    bool named = false;
+                    for (std::uint32_t at = m_Index; at <= last && !named; at++)
+                    {
+                        const Instruction& instruction = m_From.Instructions[at];
+                        for (std::uint32_t i = 0; i < instruction.OperandCount && !named; i++)
+                        {
+                            const Operand& operand = instruction.Operands[i];
+                            named = operand.Kind == OperandKind::Host && operand.Host == home;
+                            named = named || (at < last && operand.Kind == OperandKind::Virtual && operand.Virtual != reg && writes(operand.Access) && m_EndsIn[operand.Virtual] == index);
+                            if (operand.Kind == OperandKind::Memory)
+                            {
+                                forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                                {
+                                    named = named || (!address.Virtual && address.Host == home);
+                                });
+                            }
+                        }
+                    }
+                    if (!named)
+                    {
+                        return home;
+                    }
+                }
+                return std::nullopt;
+            }
+
             // The named register in a register of its own with its value, to read and to
-            // write; or without it, to write only. The register is a temporary, or the
-            // home the value ends in.
+            // write; or without it, to write only. The register is a temporary, the home
+            // the value ends in, or one borrowable.
             Problem own(std::uint32_t reg, bool read)
             {
                 Place& place = m_Places[reg];
@@ -617,7 +684,12 @@ namespace bjit::lower
                 }
                 const Place before = place;
                 release(reg);
-                if (!take(reg))
+                if (const std::optional<HostRegister> home = borrowable(reg))
+                {
+                    alias(reg, *home);
+                    m_Places[reg].Stored = before.Stored;
+                }
+                else if (!take(reg))
                 {
                     return "the host has too few temporaries of the register's class";
                 }
@@ -627,7 +699,10 @@ namespace bjit::lower
                 }
                 if (before.In == Holder::Home)
                 {
-                    m_Out.copy(hostOperand(place.Register, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                    if (before.Register != place.Register)
+                    {
+                        m_Out.copy(hostOperand(place.Register, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                    }
                     return std::nullopt;
                 }
                 if (!before.Stored)
@@ -933,11 +1008,16 @@ namespace bjit::lower
             bool m_Targeted;
             // Whether a value stays in a register a call keeps across the call.
             bool m_Kept;
+            // Whether a value may be in a home it does not end in.
+            bool m_Borrowed;
             Block& m_To;
             Builder m_Out;
             std::vector<Place> m_Places;
             // By an instruction's number: the first call at or after it, or none.
             std::vector<std::uint32_t> m_NextCall;
+            // By a virtual register's number: the home its first copy to one is to, by the
+            // home's number, or NoHome.
+            std::vector<std::uint32_t> m_EndsIn;
             // For each register class, the virtual register in each of its temporaries.
             std::array<std::vector<std::uint32_t>, RegisterClassCount> m_Occupants;
             // The virtual registers that are homes.
@@ -953,11 +1033,11 @@ namespace bjit::lower
         };
     }
 
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept)
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed)
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, targeted, kept, placed.Code);
+        Allocation allocation(block, host, liveness, targeted, kept, borrowed, placed.Code);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));

@@ -40,7 +40,12 @@ namespace bjit::lower
     // temporary where one is free, and a virtual register read after a call takes such
     // a temporary by choice. Without it, nothing is in a temporary across a call.
     //
+    // With borrowed, a virtual register that would take a temporary takes a home where
+    // nothing needs the home's guest value from where the register is written to where
+    // it is last read, nothing else names the home in between, and no virtual register
+    // written in between ends in it: LoweringOptimization::Borrowed.
+    //
     // A spill slot is a virtual register's own, and the frame has slots only for those
     // that are ever stored. The instructions added are copies, which leave the flags.
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true);
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true, bool borrowed = true);
 }

@@ -251,11 +251,17 @@ namespace bjit
         // exit, which stores it, as a directly translated block's fault does. Without
         // it, each such landing is the block's own code that stores it.
         Landings = 1u << 25,
+        // A value in a home rather than a temporary, where the home's guest value is
+        // needed by nothing over the value's life, nothing else names the home then, and
+        // no value made then ends in it: the direct translator's scratch registers are
+        // so the guest's own, whose instructions the host encodes shorter. Without it,
+        // a value is in a home only where it ends there.
+        Borrowed = 1u << 26,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;
