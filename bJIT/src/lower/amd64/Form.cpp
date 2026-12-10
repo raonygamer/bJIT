@@ -1264,6 +1264,72 @@ namespace bjit::lower::amd64
             }
         }
 
+        // RAX and RDX, which div and idiv divide in: the guest's EAX's and EDX's homes,
+        // whose values allocation moves elsewhere before the division writes them. Moved
+        // in and out by host movs, which allocation sees write and read the registers: a
+        // copy into a home would be the guest's value, and one out of it an alias.
+        constexpr HostRegister QuotientRegister{ RegisterClass::General, 0 };
+        constexpr HostRegister RemainderRegister{ RegisterClass::General, 2 };
+
+        // Whether the host divides it as the handler does: unsigned in 32 or 64 bits, an
+        // i16 among them zero-extended; signed only of a type of its own width.
+        template <bool Signed>
+        bool dividesWhole(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            return type == bil::Type::I32 || type == bil::Type::I64 || (!Signed && type == bil::Type::I16);
+        }
+
+        // div or idiv in RDX and RAX. Where the handler stops, the form stops too, before
+        // the division: a zero divisor, and of a signed one the least value by -1, the one
+        // value whose negation overflows.
+        template <bool Signed, bool Remainder>
+        void expandDivide(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint8_t width = computedWidth(source.Code.Operations[index].DataType);
+            const Operand divisor = operandOf(source, index, 1, target);
+            const std::uint32_t nonzero = target.Out.label();
+            target.Out.host(codeOf(Code::Test), width, { divisor, divisor }, index);
+            target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::NotEqual), NoWidth, { labelOperand(nonzero) }, index, NoRegister);
+            exitStopping(source, index, target, StopReason::Fault, FaultKind::Arithmetic);
+            target.Out.bind(nonzero);
+            if constexpr (Signed)
+            {
+                const std::uint32_t fits = target.Out.label();
+                target.Out.host(codeOf(Code::Compare), width, { divisor, immediateOperand(-1) }, index);
+                target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::NotEqual), NoWidth, { labelOperand(fits) }, index, NoRegister);
+                const std::uint32_t negated = target.Out.add(source.Code.Operations[index].DataType);
+                target.Out.copy(virtualOperand(negated, Access::Write), operandOf(source, index, 0, target), index);
+                target.Out.host(codeOf(Code::Neg), width, { virtualOperand(negated, Access::ReadWrite) }, index);
+                target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::NotOverflow), NoWidth, { labelOperand(fits) }, index, NoRegister);
+                exitStopping(source, index, target, StopReason::Fault, FaultKind::Arithmetic);
+                target.Out.bind(fits);
+            }
+            // The guest state RAX and RDX are homes of, in the context while they divide.
+            const Host& host = source.Target;
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                if (host.Homes[part].Register == QuotientRegister || host.Homes[part].Register == RemainderRegister)
+                {
+                    bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, index);
+                    target.Held.Home[part] = false;
+                }
+            }
+            target.Out.host(codeOf(Code::Mov), width, { hostOperand(QuotientRegister, Access::Write), operandOf(source, index, 0, target) }, index);
+            if constexpr (Signed)
+            {
+                target.Out.host(codeOf(Code::SignIntoHigh), width, { hostOperand(RemainderRegister, Access::Write), hostOperand(QuotientRegister, Access::Read) }, index);
+            }
+            else
+            {
+                target.Out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(RemainderRegister, Access::Write), immediateOperand(0) }, index);
+            }
+            target.Out.host(codeOf(Signed ? Code::DivideSigned : Code::DivideUnsigned), width, { hostOperand(RemainderRegister, Access::ReadWrite), hostOperand(QuotientRegister, Access::ReadWrite), divisor }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::Mov), width, { virtualOperand(result, Access::Write), hostOperand(Remainder ? RemainderRegister : QuotientRegister, Access::Read) }, index);
+            settle(target.Out, host, target.Edge, target.Held, index);
+        }
+
         // BT of a bit a register numbers: the flags before, operand 2, read as its own.
         bool testsBitByRegister(const CoverSource& source, std::uint32_t index)
         {
@@ -2776,6 +2842,10 @@ namespace bjit::lower::amd64
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf, ConditionRead, ConditionLeft::None } };
+        constexpr Form DivUnsignedFormTable[] = { { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, false> } };
+        constexpr Form DivSignedFormTable[] = { { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, false> } };
+        constexpr Form RemUnsignedFormTable[] = { { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, true> } };
+        constexpr Form RemSignedFormTable[] = { { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, true> } };
         constexpr Form FaultIfFormTable[] = { { "test, je, stop", ThreeInstructions, &matchesExit, &expandFaultIf, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitFormTable[] = { DispatchedExitForm };
         constexpr Form StopFormTable[] = { StopForm };
@@ -2994,6 +3064,10 @@ namespace bjit::lower::amd64
             at(bil::Opcode::LessEqualSigned) = LessEqualSignedFormTable;
             at(bil::Opcode::Select) = SelectFormTable;
             at(bil::Opcode::Mul) = MulFormTable;
+            at(bil::Opcode::DivUnsigned) = DivUnsignedFormTable;
+            at(bil::Opcode::DivSigned) = DivSignedFormTable;
+            at(bil::Opcode::RemUnsigned) = RemUnsignedFormTable;
+            at(bil::Opcode::RemSigned) = RemSignedFormTable;
             at(bil::Opcode::PopCount) = PopCountFormTable;
             at(bil::Opcode::ShiftLeft) = ShiftLeftFormTable;
             at(bil::Opcode::ShiftRight) = ShiftRightFormTable;

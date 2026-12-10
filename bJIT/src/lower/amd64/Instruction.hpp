@@ -404,6 +404,14 @@ namespace bjit::lower::amd64
         BitTestPassing,
         // BitTestPassing of the bit a register numbers, modulo 32.
         BitTestPassingBy,
+        // RDX, operand 0, and RAX, operand 1, become the quotient's remainder and the
+        // quotient of the two by operand 2, unsigned and signed; the flags unspecified.
+        // Operand 2 is not zero, and a signed quotient fits.
+        DivideUnsigned,
+        DivideSigned,
+        // RDX, operand 0, becomes RAX's, operand 1's, sign in each of its Width bits: cdq,
+        // and cqo.
+        SignIntoHigh,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,

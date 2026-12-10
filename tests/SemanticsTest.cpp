@@ -435,6 +435,20 @@ namespace bjit::tests
             {
                 a.idiv(x86::ecx);
             });
+            // The least i64 by -1, whose quotient is no i64 either.
+            expectFault("idiv ecx of the least i64", { 0, 0, 0xFFFFFFFF, 0x80000000 }, [](A& a)
+            {
+                a.idiv(x86::ecx);
+            });
+            // A divisor in the registers the division writes.
+            expect("div eax", { 7, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.div(x86::eax);
+            }, { { 1, 0, 0, 0 }, 0, 0, 0 });
+            expect("idiv eax", { 0xFFFFFFF9, 0, 0, 0xFFFFFFFF }, 0, [](A& a)
+            {
+                a.idiv(x86::eax);
+            }, { { 1, 0, 0, 0 }, 0, 0, 0 });
             // With the flags written after them, the host's own division.
             expect("div ecx, then cmp", { 0x00000005, 0, 7, 0x00000001 }, 0, [](A& a)
             {

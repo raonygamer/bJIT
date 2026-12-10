@@ -279,6 +279,9 @@ namespace bjit::lower::amd64
             x86::Inst::kIdRor,
             x86::Inst::kIdBt,
             x86::Inst::kIdBt,
+            x86::Inst::kIdDiv,
+            x86::Inst::kIdIdiv,
+            x86::Inst::kIdCdq,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
@@ -1343,7 +1346,12 @@ namespace bjit::lower::amd64
                 {
                     return std::format("{} has condition {}, which is not amd64's", known.Name, instruction.FlagCondition);
                 }
-                const InstId encoded = conditioned != nullptr ? conditioned(static_cast<x86::CondCode>(instruction.FlagCondition)) : InstructionTable[instruction.Code];
+                InstId encoded = conditioned != nullptr ? conditioned(static_cast<x86::CondCode>(instruction.FlagCondition)) : InstructionTable[instruction.Code];
+                // RAX's sign into RDX's 64 bits: cqo, cdq's other width.
+                if (instruction.Code == codeOf(Code::SignIntoHigh) && instruction.Width == 64)
+                {
+                    encoded = x86::Inst::kIdCqo;
+                }
                 const std::uint32_t start = offset();
                 // The one whose encoding names its one operand twice: a register cleared
                 // by itself.
