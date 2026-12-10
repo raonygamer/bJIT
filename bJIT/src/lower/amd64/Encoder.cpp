@@ -1676,7 +1676,21 @@ namespace bjit::lower::amd64
                 {
                     m_Assembler.short_();
                 }
-                if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
+                if (const std::optional<bool> stored = accumulatorAbsolute(instruction))
+                {
+                    // MOV between AL, AX or EAX and a guest address alone: its 32 bits after
+                    // the opcode, which the address size prefix has the processor
+                    // zero-extend, as the direct translator encodes it.
+                    if (instruction.Width == 16)
+                    {
+                        m_Assembler.embed_uint8(0x66);
+                    }
+                    m_Assembler.embed_uint8(0x67);
+                    m_Assembler.embed_uint8(static_cast<std::uint8_t>((*stored ? 0xA2 : 0xA0) + (instruction.Width == 8 ? 0 : 1)));
+                    const Operand& memory = instruction.Operands[*stored ? 0 : 1];
+                    m_Assembler.embed_uint32(static_cast<std::uint32_t>(memory.Memory.Displacement));
+                }
+                else if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
                 }
@@ -1691,6 +1705,33 @@ namespace bjit::lower::amd64
                     m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
                     m_Landings.push_back(instruction.Landing);
                     m_Named[instruction.Landing] = true;
+                }
+                return std::nullopt;
+            }
+
+            // Of a MOV between the accumulator, AL, AX or EAX, and the guest's memory at an
+            // address alone: whether it stores there. None of any other instruction.
+            std::optional<bool> accumulatorAbsolute(const Instruction& instruction) const
+            {
+                if (instruction.Code != codeOf(Code::Mov) || instruction.OperandCount != 2 || (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32) || m_Environment.Based)
+                {
+                    return std::nullopt;
+                }
+                const auto accumulator = [](const Operand& operand)
+                {
+                    return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::General && operand.Host.Number == 0;
+                };
+                const auto absolute = [](const Operand& operand)
+                {
+                    return operand.Kind == OperandKind::Memory && operand.Memory.Guest && operand.Memory.Absolute;
+                };
+                if (absolute(instruction.Operands[0]) && accumulator(instruction.Operands[1]))
+                {
+                    return true;
+                }
+                if (accumulator(instruction.Operands[0]) && absolute(instruction.Operands[1]))
+                {
+                    return false;
                 }
                 return std::nullopt;
             }

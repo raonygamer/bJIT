@@ -2115,12 +2115,18 @@ namespace bjit::lower::amd64
             return bil::isIn(operation.DataType, bil::IntegerTypeMask) && operation.Immediate == 0 && (bits == 8 || bits == 16) && bits < bil::bitWidth(operation.DataType);
         }
 
+        // A constant part is the mov's immediate.
         void expandInsertLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const auto bits = static_cast<std::uint8_t>(source.Code.Operations[index].Auxiliary);
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
-            target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), readOf(source, index, 1, bits, target) }, index);
+        }
+
+        std::uint8_t insertLowImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return immediateAt(source, index, 1, source.Code.Operations[index].Auxiliary) ? SecondImmediate : std::uint8_t{ 0 };
         }
 
         // The value with the field's bits cleared, and the part's low bits, alone at the
@@ -3134,7 +3140,7 @@ namespace bjit::lower::amd64
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
-        constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
+        constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow, NoConditionRead, ConditionLeft::None, &insertLowImmediates }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
         constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.

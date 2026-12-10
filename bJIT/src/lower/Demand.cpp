@@ -17,6 +17,32 @@ namespace bjit::lower
 {
     namespace
     {
+        // Whether a flagsof of the sum or the difference at is of its operands, as an
+        // addition's, a subtraction's, an increment's or a decrement's.
+        bool flagsTaken(const bil::Block& code, std::uint32_t at)
+        {
+            const bil::Operation& computed = code.Operations[at];
+            if (computed.Code != bil::Opcode::Add && computed.Code != bil::Opcode::Sub)
+            {
+                return false;
+            }
+            for (std::size_t later = at + 1; later < code.Operations.size(); later++)
+            {
+                const bil::Operation& operation = code.Operations[later];
+                if (operation.Code != bil::Opcode::FlagsOf || bil::widthOf(operation.Auxiliary) != computed.DataType || operation.Operands[0] != computed.Operands[0])
+                {
+                    continue;
+                }
+                const bil::FlagsKind kind = bil::kindOf(operation.Auxiliary);
+                const bool stepped = kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement;
+                if (stepped || ((kind == bil::FlagsKind::Add || kind == bil::FlagsKind::Sub) && operation.Operands[1] == computed.Operands[1]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // The address the value is, as an access folds it: the constants added to it, an
         // addition of two values under them, and a left shift of 1 to 3 bits of one of
         // those, or under the constants where nothing is added, each of 32 bits, its
@@ -27,11 +53,13 @@ namespace bjit::lower
         // register.
         Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded, bool scales = true)
         {
+            // But for a sum or a difference whose flags are taken too, which its own
+            // instruction leaves with it.
             const auto computes = [&](std::uint32_t at)
             {
                 const bil::Operation& operation = code.Operations[at];
                 const bool folds = operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub || operation.Code == bil::Opcode::ShiftLeft;
-                return folds && operation.DataType == bil::Type::I32 && chosen[at] != &GenericForm;
+                return folds && operation.DataType == bil::Type::I32 && chosen[at] != &GenericForm && !flagsTaken(code, at);
             };
             // Whether every user of the value at is one that folds it: an access, by its
             // address, or an addition or a subtraction of a constant of 32 bits. Folded

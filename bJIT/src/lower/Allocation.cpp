@@ -410,7 +410,8 @@ namespace bjit::lower
             // instruction to that copy, and the instruction does not need the home after
             // it writes it: it does not name the home, and no other virtual register still
             // read is the home; or it only writes the register, and only reads the home
-            // and what is in it here and nowhere after. An instruction of the host's with
+            // and what is in it here and nowhere after, but for one other read after,
+            // which goes to a free temporary first. An instruction of the host's with
             // more than one operand is one of the host's, which reads before it writes.
             // Read after the copy, it is read from the home, or where vacate moves it
             // before the home is written.
@@ -490,12 +491,21 @@ namespace bjit::lower
                         return std::nullopt;
                     }
                 }
+                // Another still read after it goes to a temporary first, where one is free:
+                // one at most.
+                bool moved = false;
                 for (const std::uint32_t other : m_Aliases)
                 {
-                    if (other != reg && m_Places[other].Register == home && needed(other) && (!readFirst || readAfter(other)))
+                    if (other == reg || m_Places[other].Register != home || !needed(other))
+                    {
+                        continue;
+                    }
+                    const bool movable = readFirst && !moved && freeTemporary(classOf(other), crosses(other)).has_value();
+                    if (!readFirst || (readAfter(other) && !movable))
                     {
                         return std::nullopt;
                     }
+                    moved = moved || readAfter(other);
                 }
                 return home;
             }
@@ -554,13 +564,21 @@ namespace bjit::lower
                 const Place before = m_Places[reg];
                 release(reg);
                 // The others that are the home are read no more, but where the instruction
-                // reads them before it writes the home.
+                // reads them before it writes the home; or they go to a free temporary.
                 for (std::size_t at = 0; at < m_Aliases.size();)
                 {
                     const std::uint32_t other = m_Aliases[at];
                     if (m_Places[other].Register != home || (needed(other) && !readAfter(other)))
                     {
                         at++;
+                        continue;
+                    }
+                    const std::optional<HostRegister> free = readAfter(other) ? freeTemporary(classOf(other), crosses(other)) : std::nullopt;
+                    if (free)
+                    {
+                        m_Out.copy(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), m_Operation);
+                        m_Aliases.erase(m_Aliases.begin() + static_cast<std::ptrdiff_t>(at));
+                        occupy(other, *free);
                         continue;
                     }
                     spill(other);
