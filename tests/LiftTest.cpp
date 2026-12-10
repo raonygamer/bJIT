@@ -229,7 +229,7 @@ namespace bjit::tests
                 BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
                 if (!stop || stop->Reason != StopReason::ThreadExit)
                 {
-                    std::println(stderr, "{} [{}]: native run did not finish", name, set);
+                    std::println(stderr, "{} [{}]: native run did not finish: {}", name, set, stop ? std::format("stop {} at {:08X}", static_cast<std::uint32_t>(stop->Reason), stop->Registers.EIP) : stop.error().Message);
                     continue;
                 }
                 Outcome native;

@@ -390,6 +390,16 @@ namespace bjit::lower::amd64
         // Operand 0 becomes operand 1 shifted left by the immediate operand 2, 1 to 3
         // bits, the flags left as they were: LEA of a scaled index.
         ScaleAddress,
+        // As ShiftLeft, ShiftRight, ShiftRightArithmetic, RotateLeft, RotateRight and
+        // BitTest, reading the flags before: what the instruction leaves of
+        // them, or leaves unspecified as the processor chooses, is of those. A flagsof's,
+        // which the interpreter computes so, on the flags before.
+        ShiftLeftPassing,
+        ShiftRightPassing,
+        ShiftRightArithmeticPassing,
+        RotateLeftPassing,
+        RotateRightPassing,
+        BitTestPassing,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,

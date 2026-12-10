@@ -1180,6 +1180,52 @@ namespace bjit::lower::amd64
             }
         }
 
+        std::optional<std::uint64_t> knownOperand(const CoverSource& source, std::uint32_t index, std::uint32_t position);
+
+        // Whether it is a flagsof of Kind of 32 bits, whose operand 1 the block has known:
+        // a count, or a bit's number, the instruction holds as an immediate. A shift's or
+        // a rotate's by a count that is zero modulo 32 is the flags before, which the
+        // lifter leaves as they are.
+        template <bil::FlagsKind Kind>
+        bool computesFlagsByConstant(const CoverSource& source, std::uint32_t index)
+        {
+            const std::optional<std::uint64_t> known = knownOperand(source, index, 1);
+            const bool counted = Kind != bil::FlagsKind::BitTest;
+            return computesFlags<Kind>(source, index) && flagsWidth(source, index) == HalfWidth && known && (!counted || (*known & 31) != 0);
+        }
+
+        // A flagsof the interpreter computes by the host's instruction, on the flags before:
+        // Instruction on operand 0, on a copy of it where the instruction writes it, and
+        // operand 1's constant modulo 32, the flags before, operand 2, read as its own.
+        template <Code Instruction>
+        void expandPassingFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const Operand count = immediateOperand(static_cast<std::int64_t>(*knownOperand(source, index, 1) & 31));
+            const std::uint32_t before = target.RegisterOf[source.Code.Operations[index].Operands[2]];
+            if constexpr (Instruction == Code::BitTestPassing)
+            {
+                target.Out.passing(before, flags, codeOf(Instruction), HalfWidth, { operandOf(source, index, 0, target), count }, index);
+            }
+            else
+            {
+                const std::uint32_t computed = target.Out.add(bil::Type::I32);
+                target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+                target.Out.passing(before, flags, codeOf(Instruction), HalfWidth, { virtualOperand(computed, Access::ReadWrite), count }, index);
+            }
+        }
+
+        // A count or a bit's number its instruction holds: operand 1, which then has no
+        // register, known through a zero extension or not.
+        std::uint8_t countImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[1]].Code == bil::Opcode::Const ? SecondImmediate : std::uint8_t{ 0 };
+        }
+
         // What a flagsof of two operands takes as an immediate: operand 1, in its bits.
         std::uint8_t flagsImmediates(const CoverSource& source, std::uint32_t index)
         {
@@ -2556,7 +2602,13 @@ namespace bjit::lower::amd64
             { "copy, sbb", TwoInstructions, &computesFlags<bil::FlagsKind::SubWithBorrow>, &expandComputedFlags<Code::SubBorrow, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, inc", TwoInstructions, &computesFlags<bil::FlagsKind::Increment>, &expandComputedFlags<Code::Increment, 1, true> },
             { "copy, dec", TwoInstructions, &computesFlags<bil::FlagsKind::Decrement>, &expandComputedFlags<Code::Decrement, 1, true> },
-            { "copy, neg", TwoInstructions, &computesFlags<bil::FlagsKind::Negate>, &expandComputedFlags<Code::Neg, 1, false> }
+            { "copy, neg", TwoInstructions, &computesFlags<bil::FlagsKind::Negate>, &expandComputedFlags<Code::Neg, 1, false> },
+            { "copy, shl", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::ShiftLeft>, &expandPassingFlags<Code::ShiftLeftPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "copy, shr", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::ShiftRight>, &expandPassingFlags<Code::ShiftRightPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "copy, sar", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::ShiftRightArithmetic>, &expandPassingFlags<Code::ShiftRightArithmeticPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "copy, rol", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateLeft>, &expandPassingFlags<Code::RotateLeftPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "copy, ror", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateRight>, &expandPassingFlags<Code::RotateRightPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "bt", OneInstruction, &computesFlagsByConstant<bil::FlagsKind::BitTest>, &expandPassingFlags<Code::BitTestPassing>, NoConditionRead, ConditionLeft::None, &countImmediates }
         };
         constexpr Form ConditionFormTable[] = { { "setcc", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandCondition, NoConditionRead, ConditionLeft::Own } };
         constexpr Form FlagBitFormTable[] = { { "setcc", TwoInstructions, &readsConditionFlag, &expandFlagBit, NoConditionRead, ConditionLeft::Own } };

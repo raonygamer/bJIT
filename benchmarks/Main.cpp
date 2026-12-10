@@ -42,7 +42,7 @@ namespace bjit::benchmarks
             std::uint32_t Passes = 5;
             std::uint32_t Repeats = 3;
             // Runs only the micro kernels whose names contain it, and no macro program,
-            // where not empty.
+            // where not empty; "macro" runs the macro program alone.
             std::string Only;
             // Logs where lowered blocks differ from the interpreter, in builds with the log.
             bool Coherence = false;
@@ -259,7 +259,7 @@ namespace bjit::benchmarks
                 std::println("{:<24} {:>12} {:>12.3f} {:>10.3f} {:>10.1f}  {}", micro.Name, micro.Iterations, cold.Seconds * 1e3, best * 1e9 / micro.Iterations, micro.Iterations / best / 1e6, correct ? "ok" : "WRONG");
             }
 
-            if (!options.Only.empty())
+            if (!options.Only.empty() && options.Only != "macro")
             {
                 return failures == 0 ? 0 : 1;
             }

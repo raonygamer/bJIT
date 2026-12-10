@@ -4,6 +4,7 @@
 
 #include "bil/Builder.hpp"
 #include "bil/Interpreter.hpp"
+#include "bil/Printer.hpp"
 #include "bil/Verifier.hpp"
 #include "execute/ExecutionStubTable.hpp"
 #include "execute/ThreadContext.hpp"
@@ -3831,6 +3832,55 @@ namespace bjit::tests
             BJIT_CHECK(has(in, "bt.32") && has(in, " = sbb.32 ") && has(in, ", 0x5\n") && has(in, " = adc.32 "));
             const std::string plain = textOf(carrying(false), false);
             BJIT_CHECK(has(plain, "bt.32") && has(plain, " = sbb.32 ") && has(plain, " = adc.32 "));
+        });
+
+        const TestCase s_PassingFlagsAgree("The flags of a shift, a rotate and a bit test by a constant are the host instruction's on the flags before, as the interpreter's", []
+        {
+            BothWays both;
+            // Each of 32 bits, on EAX and a constant, the flags before the context's.
+            const auto blockOf = [](bil::FlagsKind kind, std::uint32_t constant)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value value = b.getState(lift::slots::EAX);
+                const bil::Value other = b.constant(bil::Type::I32, constant);
+                const bil::Value before = b.getState(lift::slots::Status);
+                b.setState(lift::slots::Status, b.flagsOf(kind, { value, other }, bil::definitionOf(kind).TakesFlags ? std::optional(before) : std::nullopt));
+                b.jump(0x12000);
+                return block;
+            };
+            constexpr std::array<bil::FlagsKind, 6> ConstantKindTable = { bil::FlagsKind::ShiftLeft, bil::FlagsKind::ShiftRight, bil::FlagsKind::ShiftRightArithmetic, bil::FlagsKind::RotateLeft, bil::FlagsKind::RotateRight, bil::FlagsKind::BitTest };
+            constexpr std::array<std::uint32_t, 4> ConstantTable = { 1, 7, 31, 33 };
+            constexpr std::array<std::uint32_t, 5> ValueTable = { 0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678 };
+            // No status bit set, and all of them.
+            constexpr std::array<std::uint32_t, 2> BeforeTable = { 0x202, 0x202 | bil::StatusMask };
+            const auto run = [&](const bil::Block& block, std::uint32_t value)
+            {
+                for (const std::uint32_t before : BeforeTable)
+                {
+                    ThreadContext start = startingState();
+                    start.EFLAGS = before;
+                    start.GPR[lift::slots::EAX] = value;
+                    const std::optional<std::string> difference = both.difference(block, start, amd64::forms(), AllFormed);
+                    if (difference)
+                    {
+                        std::fputs(std::format("{:08X} before {:03X}: {}\n{}\n", value, before, *difference, bil::print(block)).c_str(), stderr);
+                    }
+                    BJIT_CHECK(!difference);
+                }
+            };
+            for (const bil::FlagsKind kind : ConstantKindTable)
+            {
+                for (const std::uint32_t constant : ConstantTable)
+                {
+                    const bil::Block block = blockOf(kind, constant);
+                    for (const std::uint32_t value : ValueTable)
+                    {
+                        run(block, value);
+                    }
+                }
+            }
         });
 
         const TestCase s_FusesFlags("A carry, an overflow and a comparison with zero read the flags of the instruction that computed what they are of, where it computes in the type's own bits", []

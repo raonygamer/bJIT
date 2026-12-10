@@ -286,6 +286,12 @@ linked jump. Where it went otherwise than planned:
 
   rep movsd stays twice its cost before the flags step (64), and the macro program 21%
   over its 23.9: REP whole, step 6, is what is left of it.
+- The flags of a shift, a rotate and a bit test by a constant, of 32 bits, are the host
+  instruction's on the flags before, as the interpreter computes them, so the forms run
+  it in place of calling the interpreter's flagsof (the `forms` switch). IMUL's are not:
+  the host keeps SF, ZF, AF and PF from the flags before, which the interpreter takes as
+  zero, so it stays with the interpreter until its flags take the ones before. The
+  macro program, release, lowered, three runs each: 24.9 to 17.2 ms a pass (-31%).
 
 ## 2. Calls and returns
 
