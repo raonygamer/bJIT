@@ -91,8 +91,14 @@ namespace bjit::tests
             Recompiler recompiler = loadCode(s_Add);
             recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
+                asmjit::x86::Assembler* const assembler = emitter.assemblerOf<asmjit::x86::Assembler>();
+                BJIT_CHECK(emitter.backend() == Backend::amd64 && assembler != nullptr);
+                if (assembler == nullptr)
+                {
+                    return false;
+                }
                 const asmjit::x86::Gp eax = emitter.hostRegister(ZYDIS_REGISTER_EAX);
-                emitter.assembler().imul(eax, eax, 10);
+                assembler->imul(eax, eax, 10);
                 return true;
             }));
             const auto stop = run(recompiler);
@@ -120,7 +126,12 @@ namespace bjit::tests
             Recompiler recompiler = loadCode(s_Return);
             recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
-                emitter.assembler().mov(emitter.hostRegister(ZYDIS_REGISTER_EAX), 9);
+                asmjit::x86::Assembler* const assembler = emitter.assemblerOf<asmjit::x86::Assembler>();
+                if (assembler == nullptr)
+                {
+                    return false;
+                }
+                assembler->mov(emitter.hostRegister(ZYDIS_REGISTER_EAX), 9);
                 emitter.returnFromFunction(0);
                 return true;
             }));

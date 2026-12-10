@@ -94,7 +94,8 @@ A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of guest inst
 
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
 - Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits. Where it declines, the instructions are translated as they are.
-- Rules apply on amd64 hosts.
+- The emitter says which backend the translation is for (`bjit::Backend`, amd64 or aarch64) and hands its assembler as a `bjit::BackendAssembler`, a `std::variant` of AsmJit's x86 and a64 assemblers: a rule emits for the backends it knows and declines the others. Magnum's rewrites are emitted the same way.
+- Rules apply on amd64 hosts; aarch64 translates without them until its emitter has helpers of its own.
 - Rules are added and removed at any time with `addTranslationRule` and `removeTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.

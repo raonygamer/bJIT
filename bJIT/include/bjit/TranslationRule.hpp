@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bjit/Backend.hpp>
 #include <bjit/Memory.hpp>
 
 #include <Zydis/Zydis.h>
@@ -83,20 +84,35 @@ namespace bjit
         ~TranslationContext() = default;
     };
 
-    // What a translation rule emits a translation with, at the instructions it took.
+    // What a translation rule emits a translation with, at the instructions it took: the
+    // backend's assembler, which emits the backend's code. A rule emits for the backends
+    // it knows, and declines the others.
     //
-    // The code runs as translated code does: the guest's EAX to EDI in the host's 32-bit
-    // registers, zero-extended, but for ESP, which is in R9 (with based memory, ESP plus
-    // the base); R15 holds the thread's context, and R12 the base where memory is based.
-    // The code may use R11, R13 and R14 and XMM8 to XMM15 as it likes, and R12 where
-    // memory is not based; it changes the guest's registers, memory and flags as the
+    // On amd64, the code runs as translated code does: the guest's EAX to EDI in the host's
+    // 32-bit registers, zero-extended, but for ESP, which is in R9 (with based memory, ESP
+    // plus the base); R15 holds the thread's context, and R12 the base where memory is
+    // based. The code may use R11, R13 and R14 and XMM8 to XMM15 as it likes, and R12
+    // where memory is not based; it changes the guest's registers, memory and flags as the
     // instructions it translates would, and no other register. The host's stack is RSP,
     // which holds return frames: the code may push and pop on it, leaving it as it found
     // it. MXCSR and the x87 control word are the guest's.
     class TranslationEmitter : public TranslationContext
     {
     public:
-        virtual asmjit::x86::Assembler& assembler() noexcept = 0;
+        // What the translation's code is, and the assembler it is emitted with, which holds
+        // the backend's alternative.
+        virtual Backend backend() const noexcept = 0;
+        virtual BackendAssembler assembler() noexcept = 0;
+
+        // The assembler, of type Emitter: asmjit's x86 one where the backend is amd64, its
+        // a64 one where it is aarch64; null where it is the other's.
+        template <typename Emitter>
+        Emitter* assemblerOf() noexcept
+        {
+            return bjit::assemblerOf<Emitter>(assembler());
+        }
+
+        // amd64's, as the code above has the guest's state there; aarch64 has none yet.
 
         // The host register a guest general register is in, in the size given, from 8 to
         // 32 bits: ESP's is R9's low half.
@@ -150,10 +166,11 @@ namespace bjit
         virtual std::uint32_t match(const TranslationContext& context) const = 0;
 
         // Emits the translation of the count instructions match took, from the emitter's,
-        // as x86-64 code. Where the last ends the block, the translation ends it, through
+        // as code of the emitter's backend. Where the last ends the block, the translation ends it, through
         // jumpTo or returnFromFunction; elsewhere the block goes on after them, unless it
         // ends it. Returns false, having emitted nothing, where it has no translation of
-        // them, for the instructions to be translated as they are.
+        // them, for the instructions to be translated as they are, as for a backend it has
+        // no translation for.
         virtual bool translate(TranslationEmitter& emitter, std::uint32_t count) const = 0;
     };
 }

@@ -67,7 +67,8 @@ namespace bjit
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         const BlockEnd end = decode(entry, decoded);
         const std::vector<ZydisAccessedFlagsMask> live = flagsLiveAfter(decoded);
-        // Translation rules are x86-64 code; this host translates without them.
+        // Translation rules are handed amd64's emitter only (TranslationEmitter's helpers
+        // are amd64's); this backend translates without them until it has one of its own.
         static_cast<void>(m_Rules);
 
         CodeHolder code;

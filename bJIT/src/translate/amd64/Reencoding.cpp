@@ -247,14 +247,14 @@ namespace bjit::amd64translation
 
     Outcome BlockBuilder::rewritten()
     {
-        if (m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Rebuild && rebuildLoad())
+        if (m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Rebuild && m_Rewriter.rebuild(*m_Rewrite, m_Operands[0].reg.value, static_cast<std::int32_t>(m_Operands[1].mem.disp.value)))
         {
             return Outcome::Continue;
         }
         const Outcome outcome = reencode();
         if (outcome == Outcome::Continue && m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Stash)
         {
-            stashStore();
+            m_Rewriter.stash(*m_Rewrite, m_Index, m_Operands[1]);
         }
         return outcome;
     }

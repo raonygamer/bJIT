@@ -36,9 +36,14 @@ namespace bjit::amd64translation
             return m_Context.flagsLiveAfter(count);
         }
 
-        x86::Assembler& assembler() noexcept override
+        Backend backend() const noexcept override
         {
-            return m_Builder.assembler();
+            return Backend::amd64;
+        }
+
+        BackendAssembler assembler() noexcept override
+        {
+            return &m_Builder.assembler();
         }
 
         x86::Gp hostRegister(ZydisRegister reg) const override;

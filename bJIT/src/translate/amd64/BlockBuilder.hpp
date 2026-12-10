@@ -1,5 +1,6 @@
 #pragma once
 
+#include "magnum/Rewriter.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -25,8 +26,8 @@
 // where amd64/Registers.hpp keeps it. Most instructions are the guest's own, re-encoded for
 // the host (Reencoding.cpp); the stack's (Stack.cpp) and control flow's (ControlFlow.cpp)
 // are translated as translated code keeps the stack and goes from block to block; stores
-// mark the pages they write (WriteMarks.cpp); and Magnum's rewrites forward the stack's
-// stores to its loads (StackForwarding.cpp).
+// mark the pages they write (WriteMarks.cpp); and Magnum's rewrites, which forward the
+// stack's stores to its loads, are magnum::Rewriter's, given amd64's assembler.
 namespace bjit::amd64translation
 {
     using asmjit::AlignMode;
@@ -53,7 +54,8 @@ namespace bjit::amd64translation
             m_Based(based),
             m_Features(features),
             m_Spans(spans),
-            m_ReturnChecks(returnChecks)
+            m_ReturnChecks(returnChecks),
+            m_Rewriter(Backend::amd64, &assembler)
         {
         }
 
@@ -74,12 +76,12 @@ namespace bjit::amd64translation
 
         std::uint32_t stashedStores() const noexcept
         {
-            return m_StashedStores;
+            return m_Rewriter.stashedStores();
         }
 
         std::uint32_t rebuiltLoads() const noexcept
         {
-            return m_RebuiltLoads;
+            return m_Rewriter.rebuiltLoads();
         }
 
         // For translation rules: see TranslationEmitter.
@@ -365,19 +367,6 @@ namespace bjit::amd64translation
         // itself.
         void markRange(x86::Gp end, std::int32_t size);
 
-        // StackForwarding.cpp.
-
-        // Copies the value the store just wrote into its stash register. Moves between
-        // registers leave the guest's flags alone.
-        void stashStore();
-
-        // Builds the 16-byte load from the stash registers and 4-byte loads of the other
-        // lanes, which the host forwards from any store: lanes 0 and 1 are interleaved
-        // into the destination, lanes 2 and 3 into XMM10, which then fills its high
-        // half. Fails, before emitting anything, unless this translation stashed every
-        // lane the plan takes from a stash register.
-        bool rebuildLoad();
-
         x86::Assembler& m_Assembler;
         void* m_ExitStub;
         bool m_Based;
@@ -394,10 +383,6 @@ namespace bjit::amd64translation
         std::uint32_t m_Index = 0;
         const StackForwarding::Action* m_Rewrite = nullptr;
         MarkPlan m_Marks;
-        // Which instruction last stashed into each stash register, in this translation.
-        std::array<std::uint32_t, StackForwarding::StashRegisters> m_StashedBy{};
-        std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
-        std::uint32_t m_StashedStores = 0;
-        std::uint32_t m_RebuiltLoads = 0;
+        magnum::Rewriter m_Rewriter;
     };
 }

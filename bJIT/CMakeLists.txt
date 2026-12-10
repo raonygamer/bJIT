@@ -27,7 +27,9 @@ set(BJIT_SOURCES
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
+    src/magnum/Rewriter.cpp
     src/magnum/StackForwarding.cpp
+    src/magnum/amd64/Rewriter.cpp
     src/memory/AddressReservation.cpp
     src/memory/CommitMap.cpp
     src/memory/GuestArena.cpp
@@ -56,7 +58,6 @@ if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
         src/translate/amd64/Reencoding.cpp
         src/translate/amd64/RuleEmitter.cpp
         src/translate/amd64/Stack.cpp
-        src/translate/amd64/StackForwarding.cpp
         src/translate/amd64/WriteMarks.cpp
     )
 endif()

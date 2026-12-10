@@ -45,13 +45,10 @@ block()
         else()
             set(ASMJIT_STATIC ON)
         endif()
-        # The host's backend, and x86's, which guest code is: rules and tools emit it on
-        # any host.
-        if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-            set(ASMJIT_NO_FOREIGN ON)
-        else()
-            set(ASMJIT_NO_FOREIGN OFF)
-        endif()
+        # Both of bJIT's backends, amd64's and aarch64's, on any host: translation rules
+        # and Magnum are handed either assembler (bjit::BackendAssembler), and tools emit
+        # x86 code, which guest code is.
+        set(ASMJIT_NO_FOREIGN OFF)
         add_subdirectory("${BJIT_VENDOR_DIR}/asmjit" "${CMAKE_BINARY_DIR}/vendor/asmjit" EXCLUDE_FROM_ALL SYSTEM)
     endif()
 endblock()
