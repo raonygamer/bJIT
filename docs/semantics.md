@@ -251,6 +251,25 @@ Old assumptions are removed as each part lands, not kept beside the new ones.
   edge a jump. Measured on the release benchmark against direct, with the rest of the
   table.
 
+### Where it stands
+
+Done, bJIT b984434. The sse scalar loop's flags are `add`, `dec` and `jz`, the edge a
+linked jump. Where it went otherwise than planned:
+
+- Two flags values live at once are not recomputed: Settle reads the one it needs again
+  whole (PUSHFQ right after its writer) and restores it (POPFQ) before its reader. POPFQ
+  is slow, so what keeps the status standing matters more than the plan said.
+- What keeps it standing: plain markers leave the flags; labels and landings have the
+  flags every way to them has; a landing stores the status from its own flags value, so
+  an access needs no flags of its own; and forms that compute no flags take LEA and, with
+  BMI2, SHRX, the write marks included.
+- Open: a block that clobbers the host's flags without computing the status still
+  restores them at its exits. The release benchmark against the parent, lowered: alu
+  -29%, memory -35% and -46%, branch -48%, call -52%, rep movsd -81%, sse -17%; call
+  indirect +29% and the macro program +17%, both from that restore. A cheaper restore
+  (SAHF and an OF trick needs AH, which is EAX's home) or fewer clobbering forms are the
+  candidates.
+
 ## 2. Calls and returns
 
 `call target, continuation` and `ret` as operations, lowered to the host's CALL and RET
