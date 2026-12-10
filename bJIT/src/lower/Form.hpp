@@ -88,6 +88,9 @@ namespace bjit::lower
         // conditions of the flags its instruction leaves read those flags; else each
         // makes its own.
         bool Fuses = false;
+        // Whether a guest call is the host's, and its return the host's return,
+        // ExitCode::Call, CallIndirect and Return; else each is an exit as a jump's.
+        bool Calls = false;
         // The guest's status flags where the next instruction goes, and the offset of
         // their slot's home in the context: NoSlot where the layout has no such slot.
         StatusHeld& Status;
@@ -204,20 +207,28 @@ namespace bjit::lower
     // blocks. A host takes one by having it in its table, at the operation's opcode.
     bool matchesExit(const CoverSource& source, std::uint32_t index);
 
-    // A jump's: the linked exit for its target. A call's is the same, for the function it
-    // calls: the return address is guest state, pushed by the operations before it, and
-    // the return finds its block as any computed address's is found.
+    // A jump's: the linked exit for its target.
     void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
     inline constexpr Form LinkedJumpForm{ .Name = "linked jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit, .ConditionsRead = 0, .Left = ConditionLeft::None };
-    inline constexpr Form LinkedCallForm{ .Name = "linked call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedExit, .ConditionsRead = 0, .Left = ConditionLeft::None };
 
-    // An indirect branch's, an indirect call's and a return's: the address, the i32
-    // operand 0, copied to the host's exit target register, guest state brought to where
-    // the boundary has it at a linked exit, then the exit to a computed address.
+    // A call's: the exit by a call, ExitCode::Call, for the function it calls, where
+    // CoverTarget::Calls; else, and where it calls the address it returns to, which only
+    // pushes that, the linked exit, and the return finds its block as any computed
+    // address's is found. The return address is guest state, pushed by the operations
+    // before it, either way.
+    void expandLinkedCall(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    inline constexpr Form LinkedCallForm{ .Name = "linked call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandLinkedCall, .ConditionsRead = 0, .Left = ConditionLeft::None };
+
+    // An indirect branch's: the address, the i32 operand 0, copied to the host's exit
+    // target register, guest state brought to where the boundary has it at a linked exit,
+    // then the exit to a computed address. An indirect call's and a return's are the
+    // same, with the exit by a call to it and by a return where CoverTarget::Calls.
     void expandIndirectExit(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    void expandIndirectCall(const CoverSource& source, std::uint32_t index, CoverTarget& target);
+    void expandReturn(const CoverSource& source, std::uint32_t index, CoverTarget& target);
     inline constexpr Form IndirectJumpForm{ .Name = "indirect jump", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
-    inline constexpr Form IndirectCallForm{ .Name = "indirect call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
-    inline constexpr Form ReturnForm{ .Name = "return", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectExit };
+    inline constexpr Form IndirectCallForm{ .Name = "indirect call", .Cost = 1, .Matches = &matchesExit, .Expand = &expandIndirectCall };
+    inline constexpr Form ReturnForm{ .Name = "return", .Cost = 1, .Matches = &matchesExit, .Expand = &expandReturn };
 
     // An exit's, which nothing links: guest state brought to where the boundary has it at
     // an exit through the dispatcher, then that exit, for the operation's target.

@@ -108,6 +108,10 @@ namespace bjit
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
         // flagsLiveAtEntry for the block at entry; none are live where entry is bound.
         bool flagsLiveAt(Address entry) const;
+        // Where the code at entry writes every status flag before it reads one, within its
+        // block and calling nothing: the end of the last instruction that told it, so that
+        // what invalidates those instructions invalidates what was decided by them too.
+        std::optional<Address> flagsWrittenFrom(Address entry) const;
 
         // Whether Magnum's rewrites apply to this host's translations: amd64's only.
         static constexpr bool optimizes() noexcept

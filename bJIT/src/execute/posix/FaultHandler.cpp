@@ -91,12 +91,18 @@ namespace bjit
                 auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
                 // Return frames left by guest code that did not return ran out of host
                 // stack: they are dropped, down to the sentinel, and the write is made
-                // again. See ExecutionStubTable. Lowered code pushes none.
+                // again. See ExecutionStubTable. Lowered code reads the stack first where
+                // its frames and its calls' go, and reads it again so.
                 const std::uintptr_t stack = stackPointer(machine);
                 const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                 if (site->How == FaultSite::Resume::ExitStub && signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                 {
                     stackPointer(machine) = context->HostRSP - SentinelFrame;
+                    return;
+                }
+                if (site->How == FaultSite::Resume::Unwind)
+                {
+                    stackPointer(machine) = context->HostRSP - SentinelFrame - site->Below;
                     return;
                 }
                 // Directly translated code leaves by the exit stub, which stores the

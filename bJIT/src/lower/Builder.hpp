@@ -32,7 +32,7 @@ namespace bjit::lower
         void call(const GenericCall& call, std::optional<std::uint32_t> result, std::span<const std::uint32_t> operands, std::uint32_t operation);
 
         // An exit, for target where its code has one.
-        void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation, Address target = 0);
+        void exit(ExitCode code, ExitCondition condition, std::uint32_t operation = NoOperation, Address target = 0, Address returns = 0);
 
         // The exit that stops the thread as the record says.
         void stop(const StopRecord& record, std::uint32_t operation = NoOperation);

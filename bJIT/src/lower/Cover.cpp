@@ -442,20 +442,55 @@ namespace bjit::lower
         exitLinked(source, index, target, static_cast<Address>(source.Code.Operations[index].Immediate));
     }
 
+    void expandLinkedCall(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        const bil::Operation& operation = source.Code.Operations[index];
+        const auto to = static_cast<Address>(operation.Immediate);
+        if (!target.Calls || to == operation.Auxiliary)
+        {
+            exitLinked(source, index, target, to);
+            return;
+        }
+        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Linked, index);
+        leaveStatus(source, target, index);
+        target.Out.exit(ExitCode::Call, ExitCondition::Always, index, to, operation.Auxiliary);
+    }
+
+    namespace
+    {
+        // The address, the i32 operand 0, in the host's exit target register, and guest
+        // state where the boundary has it at a linked exit, then the exit of code.
+        void exitComputed(const CoverSource& source, std::uint32_t index, CoverTarget& target, ExitCode code, Address returns)
+        {
+            const Host& host = source.Target;
+            // Before the homes are loaded: until then one may hold a register of the block's.
+            const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
+            // The status flags in a register before the target is: loading them writes one.
+            if (target.StatusOffset != bil::NoSlot)
+            {
+                statusFlags(source, target, index);
+            }
+            target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
+            bring(target.Out, host, target.Edge, target.Held, target.Edge.Linked, index);
+            leaveStatus(source, target, index);
+            target.Out.exit(code, ExitCondition::Always, index, 0, returns);
+        }
+    }
+
     void expandIndirectExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
     {
-        const Host& host = source.Target;
-        // Before the homes are loaded: until then one may hold a register of the block's.
-        const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
-        // The status flags in a register before the target is: loading them writes one.
-        if (target.StatusOffset != bil::NoSlot)
-        {
-            statusFlags(source, target, index);
-        }
-        target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
-        bring(target.Out, host, target.Edge, target.Held, target.Edge.Linked, index);
-        leaveStatus(source, target, index);
-        target.Out.exit(ExitCode::Indirect, ExitCondition::Always, index);
+        exitComputed(source, index, target, ExitCode::Indirect, 0);
+    }
+
+    void expandIndirectCall(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        const bil::Operation& operation = source.Code.Operations[index];
+        exitComputed(source, index, target, target.Calls ? ExitCode::CallIndirect : ExitCode::Indirect, target.Calls ? static_cast<Address>(operation.Auxiliary) : 0);
+    }
+
+    void expandReturn(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+    {
+        exitComputed(source, index, target, target.Calls ? ExitCode::Return : ExitCode::Indirect, 0);
     }
 
     void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -483,7 +518,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -531,7 +566,7 @@ namespace bjit::lower
                 status = { .Flags = entered, .Stale = true };
             }
         }
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Status = status, .StatusOffset = statusOffset };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.

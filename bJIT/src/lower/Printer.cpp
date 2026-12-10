@@ -12,7 +12,7 @@ namespace bjit::lower
     namespace
     {
         // In ExitCode's order.
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect", "dispatched", "stop" };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "recorded", "stopped", "linked", "indirect", "dispatched", "stop", "call", "callindirect", "return" };
 
         std::string printNone(const Operand&, const Host&)
         {
@@ -114,8 +114,19 @@ namespace bjit::lower
             return std::format(" reason {} fault {} at 0x{:08X}", static_cast<std::uint32_t>(record.Reason), static_cast<std::uint32_t>(record.Fault), record.Source);
         }
 
+        // A call's target and where its return goes on.
+        std::string printCall(const Block&, const Instruction& instruction)
+        {
+            return std::format(" 0x{:08X} returning 0x{:08X}", instruction.Detail, instruction.Returns);
+        }
+
+        std::string printReturns(const Block&, const Instruction& instruction)
+        {
+            return std::format(" returning 0x{:08X}", instruction.Returns);
+        }
+
         // What an exit's Detail is, in ExitCode's order.
-        constexpr std::array<std::string (*)(const Block&, const Instruction&), ExitCodeCount> ExitDetailTable = { &printNoDetail, &printNoDetail, &printTarget, &printNoDetail, &printTarget, &printStop };
+        constexpr std::array<std::string (*)(const Block&, const Instruction&), ExitCodeCount> ExitDetailTable = { &printNoDetail, &printNoDetail, &printTarget, &printNoDetail, &printTarget, &printStop, &printCall, &printReturns, &printNoDetail };
 
         std::string printExit(const Block& block, const Instruction& instruction, const Host&)
         {

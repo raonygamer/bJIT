@@ -293,6 +293,45 @@ linked jump. Where it went otherwise than planned:
 and their return prediction, as the direct translator does with its return frames.
 Lowered direct calls measure 2.32 ns against 0.92.
 
+### Where it stands
+
+bIL had the operations already (`call`, `callindirect`, `return`); the lowering made them
+jumps and table look-ups. Now, with LoweringOptimization::Calls (`--without=calls` for
+the jumps):
+
+- A call is the host's CALL, linked as a jump is, or through the table for a computed
+  target. The return frame is 16 bytes, its pad keeping callees entered as every block
+  is. Its return comes back after it and checks R14D against the address the call
+  returns to: `cmp` where the code there writes the flags before it reads them (decided
+  from its first instructions, which invalidate the caller with them), else a `jrcxz`
+  check that leaves them. On to that block by a linked jump, else looked up.
+- A return is the host's RET.
+- Lowered blocks keep frames below the return frames, so running out of host stack
+  must fault where nothing is lost: each call reads the stack a page below first, and
+  frames over a page read theirs at entry; a fault in such a read drops the return
+  frames to the sentinel and reads again (FaultSite::Resume::Unwind).
+- The stubs enter guest code by a call, so that the sentinel's frame is a predicted
+  return: a function called in a nested run (a return hook's original) returned to it
+  unpredicted, and every host return after it mispredicted.
+
+Release, lowered, three runs each, ns an iteration:
+
+| kernel | without | with | change | direct |
+|---|---|---|---|---|
+| call indirect | 7.46 | 1.93 | -74% | 1.28 |
+| call host binding | 18.46 | 12.06 | -35% | 12.05 |
+| call hookFunction | 20.69 | 14.01 | -32% | 14.18 |
+| call hookReturn | 121.2 | 59.6 | -51% | 39.7 |
+| call direct | 1.10 | 1.29 | +17% | 0.91 |
+| macro, ms a pass | 29.0 | 28.3 | -3% | 6.2 |
+| others | | | within ±5% | |
+
+A direct call in a loop costs more as CALL and RET than as two jumps, both predicted
+there; across call sites, only the return stack predicts returns. hookReturn without
+calls was 43: entering by a call costs the plain boundary's exits, whose RET from the
+stub no longer matches. The macro program is still 4.6 times the direct translator's;
+what costs it is steps 3 to 6.
+
 ## 3. Addresses and store facts
 
 `address base, index, scale, displacement`, wrapping at 4 GB, folded into one host

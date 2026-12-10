@@ -4111,7 +4111,7 @@ namespace bjit::tests
         }
         };
 
-        const TestCase s_CoversComputedExits("An indirect branch's form, an indirect call's and a return's copy the address to the host's register for it, then leave by the table; a call's is a linked exit", []
+        const TestCase s_CoversComputedExits("An indirect branch's form, an indirect call's and a return's copy the address to the host's register for it, then leave by the table, or by the host's call and return; a call's is a linked exit, or the host's call", []
         {
             const Host& host = amd64::host();
             const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
@@ -4186,9 +4186,17 @@ namespace bjit::tests
                 Log log;
                 const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
+                // Exits by the host's call and return, which the plain boundary keeps.
                 if (lowered && computed)
                 {
-                    BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s1\n" + homesLoaded() + leaving(0) + "  exit indirect\n"));
+                    const bil::Opcode code = block.Operations.back().Code;
+                    const std::string exit = code == bil::Opcode::CallIndirect ? "  exit callindirect returning 0x00011002\n" : code == bil::Opcode::Return ? "  exit return\n"
+                                                                                                                                                            : "  exit indirect\n";
+                    BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s1\n" + homesLoaded() + leaving(0) + exit));
+                }
+                if (lowered && !computed)
+                {
+                    BJIT_CHECK(print(lowered->Code, host).ends_with(homesLoaded() + leaving(0) + "  exit call 0x00012000 returning 0x00011005\n"));
                 }
                 covers++;
             }

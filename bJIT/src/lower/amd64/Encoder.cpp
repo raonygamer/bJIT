@@ -674,9 +674,14 @@ namespace bjit::lower::amd64
             void frame()
             {
                 const std::int32_t size = frameSize();
+                const std::uint32_t probing = offset();
                 for (std::int32_t page = PageSize; page < size; page += PageSize)
                 {
                     m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
+                }
+                if (offset() != probing)
+                {
+                    m_Out.Probes.push_back({ probing, offset(), 0 });
                 }
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, -size));
                 // What the handlers find their operands, the guest's state and the
@@ -775,14 +780,25 @@ namespace bjit::lower::amd64
                     return "an exit by a linked jump is not always taken";
                 }
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                linkedJump(instruction.Detail);
+                return std::nullopt;
+            }
+
+            // Where the dispatcher may link: the rel32 of the next instruction, of an opcode
+            // byte, aligned so that one store replaces it.
+            void alignLinkable()
+            {
                 while ((m_Assembler.offset() + 1) % LinkAlignment != 0)
                 {
                     m_Assembler.embed_uint8(NoOperationByte);
                 }
-                const Label jump = m_Assembler.new_label();
-                m_Assembler.bind(jump);
-                m_Assembler.embed_uint8(JumpByte);
-                m_Assembler.embed_uint32(0);
+            }
+
+            // Leaves for the dispatcher by the exit stub, to address, with where the jump
+            // or the call the dispatcher links is: the status flags, which the host's hold,
+            // stored first, the context's other bits of EFLAGS kept.
+            void leaveToLink(Address address, const Label& site)
+            {
                 if (m_Status)
                 {
                     m_Assembler.pushfq();
@@ -791,10 +807,159 @@ namespace bjit::lower::amd64
                     m_Assembler.and_(contextField(offsetof(ThreadContext, EFLAGS), 4), static_cast<std::int32_t>(~bil::StatusMask));
                     m_Assembler.or_(contextField(offsetof(ThreadContext, EFLAGS), 4), Scratch.r32());
                 }
-                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), instruction.Detail);
-                m_Assembler.lea(Scratch, x86::ptr(jump));
+                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), address);
+                m_Assembler.lea(Scratch, x86::ptr(site));
                 m_Assembler.mov(contextField(offsetof(ThreadContext, ExitLink), 8), Scratch);
                 m_Assembler.jmp(imm(m_Environment.ExitStub));
+            }
+
+            // The jump the dispatcher links, with the frame dropped: E9 and a displacement
+            // that leads to the code right after it, which leaves for the dispatcher, until
+            // it is linked.
+            void linkedJump(Address address)
+            {
+                alignLinkable();
+                const Label jump = m_Assembler.new_label();
+                m_Assembler.bind(jump);
+                m_Assembler.embed_uint8(JumpByte);
+                m_Assembler.embed_uint32(0);
+                leaveToLink(address, jump);
+            }
+
+            // The guest address in R14 looked up in the table of the blocks' indirect
+            // entries, and gone to by a jump, or by a call. The look-up takes R11 and R13,
+            // which no edge has guest state in. MOV and MOVZX leave the flags.
+            void lookUp(bool called)
+            {
+                m_Assembler.mov(x86::r11, contextField(offsetof(ThreadContext, IndirectTable), 8));
+                static_assert(BlockLinker::IndirectIndexBits == 16);
+                m_Assembler.movzx(x86::r13d, x86::gpw(ExitTarget.Number));
+                if (called)
+                {
+                    m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
+                    return;
+                }
+                m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+            }
+
+            // A call's: the frame dropped and 8 bytes more, so that the return frame is 16
+            // and the callee is entered as every block is, see EntryMisalignment. Then the
+            // host's stack read a page below the return frame, into R13, which no edge has
+            // guest state in: a frame of up to a page is above it, and a larger one reads
+            // its pages on from there, so that the stack runs out at a read, where nothing
+            // is lost, see StackProbe: RSP goes 8 bytes below the sentinel's frame then, as
+            // here. LEA and MOV leave the flags.
+            void dropFrameForCall()
+            {
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize() - 8));
+                const std::uint32_t probing = offset();
+                m_Assembler.mov(x86::r13d, x86::dword_ptr(x86::rsp, -(PageSize + 16)));
+                m_Out.Probes.push_back({ probing, offset(), 8 });
+            }
+
+            // Where a call's return comes back, with the guest address it returns to in R14D
+            // and the guest's state as at a linked exit, the status flags in the host's:
+            // on to the block at returns by a linked jump where it is that address, else to
+            // the address as an exit to a computed address goes. Where the flags are dead
+            // there, CMP R14D, imm32 checks it; else the check borrows RCX, kept in R13,
+            // and leaves the flags: LEA ECX, [R14 + disp32] is zero where R14D is returns,
+            // and JRCXZ tests it. The immediate or the displacement, aligned so that one
+            // store replaces it, is told in ReturnChecks with what retires it: an address
+            // no guest code lies at, as the direct translator's code has it.
+            void returnCheck(Address returns)
+            {
+                // The value's offset in its instruction, after REX, opcode and ModRM.
+                constexpr std::size_t ValueOffset = 3;
+                constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
+                const auto pad = [&]
+                {
+                    while ((m_Assembler.offset() + ValueOffset) % 4 != 0)
+                    {
+                        m_Assembler.embed_uint8(NoOperationByte);
+                    }
+                };
+                if (m_Environment.ReturnFlagsDead)
+                {
+                    pad();
+                    m_Out.ReturnChecks.push_back({ static_cast<std::uint32_t>(offset() + ValueOffset), Nowhere });
+                    static constexpr std::uint8_t Cmp[] = { 0x41, 0x81, 0xFE };
+                    m_Assembler.embed(Cmp, sizeof(Cmp));
+                    m_Assembler.embed_uint32(returns);
+                    const Label missed = m_Assembler.new_label();
+                    m_Assembler.jne(missed);
+                    m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+                    linkedJump(returns);
+                    m_Assembler.bind(missed);
+                    m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+                    lookUp(false);
+                    return;
+                }
+                m_Assembler.mov(x86::r13, x86::rcx);
+                pad();
+                m_Out.ReturnChecks.push_back({ static_cast<std::uint32_t>(offset() + ValueOffset), 0u - Nowhere });
+                static constexpr std::uint8_t Lea[] = { 0x41, 0x8D, 0x8E };
+                m_Assembler.embed(Lea, sizeof(Lea));
+                m_Assembler.embed_uint32(0u - returns);
+                const Label hit = m_Assembler.new_label();
+                const Label miss = m_Assembler.new_label();
+                m_Assembler.short_().jecxz(x86::ecx, hit);
+                m_Assembler.jmp(miss);
+                m_Assembler.bind(hit);
+                m_Assembler.mov(x86::rcx, x86::r13);
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+                linkedJump(returns);
+                m_Assembler.bind(miss);
+                m_Assembler.mov(x86::rcx, x86::r13);
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+                lookUp(false);
+            }
+
+            // A call the dispatcher links, as a linked exit's jump: E8 and a displacement,
+            // aligned, to code after the return's that leaves for the dispatcher with the
+            // call's site until it is linked. The exit stub drops the return frame with
+            // the others.
+            Problem exitCall(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit by a call is not always taken";
+                }
+                dropFrameForCall();
+                alignLinkable();
+                const Label site = m_Assembler.new_label();
+                const Label unlinked = m_Assembler.new_label();
+                m_Assembler.bind(site);
+                m_Assembler.call(unlinked);
+                returnCheck(instruction.Returns);
+                m_Assembler.bind(unlinked);
+                leaveToLink(instruction.Detail, site);
+                return std::nullopt;
+            }
+
+            // A call of what the table has for the guest address in R14, as an exit to a
+            // computed address goes there.
+            Problem exitCallIndirect(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit by a call to a computed address is not always taken";
+                }
+                dropFrameForCall();
+                lookUp(true);
+                returnCheck(instruction.Returns);
+                return std::nullopt;
+            }
+
+            // The host's return, with the guest address in R14: to the check of the call
+            // that made the return frame, or to the stubs' sentinel. RET leaves the flags.
+            Problem exitReturn(const Instruction& instruction)
+            {
+                if (instruction.Condition != ExitCondition::Always)
+                {
+                    return "an exit by a return is not always taken";
+                }
+                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                m_Assembler.ret();
                 return std::nullopt;
             }
 
@@ -811,10 +976,7 @@ namespace bjit::lower::amd64
                     return "an exit to a computed address is not always taken";
                 }
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
-                m_Assembler.mov(x86::r11, contextField(offsetof(ThreadContext, IndirectTable), 8));
-                static_assert(BlockLinker::IndirectIndexBits == 16);
-                m_Assembler.movzx(x86::r13d, x86::gpw(ExitTarget.Number));
-                m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+                lookUp(false);
                 return std::nullopt;
             }
 
@@ -855,7 +1017,7 @@ namespace bjit::lower::amd64
             Problem exit(const Instruction& instruction)
             {
                 // In ExitCode's order.
-                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect, &Encoder::exitDispatched, &Encoder::exitStop };
+                static constexpr std::array<KindEncoder, ExitCodeCount> ExitTable = { &Encoder::exitRecorded, &Encoder::exitStopped, &Encoder::exitLinked, &Encoder::exitIndirect, &Encoder::exitDispatched, &Encoder::exitStop, &Encoder::exitCall, &Encoder::exitCallIndirect, &Encoder::exitReturn };
                 return (this->*ExitTable[static_cast<std::size_t>(instruction.Exit)])(instruction);
             }
 

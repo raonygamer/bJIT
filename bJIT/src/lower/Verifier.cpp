@@ -193,8 +193,8 @@ namespace bjit::lower
 
         // Whether an exit of each code is taken only always, in ExitCode's order, and what
         // it is in what the verifier says.
-        constexpr std::array<bool, ExitCodeCount> AlwaysTable = { false, true, true, true, true, true };
-        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "as recorded", "with the stop the thread's", "by a linked jump", "to a computed address", "through the dispatcher", "that stops the thread" };
+        constexpr std::array<bool, ExitCodeCount> AlwaysTable = { false, true, true, true, true, true, true, true, true };
+        constexpr std::array<std::string_view, ExitCodeCount> ExitNameTable = { "as recorded", "with the stop the thread's", "by a linked jump", "to a computed address", "through the dispatcher", "that stops the thread", "by a call", "by a call to a computed address", "by a return" };
 
         Problem checkExit(const Block& block, const Host&, std::uint32_t index, const Progress& progress)
         {
@@ -222,9 +222,9 @@ namespace bjit::lower
             {
                 return std::format("stop {} is not in the block", instruction.Detail);
             }
-            if (instruction.Exit == ExitCode::Indirect && !progress.TargetHeld)
+            if ((instruction.Exit == ExitCode::Indirect || instruction.Exit == ExitCode::CallIndirect || instruction.Exit == ExitCode::Return) && !progress.TargetHeld)
             {
-                return "an exit to a computed address finds none: no copy before it left one in the host's register for it";
+                return std::format("an exit {} finds none: no copy before it left one in the host's register for it", ExitNameTable[code]);
             }
             if (instruction.Condition == ExitCondition::Ended && (index == 0 || block.Instructions[index - 1].Kind != InstructionKind::Call))
             {

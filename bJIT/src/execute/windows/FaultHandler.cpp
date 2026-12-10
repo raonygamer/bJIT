@@ -121,13 +121,22 @@ namespace bjit
                 guardStack(reached);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
+            // Lowered code reads the stack first where its frames and its calls' go, and
+            // reads it again so.
+            const bool probed = site && site->How == FaultSite::Resume::Unwind;
+            if (probed && (guarded || raised.ExceptionCode == EXCEPTION_STACK_OVERFLOW))
+            {
+                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8 - site->Below;
+                guardStack(reached);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             if (guarded)
             {
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
-            // Lowered code pushes no return frames, and faults only in its guarded
-            // accesses, whose landings it leaves by.
-            if (site && site->How == FaultSite::Resume::Nowhere)
+            // Lowered code faults otherwise only in its guarded accesses, whose landings it
+            // leaves by.
+            if (site && (site->How == FaultSite::Resume::Nowhere || probed))
             {
                 return EXCEPTION_CONTINUE_SEARCH;
             }

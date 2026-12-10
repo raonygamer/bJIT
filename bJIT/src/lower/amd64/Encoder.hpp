@@ -35,6 +35,9 @@ namespace bjit::lower::amd64
         // Whether the flags whole move to a register and back by LAHF and SAHF, see
         // LoweringOptimization::Status; by PUSHFQ and POPFQ otherwise.
         bool StatusBytes = false;
+        // Whether the flags are dead where a call's return goes on, so that the return's
+        // check may change them, see ExitCode::Call.
+        bool ReturnFlagsDead = false;
     };
 
     // What the encoder tells of the code it wrote. Offsets are from where the code starts.
@@ -49,6 +52,10 @@ namespace bjit::lower::amd64
         std::vector<bil::Instruction> Operations;
         // Each instruction that accesses the guest's memory, and its landing, in order.
         std::vector<GuardedAccess> Accesses;
+        // Each check of where a call's return comes back, see ExitCode::Call.
+        std::vector<ReturnCheck> ReturnChecks;
+        // Each read of the host's stack below where the code goes on, in order.
+        std::vector<StackProbe> Probes;
     };
 
     // Writes a lowered block's code with assembler, from where it is.
@@ -76,6 +83,14 @@ namespace bjit::lower::amd64
     // An exit to a computed address drops the frame the same way and looks the address
     // up, in R14, in the context's table of indirect entries, as the direct translator's
     // code does.
+    //
+    // An exit by a call drops the frame and 8 bytes more, so that the callee is entered as
+    // every block is, reads the host's stack a page below (Probes), and calls: as the
+    // linked exit's jump, linked by the dispatcher, or what the table has for R14. Its
+    // return comes back after the call with the guest address in R14D, checked against
+    // the address the call returns to (ReturnChecks): on to that block by a linked jump,
+    // else looked up. An exit by a return drops the frame and returns as the host does.
+    // The stubs enter guest code by a call, so that the sentinel's frame is one too.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch

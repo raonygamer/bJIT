@@ -17,6 +17,13 @@
 #include <string>
 #include <string_view>
 
+#if defined(_WIN32)
+#include <process.h>
+#define getpid _getpid
+#else
+#include <unistd.h>
+#endif
+
 // A synthetic benchmark of bJIT: micro kernels, each one pattern of guest code, and a macro
 // program of tens of thousands of random functions, megabytes of code over 16 MB of data,
 // to measure translation and code that misses the caches. Each kernel runs once cold, with
@@ -41,6 +48,9 @@ namespace bjit::benchmarks
             bool Coherence = false;
             // Where translations are dumped, where not empty; see setTranslationDump.
             std::filesystem::path Dump;
+            // Where the code map is written for profilers, where not empty; see
+            // setCodeMap. /tmp/perf-<pid>.map is the one perf reads.
+            std::filesystem::path CodeMap;
         };
 
         struct Micro
@@ -206,6 +216,19 @@ namespace bjit::benchmarks
                     return 1;
                 }
             }
+            if (!options.CodeMap.empty())
+            {
+                std::filesystem::path path = options.CodeMap;
+                if (path == "perf")
+                {
+                    path = std::format("/tmp/perf-{}.map", getpid());
+                }
+                if (auto mapping = recompiler.setCodeMap(path); !mapping)
+                {
+                    std::println(stderr, "{}", mapping.error().Message);
+                    return 1;
+                }
+            }
             if (options.Coherence)
             {
                 recompiler.setLog([](LogCategory, std::string_view line)
@@ -356,6 +379,11 @@ int main(int argc, char** argv)
         else if (argument == "--dump-translation")
         {
             options.Dump = value;
+            parsed = !value.empty();
+        }
+        else if (argument == "--code-map")
+        {
+            options.CodeMap = value;
             parsed = !value.empty();
         }
         else if (argument == "--only")

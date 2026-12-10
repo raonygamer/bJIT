@@ -154,6 +154,31 @@ namespace bjit
         return flagsLiveAtEntry(s_Block);
     }
 
+    std::optional<Address> Translator::flagsWrittenFrom(Address entry) const
+    {
+        if (m_Bindings.contains(entry))
+        {
+            return std::nullopt;
+        }
+        thread_local std::vector<DecodedInstruction> s_Block;
+        static_cast<void>(decode(entry, s_Block));
+        ZydisAccessedFlagsMask written = 0;
+        for (const DecodedInstruction& decoded : s_Block)
+        {
+            const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
+            if (decoded.barrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0 || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+            {
+                return std::nullopt;
+            }
+            written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
+            if (written == ArithmeticFlags)
+            {
+                return decoded.Address + decoded.Instruction.length;
+            }
+        }
+        return std::nullopt;
+    }
+
     bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const
     {
         ZydisAccessedFlagsMask written = 0;
@@ -285,7 +310,7 @@ namespace bjit
             *kept = made->Code;
         }
         const std::uint32_t count = made->InstructionCount;
-        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
+        TranslatedBlock lifted{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {}, .Probes = {}, .Decided = {} };
         lifted.Instructions.reserve(std::max<std::uint32_t>(count, 1));
         for (std::uint32_t i = 0; i < count; i++)
         {

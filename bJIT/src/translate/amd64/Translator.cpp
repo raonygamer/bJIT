@@ -1847,7 +1847,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {}, .Probes = {}, .Decided = {} };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -1888,7 +1888,7 @@ namespace bjit
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {} };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {}, .Probes = {}, .Decided = {} };
         BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
         const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
         if (!check)
@@ -2081,7 +2081,20 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 });
+        // Where the block ends in a call whose return goes on at code that writes the
+        // flags before it reads them, the return's check may change them.
+        std::pair<Address, Address> decided{};
+        for (const lower::Instruction& instruction : lowering->Code.Instructions)
+        {
+            if (instruction.Kind == lower::InstructionKind::Exit && (instruction.Exit == lower::ExitCode::Call || instruction.Exit == lower::ExitCode::CallIndirect))
+            {
+                if (const std::optional<Address> written = flagsWrittenFrom(instruction.Returns))
+                {
+                    decided = { instruction.Returns, *written };
+                }
+            }
+        }
+        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0 });
         if (!encoding)
         {
             return failed(encoding.error());
@@ -2096,7 +2109,7 @@ namespace bjit
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the lowering of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = {}, .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses) };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = std::move(encoding->ReturnChecks), .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses), .Probes = std::move(encoding->Probes), .Decided = decided };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;

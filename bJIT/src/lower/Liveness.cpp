@@ -182,8 +182,9 @@ namespace bjit::lower
             if (instruction.Kind == InstructionKind::Exit)
             {
                 // The next block is entered with every home where the exit is by a
-                // linked jump or to a computed address; any other leaves by the context.
-                read = instruction.Exit == ExitCode::Linked || instruction.Exit == ExitCode::Indirect ? every : 0;
+                // linked jump, to a computed address, by a call or a return; any other
+                // leaves by the context.
+                read = instruction.Exit == ExitCode::Linked || instruction.Exit == ExitCode::Indirect || instruction.Exit >= ExitCode::Call ? every : 0;
                 // Nothing after an exit always taken is on its way.
                 if (instruction.Condition == ExitCondition::Always)
                 {

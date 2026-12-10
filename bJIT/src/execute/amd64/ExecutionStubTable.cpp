@@ -286,10 +286,9 @@ namespace bjit
         }
         a.mov(s_Context, amd64::hostArgument(0));
         a.mov(field(offsetof(ThreadContext, HostRSP), 8), x86::rsp);
-        // The sentinel frame, right below, and how far return frames may go.
-        a.lea(x86::rax, x86::ptr(sentinel));
-        a.push(x86::rax);
-        a.lea(x86::rax, x86::ptr(x86::rsp, -ReturnStackBudget));
+        // How far return frames may go, below the sentinel's frame, which the call into
+        // the guest's code below makes.
+        a.lea(x86::rax, x86::ptr(x86::rsp, -8 - ReturnStackBudget));
         a.mov(field(offsetof(ThreadContext, StackLimit), 8), x86::rax);
         a.stmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
@@ -321,7 +320,11 @@ namespace bjit
             loadStatus(a, x86::rax);
         }
         loadRegisters(a, guestBase);
-        a.jmp(field(offsetof(ThreadContext, Target), 8));
+        // Called, so that the sentinel's frame is a return the processor predicts: a
+        // guest's return to it, as a function called in a nested run returns, leaves the
+        // host's returns after it predicted too. CALL and JMP leave the flags.
+        a.call(field(offsetof(ThreadContext, Target), 8));
+        a.jmp(sentinel);
 
         // exit: R15 is the context, the guest's registers are live.
         a.bind(exit);

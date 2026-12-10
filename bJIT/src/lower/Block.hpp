@@ -249,10 +249,25 @@ namespace bjit::lower
         Dispatched,
         // Through the dispatcher, with the thread stopped as Block::Stops' entry Detail
         // says: where an operation of the block's stops it.
-        Stop
+        Stop,
+        // To the block at the guest address Detail as a linked exit goes, by the host's
+        // call, so that the guest's return is the host's, which the processor predicts.
+        // The return comes back after it with the guest address it returns to in the
+        // host's exit target register: the block goes on at Instruction::Returns by a
+        // linked jump where that is the address, and to the address as an exit to a
+        // computed address goes otherwise. Guest state is as at a linked exit, both ways.
+        Call,
+        // As Call, to the address the host's exit target register holds, found as an exit
+        // to a computed address finds it.
+        CallIndirect,
+        // To the address the host's exit target register holds, by the host's return: to
+        // where the call that made the return frame comes back, or to the stubs' sentinel,
+        // which goes on as an exit to a computed address. Guest state is as at a linked
+        // exit.
+        Return
     };
 
-    constexpr std::size_t ExitCodeCount = 6;
+    constexpr std::size_t ExitCodeCount = 9;
 
     enum class ExitCondition : std::uint8_t
     {
@@ -284,6 +299,9 @@ namespace bjit::lower
         std::uint16_t Code = 0;
         std::array<Operand, MaxOperandCount> Operands{};
         std::uint32_t Detail = 0;
+        // Of an exit by a call, ExitCode::Call and CallIndirect: the guest address its
+        // return goes on at.
+        Address Returns = 0;
         // The bIL operation it came from: for logs and dumps, never what a stage decides by.
         std::uint32_t Operation = NoOperation;
         // Of a host instruction that accesses the guest's memory: the label, after it,

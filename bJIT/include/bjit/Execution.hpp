@@ -174,11 +174,17 @@ namespace bjit
         // flags must be kept whole: a fraction of PUSHFQ's and POPFQ's time. Without
         // it, by PUSHFQ and POPFQ.
         Status = 1u << 15,
+        // A guest call a call of the host's, and its return the host's return, which
+        // the processor predicts: the return comes back to the code after the call,
+        // which goes on to the block the call returns to by a linked jump where the
+        // return is to it. Without it, a call is a linked jump, and a return finds its
+        // block as any computed address's is found.
+        Calls = 1u << 16,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

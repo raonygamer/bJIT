@@ -209,6 +209,16 @@ namespace bjit
         {
             site.How = FaultSite::Resume::Landing;
             site.Landing = block.HostStart + std::prev(access)->Landing;
+            return site;
+        }
+        auto probe = std::upper_bound(block.Probes.begin(), block.Probes.end(), offset, [](std::uint32_t value, const StackProbe& entry)
+        {
+            return value < entry.Start;
+        });
+        if (probe != block.Probes.begin() && offset < std::prev(probe)->End)
+        {
+            site.How = FaultSite::Resume::Unwind;
+            site.Below = std::prev(probe)->Below;
         }
         return site;
     }
@@ -229,6 +239,8 @@ namespace bjit
                 const std::uint64_t last = i + 1 < instructions.size() ? instructions[i + 1].second : first + MaxInstructionLength;
                 overlaps = first < end && last > begin;
             }
+            const auto [decidedFirst, decidedEnd] = it->second->Decided;
+            overlaps = overlaps || (decidedFirst < end && decidedEnd > begin);
             if (overlaps)
             {
                 indexOf(*it->second).erase(it->second->Entry);

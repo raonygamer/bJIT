@@ -64,6 +64,17 @@ namespace bjit
         std::uint32_t Landing;
     };
 
+    // Host code of a lowered block's, in offsets from its HostStart, that reads the host's
+    // stack below where the block's code goes on, so that what runs out of it runs out
+    // there, where nothing is done yet that dropping the return frames would lose: RSP
+    // goes right below the sentinel's frame, Below bytes more, and the read is made again.
+    struct StackProbe
+    {
+        std::uint32_t Start;
+        std::uint32_t End;
+        std::uint32_t Below;
+    };
+
     // A block lifted to bIL, which the interpreter runs in place of host code.
     struct InterpretedBlock
     {
@@ -106,6 +117,12 @@ namespace bjit
         // else is the guest's state where the exit stub would find it.
         bool Lowered = false;
         std::vector<GuardedAccess> Accesses;
+        // Where it is lowered, its reads of the host's stack, in order.
+        std::vector<StackProbe> Probes;
+        // Guest bytes past its own that its code was decided by, from the first to past
+        // the last, invalidated with it: where its call's return goes on, whose
+        // instructions write the flags before they read them. Empty where none.
+        std::pair<Address, Address> Decided{};
     };
 
     // What the host code at a program counter is to the fault handler: the guest
@@ -119,13 +136,19 @@ namespace bjit
             ExitStub,
             // At Landing, in the block: a lowered block's guarded access.
             Landing,
-            // Not at all: lowered code that is no guarded access does not fault.
+            // Where it was, the return frames dropped, as TranslatedBlock::Probes says,
+            // where the host's stack ran out: a lowered block's read of it.
+            Unwind,
+            // Not at all: lowered code that is no guarded access or read of the host's
+            // stack does not fault.
             Nowhere
         };
 
         Address Instruction = 0;
         Resume How = Resume::ExitStub;
         std::uintptr_t Landing = 0;
+        // Of Unwind: how far below the sentinel's frame RSP goes.
+        std::uintptr_t Below = 0;
     };
 
     class WatchTable;

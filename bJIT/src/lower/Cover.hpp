@@ -39,6 +39,7 @@ namespace bjit::lower
     // where it may, and a constant read only so has no register; else every operand is
     // read from a register, the plain version. With fused, an operation that is a
     // condition of the flags an earlier one's instruction leaves reads those flags; else
-    // each has instructions of its own, the plain version.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false);
+    // each has instructions of its own, the plain version. With calls, a guest call is the
+    // host's and its return the host's, CoverTarget::Calls; else each exits as a jump.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false);
 }

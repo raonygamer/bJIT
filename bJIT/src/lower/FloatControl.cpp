@@ -23,10 +23,10 @@ namespace bjit::lower
         }
 
         // Whether an exit of each code leaves by the stubs' leave, which takes the host's
-        // control values as they are, in ExitCode's order. A linked one and one to a
-        // computed address leave with the guest's in their homes, where the boundary has
-        // them.
-        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false, true, true };
+        // control values as they are, in ExitCode's order. A linked one, one to a
+        // computed address, a call and a return leave with the guest's in their homes,
+        // where the boundary has them.
+        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false, true, true, false, false, false };
 
         // An exit taken where a call ended the block has the values the call was given.
         bool whereLeft(const Block&, const Instruction& instruction)
