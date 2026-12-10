@@ -412,6 +412,16 @@ namespace bjit::lower::amd64
         // RDX, operand 0, becomes RAX's, operand 1's, sign in each of its Width bits: cdq,
         // and cqo.
         SignIntoHigh,
+        // The passing shifts and rotates by CL, operand 1, as the interpreter computes
+        // their flags: on the flags before.
+        ShiftLeftPassingBy,
+        ShiftRightPassingBy,
+        ShiftRightArithmeticPassingBy,
+        RotateLeftPassingBy,
+        RotateRightPassingBy,
+        // imul, whose flags the interpreter computes on the flags before too: SF, ZF,
+        // AF and PF are unspecified, and some hosts keep them.
+        MultiplyPassing,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,

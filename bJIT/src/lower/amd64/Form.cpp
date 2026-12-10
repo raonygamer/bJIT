@@ -1271,6 +1271,21 @@ namespace bjit::lower::amd64
         constexpr HostRegister QuotientRegister{ RegisterClass::General, 0 };
         constexpr HostRegister RemainderRegister{ RegisterClass::General, 2 };
 
+        // The guest state the registers are homes of, in the context alone from here: a
+        // form that needs them stores it, and settles the homes after.
+        void freeHomes(const CoverSource& source, CoverTarget& target, std::initializer_list<HostRegister> registers, std::uint32_t index)
+        {
+            const Host& host = source.Target;
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                if (std::ranges::find(registers, host.Homes[part].Register) != registers.end())
+                {
+                    bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, index);
+                    target.Held.Home[part] = false;
+                }
+            }
+        }
+
         // Whether the host divides it as the handler does: unsigned in 32 or 64 bits, an
         // i16 among them zero-extended; signed only of a type of its own width.
         template <bool Signed>
@@ -1305,16 +1320,7 @@ namespace bjit::lower::amd64
                 exitStopping(source, index, target, StopReason::Fault, FaultKind::Arithmetic);
                 target.Out.bind(fits);
             }
-            // The guest state RAX and RDX are homes of, in the context while they divide.
-            const Host& host = source.Target;
-            for (std::size_t part = 0; part < host.Homes.size(); part++)
-            {
-                if (host.Homes[part].Register == QuotientRegister || host.Homes[part].Register == RemainderRegister)
-                {
-                    bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, index);
-                    target.Held.Home[part] = false;
-                }
-            }
+            freeHomes(source, target, { QuotientRegister, RemainderRegister }, index);
             target.Out.host(codeOf(Code::Mov), width, { hostOperand(QuotientRegister, Access::Write), operandOf(source, index, 0, target) }, index);
             if constexpr (Signed)
             {
@@ -1327,7 +1333,7 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Signed ? Code::DivideSigned : Code::DivideUnsigned), width, { hostOperand(RemainderRegister, Access::ReadWrite), hostOperand(QuotientRegister, Access::ReadWrite), divisor }, index);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Code::Mov), width, { virtualOperand(result, Access::Write), hostOperand(Remainder ? RemainderRegister : QuotientRegister, Access::Read) }, index);
-            settle(target.Out, host, target.Edge, target.Held, index);
+            settle(target.Out, source.Target, target.Edge, target.Held, index);
         }
 
         // BT of a bit a register numbers: the flags before, operand 2, read as its own.
@@ -1345,6 +1351,57 @@ namespace bjit::lower::amd64
             }
             const std::uint32_t before = target.RegisterOf[source.Code.Operations[index].Operands[2]];
             target.Out.passing(before, flags, codeOf(Code::BitTestPassingBy), HalfWidth, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+        }
+
+        // CL, which a shift's count is in: the guest's ECX's home.
+        constexpr HostRegister CountRegister{ RegisterClass::General, 1 };
+
+        template <bil::FlagsKind Kind>
+        bool computesFlagsByRegister(const CoverSource& source, std::uint32_t index)
+        {
+            return computesFlags<Kind>(source, index) && flagsWidth(source, index) == HalfWidth && !knownOperand(source, index, 1);
+        }
+
+        // expandPassingFlags of a count in a register: moved to CL, the guest state there
+        // in the context while it is.
+        template <Code Instruction>
+        void expandPassingFlagsByRegister(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::uint32_t before = target.RegisterOf[source.Code.Operations[index].Operands[2]];
+            const std::uint32_t computed = target.Out.add(bil::Type::I32);
+            target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+            freeHomes(source, target, { CountRegister }, index);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(CountRegister, Access::Write), operandOf(source, index, 1, target) }, index);
+            target.Out.passing(before, flags, codeOf(Instruction), HalfWidth, { virtualOperand(computed, Access::ReadWrite), hostOperand(CountRegister, Access::Read) }, index);
+            settle(target.Out, source.Target, target.Edge, target.Held, index);
+        }
+
+        bool multipliesSignedFlags(const CoverSource& source, std::uint32_t index)
+        {
+            return computesFlags<bil::FlagsKind::MultiplySigned>(source, index) && flagsWidth(source, index) == HalfWidth;
+        }
+
+        // imul on the status flags all clear, as the interpreter runs it: they are those
+        // an add of 0 to 1 leaves.
+        void expandSignedMultiplyFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::uint32_t one = target.Out.add(bil::Type::I32);
+            const std::uint32_t clear = target.Out.add(bil::Type::Flags);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(one, Access::Write), immediateOperand(1) }, index);
+            target.Out.leaving(clear, codeOf(Code::Add), HalfWidth, { virtualOperand(one, Access::ReadWrite), immediateOperand(0) }, index);
+            const std::uint32_t computed = target.Out.add(bil::Type::I32);
+            target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.passing(clear, flags, codeOf(Code::MultiplyPassing), HalfWidth, { virtualOperand(computed, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
         }
 
         // A count or a bit's number its instruction holds: operand 1, which then has no
@@ -2833,7 +2890,13 @@ namespace bjit::lower::amd64
             { "copy, rol", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateLeft>, &expandPassingFlags<Code::RotateLeftPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
             { "copy, ror", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateRight>, &expandPassingFlags<Code::RotateRightPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
             { "bt", OneInstruction, &computesFlagsByConstant<bil::FlagsKind::BitTest>, &expandPassingFlags<Code::BitTestPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
-            { "bt by a register", OneInstruction, &testsBitByRegister, &expandBitTestByRegister }
+            { "bt by a register", OneInstruction, &testsBitByRegister, &expandBitTestByRegister },
+            { "copy, shl by cl", SixInstructions, &computesFlagsByRegister<bil::FlagsKind::ShiftLeft>, &expandPassingFlagsByRegister<Code::ShiftLeftPassingBy> },
+            { "copy, shr by cl", SixInstructions, &computesFlagsByRegister<bil::FlagsKind::ShiftRight>, &expandPassingFlagsByRegister<Code::ShiftRightPassingBy> },
+            { "copy, sar by cl", SixInstructions, &computesFlagsByRegister<bil::FlagsKind::ShiftRightArithmetic>, &expandPassingFlagsByRegister<Code::ShiftRightArithmeticPassingBy> },
+            { "copy, rol by cl", SixInstructions, &computesFlagsByRegister<bil::FlagsKind::RotateLeft>, &expandPassingFlagsByRegister<Code::RotateLeftPassingBy> },
+            { "copy, ror by cl", SixInstructions, &computesFlagsByRegister<bil::FlagsKind::RotateRight>, &expandPassingFlagsByRegister<Code::RotateRightPassingBy> },
+            { "mov, add, copy, imul", FourInstructions, &multipliesSignedFlags, &expandSignedMultiplyFlags }
         };
         constexpr Form ConditionFormTable[] = { { "setcc", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandCondition, NoConditionRead, ConditionLeft::Own } };
         constexpr Form FlagBitFormTable[] = { { "setcc", TwoInstructions, &readsConditionFlag, &expandFlagBit, NoConditionRead, ConditionLeft::Own } };
