@@ -432,6 +432,59 @@ namespace bjit::tests
             return state;
         }
 
+        const TestCase s_NarrowsTruncations("Magnum computes a truncation of a wide operation of extensions in the narrow type, where its low bits are the operands' own", []
+        {
+            const TestLayout& l = layout();
+            // Each of R0 and R1 extended to 64 bits, op'd, and truncated back into R2.
+            const auto blockOf = [&](Opcode code, Opcode leftExtension, Opcode rightExtension, std::optional<std::uint32_t> count)
+            {
+                Block block{ .Layout = &l.Layout, .Start = 0x1000 };
+                Builder b(block);
+                b.setSource(0x1000);
+                const Value left = b.convert(leftExtension, Type::I64, b.getState(l.R[0]));
+                const Value right = b.convert(rightExtension, Type::I64, count ? b.constant(Type::I32, *count) : b.getState(l.R[1]));
+                b.setState(l.R[2], b.convert(Opcode::Truncate, Type::I32, b.binary(code, left, right)));
+                b.jump(0x2000);
+                return block;
+            };
+            // Whether simplified, the truncation is the narrow operation, and it leaves
+            // what the block did.
+            const auto narrowed = [&](const Block& block)
+            {
+                Block simplified = block;
+                magnum::simplify(simplified);
+                BJIT_CHECK(verify(simplified));
+                for (const std::uint32_t value : { 0u, 1u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu, 0x12345678u })
+                {
+                    for (const std::uint32_t other : { 0u, 3u, 0x9u, 0x80000001u, 0xFFFFFFFEu })
+                    {
+                        State entered{};
+                        entered.R[0] = value;
+                        entered.R[1] = other;
+                        BJIT_CHECK(leftBy(block, entered).R[2] == leftBy(simplified, entered).R[2]);
+                    }
+                }
+                return std::ranges::none_of(simplified.Operations, [](const Operation& operation)
+                {
+                    return operation.Code == Opcode::Truncate;
+                });
+            };
+            for (const Opcode code : { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::And, Opcode::Or, Opcode::Xor })
+            {
+                BJIT_CHECK(narrowed(blockOf(code, Opcode::SignExtend, Opcode::SignExtend, std::nullopt)));
+                BJIT_CHECK(narrowed(blockOf(code, Opcode::ZeroExtend, Opcode::SignExtend, std::nullopt)));
+            }
+            BJIT_CHECK(narrowed(blockOf(Opcode::ShiftLeft, Opcode::SignExtend, Opcode::ZeroExtend, 31)));
+            BJIT_CHECK(narrowed(blockOf(Opcode::ShiftRight, Opcode::ZeroExtend, Opcode::ZeroExtend, 9)));
+            BJIT_CHECK(narrowed(blockOf(Opcode::ShiftRightArithmetic, Opcode::SignExtend, Opcode::ZeroExtend, 9)));
+            // A shift's bits from above the narrow type, or by as many as it has or more,
+            // stay wide.
+            BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRight, Opcode::SignExtend, Opcode::ZeroExtend, 9)));
+            BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRightArithmetic, Opcode::ZeroExtend, Opcode::ZeroExtend, 9)));
+            BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftLeft, Opcode::ZeroExtend, Opcode::ZeroExtend, 32)));
+            BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRight, Opcode::ZeroExtend, Opcode::ZeroExtend, std::nullopt)));
+        });
+
         const TestCase s_StackExpands("bIL's stack operations do what the state operations they expand to do, optimized or not", []
         {
             std::mt19937 random(0x5B1);

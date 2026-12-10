@@ -309,6 +309,12 @@ linked jump. Where it went otherwise than planned:
   instruction where the forms fuse (`fused`): the value's own instruction had overwritten
   the flags before, which the flagsof reads, so Settle kept them through LAHF and SAHF.
   The macro program, median of three: 16.97 to 15.58 ms a pass (-8%); others within ±2%.
+- Magnum computes a truncation of a 64-bit operation of extensions in the narrow type,
+  where its low bits are its operands' own: the lift's IMUL by a constant (a product of
+  sign extensions) and SHR (a shift of a zero extension) are one 32-bit instruction each.
+  The macro program 15.54 to 15.22 ms a pass (-2%).
+- Open: call hookReturn is 40 ns alone, and 40 or 120 within the whole benchmark, with or
+  without a change; some state the kernels before it leave, the return stack's likely.
 
 ## 2. Calls and returns
 

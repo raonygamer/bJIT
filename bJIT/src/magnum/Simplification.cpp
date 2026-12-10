@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace bjit::magnum
@@ -313,6 +314,71 @@ namespace bjit::magnum
             return low.Operands[0];
         }
 
+        // trunc(x) of an operation whose low bits are its operands' own, each an
+        // extension of a value of the truncation's type: that operation of the type, the
+        // truncation rewritten in place. An addition, subtraction, product or logic of any
+        // extensions; a shift left by a count below the type's bits; a logical shift
+        // right so of a zero extension, an arithmetic one so of a sign extension.
+        void narrow(bil::Block& block, std::uint32_t at)
+        {
+            const Operation& truncation = block.Operations[at];
+            const Type type = truncation.DataType;
+            const std::uint32_t width = widthOf(truncation);
+            const Operation wide = block.Operations[truncation.Operands[0]];
+            if (wide.DataType != Type::I64)
+            {
+                return;
+            }
+            // The value of the type an operand extends, by the extension required, any
+            // where it is Const.
+            const auto extended = [&](std::uint32_t value, Opcode required) -> std::optional<std::uint32_t>
+            {
+                const Operation& operation = block.Operations[value];
+                const bool extends = operation.Code == Opcode::ZeroExtend || operation.Code == Opcode::SignExtend;
+                if (extends && block.Operations[operation.Operands[0]].DataType == type && (required == Opcode::Const || operation.Code == required))
+                {
+                    return operation.Operands[0];
+                }
+                return std::nullopt;
+            };
+            Opcode required = Opcode::Const;
+            switch (wide.Code)
+            {
+            case Opcode::Add:
+            case Opcode::Sub:
+            case Opcode::Mul:
+            case Opcode::And:
+            case Opcode::Or:
+            case Opcode::Xor:
+            case Opcode::ShiftLeft:
+                break;
+            case Opcode::ShiftRight:
+                required = Opcode::ZeroExtend;
+                break;
+            case Opcode::ShiftRightArithmetic:
+                required = Opcode::SignExtend;
+                break;
+            default:
+                return;
+            }
+            const std::optional<std::uint32_t> left = extended(wide.Operands[0], required);
+            const std::optional<std::uint32_t> right = extended(wide.Operands[1], Opcode::Const);
+            if (!left || !right)
+            {
+                return;
+            }
+            const bool shifts = wide.Code == Opcode::ShiftLeft || wide.Code == Opcode::ShiftRight || wide.Code == Opcode::ShiftRightArithmetic;
+            if (shifts && (!isConstant(block, *right) || constantOf(block, *right) >= width))
+            {
+                return;
+            }
+            Operation& rewritten = block.Operations[at];
+            rewritten.Code = wide.Code;
+            rewritten.Operands = {};
+            rewritten.Operands[0] = *left;
+            rewritten.Operands[1] = *right;
+        }
+
         struct RuleEntry
         {
             Opcode Code;
@@ -365,6 +431,15 @@ namespace bjit::magnum
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
                 described[operation.Operands[i]] = true;
+            }
+        }
+        // Truncations narrowed first, while the extensions of constants they read are
+        // still extensions: the folds below make them wide constants.
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
+        {
+            if (!described[at] && block.Operations[at].Code == Opcode::Truncate)
+            {
+                narrow(block, at);
             }
         }
         for (std::uint32_t at = 0; at < block.Operations.size(); at++)
