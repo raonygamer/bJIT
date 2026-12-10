@@ -498,7 +498,14 @@ whole, never a load and a store.
   with the heavier lowering work of section 7. Divisions now lower to div and idiv:
   the guest state homed in RAX and RDX goes to the context while they divide, and the
   handler's stops (a zero divisor, the least value by -1) come before; the boot's
-  generic operations 431 to 341, none of them a division. BT of a bit a register numbers is
+  generic operations 431 to 341, none of them a division. The flags of shifts and
+  rotates by a register count are the host's by CL, RCX's guest state in the context
+  while it holds the count, and IMUL's the host's imul on the status flags all clear,
+  as the interpreter runs both; the macro program 13.60 to 12.98 ms a pass (-4.6%).
+  Copies and fills stay the handler's: the host's `rep` forms need DF set for a
+  downward one, which a fault would carry into the landing and the dispatcher, and a
+  loop to mark the pages; the handler is faster than the direct translator already.
+  BT of a bit a register numbers is
   `bt r, r` on the flags before; none of the 69 at boot were one.
 - An expansion of the other flag kinds into bIL cannot leave the unspecified flags the
   interpreter takes from the host's instruction (IMUL's, BSF's, a shift's past the
