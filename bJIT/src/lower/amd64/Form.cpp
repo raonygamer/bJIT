@@ -980,6 +980,11 @@ namespace bjit::lower::amd64
             {
                 target.Out.copy(virtualOperand(result, Access::Write), first, index);
             }
+            // A value with itself is the result with itself, its copy: the value is read
+            // no more where nothing after reads it, and the result may be where it is, as
+            // XOR EAX, EAX.
+            const bool itself = !offset && !tests && first.Kind == OperandKind::Virtual && second.Kind == OperandKind::Virtual && first.Virtual == second.Virtual;
+            const Operand other = itself ? virtualOperand(result, Access::Read) : second;
             std::uint32_t flags = fused ? fusedRegister(*fused, target) : NoRegister;
             if (flags == NoRegister && conditionCount != 0)
             {
@@ -996,11 +1001,11 @@ namespace bjit::lower::amd64
             }
             else if (flags != NoRegister)
             {
-                target.Out.leaving(flags, codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), second }, index);
+                target.Out.leaving(flags, codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), other }, index);
             }
             else
             {
-                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), second }, index);
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), other }, index);
             }
             for (std::uint32_t i = 0; i < conditionCount; i++)
             {

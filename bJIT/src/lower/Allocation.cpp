@@ -439,6 +439,10 @@ namespace bjit::lower
                     return std::nullopt;
                 }
                 const HostRegister home = end.Operands[0].Host;
+                if (home == m_Host.ExitTarget)
+                {
+                    return exitTarget(reg, copied) ? std::optional(home) : std::nullopt;
+                }
                 if (!isAlias(home, classOf(reg)))
                 {
                     return std::nullopt;
@@ -475,6 +479,53 @@ namespace bjit::lower
                     }
                 }
                 return home;
+            }
+
+            // Whether the register may be written in the exit's target where the
+            // instruction writes it, the copy at copied being what leaves it there and the
+            // last to read it: the instruction is one of the host's, and between them only
+            // the host's instructions and copies, none of which names the target, as the
+            // encoder's own code, a call's, a marker's, an exit's, may use it.
+            bool exitTarget(std::uint32_t reg, std::uint32_t copied) const
+            {
+                const Instruction& instruction = m_From.Instructions[m_Index];
+                if (classOf(reg) != m_Host.ExitTarget.Class || instruction.Kind != InstructionKind::Host || m_Liveness.LastRead[reg] != copied)
+                {
+                    return false;
+                }
+                const auto names = [&](const Instruction& other)
+                {
+                    for (std::uint32_t i = 0; i < other.OperandCount; i++)
+                    {
+                        const Operand& operand = other.Operands[i];
+                        bool addressed = false;
+                        if (operand.Kind == OperandKind::Memory)
+                        {
+                            forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                            {
+                                addressed = addressed || (!address.Virtual && address.Host == m_Host.ExitTarget);
+                            });
+                        }
+                        if (addressed || (operand.Kind == OperandKind::Host && operand.Host == m_Host.ExitTarget))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                if (names(instruction))
+                {
+                    return false;
+                }
+                for (std::uint32_t at = m_Index + 1; at < copied; at++)
+                {
+                    const Instruction& between = m_From.Instructions[at];
+                    if ((between.Kind != InstructionKind::Host && between.Kind != InstructionKind::Copy) || names(between))
+                    {
+                        return false;
+                    }
+                }
+                return true;
             }
 
             // The named register in the home its value ends in, with its value where the

@@ -565,13 +565,13 @@ namespace bjit::lower
             const bool leaves = writesFlags(known.Flags);
             progress.FlagsHeld = progress.FlagsHeld || leaves;
             progress.Standing = leaves ? instruction.FlagsWritten : progress.Standing;
-            // One that writes no register, as one of the flags alone, leaves the target.
+            // One that writes the target leaves it there; no other writes it.
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
-                if ((operand.Kind == OperandKind::Host || operand.Kind == OperandKind::Virtual || operand.Kind == OperandKind::Slot) && operand.Access != Access::Read)
+                if (operand.Kind == OperandKind::Host && operand.Host == host.ExitTarget && operand.Access != Access::Read)
                 {
-                    progress.TargetHeld = false;
+                    progress.TargetHeld = true;
                 }
             }
             if (instruction.Landing != NoLabel)
