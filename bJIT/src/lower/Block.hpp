@@ -144,14 +144,20 @@ namespace bjit::lower
         std::uint8_t Scale = 0;
         bool Adds = false;
         AddressRegister Added;
+        // Of the guest's memory: whether its address is Displacement alone, below 2 GB,
+        // which no register addresses, Base none.
+        bool Absolute = false;
     };
 
-    // The registers that address the memory, Base and Added where it adds one, each
-    // given to visit.
+    // The registers that address the memory, Base but where it is absolute and Added
+    // where it adds one, each given to visit.
     template <typename Visit>
     constexpr void forEachAddressing(const Memory& memory, Visit&& visit)
     {
-        visit(memory.Base);
+        if (!memory.Absolute)
+        {
+            visit(memory.Base);
+        }
         if (memory.Adds)
         {
             visit(memory.Added);
@@ -161,7 +167,10 @@ namespace bjit::lower
     template <typename Visit>
     constexpr void forEachAddressing(Memory& memory, Visit&& visit)
     {
-        visit(memory.Base);
+        if (!memory.Absolute)
+        {
+            visit(memory.Base);
+        }
         if (memory.Adds)
         {
             visit(memory.Added);
@@ -174,19 +183,27 @@ namespace bjit::lower
 
     constexpr Memory hostMemory(HostRegister base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {} };
+        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {}, .Absolute = false };
     }
 
     constexpr Memory virtualMemory(std::uint32_t base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {} };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {}, .Absolute = false };
     }
 
     // The guest's size bytes at the address the block's register holds, or at that
     // register shifted left by scale bits plus displacement, in 32 bits.
     constexpr Memory guestMemory(std::uint32_t address, std::uint8_t size, std::int32_t displacement = 0, std::uint8_t scale = 0) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = displacement, .Size = size, .Guest = true, .Scale = scale, .Adds = false, .Added = {} };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = displacement, .Size = size, .Guest = true, .Scale = scale, .Adds = false, .Added = {}, .Absolute = false };
+    }
+
+    // The guest's size bytes at the address, below 2 GB, which no register holds.
+    constexpr Memory absoluteMemory(std::uint32_t address, std::uint8_t size) noexcept
+    {
+        Memory memory = guestMemory(0, size, static_cast<std::int32_t>(address), 0);
+        memory.Absolute = true;
+        return memory;
     }
 
     // The guest's size bytes at the block's register scaled shifted left by scale bits,

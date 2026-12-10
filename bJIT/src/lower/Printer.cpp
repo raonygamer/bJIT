@@ -33,6 +33,10 @@ namespace bjit::lower
         {
             const AddressRegister& base = operand.Memory.Base;
             const std::string name = base.Virtual ? std::format("v{}", base.Number) : std::string(host.RegisterName(base.Host));
+            if (operand.Memory.Guest && operand.Memory.Absolute)
+            {
+                return std::format("guest[{:#x}]:{}", operand.Memory.Displacement, operand.Memory.Size);
+            }
             if (operand.Memory.Guest)
             {
                 const AddressRegister& added = operand.Memory.Added;

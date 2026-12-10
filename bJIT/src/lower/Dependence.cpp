@@ -198,7 +198,7 @@ namespace bjit::lower
                 else if (operand.Kind == OperandKind::Memory)
                 {
                     const Memory& memory = operand.Memory;
-                    if (memory.Base.Virtual)
+                    if (memory.Guest || memory.Base.Virtual)
                     {
                         forEachAddressing(memory, [&](const AddressRegister& address)
                         {

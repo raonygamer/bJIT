@@ -200,11 +200,15 @@ namespace bjit
         // shifted left by 1 to 3 bits or neither, folded too, [ebx+ecx*4+8] one memory
         // operand. Without it, the addition is computed first.
         Indexed = 1u << 20,
+        // Of Addresses: a constant address below 2 GB, with the constants added to it,
+        // the access's memory operand alone, no register holding it. Without it, the
+        // address is a register's.
+        Absolute = 1u << 21,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

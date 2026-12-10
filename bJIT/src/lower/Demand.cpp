@@ -16,7 +16,7 @@ namespace bjit::lower
         // those, or under the constants where nothing is added, each of 32 bits and used
         // only there, its operations marked folded. None where nothing folds, or where the address is a
         // constant, which needs a register.
-        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, std::vector<bool>& folded)
+        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded)
         {
             const auto foldable = [&](std::uint32_t at)
             {
@@ -99,6 +99,21 @@ namespace bjit::lower
             {
                 at = code.Operations[at].Operands[0];
             }
+            // A constant below 2 GB, where nothing is added to it, scaled or not, is an
+            // address alone.
+            if (const std::optional<std::uint32_t> constant = constantOf(at); constant && absolute && added == Demand::NoFold && scale == 0)
+            {
+                const std::uint32_t address = *constant + displacement;
+                if (address >= 0x80000000u)
+                {
+                    return {};
+                }
+                for (std::size_t i = 0; i < interiors; i++)
+                {
+                    folded[interior[i]] = true;
+                }
+                return { .Displacement = static_cast<std::int32_t>(address), .Absolute = true };
+            }
             if (interiors == 0 || constantOf(at))
             {
                 return {};
@@ -111,7 +126,7 @@ namespace bjit::lower
         }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed)
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
         Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count) };
@@ -131,7 +146,7 @@ namespace bjit::lower
                 const Form& form = *chosen[index];
                 if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(source.Code.Operations[index], marks)))
                 {
-                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], indexed, demanded.Folded);
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], indexed, absolute, demanded.Folded);
                 }
             }
         }
@@ -151,6 +166,10 @@ namespace bjit::lower
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
                 std::uint32_t value = operation.Operands[operand];
+                if (operand == 0 && demanded.Addresses[index].Absolute)
+                {
+                    continue;
+                }
                 if (operand == 0 && demanded.Addresses[index].Register != Demand::NoFold)
                 {
                     value = demanded.Addresses[index].Register;

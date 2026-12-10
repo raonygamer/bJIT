@@ -500,6 +500,10 @@ namespace bjit::lower::amd64
         Memory accessedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target)
         {
             const Demand::Address& folded = target.Wanted.Addresses[index];
+            if (folded.Absolute)
+            {
+                return absoluteMemory(static_cast<std::uint32_t>(folded.Displacement), size);
+            }
             if (folded.Register != Demand::NoFold && folded.Added != Demand::NoFold)
             {
                 return guestMemory(target.RegisterOf[folded.Register], folded.Scale, target.RegisterOf[folded.Added], size, folded.Displacement);

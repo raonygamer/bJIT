@@ -389,7 +389,13 @@ folds them instead (LoweringOptimization::Addresses, `--without=addresses`):
   which every stage names through `forEachAddressing`. Release, lowered, median of
   three: the macro program 14.56 to 14.40 ms a pass (-1%); others within ±1.6%, none
   of the kernels indexing.
-- Open: constant addresses, and marked stores.
+- A constant address below 2 GB, with the constants added to it, is the access's memory
+  operand alone, `[disp32]`, which the processor sign-extends, so the guest's
+  zero-extended address (LoweringOptimization::Absolute, `--without=absolute`;
+  `Memory::Absolute`, no register). One at or above 2 GB stays a register's. Release,
+  lowered, median of three: the macro program 14.43 to 14.33 ms a pass (-1%); others
+  within ±1% but hookReturn, bimodal in both builds and with the switch off.
+- Open: marked stores, whose marks read the address in a register.
 
 Release, lowered, median of three: memory random 1.10 to 0.99 (-10%), memory sequential
 0.38 to 0.36 (-6%), call indirect 1.91 to 1.83 (-4%); the macro program 16.47 to 16.45 ms

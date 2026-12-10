@@ -639,6 +639,10 @@ namespace bjit::lower
                 {
                     return std::format("operand {} adds a register to memory that is not the guest's", i);
                 }
+                if (operand.Kind == OperandKind::Memory && operand.Memory.Absolute && (!operand.Memory.Guest || operand.Memory.Adds || operand.Memory.Scale != 0 || operand.Memory.Displacement < 0))
+                {
+                    return std::format("operand {} is absolute, and not the guest's memory below 2 GB alone", i);
+                }
                 // The registers of the block's own that the operand names, and whether the
                 // instruction reads each: one that addresses memory always is.
                 std::array<std::uint32_t, 2> names{};

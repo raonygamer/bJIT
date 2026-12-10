@@ -116,7 +116,7 @@ namespace bjit::lower
         const StackPlace stack = placeStack(given, markers, forms, optimizations);
         const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = stack.Cover ? &*stack.Cover : nullptr };
         const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack.Residence);
-        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed));
+        auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute));
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));

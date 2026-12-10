@@ -1079,13 +1079,26 @@ namespace bjit::lower::amd64
                 {
                     return !address.Virtual && address.Host.Class == RegisterClass::General;
                 };
-                if (!hosts(operand.Memory.Base) || (operand.Memory.Adds && !hosts(operand.Memory.Added)))
+                if ((!operand.Memory.Absolute && !hosts(operand.Memory.Base)) || (operand.Memory.Adds && !hosts(operand.Memory.Added)))
                 {
                     return "its memory is not addressed by a general register of the host's";
                 }
                 if (operand.Memory.Size * 8 != width)
                 {
                     return std::format("its memory is {} bytes, not {} bits", operand.Memory.Size, width);
+                }
+                // The guest's memory below 2 GB at an address alone: its 32 bits, which the
+                // processor sign-extends, the guest address zero-extended.
+                if (operand.Memory.Guest && operand.Memory.Absolute)
+                {
+                    if (m_Environment.Based)
+                    {
+                        return "its guest memory is at an address alone, which based addressing has not";
+                    }
+                    x86::Mem absolute = x86::ptr(static_cast<std::uint64_t>(static_cast<std::uint32_t>(operand.Memory.Displacement)), operand.Memory.Size);
+                    absolute.set_addr_abs();
+                    out = absolute;
+                    return std::nullopt;
                 }
                 const x86::Gp base = x86::gpq(operand.Memory.Base.Host.Number);
                 // The guest's memory: its address is the register's 64 bits, a guest

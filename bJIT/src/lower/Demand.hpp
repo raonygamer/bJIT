@@ -35,6 +35,8 @@ namespace bjit::lower
             std::int32_t Displacement = 0;
             std::uint8_t Scale = 0;
             std::uint32_t Added = UINT32_MAX;
+            // Whether the address is Displacement alone, below 2 GB, Register NoFold.
+            bool Absolute = false;
         };
 
         std::vector<Address> Addresses;
@@ -50,6 +52,7 @@ namespace bjit::lower
     // shift of 1 to 3 bits of one of those or of the address, where it is their only
     // user, and so each of those is folded; a store's where it leaves
     // no write marks, as marks has them. With indexed, an addition of two values is
-    // folded; else none is, the plain version.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false);
+    // folded; else none is, the plain version. With absolute, a constant address below
+    // 2 GB is the access's alone; else it is a register's, the plain version.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false);
 }

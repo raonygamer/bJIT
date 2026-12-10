@@ -54,7 +54,7 @@ declare -A modes=(
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --with=resident --coherence"
-    [plain-registers]="--lowered --without=registers --without=stack --without=addresses --without=indexed --coherence"
+    [plain-registers]="--lowered --without=registers --without=stack --without=addresses --without=indexed --without=absolute --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --with=resident --with=inplace --coherence"
 )
 order=(default based magnum interpreted lowered coherence lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)

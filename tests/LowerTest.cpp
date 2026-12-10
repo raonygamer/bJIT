@@ -3407,6 +3407,36 @@ namespace bjit::tests
                 BJIT_CHECK(textOf(true).find("*4+0x4]:4") != std::string::npos && textOf(true).find("shl") == std::string::npos);
                 BJIT_CHECK(textOf(false).find("*4+0x4]:4") == std::string::npos);
             }
+            // A constant address below 2 GB is the access's alone; one above it a register's.
+            const auto constantLoad = [&](std::uint32_t address)
+            {
+                return [address](bil::Builder& b)
+                {
+                    keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, b.constant(bil::Type::I32, address - 4), b.constant(bil::Type::I32, 4)), bil::Ordering::Shared), bil::Type::I32);
+                };
+            };
+            BJIT_CHECK(formed(both, start, constantLoad(Buffer + 4)));
+            {
+                const Host& host = amd64::host();
+                const auto textOf = [&](std::uint32_t address, bool absolute)
+                {
+                    bil::Block constant{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                    bil::Builder b(constant);
+                    b.setSource(0x11000);
+                    b.setState(lift::slots::EAX, b.load(bil::Type::I32, b.constant(bil::Type::I32, address), bil::Ordering::Shared));
+                    b.jump(0x12000);
+                    const auto prepared = bil::Interpreter::prepare(constant);
+                    if (!prepared)
+                    {
+                        return std::string();
+                    }
+                    const auto covered = cover({ .Code = constant, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, true, absolute);
+                    return covered ? print(covered->Code, host) : std::string();
+                };
+                BJIT_CHECK(textOf(Buffer, true).find(std::format("guest[{:#x}]:4", Buffer)) != std::string::npos);
+                BJIT_CHECK(textOf(Buffer, false).find(std::format("guest[{:#x}]:4", Buffer)) == std::string::npos);
+                BJIT_CHECK(textOf(0x80000000, true).find("guest[0x80000000]") == std::string::npos);
+            }
             // What is loaded is the memory's: the same block leaves another value after a store.
             const bil::Block block = loadingBlock();
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));

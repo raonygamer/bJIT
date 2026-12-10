@@ -101,6 +101,6 @@ namespace bjit::lower::amd64
     // with: based, without Addresses, whose folded addresses its base leaves no room for.
     constexpr LoweringOptimizations encodable(LoweringOptimizations optimizations, bool based) noexcept
     {
-        return based ? optimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Addresses) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Indexed) : optimizations;
+        return based ? optimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Addresses) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Indexed) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Absolute) : optimizations;
     }
 }
