@@ -621,6 +621,56 @@ have before a host needs it.
   coherence; bRunner takes
   `--lowering-expand-all`.
 
+### aarch64, as designed (step 4)
+
+Written before any of it is built, as the amd64 lowering's design was; built only where
+its code can run: on the S25 through adb, or under qemu-user. Neither is here as this is
+written, and neither is installed without the user.
+
+**Layout**, the direct translator's (translate/aarch64/Registers.hpp), so that the stubs
+and the bindings stand: EAX to EDI in W19 to W26, the homes; X27 the context, X28 the
+guest's base; XMM0 to 7 in V16 to V23, MM0 to 7 in V24 to V31; the x87 registers in the
+context's DoubleFPR. X0 to X11, X13, X16 and X17 are the temporaries; X18 is never
+touched.
+
+**Flags.** NZCV is the flags register class, holding ZF, SF, OF and CF. aarch64's C is CF
+after an addition and its inverse after a subtraction: a form that leaves C inverted says
+so, and Settle inverts it, by CFINV where the host has FEAT_FlagM (HostFeatures), by MRS,
+EOR and MSR elsewhere, only where something reads CF. PF and AF have no bit: a flags value
+is NZCV only where nothing reads its PF or AF.
+
+**The table** is the first that needs more than the operation: whether a flagsof's PF or
+AF is read is its users' (Condition P and NP, FlagBit PF and AF, FlagsBits, and the flags
+it is kept in by the kinds that preserve them). `Host::Legal` then takes the block and the
+operation's index. aarch64's table:
+
+- flagsof add, sub, adc, sbb, inc, dec, neg and logic of i32, PF and AF unread: whole, by
+  ADDS, SUBS, ADCS, SBCS and ANDS; of i8 and i16, by the same on operands shifted to the
+  top of the register (LSL 24 or 16), which ZF, SF, CF and OF then are of.
+- Every other flagsof, and those whose PF or AF is read: expanded.
+- Integer operations, loads, stores and the atomics: whole, by forms.
+- f80 operations: expanded into f64 ones, the precision control's 24 and 53 bits rounded
+  in integer operations. The interpreter then runs the x87 in f64 too, as with the flags'
+  clear convention: a setting `LoweringExpansion::All` takes on amd64, so the expansion is
+  checked there exactly first.
+- Vector operations NEON has an instruction for: whole; the others (PMADDWD's pairs,
+  PSADBW, the packs with saturation NEON lacks) expanded into lane operations.
+- Copies, fills, barriers and the transcendentals: whole, by the handler's call.
+
+**Steps**, each gated by the twelve modes on the device, with coherence:
+
+1. Every operation by its handler's call: aarch64's Host with the codes the stages need
+   (moves, loads and stores of the context, calls, exits), its encoder and its stack
+   frame; the status in the context at every edge (Boundary's plain path), composed and
+   decomposed as the direct translator does. The correct baseline.
+2. Integer forms, the homes in W19 to W26, the registers between instructions.
+3. The flags table above, NZCV kept across a block, then across its linked edges.
+4. NEON forms and the vector table.
+5. The x87 in f64, by the f80 expansions.
+
+Each switch stays switchable, as amd64's are; BLACK boots on the device coherence-checked
+after each step.
+
 ### Done when
 
 Every expansion passes the expanded gate mode and a coherence-checked boot with
