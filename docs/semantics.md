@@ -1,0 +1,264 @@
+# Keeping the guest's semantics
+
+**Preserve what the guest means, and only decompose what the host cannot execute directly.**
+
+Until now: lift → decompose → reconstruct → emit. From here: lift → preserve → optimize →
+legalize → emit.
+
+bIL took the i386's instructions apart as it lifted them: an `add` became an add and six
+separate flag computations, a scalar SSE operation an extract, the operation and an
+insert, a conversion an explicit read of MXCSR's rounding bits. The lowering then had to
+rebuild on amd64 what the guest instruction already said. Where it could not, it emitted
+the parts: the loop below is 9 guest instructions, 10 host instructions translated
+directly and about 75 lowered (sse scalar kernel, 0.41 ns against 5.39 ns an iteration).
+
+```
+mov edx, ecx / and edx, 0x3FF / cvtsi2ss xmm0, edx / mulss xmm0, xmm0
+addss xmm0, xmm0 / cvttss2si edx, xmm0 / add ebx, edx / dec ecx / jnz
+```
+
+About 40 of the 75 compute EFLAGS bit by bit, assemble it, and write it to the context,
+because the edges' contract has EFLAGS there; the rest are lane inserts, an MXCSR read
+nothing uses, and the spills they cause.
+
+| Part               | Contract                                                        |
+| ------------------ | --------------------------------------------------------------- |
+| Operations         | Keep the guest's semantics; each has one written definition      |
+| Flags              | One value, resident in the host's flags, explicit dependencies   |
+| Faults             | What each part of state is where an operation faults             |
+| Memory             | Width and alignment, atomicity, ordering: independent contracts  |
+| Unspecified values | Chosen once by each dynamic execution, stable after              |
+| Interpreter        | An independent semantic reference                                |
+| Lowering           | Decomposes only what the host cannot execute directly            |
+
+## 0. Foundations
+
+### Definitions
+
+Every operation has one definition, in `bil/Opcode.hpp` and its tables: what it computes,
+what it reads and writes of guest state, where it may fault and what state is then, and
+which of its outputs are unspecified. Annotations a printer shows (the flags an operation
+updates, preserves or leaves unspecified) derive from the definition; nothing writes them
+separately, and the Verifier rejects an operation whose shape disagrees with its
+definition. The interpreter implements the definitions; a unit test checks each against
+the host CPU where it has the instruction.
+
+What bIL already keeps stays: loads' and stores' Ordering, AtomicRMW and CmpXchg, FMin and
+FMax returning operand 1 where either is NaN or both are zero, f80, and the rounding
+environment as an operand.
+
+### Decomposition is late and per host
+
+An expand pass breaks an operation into simpler ones only where the host it lowers for
+cannot execute it whole, by a legality table each host has. amd64 executes nearly all of
+them whole; aarch64 expands what is the x86's alone. The flag computations the lifter
+writes today become the expansion of the flag operations: that code moves, it is not
+thrown away.
+
+### Faults
+
+An operation that may fault names, for each part of the state it changes, what that part
+is when it faults:
+
+- **progress**: what its completed steps did. REP MOVS: ESI, EDI and ECX by the
+  iterations done, and memory written up to the fault; it restarts from there.
+- **entry**: as it was before the whole operation. REPE and REPNE CMPS and SCAS: EFLAGS,
+  while ESI, EDI and ECX keep their progress. Without a fault they leave the last
+  comparison's flags, and an ECX of zero leaves them as they were.
+- **unchanged**: not touched yet. DIV's #DE: everything.
+
+Schedule never moves a write of guest state or a store across a fault point unless the
+state there stays recoverable, and allocation keeps it findable there (the same layout
+hooks need, ContextLayout). Host instructions with the same fault behaviour (`rep movs`,
+`repe cmps`) keep it by themselves; a loop the lowering emits keeps the entry flags in a
+register, or recomputes them, for as long as it may fault.
+
+### Memory
+
+An access has three independent contracts:
+
+- **Width and alignment**: its width, and whether its alignment is proven, known or
+  unknown.
+- **Atomicity**: what the i386 guarantees. On the Xbox's P6, aligned 2-, 4- and 8-byte
+  accesses are atomic, and so are unaligned ones within a cache line. Accesses that split
+  a cache line are not guaranteed to be atomic, and neither are SSE's 16-byte accesses as
+  a whole.
+- **Ordering**: a TSO load, a TSO store, a locked read-modify-write, a fence.
+
+Each host meets each contract its own way. amd64 meets TSO and the atomicity rules by
+itself. aarch64 uses LDAPR and STLR where alignment is proven; where it is not, the
+design separates **strict** fallbacks, which keep atomicity and ordering, from
+**approximations** that trade them for speed, such as a plain unaligned access between
+barriers. Approximations are an execution policy, off unless chosen, and say so where
+they apply.
+
+Nothing in bIL claims memory is thread-private: an address derived from ESP can escape to
+another thread. Facts such as "derived from ESP" are kept for policies that state their
+assumption, never as semantics.
+
+### Unspecified values
+
+An output the architecture leaves undefined (MUL's SF, ZF, AF and PF; BSF's destination
+on zero) is not undefined behaviour:
+
+- Each dynamic execution of the operation chooses its unspecified outputs once, and
+  every consumer sees that choice until the value is overwritten. Nothing may assume a
+  read of it away or remove what follows it.
+- The host's own result is the preferred choice: amd64's MUL leaves its flags, and no
+  instruction is added to compute others.
+- The lowering may choose differently only where liveness proves nothing reads the
+  value: MUL lowered as LEA and shifts where no flag of it is read.
+- Repeating the same instruction is not assumed to repeat the choice: the architecture
+  does not say what determines it. Under coherence checking, translated code captures the
+  unspecified outputs that are read, and the interpreter replays them.
+
+### The interpreter
+
+The interpreter is the reference: it computes every defined output independently, from
+the definitions. For unspecified outputs only, it may run the host's instruction (MUL for
+its flags), and under coherence checking it replays the translated code's choice. That
+is not hosting in the sense the lowering forbids: no guest instruction is re-encoded, and
+no defined output comes from the host.
+
+### Write marks
+
+Write marks are an execution policy, not semantics: a store carries facts (its address
+derived from ESP, its width, its segment), and a pass decides which stores mark what, as
+MarkPlan does for the direct translator.
+
+## 1. Flags
+
+The first step, and the one the loop above measures.
+
+### The value
+
+A new type, `flags`: the six status flags, CF, PF, AF, ZF, SF and OF. AF is the carry out
+of bit 3, PF the even parity of bits 0 to 7; the others as their names say. DF stays its
+own slot. Guest state has one slot of it, `Status`, in place of the six flag slots.
+
+A flags operation computes the flags of one operation over the same operands as the
+operation that computes its result:
+
+```
+%r = sub.i32 %v, 1
+%f = flags.dec.i32 %v, %f0          ; u(OF,SF,ZF,AF,PF) p(CF)
+```
+
+bIL's operations have one result; the flags are a second operation, defined as "the
+flags of" its kind, not a second result. Every consumer of plain results stays as it is,
+and where only one of the two is used the other is dead: `cmp` is a `flags.sub` whose
+`sub` nothing reads.
+
+Each flags operation's definition gives every flag one of:
+
+- **computed**, by a formula its definition states (CF of `add.iN` is the carry out of bit
+  N-1, OF the signed overflow, AF the carry out of bit 3, ZF the result being zero, SF bit
+  N-1, PF the even parity of bits 0 to 7);
+- **preserved** from the flags operand, which an operation that preserves any flag takes;
+- **unspecified**, as above.
+
+Shifts and rotates whose masked count is zero preserve every flag: their definitions say
+so, as the host's instructions do it. The kinds: add, sub, adc, sbb (CF in), inc, dec, neg,
+and/or/xor/test, shifts, rotates, shld and shrd, mul, imul, bsf and bsr, bt and its forms,
+and the string comparisons.
+
+### Conditions
+
+Branches, selects and setcc read a condition of a flags value, not its bits:
+
+```
+%c = cond.ne %f
+branch %c, 0x00011320, 0x0001133D
+```
+
+One condition for each of the i386's sixteen. Single flags stay readable, `flagbit %f, CF`,
+for ADC's carry, PUSHFD and LAHF; `flags.from` builds one from bits, for POPFD and SAHF.
+The x87's C0 to C3 get their own condition state the same way, with FCOM producing it and
+FNSTSW and SAHF moving it.
+
+### Liveness
+
+Liveness works on flags values and the flags of them each reader reads: a condition reads
+the flags it tests, a preserving operation reads the ones it preserves. What no reader
+reads is dead, and an operation whose flags are all dead loses its flags operation. The
+optimizer keeps none of the per-flag slots it has today.
+
+### Lowering on amd64
+
+- **RFLAGS is one register.** Flags values are a register class with a single register.
+  Every host instruction's description says whether it defines, reads or clobbers
+  RFLAGS, form internals and write marks included. Schedule orders so that a flags value
+  is read before anything overwrites it; while one is live, Cover's costs prefer forms
+  that leave RFLAGS alone (LEA, MOV, SHRX, RORX).
+- **Where two are live at once**, allocation materializes one: recomputes it, the flags
+  operation run again while its operands are in registers, or keeps the conditions its
+  readers need in a general register (SETcc). Never RFLAGS whole to memory.
+- **Forms.** A result and its flags operation over the same operands are one host
+  instruction (`sub`, `dec`, `add`...); the flags operation alone is the comparison
+  (`cmp`, `test`); the result alone is the plain one, or LEA. A condition is the host's
+  condition code: `branch (cond.ne %f)` is `jnz`. A preserved flag costs nothing where the
+  host instruction preserves it too, as `dec` does CF.
+- **The edges.** EFLAGS's home is RFLAGS, as in the direct translator: a block is entered
+  with the flags there and leaves them there for a linked block. Through the dispatcher
+  the stubs already move them to and from the context. Lowered and direct blocks then
+  have one contract at their edges, which tiering needs.
+
+On aarch64 the same: NZCV is a one-register class, AF and PF live in general registers
+where they are read, and flags operations expand where their flags have no NZCV form.
+
+### The interpreter and coherence
+
+The interpreter computes each flags operation from its definition. MUL's and the other
+unspecified flags come from the host's instruction on amd64, and are replayed from the
+translated code under coherence checking. Coherence compares the defined flags, and
+reports a read of an unspecified one as its own kind of report, with the instruction
+that left it.
+
+### Done when
+
+- The suite passes in every mode, with the coherence gate, as before.
+- The sse scalar loop's flags cost what the direct translator's do: `dec` and `jnz`, the
+  edge a jump. Measured on the release benchmark against direct, with the rest of the
+  table.
+
+## 2. Calls and returns
+
+`call target, continuation` and `ret` as operations, lowered to the host's CALL and RET
+and their return prediction, as the direct translator does with its return frames.
+Lowered direct calls measure 2.32 ns against 0.92.
+
+## 3. Addresses and store facts
+
+`address base, index, scale, displacement`, wrapping at 4 GB, folded into one host
+addressing mode. Stores carry their facts; write marks move to a pass.
+
+## 4. SSE
+
+Scalar operations name the lanes they keep (`fadd.f32 lane 0`, lanes 1 to 3 kept), one
+`addss`. Conversions and arithmetic take their rounding and DAZ/FTZ from the environment
+operand they already have, without extracting its bits where the host instruction reads
+MXCSR itself. MIN, MAX and the comparisons keep their operand order: never commuted, by
+Magnum or by an expansion. RCP and RSQRT are the vendor's estimates.
+
+## 5. x87
+
+The explicit stack operations (push, pop, entries from the top, tags), precision and
+rounding from the control word, the C0 to C3 condition state, f80, and the transcendental
+operations whole, as the host's instructions.
+
+## 6. The rest
+
+Partial registers as writes of their bits that keep the others (`mov al`, `mov ah`);
+string operations whole, on step 0's fault outcomes, lowered to the host's `rep` forms;
+the i386's integer rules in their definitions (masked counts, the wide multiply's two
+halves, DIV's #DE, BSF's unspecified destination, SHLD and SHRD); locked operations
+whole, never a load and a store.
+
+## 7. Expansion
+
+The expand pass and the legality tables, once aarch64's lowering is resumed.
+
+## Order
+
+0 and 1 first; 1 is benchmarked as soon as it passes, before anything after it is
+designed further.
