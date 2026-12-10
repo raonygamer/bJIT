@@ -73,16 +73,14 @@ namespace bjit::lift
         return index == 0 ? top : b().binary(Opcode::Add, top, constant(32, index));
     }
 
-    Value Lifter::readStack(Value top, std::uint32_t index)
+    Value Lifter::readStack(std::uint32_t index)
     {
-        return b().getStateAt(slots::FPR, stackPosition(top, index));
+        return b().getStateFromTop(slots::FPR, index);
     }
 
-    void Lifter::writeStack(Value top, std::uint32_t index, Value value)
+    void Lifter::writeStack(std::uint32_t index, Value value)
     {
-        const Value position = stackPosition(top, index);
-        b().setStateAt(slots::FPR, position, value);
-        setTag(position, true);
+        b().setStateFromTop(slots::FPR, index, value);
     }
 
     void Lifter::storeStack(Value top, std::uint32_t index, Value value)
@@ -104,18 +102,14 @@ namespace bjit::lift
         return moved;
     }
 
-    void Lifter::popStack(Value top, std::uint32_t count)
+    void Lifter::popStack(std::uint32_t count)
     {
-        for (std::uint32_t i = 0; i < count; i++)
-        {
-            setTag(stackPosition(top, i), false);
-        }
-        moveTop(top, static_cast<std::int32_t>(count));
+        b().popState(slots::FPR, count);
     }
 
     void Lifter::pushStack(Value value)
     {
-        writeStack(moveTop(stackTop(), -1), 0, value);
+        b().pushState(slots::FPR, value);
     }
 
     Value Lifter::loadReal(const ZydisDecodedOperand& operand)
@@ -321,8 +315,7 @@ namespace bjit::lift
     void Lifter::storeDecimal(const ZydisDecodedOperand& operand)
     {
         const Value at = address(operand);
-        const Value top = stackTop();
-        const Value rounded = b().emit(Opcode::FRound, Type::F80, { readStack(top, 0), constant(32, 0) });
+        const Value rounded = b().emit(Opcode::FRound, Type::F80, { readStack(0), constant(32, 0) });
         Value magnitude = b().emit(Opcode::FloatToInt, Type::I64, { b().unary(Opcode::FAbs, rounded) });
         const Value ten = constant(64, 10);
         for (std::uint32_t i = 0; i < 9; i++)
@@ -336,16 +329,15 @@ namespace bjit::lift
         }
         const Value sign = signOf(rounded);
         b().store(b().binary(Opcode::Add, at, constant(32, 9)), b().select(sign, constant(8, 0x80), constant(8, 0)), ordering(operand));
-        popStack(top, 1);
+        popStack(1);
     }
 
     void Lifter::partialRemainder(bool nearest)
     {
         // The remainder, complete, with the quotient's low three bits in C0, C3 and C1.
-        const Value top = stackTop();
-        const Value dividend = readStack(top, 0);
-        const Value divisor = readStack(top, 1);
-        writeStack(top, 0, b().binary(nearest ? Opcode::FRemNearest : Opcode::FRem, dividend, divisor));
+        const Value dividend = readStack(0);
+        const Value divisor = readStack(1);
+        writeStack(0, b().binary(nearest ? Opcode::FRemNearest : Opcode::FRem, dividend, divisor));
         // The quotient at 64 bits, to nearest, whatever the control word says.
         const Value quotientAt64 = b().emit(Opcode::FDiv, Type::F80, { dividend, divisor, constant(16, InitialControl) });
         const Value whole = b().emit(Opcode::FRound, Type::F80, { quotientAt64, constant(32, nearest ? 0 : 3) });
@@ -361,7 +353,7 @@ namespace bjit::lift
     void Lifter::examine()
     {
         const Value top = stackTop();
-        const Value value = readStack(top, 0);
+        const Value value = readStack(0);
         const Value magnitude = b().unary(Opcode::FAbs, value);
         const Value nan = b().compare(Opcode::FCmpUnordered, value, value);
         const Value infinite = b().compare(Opcode::FCmpEqual, magnitude, floatConstant(x87constants::Infinity));
@@ -390,27 +382,24 @@ namespace bjit::lift
         // reversed, the other way round.
         const auto arithmetic = [&](Opcode code, bool reversed, bool integer, bool popAfter)
         {
-            Value top;
             Value left;
             Value right;
             std::uint32_t target = 0;
             if (memory)
             {
                 right = integer ? loadInteger(first) : loadReal(first);
-                top = stackTop();
-                left = readStack(top, 0);
+                left = readStack(0);
             }
             else
             {
-                top = stackTop();
                 target = stackIndex(first.reg.value);
-                left = readStack(top, target);
-                right = readStack(top, stackIndex(second.reg.value));
+                left = readStack(target);
+                right = readStack(stackIndex(second.reg.value));
             }
-            writeStack(top, target, reversed ? rounded(code, right, left) : rounded(code, left, right));
+            writeStack(target, reversed ? rounded(code, right, left) : rounded(code, left, right));
             if (popAfter)
             {
-                popStack(top, 1);
+                popStack(1);
             }
         };
         // FCOM and the others: ST(0) against memory, a register, ST(1) or zero.
@@ -421,39 +410,35 @@ namespace bjit::lift
             {
                 right = integer ? loadInteger(first) : loadReal(first);
             }
-            const Value top = stackTop();
             if (mnemonic == ZYDIS_MNEMONIC_FTST)
             {
                 right = floatConstant(x87constants::Zero);
             }
             else if (!memory)
             {
-                right = readStack(top, visible >= 1 ? stackIndex(first.reg.value) : 1);
+                right = readStack(visible >= 1 ? stackIndex(first.reg.value) : 1);
             }
-            compareStatus(readStack(top, 0), right);
+            compareStatus(readStack(0), right);
             if (pops != 0)
             {
-                popStack(top, static_cast<std::uint32_t>(pops));
+                popStack(static_cast<std::uint32_t>(pops));
             }
         };
         // ST(0) = operation(ST(0)), and C0 to C3 cleared, as the transcendentals leave them.
         const auto transcendental = [&](Opcode code)
         {
-            const Value top = stackTop();
-            writeStack(top, 0, b().unary(code, readStack(top, 0)));
+            writeStack(0, b().unary(code, readStack(0)));
             setConditions(false, false, false, false);
         };
         // ST(1) = operation(ST(1), ST(0)), popped.
         const auto intoSecond = [&](const auto& operation)
         {
-            const Value top = stackTop();
-            writeStack(top, 1, operation(readStack(top, 1), readStack(top, 0)));
-            popStack(top, 1);
+            writeStack(1, operation(readStack(1), readStack(0)));
+            popStack(1);
         };
         const auto storeInteger = [&](bool popAfter, bool truncate)
         {
-            const Value top = stackTop();
-            Value value = readStack(top, 0);
+            Value value = readStack(0);
             if (!truncate)
             {
                 value = b().emit(Opcode::FRound, Type::F80, { value, roundingMode() });
@@ -461,7 +446,7 @@ namespace bjit::lift
             b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first));
             if (popAfter)
             {
-                popStack(top, 1);
+                popStack(1);
             }
         };
 
@@ -484,9 +469,7 @@ namespace bjit::lift
             }
             else
             {
-                const Value top = stackTop();
-                const Value value = readStack(top, stackIndex(first.reg.value));
-                writeStack(moveTop(top, -1), 0, value);
+                pushStack(readStack(stackIndex(first.reg.value)));
             }
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FILD:
@@ -518,19 +501,18 @@ namespace bjit::lift
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FST:
         case ZYDIS_MNEMONIC_FSTP: {
-            const Value top = stackTop();
-            const Value value = readStack(top, 0);
+            const Value value = readStack(0);
             if (memory)
             {
                 storeReal(address(first), value, first.size, ordering(first));
             }
             else
             {
-                writeStack(top, stackIndex(first.reg.value), value);
+                writeStack(stackIndex(first.reg.value), value);
             }
             if (mnemonic == ZYDIS_MNEMONIC_FSTP)
             {
-                popStack(top, 1);
+                popStack(1);
             }
             return Outcome::Continue;
         }
@@ -599,11 +581,10 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FUCOMI:
         case ZYDIS_MNEMONIC_FCOMIP:
         case ZYDIS_MNEMONIC_FUCOMIP: {
-            const Value top = stackTop();
-            compareFlags(readStack(top, 0), readStack(top, stackIndex(second.reg.value)));
+            compareFlags(readStack(0), readStack(stackIndex(second.reg.value)));
             if (mnemonic == ZYDIS_MNEMONIC_FCOMIP || mnemonic == ZYDIS_MNEMONIC_FUCOMIP)
             {
-                popStack(top, 1);
+                popStack(1);
             }
             return Outcome::Continue;
         }
@@ -628,10 +609,9 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FNSAVE: {
             const Value at = address(first);
             storeEnvironment(at, ordering(first));
-            const Value top = stackTop();
             for (std::uint32_t i = 0; i < 8; i++)
             {
-                storeReal(b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize)), readStack(top, i), 80, ordering(first));
+                storeReal(b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize)), readStack(i), 80, ordering(first));
             }
             initializeFPU();
             return Outcome::Continue;
@@ -653,21 +633,19 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FCHS:
         case ZYDIS_MNEMONIC_FSQRT: {
             // FSQRT rounds in the control word; FABS and FCHS are exact.
-            const Value top = stackTop();
-            const Value value = readStack(top, 0);
+            const Value value = readStack(0);
             if (mnemonic == ZYDIS_MNEMONIC_FSQRT)
             {
-                writeStack(top, 0, squareRoot(value));
+                writeStack(0, squareRoot(value));
             }
             else
             {
-                writeStack(top, 0, b().unary(mnemonic == ZYDIS_MNEMONIC_FABS ? Opcode::FAbs : Opcode::FNeg, value));
+                writeStack(0, b().unary(mnemonic == ZYDIS_MNEMONIC_FABS ? Opcode::FAbs : Opcode::FNeg, value));
             }
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FRNDINT: {
-            const Value top = stackTop();
-            writeStack(top, 0, b().emit(Opcode::FRound, Type::F80, { readStack(top, 0), roundingMode() }));
+            writeStack(0, b().emit(Opcode::FRound, Type::F80, { readStack(0), roundingMode() }));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSIN:
@@ -677,17 +655,15 @@ namespace bjit::lift
             transcendental(Opcode::FCos);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FSINCOS: {
-            const Value top = stackTop();
-            const Value angle = readStack(top, 0);
-            writeStack(top, 0, b().unary(Opcode::FSin, angle));
-            writeStack(moveTop(top, -1), 0, b().unary(Opcode::FCos, angle));
+            const Value angle = readStack(0);
+            writeStack(0, b().unary(Opcode::FSin, angle));
+            pushStack(b().unary(Opcode::FCos, angle));
             setConditions(false, false, false, false);
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FPTAN: {
-            const Value top = stackTop();
-            writeStack(top, 0, b().unary(Opcode::FTan, readStack(top, 0)));
-            writeStack(moveTop(top, -1), 0, floatConstant(x87constants::One));
+            writeStack(0, b().unary(Opcode::FTan, readStack(0)));
+            pushStack(floatConstant(x87constants::One));
             setConditions(false, false, false, false);
             return Outcome::Continue;
         }
@@ -710,13 +686,11 @@ namespace bjit::lift
             });
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_F2XM1: {
-            const Value top = stackTop();
-            writeStack(top, 0, rounded(Opcode::FSub, b().unary(Opcode::FExp2, readStack(top, 0)), floatConstant(x87constants::One)));
+            writeStack(0, rounded(Opcode::FSub, b().unary(Opcode::FExp2, readStack(0)), floatConstant(x87constants::One)));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSCALE: {
-            const Value top = stackTop();
-            writeStack(top, 0, b().binary(Opcode::FScale, readStack(top, 0), readStack(top, 1)));
+            writeStack(0, b().binary(Opcode::FScale, readStack(0), readStack(1)));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FPREM:
@@ -727,18 +701,17 @@ namespace bjit::lift
             examine();
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FXCH: {
-            const Value top = stackTop();
             const std::uint32_t other = stackIndex(first.reg.value);
-            const Value value = readStack(top, 0);
-            writeStack(top, 0, readStack(top, other));
-            writeStack(top, other, value);
+            const Value value = readStack(0);
+            writeStack(0, readStack(other));
+            writeStack(other, value);
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FINCSTP:
             moveTop(stackTop(), 1);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FFREEP:
-            popStack(stackTop(), 1);
+            popStack(1);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FDECSTP:
             moveTop(stackTop(), -1);
@@ -751,9 +724,8 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FCMOVNBE:
         case ZYDIS_MNEMONIC_FCMOVU:
         case ZYDIS_MNEMONIC_FCMOVNU: {
-            const Value top = stackTop();
-            const Value moved = b().select(condition(moveCondition(mnemonic)), readStack(top, stackIndex(second.reg.value)), readStack(top, 0));
-            writeStack(top, 0, moved);
+            const Value moved = b().select(condition(moveCondition(mnemonic)), readStack(stackIndex(second.reg.value)), readStack(0));
+            writeStack(0, moved);
             return Outcome::Continue;
         }
         default:

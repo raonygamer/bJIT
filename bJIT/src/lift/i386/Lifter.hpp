@@ -223,20 +223,21 @@ namespace bjit::lift
         // X87.cpp
         bil::Value floatConstant(const X87Constant& value);
         bil::Value stackTop();
-        // ST(index) of the stack whose top is top: the register's number, modulo 8 where it
-        // is used, its value, and its value written, which tags it valid; storeStack leaves
-        // the tags.
-        bil::Value stackPosition(bil::Value top, std::uint32_t index);
-        bil::Value readStack(bil::Value top, std::uint32_t index);
-        void writeStack(bil::Value top, std::uint32_t index, bil::Value value);
-        void storeStack(bil::Value top, std::uint32_t index, bil::Value value);
-        // Physical register position's tag set valid, or cleared empty.
-        void setTag(bil::Value position, bool valid);
-        // Moves the top by, modulo 8, and returns the new one; popStack empties the
-        // registers it pops first.
-        bil::Value moveTop(bil::Value top, std::int32_t by);
-        void popStack(bil::Value top, std::uint32_t count);
+        // ST(index), as the stack's top is where the operation runs: its value, and its
+        // value written, which tags it valid. A value pushed, tagged valid, and count
+        // registers popped, tagged empty.
+        bil::Value readStack(std::uint32_t index);
+        void writeStack(std::uint32_t index, bil::Value value);
+        void popStack(std::uint32_t count);
         void pushStack(bil::Value value);
+        // For what the stack's operations do not say: ST(index)'s number of the stack
+        // whose top is top, modulo 8 where it is used; its value written with the tags
+        // left; a physical register's tag set valid, or cleared empty; and the top moved
+        // by, modulo 8, which returns the new one.
+        bil::Value stackPosition(bil::Value top, std::uint32_t index);
+        void storeStack(bil::Value top, std::uint32_t index, bil::Value value);
+        void setTag(bil::Value position, bool valid);
+        bil::Value moveTop(bil::Value top, std::int32_t by);
         // A float in memory, of 32, 64 or 80 bits, as an f80; and an f80 stored as one, rounded
         // as the control word's RC says.
         bil::Value loadReal(const ZydisDecodedOperand& operand);

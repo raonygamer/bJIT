@@ -283,7 +283,7 @@ namespace bjit::lift
             {
                 return invalid();
             }
-            return wrap(m_Lifter.readStack(m_Lifter.stackTop(), index));
+            return wrap(m_Lifter.readStack(index));
         }
 
         void writeX87(std::uint32_t index, IRValue value) override
@@ -293,7 +293,7 @@ namespace bjit::lift
                 m_Valid = false;
                 return;
             }
-            m_Lifter.writeStack(m_Lifter.stackTop(), index, unwrap(value));
+            m_Lifter.writeStack(index, unwrap(value));
         }
 
         void pushX87(IRValue value) override
@@ -313,7 +313,10 @@ namespace bjit::lift
                 m_Valid = false;
                 return;
             }
-            m_Lifter.popStack(m_Lifter.stackTop(), count);
+            if (count != 0)
+            {
+                m_Lifter.popStack(count);
+            }
         }
 
         IRValue load(IRType type, const ZydisDecodedOperand& memory) override

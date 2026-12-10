@@ -32,8 +32,9 @@ or plain decisions with better ones.
   transcendentals are handlers' still. 5a is done with these: a block's x87 values are on
   the host's stack between its instructions, and no block of the benchmarks loads a
   control word.
-- bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below. Nothing
-  lifts to them yet.
+- bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below, and since
+  5b-2 the lifter's x87 instructions are those. `magnum::optimize` expands them first,
+  so the lowering sees what it did before.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -836,6 +837,11 @@ lowering that keeps no host stack for the guest's expands them, and lowers what 
 before. The passes take them as they are, without following the top: a write from the top
 may be of any entry.
 
+The i386 lifter reads, writes, pushes and pops the x87's registers by them. What they do
+not say stays state operations of FPUTop, FPUTags and the registers: FFREE, FINCSTP and
+FDECSTP, FXAM's tag, the status word's top, FNINIT, the environment loaded and stored,
+FRSTOR's registers, and MMX.
+
 ### The environment
 
 A bIL float operation names the environment it rounds in, a value. The host's instruction
@@ -942,7 +948,8 @@ translator, warm-up included, and the time to Press Start.
 | 5a-4 | an f80 constant, its bits stored to its slot |
 | 5a-5 | Stacking's kept version: values on the stack from what makes them to what reads them, within a block |
 | 5b-1 | bIL's stack operations, and their expansion to state operations |
-| 5b | the lifter's x87 stack through them; x87 values resident across edges |
+| 5b-2 | the lifter's x87 stack through them, expanded before the passes |
+| 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |
 
