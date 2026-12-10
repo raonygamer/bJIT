@@ -95,7 +95,8 @@ namespace bjit::tests
                 b.copy(memoryOperand(hostMemory(amd64::Context, 0x10, 4), Access::Write), hostOperand(FirstRegister, Access::Read));
                 b.exit(ExitCode::Stopped, ExitCondition::Always);
             });
-            BJIT_CHECK(faulting.homeLiveAfter(First, 0) && faulting.homeLiveAfter(First, 1) && !faulting.homeFree(First, 0, 1));
+            // A fault writes nothing, so the access itself may write the home.
+            BJIT_CHECK(faulting.homeLiveAfter(First, 0) && !faulting.homeFree(First, 0, 1) && faulting.homeFree(First, 1, 1));
             // The landing reads only that home, and leaves by the context.
             BJIT_CHECK(!faulting.homeLiveAfter(Kept, 4) && !faulting.homeLiveAfter(First, 5));
 

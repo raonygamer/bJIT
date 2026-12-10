@@ -395,6 +395,19 @@ namespace bjit::lower::amd64
                 {
                     const Instruction& instruction = block.Instructions[index];
                     m_Last = index + 1 == block.Instructions.size();
+                    if (m_Environment.Popped && !m_Last)
+                    {
+                        const std::optional<bool> fused = popped(instruction, block.Instructions[index + 1]);
+                        if (!fused)
+                        {
+                            return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: no popping encoding", index) };
+                        }
+                        if (*fused)
+                        {
+                            index++;
+                            continue;
+                        }
+                    }
                     if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
                     {
                         return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
@@ -1256,6 +1269,45 @@ namespace bjit::lower::amd64
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
                 }
                 return std::nullopt;
+            }
+
+            // An entry computed with the top into another, the top dropped right after:
+            // the x87's popping form of the computation, FADDP ST(i) and so on, whose
+            // opcodes are the same computations' with DE for DC,
+            // one instruction for two. Whether it encoded them, or nothing where it
+            // could not.
+            std::optional<bool> popped(const Instruction& computed, const Instruction& next)
+            {
+                struct PoppedForm
+                {
+                    Code Computed;
+                    InstId Popped;
+                };
+
+                static constexpr std::array<PoppedForm, 6> PoppedFormTable = { {
+                    { Code::AddEntry, x86::Inst::kIdFaddp },
+                    { Code::SubtractEntry, x86::Inst::kIdFsubp },
+                    { Code::SubtractEntryReversed, x86::Inst::kIdFsubrp },
+                    { Code::MultiplyEntry, x86::Inst::kIdFmulp },
+                    { Code::DivideEntry, x86::Inst::kIdFdivp },
+                    { Code::DivideEntryReversed, x86::Inst::kIdFdivrp },
+                } };
+                if (computed.Kind != InstructionKind::Host || next.Kind != InstructionKind::Host || next.Code != codeOf(Code::DropEntry) || computed.OperandCount != 3)
+                {
+                    return false;
+                }
+                const auto form = std::ranges::find(PoppedFormTable, static_cast<Code>(computed.Code), &PoppedForm::Computed);
+                const Operand& written = computed.Operands[1];
+                const Operand& read = computed.Operands[2];
+                if (form == PoppedFormTable.end() || written.Kind != OperandKind::Immediate || read.Kind != OperandKind::Immediate || read.Immediate != 0 || written.Immediate <= 0 || written.Immediate >= 8)
+                {
+                    return false;
+                }
+                if (m_Assembler.emit(form->Popped, x86::st(static_cast<std::uint32_t>(written.Immediate))) != asmjit::Error::kOk)
+                {
+                    return std::nullopt;
+                }
+                return true;
             }
 
             // The flags whole, which no one instruction moves: through the host's stack,

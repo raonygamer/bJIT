@@ -36,11 +36,11 @@ or plain decisions with better ones.
   5b-2 the lifter's x87 instructions are those. `magnum::optimize` expands them first,
   so the lowering sees what it did before. Since 5b-3a the stubs have the two thunks
   that residency converts with, and since 5b-3b `LoweringOptimization::Resident`
-  (`--with=resident`, not among the defaults yet) has the guest's x87 stack in the
+  (`--without=resident`) has the guest's x87 stack in the
   host's at a block's edges: the stubs carry it, a block that does not touch it passes
   it through, and one that does stores it first and loads it where it goes on. Since
-  5b-4a `LoweringOptimization::InPlace` (`--with=inplace`, on Resident, not among the
-  defaults either) has a block compute in the host's stack where the host's
+  5b-4a `LoweringOptimization::InPlace` (`--without=inplace`, on Resident) has a block
+  compute in the host's stack where the host's
   `CoverStack` has an idiom for each of its stack operations, which so far are a pop,
   a push of an entry and an entry written with the top, and since 5b-4b a push of an
   f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64,
@@ -50,7 +50,12 @@ or plain decisions with better ones.
   an entry and a read of the stack's top, and since 5b-4e of the top with memory, by
   `fcom` or `ficom` and the status word's condition bits, and since 5b-4f the top made an
   integer, by `fist`, or `fistp` and `fisttp` with the guest's pop; any other block is stored as before, and the
-  log's `stack` lines say what refused it.
+  log's `stack` lines say what refused it. Both are among the defaults since host code
+  declares what it does to the x87 (`X87Use`). An entry computed with the top and the top
+  dropped right after are the x87's popping form, `fmulp st(i), st0`, with
+  `LoweringOptimization::Popped` (`--without=popped`); a value moved between the x87 and
+  another register goes through the context's exchange cell (`ThreadContext::Exchange`)
+  rather than a frame's slot, with `LoweringOptimization::Frames` (`--without=frames`).
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -644,11 +649,17 @@ stored.
 home is written in that home, and the copy then makes no instruction: `add eax, 4` is
 `add` on the home. An instruction that writes a virtual register writes it there where
 
-- the last instruction to read the register is a copy to a home that holds its part whole;
+- the first copy of the register after the instruction is to a home that holds its part
+  whole;
 - Liveness has the home free from the instruction to that copy: no exit, landing, hooked
-  or watched instruction or copy from the home reads guest state from it meanwhile;
-- the instruction does not itself name the home; and
-- no other virtual register still read is the home, which would cost the copy saved.
+  or watched instruction or copy from the home reads guest state from it meanwhile. A
+  landing's homes are live before the access that may fault, not after it: a fault
+  writes nothing, so the access itself may write the home, as a pop loads into it; and
+- the instruction does not need the home after it writes it: it does not name the home,
+  and no other virtual register still read is the home, which would cost the copy saved;
+  or it only writes the register, and only reads the home and what is in it there and
+  read nowhere after. An instruction of the host's is one instruction, which reads its
+  operands before it writes: `lea eax, [rax+7]`.
 
 The virtual register is then the home as one copied from it is, and whatever writes the
 home before the copy finds it a temporary or its slot the same way, so nothing else in

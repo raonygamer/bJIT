@@ -1082,7 +1082,7 @@ namespace bjit::tests
                 const auto unstacked = verify(*placed, host, BlockStage::Stacked);
                 BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
                 std::uint32_t slots = 3;
-                host.Stack(*placed, slots, false);
+                host.Stack(*placed, slots, false, false);
                 // No slot of Stacking's own: the stack exchanges no integer here.
                 BJIT_CHECK(slots == 3);
                 BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
@@ -1138,7 +1138,7 @@ namespace bjit::tests
                     return std::nullopt;
                 }
                 std::uint32_t slots = 5;
-                host.Stack(placed->Code, slots, true);
+                host.Stack(placed->Code, slots, true, false);
                 if (slots != 5 || !verify(placed->Code, host, BlockStage::Stacked))
                 {
                     return std::nullopt;

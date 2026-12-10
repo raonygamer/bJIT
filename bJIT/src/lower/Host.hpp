@@ -167,7 +167,7 @@ namespace bjit::lower
         // stack must be empty. The block has slots spill slots, and one more after for
         // each this adds, which hold nothing between two instructions. None where the
         // host has no instruction of x87 values.
-        void (*Stack)(Block& block, std::uint32_t& slots, bool kept) = nullptr;
+        void (*Stack)(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext) = nullptr;
         // How many registers the host's x87 stack has.
         std::uint8_t StackDepth = 0;
         // Which of a bIL block's operations the host does in place on its own stack,

@@ -185,10 +185,9 @@ namespace bjit::lower
                     elsewhere |= atLabel[operand.Label];
                 }
             }
-            if (instruction.Landing != NoLabel && instruction.Landing < atLabel.size())
-            {
-                elsewhere |= atLabel[instruction.Landing];
-            }
+            // Where a fault leaves it for, before it writes anything: what is live there
+            // is live before it, not after.
+            const std::uint64_t landing = instruction.Landing != NoLabel && instruction.Landing < atLabel.size() ? atLabel[instruction.Landing] : 0;
             // After it, whichever way the block goes on.
             found.HomesAfter[index] = live | elsewhere;
             if (instruction.Kind == InstructionKind::Exit)
@@ -216,7 +215,7 @@ namespace bjit::lower
             {
                 atLabel[instruction.Detail] = live;
             }
-            live = ((live & ~written) | read) | elsewhere;
+            live = ((live & ~written) | read) | elsewhere | landing;
         }
         return found;
     }

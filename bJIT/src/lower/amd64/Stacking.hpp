@@ -20,5 +20,5 @@ namespace bjit::lower::amd64
     // pushed from the slot of the value it becomes, and one a general register is to hold
     // is popped into a slot of Stacking's own, the block's last, added to slots the first
     // time one is needed.
-    void stack(Block& block, std::uint32_t& slots, bool kept);
+    void stack(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext);
 }

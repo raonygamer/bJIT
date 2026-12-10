@@ -96,6 +96,10 @@ namespace bjit
         StackHome FloatStackHome;
         // The host's FPCR while translated code runs with the guest's, which follows MXCSR.
         std::uint64_t HostFPCR;
+        // Where lowered code moves a value between the x87 and another register, which
+        // no instruction does: stored and loaded back by the next instruction, with no
+        // host code between, so that a block needs no frame for it. No guest state.
+        alignas(16) std::uint8_t Exchange[16];
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);

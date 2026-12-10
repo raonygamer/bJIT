@@ -1,6 +1,8 @@
 #include "lower/amd64/Stacking.hpp"
 
+#include "execute/ThreadContext.hpp"
 #include "lower/Builder.hpp"
+#include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "lower/amd64/StackKeeping.hpp"
 
@@ -304,28 +306,35 @@ namespace bjit::lower::amd64
         // the stack exchange a slot with it, which the register is stored to before or
         // loaded from after: the stack exchanges with memory only. One that reads
         // memory already stays; one that writes a register has no encoding, and stays
-        // only where its register is none, for the verifier to name.
+        // only where its register is none, for the verifier to name. With
+        // exchangedInContext, the context's Exchange is that slot, which needs no frame.
         class EntryExchange
         {
         public:
-            EntryExchange(Block& block, std::uint32_t& slots) :
+            EntryExchange(Block& block, std::uint32_t& slots, bool exchangedInContext) :
                 m_Block(block),
                 m_Out(block),
-                m_Slots(slots)
+                m_Slots(slots),
+                m_InContext(exchangedInContext)
             {
             }
 
             void run();
 
         private:
-            // The slot the exchanges go through, the block's last from the first one.
-            std::uint32_t held()
+            // The cell the exchanges go through, as memory of width bits: the context's
+            // Exchange, or the block's last slot from the first one.
+            Operand held(Access access, std::uint8_t width)
             {
+                if (m_InContext)
+                {
+                    return memoryOperand(hostMemory(Context, static_cast<std::int32_t>(offsetof(ThreadContext, Exchange)), static_cast<std::uint8_t>(width / 8)), access);
+                }
                 if (m_Held == NoSlot)
                 {
                     m_Held = m_Slots++;
                 }
-                return m_Held;
+                return slotOperand(m_Held, access);
             }
 
             static const SlotExchange* exchangeOf(std::uint8_t width)
@@ -344,9 +353,8 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                const std::uint32_t slot = held();
-                m_Out.host(codeOf(exchange->Store), exchange->Moved, { slotOperand(slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
-                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(exchange->Store), exchange->Moved, { held(Access::Write, exchange->Moved), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], held(Access::Read, instruction.Width) }, instruction.Operation);
                 return true;
             }
 
@@ -357,9 +365,8 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                const std::uint32_t slot = held();
-                m_Out.host(codeOf(Code::Mov), instruction.Width, { slotOperand(slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
-                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(Code::Mov), instruction.Width, { held(Access::Write, instruction.Width), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], held(Access::Read, instruction.Width) }, instruction.Operation);
                 return true;
             }
 
@@ -376,9 +383,8 @@ namespace bjit::lower::amd64
                 {
                     return false;
                 }
-                const std::uint32_t slot = held();
-                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
-                m_Out.host(codeOf(exchange->Load), exchange->Moved, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], held(Access::Write, instruction.Width) }, instruction.Operation);
+                m_Out.host(codeOf(exchange->Load), exchange->Moved, { hostOperand(to.Host, Access::Write), held(Access::Read, exchange->Moved) }, instruction.Operation);
                 return true;
             }
 
@@ -391,10 +397,9 @@ namespace bjit::lower::amd64
                     return false;
                 }
                 constexpr std::uint8_t WordWidth = 32;
-                const std::uint32_t slot = held();
                 const Code load = instruction.Width < WordWidth ? Code::MovZeroExtend : Code::Mov;
-                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
-                m_Out.host(codeOf(load), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(Written), instruction.Width, { instruction.Operands[0], held(Access::Write, instruction.Width) }, instruction.Operation);
+                m_Out.host(codeOf(load), instruction.Width, { hostOperand(to.Host, Access::Write), held(Access::Read, instruction.Width) }, instruction.Operation);
                 return true;
             }
 
@@ -427,6 +432,7 @@ namespace bjit::lower::amd64
             Builder m_Out;
             std::uint32_t& m_Slots;
             std::uint32_t m_Held = NoSlot;
+            bool m_InContext;
         };
 
         void EntryExchange::run()
@@ -452,9 +458,9 @@ namespace bjit::lower::amd64
         }
     }
 
-    void stack(Block& block, std::uint32_t& slots, bool kept)
+    void stack(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext)
     {
-        EntryExchange(block, slots).run();
+        EntryExchange(block, slots, exchangedInContext).run();
         if (kept && keepOnStack(block, slots))
         {
             return;

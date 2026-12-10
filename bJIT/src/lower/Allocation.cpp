@@ -406,10 +406,14 @@ namespace bjit::lower
             // The home the register's value goes to, where the instruction may write the
             // register there: the first copy of it after the instruction is to a home
             // that may be a virtual register, Liveness has the home free from the
-            // instruction to that copy, the instruction does not name the home, and no
-            // other virtual register still read is the home. Read after the copy, it is
-            // read from the home, or where vacate moves it before the home is written.
-            std::optional<HostRegister> target(std::uint32_t reg) const
+            // instruction to that copy, and the instruction does not need the home after
+            // it writes it: it does not name the home, and no other virtual register still
+            // read is the home; or it only writes the register, and only reads the home
+            // and what is in it here and nowhere after. An instruction of the host's with
+            // more than one operand is one of the host's, which reads before it writes.
+            // Read after the copy, it is read from the home, or where vacate moves it
+            // before the home is written.
+            std::optional<HostRegister> target(std::uint32_t reg, bool read) const
             {
                 const std::uint32_t last = m_Liveness.LastRead[reg];
                 if (!m_Targeted || last == NeverRead || last <= m_Index)
@@ -445,6 +449,7 @@ namespace bjit::lower
                     return std::nullopt;
                 }
                 const Instruction& instruction = m_From.Instructions[m_Index];
+                const bool readFirst = !read && instruction.Kind == InstructionKind::Host;
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
                 {
                     const Operand& operand = instruction.Operands[i];
@@ -456,14 +461,15 @@ namespace bjit::lower
                             addressed = addressed || (!address.Virtual && address.Host == home);
                         });
                     }
-                    if (addressed || (operand.Kind == OperandKind::Host && operand.Host == home))
+                    const bool named = operand.Kind == OperandKind::Host && operand.Host == home;
+                    if ((addressed || named) && (!readFirst || (named && writes(operand.Access))))
                     {
                         return std::nullopt;
                     }
                 }
                 for (const std::uint32_t other : m_Aliases)
                 {
-                    if (other != reg && m_Places[other].Register == home && needed(other))
+                    if (other != reg && m_Places[other].Register == home && needed(other) && (!readFirst || readAfter(other)))
                     {
                         return std::nullopt;
                     }
@@ -477,8 +483,18 @@ namespace bjit::lower
             {
                 const Place before = m_Places[reg];
                 release(reg);
-                // The others that are the home are read no more.
-                vacate(home, false);
+                // The others that are the home are read no more, but where the instruction
+                // reads them before it writes the home.
+                for (std::size_t at = 0; at < m_Aliases.size();)
+                {
+                    const std::uint32_t other = m_Aliases[at];
+                    if (m_Places[other].Register != home || (needed(other) && !readAfter(other)))
+                    {
+                        at++;
+                        continue;
+                    }
+                    spill(other);
+                }
                 alias(reg, home);
                 if (!read || (before.In == Holder::Home && before.Register == home))
                 {
@@ -507,7 +523,7 @@ namespace bjit::lower
                 {
                     return std::nullopt;
                 }
-                if (const std::optional<HostRegister> home = target(reg))
+                if (const std::optional<HostRegister> home = target(reg, read))
                 {
                     return settleIn(reg, *home, read);
                 }

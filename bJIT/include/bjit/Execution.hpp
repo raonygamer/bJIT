@@ -204,13 +204,18 @@ namespace bjit
         // address is a register's.
         Absolute = 1u << 21,
         // A frame on the host's stack only for a block that puts something in it: spill
-        // slots, calls of handlers, exits as recorded. Without it, every block makes one.
+        // slots, calls of handlers, exits as recorded; a value moved between the x87 and
+        // another register goes through the thread's context. Without it, every block
+        // makes one, and such a value goes through a slot of it.
         Frames = 1u << 22,
+        // An x87 entry computed with the top, the top dropped right after, the x87's
+        // popping form: fmulp st(i), st0. Without it, the computation and fstp st0.
+        Popped = 1u << 23,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;
