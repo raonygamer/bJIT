@@ -117,7 +117,15 @@ namespace bjit::lower::amd64
             {
                 if (const std::optional<std::int64_t> immediate = immediateAt(source, index, position, width))
                 {
-                    return immediateOperand(*immediate);
+                    // One wider than a byte is longer than the register another form
+                    // made of it already.
+                    const bool shortest = width == ByteWidth || (*immediate >= INT8_MIN && *immediate <= INT8_MAX);
+                    const std::uint32_t made = target.RegisterOf[source.Code.Operations[index].Operands[position]];
+                    if (shortest || made == NoRegister)
+                    {
+                        return immediateOperand(*immediate);
+                    }
+                    return virtualOperand(made, Access::Read);
                 }
             }
             return operandOf(source, index, position, target);
