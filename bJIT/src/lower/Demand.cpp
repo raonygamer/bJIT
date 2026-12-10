@@ -2,17 +2,116 @@
 
 #include "lower/Form.hpp"
 
+#include <array>
 #include <cstddef>
+#include <optional>
 
 namespace bjit::lower
 {
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates)
+    namespace
+    {
+        // The address the value is, as an access folds it: the constants added to it and a
+        // left shift of 1 to 3 bits under them, each of 32 bits and used only there, its
+        // operations marked folded. None where nothing folds, or where the address is a
+        // constant, which needs a register.
+        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, std::vector<bool>& folded)
+        {
+            const auto foldable = [&](std::uint32_t at)
+            {
+                const bil::Operation& operation = code.Operations[at];
+                const bool computes = operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub || operation.Code == bil::Opcode::ShiftLeft;
+                return computes && operation.DataType == bil::Type::I32 && uses[at] == 1 && chosen[at] != &GenericForm;
+            };
+            const auto constantOf = [&](std::uint32_t at) -> std::optional<std::uint32_t>
+            {
+                const bil::Operation& operation = code.Operations[at];
+                return operation.Code == bil::Opcode::Const ? std::optional(static_cast<std::uint32_t>(operation.Immediate)) : std::nullopt;
+            };
+            std::uint32_t displacement = 0;
+            std::uint8_t scale = 0;
+            std::array<std::uint32_t, 8> interior{};
+            std::size_t interiors = 0;
+            std::uint32_t at = value;
+            while (interiors < interior.size() && foldable(at))
+            {
+                const bil::Operation& operation = code.Operations[at];
+                const std::optional<std::uint32_t> right = constantOf(operation.Operands[1]);
+                const std::optional<std::uint32_t> left = constantOf(operation.Operands[0]);
+                if (operation.Code == bil::Opcode::Add && right)
+                {
+                    displacement += *right;
+                    at = operation.Operands[0];
+                }
+                else if (operation.Code == bil::Opcode::Add && left)
+                {
+                    displacement += *left;
+                    at = operation.Operands[1];
+                }
+                else if (operation.Code == bil::Opcode::Sub && right)
+                {
+                    displacement -= *right;
+                    at = operation.Operands[0];
+                }
+                else
+                {
+                    break;
+                }
+                interior[interiors++] = static_cast<std::uint32_t>(&operation - code.Operations.data());
+            }
+            if (interiors < interior.size() && foldable(at))
+            {
+                const bil::Operation& operation = code.Operations[at];
+                const std::optional<std::uint32_t> shift = constantOf(operation.Operands[1]);
+                if (operation.Code == bil::Opcode::ShiftLeft && shift && *shift >= 1 && *shift <= 3)
+                {
+                    interior[interiors++] = at;
+                    scale = static_cast<std::uint8_t>(*shift);
+                    at = operation.Operands[0];
+                }
+            }
+            if (interiors == 0 || constantOf(at))
+            {
+                return {};
+            }
+            for (std::size_t i = 0; i < interiors; i++)
+            {
+                folded[interior[i]] = true;
+            }
+            return { .Register = at, .Displacement = static_cast<std::int32_t>(displacement), .Scale = scale };
+        }
+    }
+
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain) };
-        // In bIL's order, an operand's before its user's.
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count) };
+        if (addresses)
+        {
+            std::vector<std::uint32_t> uses(count, 0);
+            for (const bil::Operation& operation : source.Code.Operations)
+            {
+                const std::uint32_t operands = bil::operandCount(operation);
+                for (std::uint32_t operand = 0; operand < operands; operand++)
+                {
+                    uses[operation.Operands[operand]]++;
+                }
+            }
+            for (std::size_t index = 0; index < count; index++)
+            {
+                if (chosen[index]->FoldsAddress)
+                {
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], demanded.Folded);
+                }
+            }
+        }
+        // In bIL's order, an operand's before its user's. A folded operation reads
+        // nothing; the access that folds it reads the register its address is of.
         for (std::size_t index = 0; index < count; index++)
         {
+            if (demanded.Folded[index])
+            {
+                continue;
+            }
             const bil::Operation& operation = source.Code.Operations[index];
             const Form& form = *chosen[index];
             demanded.Conditional[index] = form.Left == ConditionLeft::Own || (form.Left == ConditionLeft::Operand && demanded.Conditional[operation.Operands[0]]);
@@ -20,7 +119,11 @@ namespace bjit::lower
             const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
-                const std::uint32_t value = operation.Operands[operand];
+                std::uint32_t value = operation.Operands[operand];
+                if (operand == 0 && demanded.Addresses[index].Register != Demand::NoFold)
+                {
+                    value = demanded.Addresses[index].Register;
+                }
                 const bool read = (form.ConditionsRead & (1u << operand)) != 0;
                 if ((immediate & (1u << operand)) != 0)
                 {

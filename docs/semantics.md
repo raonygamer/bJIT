@@ -356,6 +356,25 @@ what costs it is steps 3 to 6.
 `address base, index, scale, displacement`, wrapping at 4 GB, folded into one host
 addressing mode. Stores carry their facts; write marks move to a pass.
 
+### Where it stands
+
+The address stays the lifter's additions and shift: Magnum's forwarding and numbering
+reason about those (`offsetOf`), and an `address` operation would hide them. The lowering
+folds them instead (LoweringOptimization::Addresses, `--without=addresses`):
+
+- A load's address, a register plus constants or a register shifted left by 1 to 3 bits
+  plus constants, each operation used only there, is one memory operand of 32-bit
+  address size, which wraps at 4 GB as the guest's does; the operations it folds have no
+  instruction (Demand::Folded). One register per memory operand, as every stage has it.
+- Not with based guest addressing, whose base takes the address's 64-bit part
+  (`amd64::encodable`).
+- Open: two registers (`[ebx+ecx*4+8]`), constant addresses, and stores, whose write
+  marks read the address in a register.
+
+Release, lowered, median of three: memory random 1.10 to 0.99 (-10%), memory sequential
+0.38 to 0.36 (-6%), call indirect 1.91 to 1.83 (-4%); the macro program 16.47 to 16.45 ms
+a pass; others within ±1.5%.
+
 ## 4. SSE
 
 Scalar operations name the lanes they keep (`fadd.f32 lane 0`, lanes 1 to 3 kept), one

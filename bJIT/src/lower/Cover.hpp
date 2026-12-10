@@ -41,5 +41,5 @@ namespace bjit::lower
     // condition of the flags an earlier one's instruction leaves reads those flags; else
     // each has instructions of its own, the plain version. With calls, a guest call is the
     // host's and its return the host's, CoverTarget::Calls; else each exits as a jump.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false);
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false);
 }

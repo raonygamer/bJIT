@@ -360,9 +360,9 @@ namespace bjit::lower
                 if (operand.Kind == OperandKind::Memory && operand.Memory.Guest)
                 {
                     guarded = true;
-                    if (operand.Memory.Displacement != 0)
+                    if (operand.Memory.Scale > 3)
                     {
-                        return std::format("{}'s operand {} is the guest's memory at a displacement", name, i);
+                        return std::format("{}'s operand {} is the guest's memory at a scale of {} bits", name, i, operand.Memory.Scale);
                     }
                     if (operand.Memory.Base.Virtual && block.Registers[operand.Memory.Base.Number].Type != bil::Type::I32)
                     {

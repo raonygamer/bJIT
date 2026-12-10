@@ -20,12 +20,31 @@ namespace bjit::lower
         // is conditional, and read only by forms that read it from the flags, or a
         // constant that every form which reads it takes as an immediate.
         std::vector<bool> Registered;
+        // For each operation: whether it is an addition, a subtraction of a constant or a
+        // left shift of 1 to 3 bits, of 32 bits, that an access's address folds, and so
+        // has no instruction.
+        std::vector<bool> Folded;
+
+        // For each operation whose form folds the address its operand 0 is, where it
+        // does: that address as the value of an operation, shifted left by Scale and plus
+        // Displacement, in 32 bits; Register is NoFold where it does not.
+        struct Address
+        {
+            std::uint32_t Register = UINT32_MAX;
+            std::int32_t Displacement = 0;
+            std::uint8_t Scale = 0;
+        };
+
+        std::vector<Address> Addresses;
+        static constexpr std::uint32_t NoFold = UINT32_MAX;
     };
 
     // The demand of source's operations, each taken by its form in chosen. A value is
     // conditional where its form leaves a condition, or hands on that of an operand that
     // is; it is registered where a form reads it, and neither as a condition nor, with
     // immediates, as an immediate. Plain, every value is registered: what a form leaves
-    // in the flags it makes a value of too.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates);
+    // in the flags it makes a value of too. With addresses, a form that folds an address
+    // takes the constants added to it and a left shift of 1 to 3 bits under them, where
+    // it is their only user, and so each of those is folded.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false);
 }

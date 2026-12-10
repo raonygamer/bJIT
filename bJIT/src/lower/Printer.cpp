@@ -35,7 +35,9 @@ namespace bjit::lower
             const std::string name = base.Virtual ? std::format("v{}", base.Number) : std::string(host.RegisterName(base.Host));
             if (operand.Memory.Guest)
             {
-                return std::format("guest[{}]:{}", name, operand.Memory.Size);
+                const std::string scaled = operand.Memory.Scale != 0 ? std::format("{}*{}", name, 1u << operand.Memory.Scale) : name;
+                const std::string displaced = operand.Memory.Displacement != 0 ? std::format("{}{:+#x}", scaled, operand.Memory.Displacement) : scaled;
+                return std::format("guest[{}]:{}", displaced, operand.Memory.Size);
             }
             return std::format("[{}{:+#x}]:{}", name, operand.Memory.Displacement, operand.Memory.Size);
         }

@@ -182,7 +182,8 @@ namespace bjit::lower
     // constants its instructions can hold. A constant that every user takes so has no
     // register, and no instruction of its own. And whether it is in place: of an
     // operation that has a role on the host's stack, CoverSource::Stack, which only such
-    // a form takes, and which it takes by that role.
+    // a form takes, and which it takes by that role. And whether it folds the address
+    // its operand 0 is into its access: Demand::Addresses.
     struct Form
     {
         std::string_view Name;
@@ -193,6 +194,7 @@ namespace bjit::lower
         ConditionLeft Left = ConditionLeft::None;
         std::uint8_t (*ImmediatesRead)(const CoverSource& source, std::uint32_t index) = nullptr;
         bool InPlace = false;
+        bool FoldsAddress = false;
     };
 
     // The forms a host has, by the opcode of the operation each takes: Cover asks only an

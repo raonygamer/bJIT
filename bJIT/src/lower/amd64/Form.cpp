@@ -495,13 +495,25 @@ namespace bjit::lower::amd64
             return bil::isIn(operation.DataType, bil::IntegerTypeMask) && static_cast<bil::Ordering>(operation.Auxiliary) != bil::Ordering::Device;
         }
 
+        // The guest's memory a load reads, at the address operand 0 is, folded where
+        // Demand folded it.
+        Memory loadedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target)
+        {
+            const Demand::Address& folded = target.Wanted.Addresses[index];
+            if (folded.Register != Demand::NoFold)
+            {
+                return guestMemory(target.RegisterOf[folded.Register], size, folded.Displacement, folded.Scale);
+            }
+            return guestMemory(target.RegisterOf[source.Code.Operations[index].Operands[0]], size);
+        }
+
         // mov from the guest's memory at operand 0, or movzx where the value is narrower
         // than a register write. A fault leaves by the block's landing.
         void expandLoad(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const Memory memory = guestMemory(target.RegisterOf[operation.Operands[0]], static_cast<std::uint8_t>(width / 8));
+            const Memory memory = loadedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
         }
@@ -587,7 +599,7 @@ namespace bjit::lower::amd64
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
-            const Memory memory = guestMemory(target.RegisterOf[operation.Operands[0]], static_cast<std::uint8_t>(width / 8));
+            const Memory memory = loadedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
         }
@@ -2625,10 +2637,10 @@ namespace bjit::lower::amd64
         constexpr Form CallIndirectFormTable[] = { IndirectCallForm };
         constexpr Form ReturnFormTable[] = { ReturnForm };
         constexpr Form LoadFormTable[] = {
-            { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad },
-            { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle> },
-            { "movsd from guest", OneInstruction, &accessesGuest<bil::Type::F64>, &expandLoadVector<Code::LoadDouble> },
-            { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector> }
+            { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad, NoConditionRead, ConditionLeft::None, nullptr, false, true },
+            { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle>, NoConditionRead, ConditionLeft::None, nullptr, false, true },
+            { "movsd from guest", OneInstruction, &accessesGuest<bil::Type::F64>, &expandLoadVector<Code::LoadDouble>, NoConditionRead, ConditionLeft::None, nullptr, false, true },
+            { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
         };
         constexpr Form StoreFormTable[] = {
             { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore, NoConditionRead, ConditionLeft::None, &storeImmediates },

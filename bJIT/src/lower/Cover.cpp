@@ -518,7 +518,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -547,7 +547,7 @@ namespace bjit::lower
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
             }
         }
-        const Demand wanted = demand(source, chosen, !demanded, immediates);
+        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses);
         std::vector<Landing> landings;
         Residence held = entered(boundary);
         std::vector<StateBit> deferring;
@@ -609,6 +609,11 @@ namespace bjit::lower
             }
             // Before the terminator, every instruction left: nothing follows it.
             mark(index + 1 == count ? UINT32_MAX : source.Code.Operations[index].Source);
+            // What an access folds into its address has no instruction of its own.
+            if (wanted.Folded[index])
+            {
+                continue;
+            }
             form->Expand(source, index, target);
             if (form == &GenericForm)
             {

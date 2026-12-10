@@ -135,10 +135,12 @@ namespace bjit::lower
         AddressRegister Base;
         std::int32_t Displacement = 0;
         std::uint8_t Size = 0;
-        // Whether it is the guest's memory: Base then holds a guest address, an i32, with
-        // no displacement, and the host reaches the memory by the guest's base. An access
-        // may fault, and its instruction names the landing it goes on at.
+        // Whether it is the guest's memory: Base then holds an i32, and the guest address
+        // is it shifted left by Scale, 0 to 3 bits, plus Displacement, wrapping at 4 GB as
+        // the i386's addresses do; the host reaches the memory by the guest's base. An
+        // access may fault, and its instruction names the landing it goes on at.
         bool Guest = false;
+        std::uint8_t Scale = 0;
     };
 
     constexpr Memory hostMemory(HostRegister base, std::int32_t displacement, std::uint8_t size) noexcept
@@ -151,10 +153,11 @@ namespace bjit::lower
         return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false };
     }
 
-    // The guest's size bytes at the address the block's register holds.
-    constexpr Memory guestMemory(std::uint32_t address, std::uint8_t size) noexcept
+    // The guest's size bytes at the address the block's register holds, or at that
+    // register shifted left by scale bits plus displacement, in 32 bits.
+    constexpr Memory guestMemory(std::uint32_t address, std::uint8_t size, std::int32_t displacement = 0, std::uint8_t scale = 0) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = 0, .Size = size, .Guest = true };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = displacement, .Size = size, .Guest = true, .Scale = scale };
     }
 
     struct Operand

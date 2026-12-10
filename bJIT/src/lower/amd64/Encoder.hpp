@@ -96,4 +96,11 @@ namespace bjit::lower::amd64
     // told at; a hooked one then goes to the hook stub and a watched one has a patch
     // point, as in the direct translator's code.
     std::expected<Encoding, Failure> encode(asmjit::x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment);
+
+    // The optimizations a block encoded for based guest addressing, or not, may be lowered
+    // with: based, without Addresses, whose folded addresses its base leaves no room for.
+    constexpr LoweringOptimizations encodable(LoweringOptimizations optimizations, bool based) noexcept
+    {
+        return based ? optimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Addresses) : optimizations;
+    }
 }

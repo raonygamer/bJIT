@@ -629,10 +629,8 @@ namespace bjit::tests
             BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t landing)
             {
                 const std::uint32_t value = builder.add(bil::Type::I32);
-                Memory memory = guestMemory(address, 4);
-                memory.Displacement = 4;
-                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(memory, Access::Read) }, NoOperation, landing);
-            }, stops) == "mov's operand 1 is the guest's memory at a displacement");
+                builder.host(mov, 32, { virtualOperand(value, Access::Write), memoryOperand(guestMemory(address, 4, 4, 4), Access::Read) }, NoOperation, landing);
+            }, stops) == "mov's operand 1 is the guest's memory at a scale of 4 bits");
             BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t)
             {
                 builder.copy(hostOperand(EAX, Access::Write), memoryOperand(guestMemory(address, 4), Access::Read));
@@ -3318,6 +3316,21 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
+            // A folded address wraps at 4 GB as the guest's: an index scaled past it, and
+            // a displacement subtracted below zero.
+            ThreadContext wrapping = start;
+            wrapping.GPR[lift::slots::ECX] = 0x40000002;
+            BJIT_CHECK(formed(both, wrapping, [&](bil::Builder& b)
+            {
+                const bil::Value scaled = b.binary(bil::Opcode::ShiftLeft, b.getState(lift::slots::ECX), b.constant(bil::Type::I32, 2));
+                keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, scaled, b.constant(bil::Type::I32, Buffer)), bil::Ordering::Shared), bil::Type::I32);
+            }));
+            wrapping.GPR[lift::slots::EDX] = Buffer + 4;
+            BJIT_CHECK(formed(both, wrapping, [&](bil::Builder& b)
+            {
+                const bil::Value low = b.binary(bil::Opcode::Sub, b.getState(lift::slots::EDX), b.constant(bil::Type::I32, Buffer + 8));
+                keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, low, b.constant(bil::Type::I32, Buffer + 4)), bil::Ordering::Shared), bil::Type::I32);
+            }));
             // What is loaded is the memory's: the same block leaves another value after a store.
             const bil::Block block = loadingBlock();
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));

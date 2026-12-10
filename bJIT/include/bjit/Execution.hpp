@@ -186,11 +186,16 @@ namespace bjit
         // block to keep those it was entered with for its accesses. Without it, an
         // access has the status standing in the host's flags, restored where needed.
         Found = 1u << 17,
+        // An access's address, a register plus constants or a register shifted left by
+        // 1 to 3 bits plus constants, folded into its addressing, which wraps at 4 GB as
+        // the guest's: one instruction. Not with based guest addressing, whose base is
+        // the address's 64-bit part. Without it, the address is computed first.
+        Addresses = 1u << 18,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

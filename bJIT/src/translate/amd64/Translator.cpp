@@ -2062,7 +2062,7 @@ namespace bjit
             m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, entry, operation, failure.Reason);
             return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}\n{}", entry, failure.Stage, operation, failure.Reason, bil::print(lifted->Code)));
         };
-        auto lowering = lower::lower({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), m_Optimizations, m_Log, dumped);
+        auto lowering = lower::lower({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
         if (!lowering)
         {
             return failed(lowering.error());
