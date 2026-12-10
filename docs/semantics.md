@@ -495,7 +495,10 @@ whole, never a load and a store.
   of DIV and IDIV 90, flagsof 69 (shifts by a register count, multiplies, bit scans),
   the x87's transcendentals 18, barriers 22. Their host forms take operands in fixed
   registers (RSI, RDI and RCX; RAX and RDX; CL), which allocation does not place yet:
-  with the heavier lowering work of section 7. BT of a bit a register numbers is
+  with the heavier lowering work of section 7. Divisions now lower to div and idiv:
+  the guest state homed in RAX and RDX goes to the context while they divide, and the
+  handler's stops (a zero divisor, the least value by -1) come before; the boot's
+  generic operations 431 to 341, none of them a division. BT of a bit a register numbers is
   `bt r, r` on the flags before; none of the 69 at boot were one.
 - An expansion of the other flag kinds into bIL cannot leave the unspecified flags the
   interpreter takes from the host's instruction (IMUL's, BSF's, a shift's past the
