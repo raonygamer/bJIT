@@ -27,11 +27,14 @@ namespace bjit
         // Where a block's code differs from its comparison's; see BlockComparison. Each
         // line starts "warning: " or "notice: ".
         Comparison = 1u << 6,
+        // What was translated, and where the time went, at most once a second; see
+        // <bjit/Throughput.hpp>.
+        Throughput = 1u << 7,
     };
 
     using LogCategories = std::uint32_t;
 
-    inline constexpr LogCategories AllLogCategories = 0x7F;
+    inline constexpr LogCategories AllLogCategories = 0xFF;
 
     constexpr LogCategories operator|(LogCategory a, LogCategory b) noexcept
     {

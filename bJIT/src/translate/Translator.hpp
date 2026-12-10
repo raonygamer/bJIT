@@ -184,6 +184,9 @@ namespace bjit
         // a stack's top are left as stack says.
         Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack = magnum::StackOperations::Expanded) const;
 
+        // The bytes of the guest's code the instructions are.
+        static std::size_t guestBytes(std::span<const DecodedInstruction> instructions) noexcept;
+
         // Asks rules about each of block's instructions, and marks those they take.
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 

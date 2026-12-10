@@ -142,6 +142,8 @@ In the background mode, blocks are first translated as they are and count their 
 
 A category that is off costs nothing but a check. Builds without the `BJIT_LOGGING` option, which only debug builds have by default, leave out the categories that come for every block (`FrequentLogCategories`: translations, Magnum's rewrites, linked exits and the lowering's stages) and keep those that come seldom or only in a mode chosen for them: dropped translations, coherence and comparison. `builtLogCategories` says which a build has.
 
+`translationThroughput()` (`<bjit/Throughput.hpp>`) counts what every thread translated: blocks, guest bytes and time, whole and by stage (decode, lift, Magnum, prepare, the lowering's stages and their checks, encode or the direct translator's re-encoding, placement). Each thread counts in counters of its own, at a clock read between stages, a fraction of a percent of the translation's time and nothing in translated code. `LogCategory::Throughput` has a line of what was translated since the last, at most once a second, in every build, and `bJITBenchmark` prints the breakdown of the macro program's first pass.
+
 ### With a kernel
 
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on bJIT. With bKRNL and [bRunner](https://github.com/raonygamer/bRunner), which replaces the game's Direct3D, DirectSound and XInput libraries, BLACK plays its videos, its menus and its gameplay.

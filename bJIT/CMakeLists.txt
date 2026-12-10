@@ -82,6 +82,7 @@ set(BJIT_SOURCES
     src/memory/GuestMemory.cpp
     src/memory/WriteWatch.cpp
     src/support/Log.cpp
+    src/support/Throughput.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
     src/translate/InstructionHookTable.cpp
@@ -140,6 +141,7 @@ function(bjit_configure_library target)
             include/bjit/Magnum.hpp
             include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
+            include/bjit/Throughput.hpp
             include/bjit/TranslationRule.hpp
             include/bjit/xbe/XBEImage.hpp
     )

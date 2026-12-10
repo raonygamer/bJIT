@@ -11,6 +11,7 @@
 #include "lower/Settle.hpp"
 #include "lower/Verifier.hpp"
 #include "support/Log.hpp"
+#include "support/Throughput.hpp"
 
 #include <format>
 #include <optional>
@@ -114,7 +115,9 @@ namespace bjit::lower
     std::expected<Lowering, Failure> lower(const CoverSource& given, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
     {
         const Address start = given.Code.Start;
+        Throughput::Stages stages(TranslationStage::Residence);
         const StackPlace stack = placeStack(given, markers, forms, optimizations);
+        stages.next(TranslationStage::Cover);
         const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = stack.Cover ? &*stack.Cover : nullptr };
         const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack.Residence);
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute));
@@ -124,6 +127,7 @@ namespace bjit::lower
         }
         Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
+        stages.next(TranslationStage::Verify);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
@@ -144,38 +148,45 @@ namespace bjit::lower
             log.print(LogCategory::Lowering, "{} 0x{:08X}: generic {}.{}", CoverStage, start, bil::info(operation.Code).Name, bil::typeName(operation.DataType));
         }
 
+        stages.next(TranslationStage::Schedule);
         auto scheduled = schedule(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Schedule));
         if (!scheduled)
         {
             return std::unexpected(std::move(scheduled.error()));
         }
         lowering.Code = std::move(scheduled->Code);
+        stages.next(TranslationStage::Verify);
         if (auto failure = finish(ScheduleStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} groups, {} moved", ScheduleStage, start, scheduled->Groups, scheduled->Moved);
 
+        stages.next(TranslationStage::Settle);
         auto settled = settle(std::move(lowering.Code), source.Target, has(optimizations, LoweringOptimization::Flags));
         if (!settled)
         {
             return std::unexpected(std::move(settled.error()));
         }
         lowering.Code = std::move(settled->Code);
+        stages.next(TranslationStage::Verify);
         if (auto failure = finish(SettleStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} reads kept, {} tested, {} values made", SettleStage, start, settled->Kept, settled->Tested, settled->Made);
 
+        stages.next(TranslationStage::FloatControl);
         const std::size_t covering = lowering.Code.Instructions.size();
         writeControls(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Transitions));
+        stages.next(TranslationStage::Verify);
         if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - covering);
 
+        stages.next(TranslationStage::Placement);
         auto placed = has(optimizations, LoweringOptimization::Registers) ? allocate(lowering.Code, source.Target, liveness(lowering.Code, source.Target), has(optimizations, LoweringOptimization::Targets), has(optimizations, LoweringOptimization::Kept)) : place(lowering.Code, source.Target);
         if (!placed)
         {
@@ -185,6 +196,7 @@ namespace bjit::lower
         const auto unplaced = static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size());
         lowering.Code = std::move(placed->Code);
         lowering.SlotCount = placed->SlotCount;
+        stages.next(TranslationStage::Verify);
         if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
@@ -194,8 +206,10 @@ namespace bjit::lower
         // A host with no x87 stack has no instruction of x87 values, and nothing to stack.
         if (source.Target.Stack != nullptr)
         {
+            stages.next(TranslationStage::Stacking);
             const std::size_t placing = lowering.Code.Instructions.size();
             source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Stack), has(optimizations, LoweringOptimization::Frames));
+            stages.next(TranslationStage::Verify);
             if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, staged, lowering.Stages))
             {
                 return std::unexpected(std::move(*failure));

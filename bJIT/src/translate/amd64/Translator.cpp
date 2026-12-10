@@ -11,6 +11,7 @@
 #include "magnum/Counters.hpp"
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
+#include "support/Throughput.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
@@ -1866,8 +1867,11 @@ namespace bjit
         {
             return std::nullopt;
         }
+        const Throughput::Clock::time_point started = Throughput::Clock::now();
+        Throughput::Stages stages(TranslationStage::Decode);
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         const BlockEnd end = decode(entry, decoded);
+        stages.next(TranslationStage::Reencode);
         // The rules take their instructions before anything is planned, so that the plans
         // leave those to them.
         const RuleTable::Reading reading(m_Rules);
@@ -1974,11 +1978,13 @@ namespace bjit
             return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
         }
 
+        stages.next(TranslationStage::Place);
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
+        stages.stop();
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
@@ -2001,6 +2007,7 @@ namespace bjit
             magnum::countRewrites(stashed, rebuilt);
         }
         dump(block, decoded, {}, {}, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+        Throughput::finish(started, guestBytes(decoded), m_Log);
         return block;
     }
 
@@ -2016,6 +2023,7 @@ namespace bjit
         }
         // A hooked instruction stays in its block: bIL has a barrier at it, and its marker
         // has the code go to the hook stub.
+        const Throughput::Clock::time_point started = Throughput::Clock::now();
         std::vector<DecodedInstruction>& decoded = s_Decoded;
         std::vector<lower::Marker> markers;
         const auto mark = [&](std::uint32_t count)
@@ -2045,7 +2053,13 @@ namespace bjit
             return std::unexpected(std::move(lifted.error()));
         }
         mark(lifted->InstructionCount);
-        if (kept && magnum::hasStackOperations(lifted->Code) && !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log))
+        bool stored = false;
+        if (kept && magnum::hasStackOperations(lifted->Code))
+        {
+            const Throughput::Stages residence(TranslationStage::Residence);
+            stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log);
+        }
+        if (stored)
         {
             lifted = liftBlock(entry, decoded, false, magnum::StackOperations::Expanded);
             if (!lifted)
@@ -2065,10 +2079,12 @@ namespace bjit
         };
         // The lowering's own copy, where it expands operations: prepared again, for the
         // generic forms of what its expansions made. The interpreter's stays as it was.
+        Throughput::Stages timing(TranslationStage::Expand);
         const std::optional<bil::Block> expanded = lower::expand(lifted->Code, lower::amd64::host(m_Based), m_Expansion);
         std::optional<bil::PreparedBlock> reprepared;
         if (expanded)
         {
+            timing.next(TranslationStage::Prepare);
             auto prepared = bil::Interpreter::prepare(*expanded);
             if (!prepared)
             {
@@ -2078,12 +2094,14 @@ namespace bjit
         }
         const bil::Block& lowered = expanded ? *expanded : lifted->Code;
         const bil::PreparedBlock& loweredPrepared = reprepared ? *reprepared : lifted->Prepared;
+        timing.stop();
         auto lowering = lower::lower({ .Code = lowered, .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
         if (!lowering)
         {
             return failed(lowering.error());
         }
 
+        timing.next(TranslationStage::Encode);
         CodeHolder code;
         code.init(m_Runtime.environment());
         EncodingErrors errors;
@@ -2120,11 +2138,13 @@ namespace bjit
             return fail(ErrorCode::Unsupported, std::format("cannot encode the lowering of {:#x}: {}", entry, errors.Message));
         }
 
+        timing.next(TranslationStage::Place);
         void* host = nullptr;
         if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the lowering of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
+        timing.stop();
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = std::move(encoding->ReturnChecks), .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses), .Probes = std::move(encoding->Probes), .Decided = decided };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
@@ -2143,6 +2163,7 @@ namespace bjit
             }
             dump(block, instructions, std::move(segments), std::move(stages), reinterpret_cast<std::uintptr_t>(host), code.code_size(), false);
         }
+        Throughput::finish(started, guestBytes(instructions), m_Log);
         return block;
     }
 }

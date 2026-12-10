@@ -7,6 +7,7 @@
 #include "lift/i386/Lifter.hpp"
 #include "magnum/BlockPass.hpp"
 #include "support/Log.hpp"
+#include "support/Throughput.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleContext.hpp"
@@ -249,7 +250,9 @@ namespace bjit
 
     Result<Translator::LiftedBlock> Translator::liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack) const
     {
+        Throughput::Stages stages(TranslationStage::Decode);
         static_cast<void>(decode(entry, decoded, hookedFirst));
+        stages.next(TranslationStage::Lift);
         LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0 };
         bil::Block& block = lifted.Code;
         lift::Lifter lifter(block);
@@ -281,8 +284,11 @@ namespace bjit
         {
             lifted.Unoptimized = block;
         }
+        stages.next(TranslationStage::Optimize);
         magnum::optimize(block, stack);
+        stages.next(TranslationStage::Prepare);
         auto prepared = bil::Interpreter::prepare(block);
+        stages.stop();
         if (!prepared)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot interpret the block at {:#x}: {}\n{}", entry, prepared.error().Message, bil::print(block)));
@@ -299,6 +305,7 @@ namespace bjit
         {
             return std::nullopt;
         }
+        const Throughput::Clock::time_point started = Throughput::Clock::now();
         thread_local std::vector<DecodedInstruction> s_Lifted;
         std::vector<DecodedInstruction>& decoded = s_Lifted;
         auto made = liftBlock(entry, decoded, true);
@@ -328,7 +335,18 @@ namespace bjit
             segments.push_back({ .Lifted = std::move(*made->Unoptimized), .Optimized = std::move(made->Code) });
             dump(lifted, std::span(decoded).first(count), std::move(segments), {}, 0, 0, false);
         }
+        Throughput::finish(started, guestBytes(std::span(decoded).first(count)), m_Log);
         return lifted;
+    }
+
+    std::size_t Translator::guestBytes(std::span<const DecodedInstruction> instructions) noexcept
+    {
+        std::size_t bytes = 0;
+        for (const DecodedInstruction& instruction : instructions)
+        {
+            bytes += instruction.Instruction.length;
+        }
+        return bytes;
     }
 
     void Translator::discard(std::uintptr_t hostStart) const noexcept

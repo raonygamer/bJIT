@@ -5,6 +5,7 @@
 #include <bjit/HookManager.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/Recompiler.hpp>
+#include <bjit/Throughput.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -68,6 +69,32 @@ namespace bjit::benchmarks
         std::uint32_t lcg(std::uint32_t value)
         {
             return value * 1664525u + 1013904223u;
+        }
+
+        // What the translator did between two counts: its blocks and their time, and each
+        // stage's share of it.
+        void printTranslation(const TranslationThroughput& before, const TranslationThroughput& after)
+        {
+            const std::uint64_t blocks = after.Blocks - before.Blocks;
+            const std::uint64_t nanoseconds = after.Nanoseconds - before.Nanoseconds;
+            if (blocks == 0 || nanoseconds == 0)
+            {
+                return;
+            }
+            const double whole = static_cast<double>(nanoseconds);
+            std::println("translator: {} blocks, {:.1f} KB in {:.1f} ms, {:.0f} blocks/s, {:.1f} µs a block", blocks, static_cast<double>(after.GuestBytes - before.GuestBytes) / 1024.0, whole / 1e6, static_cast<double>(blocks) * 1e9 / whole, whole / 1e3 / static_cast<double>(blocks));
+            std::uint64_t staged = 0;
+            for (std::size_t stage = 0; stage < TranslationStageCount; stage++)
+            {
+                const std::uint64_t spent = after.StageNanoseconds[stage] - before.StageNanoseconds[stage];
+                staged += spent;
+                if (spent != 0)
+                {
+                    std::println("  {:<14} {:>8.1f} ms {:>6.1f}%", translationStageName(static_cast<TranslationStage>(stage)), static_cast<double>(spent) / 1e6, static_cast<double>(spent) * 100.0 / whole);
+                }
+            }
+            const std::uint64_t rest = nanoseconds > staged ? nanoseconds - staged : 0;
+            std::println("  {:<14} {:>8.1f} ms {:>6.1f}%", "other", static_cast<double>(rest) / 1e6, static_cast<double>(rest) * 100.0 / whole);
         }
 
         // A kernel's EBX after n iterations of step, which sees ECX counting down from n.
@@ -269,8 +296,10 @@ namespace bjit::benchmarks
                 return failures == 0 ? 0 : 1;
             }
             std::println("\nmacro program · {} roots a pass, each into middle and leaf functions", program.Roots);
+            const TranslationThroughput before = translationThroughput();
             const Timed cold = time(recompiler, program.Driver, 1);
             std::println("first pass, translating: {:>10.1f} ms  ({:.0f} functions/s translated and run)", cold.Seconds * 1e3, program.Functions / cold.Seconds);
+            printTranslation(before, translationThroughput());
             double best = 1e300;
             Timed warm{};
             for (std::uint32_t repeat = 0; repeat < options.Repeats; repeat++)
