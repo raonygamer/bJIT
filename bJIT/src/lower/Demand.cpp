@@ -489,6 +489,11 @@ namespace bjit::lower
                     {
                         continue;
                     }
+                    if (operand < 2 && demanded.Narrowed[index][operand] != Demand::NoFold)
+                    {
+                        read[demanded.Narrowed[index][operand]] = true;
+                        continue;
+                    }
                     if (operand == 0 && (address.Absolute || address.Register != Demand::NoFold))
                     {
                         if (address.Register != Demand::NoFold)
@@ -556,12 +561,39 @@ namespace bjit::lower
                 }
             }
         }
+
+        // Demand::Narrowed: each operand Form::FoldsLowBits names that is an extraction
+        // of an i32's or an i64's low bits, as many as its type has.
+        void foldLowBits(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const std::uint8_t folds = chosen[index]->FoldsLowBits;
+                const bil::Operation& operation = operations[index];
+                for (std::uint32_t operand = 0; folds != 0 && operand < 2 && operand < bil::operandCount(operation); operand++)
+                {
+                    const bil::Operation& extracted = operations[operation.Operands[operand]];
+                    if ((folds & (1u << operand)) == 0 || extracted.Code != bil::Opcode::Extract || extracted.Immediate != 0 || extracted.Auxiliary != bil::bitWidth(extracted.DataType))
+                    {
+                        continue;
+                    }
+                    // Of 8, 16 or 32 bits, which an instruction has a width of.
+                    const bil::Type from = operations[extracted.Operands[0]].DataType;
+                    const bool sized = extracted.DataType == bil::Type::I8 || extracted.DataType == bil::Type::I16 || (extracted.DataType == bil::Type::I32 && from == bil::Type::I64);
+                    if (sized && (from == bil::Type::I32 || from == bil::Type::I64))
+                    {
+                        demanded.Narrowed[index][operand] = extracted.Operands[0];
+                    }
+                }
+            }
+        }
     }
 
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -615,6 +647,7 @@ namespace bjit::lower
         }
         if (!plain)
         {
+            foldLowBits(source, chosen, demanded);
             foldUnread(source, chosen, immediates, demanded);
         }
         // In bIL's order, an operand's before its user's. A folded operation reads
@@ -641,6 +674,11 @@ namespace bjit::lower
                 std::uint32_t value = operation.Operands[operand];
                 if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
+                    continue;
+                }
+                if (operand < 2 && demanded.Narrowed[index][operand] != Demand::NoFold)
+                {
+                    demanded.Registered[demanded.Narrowed[index][operand]] = true;
                     continue;
                 }
                 if (operand == 0 && demanded.Addresses[index].Register != Demand::NoFold)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -80,6 +81,11 @@ namespace bjit::lower
         // else reads, and no operation between the two has an effect. The load is
         // folded, and its address read where its user is. NoFold of the others.
         std::vector<std::uint32_t> Loads;
+        // For each operation, of its operands 0 and 1 that Form::FoldsLowBits names: the
+        // value whose low bits the operand extracts, which the form reads in its place, an
+        // i32 or an i64 the extraction takes from bit 0 as many bits as its own type has.
+        // NoFold of the others.
+        std::vector<std::array<std::uint32_t, 2>> Narrowed;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;

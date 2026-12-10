@@ -71,9 +71,22 @@ namespace bjit::lower::amd64
             return result;
         }
 
+        // The operation's operand, or the value whose low bits it extracts where its form
+        // reads that in its place (Demand::Narrowed): its instruction reads only those.
         Operand operandOf(const CoverSource& source, std::uint32_t index, std::uint32_t operand, const CoverTarget& target)
         {
+            if (operand < 2 && index < target.Wanted.Narrowed.size() && target.Wanted.Narrowed[index][operand] != Demand::NoFold)
+            {
+                return virtualOperand(target.RegisterOf[target.Wanted.Narrowed[index][operand]], Access::Read);
+            }
             return virtualOperand(target.RegisterOf[source.Code.Operations[index].Operands[operand]], Access::Read);
+        }
+
+        // Whether the form reads an operand of the operation in place of the low bits it
+        // extracts: its instruction is then of the operation's own bits.
+        bool narrowedAt(std::uint32_t index, const CoverTarget& target)
+        {
+            return index < target.Wanted.Narrowed.size() && (target.Wanted.Narrowed[index][0] != Demand::NoFold || target.Wanted.Narrowed[index][1] != Demand::NoFold);
         }
 
         // The constant that the operation's operand at position is, as an instruction of
@@ -1028,7 +1041,10 @@ namespace bjit::lower::amd64
             const bool offset = folded.Register != Demand::NoFold;
             const Operand first = offset ? virtualOperand(target.RegisterOf[folded.Register], Access::Read) : operandOf(source, index, 0, target);
             const std::optional<FlagsFusion> fused = target.Fuses ? fusedFlags(source, index, Instruction, target) : std::nullopt;
-            const auto width = static_cast<std::uint8_t>(fused ? bil::bitWidth(type) : computedWidth(type));
+            // An operand read in place of its low bits has others above them: the
+            // instruction is of the type's own bits, and a result read narrowed after.
+            const bool narrowed = narrowedAt(index, target);
+            const auto width = static_cast<std::uint8_t>(fused || narrowed ? bil::bitWidth(type) : computedWidth(type));
             const Operand second = Holds ? readOf(source, index, 1, width, target) : operandOf(source, index, 1, target);
             const bool stepped = fused && fused->Instruction != Instruction;
             std::array<std::pair<std::uint32_t, Condition>, FusionReach> conditions{};
@@ -1117,7 +1133,8 @@ namespace bjit::lower::amd64
                     target.Out.truth(flags, conditionOf(holds), made);
                 }
             }
-            if (Carries && !fused && !zeroes)
+            const bool above = narrowed && !tests && target.Wanted.Registered[index];
+            if (((Carries && !fused) || above) && !zeroes)
             {
                 narrow(target.Out, result, type, index);
             }
@@ -3441,10 +3458,10 @@ namespace bjit::lower::amd64
         // The flags of a kind as the instruction that computes it leaves them, the guest's
         // where the flagsof is of an operation the i386 has: its own, on the operands.
         constexpr Form FlagsOfFormTable[] = {
-            { "cmp", OneInstruction, &computesFlags<bil::FlagsKind::Sub>, &expandCompareFlags, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { .Name = "cmp", .Cost = OneInstruction, .Matches = &computesFlags<bil::FlagsKind::Sub>, .Expand = &expandCompareFlags, .ImmediatesRead = &flagsImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
             { "test", OneInstruction, &computesFlags<bil::FlagsKind::Logic>, &expandTestFlags },
             { .Name = "ucomiss", .Cost = OneInstruction, .Matches = &comparesSingleFlags, .Expand = &expandSingleCompareFlags, .FoldsLoad = SecondOperand },
-            { "copy, add", TwoInstructions, &computesFlags<bil::FlagsKind::Add>, &expandComputedFlags<Code::Add, 2, false>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { .Name = "copy, add", .Cost = TwoInstructions, .Matches = &computesFlags<bil::FlagsKind::Add>, .Expand = &expandComputedFlags<Code::Add, 2, false>, .ImmediatesRead = &flagsImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
             { "copy, adc", TwoInstructions, &computesFlags<bil::FlagsKind::AddWithCarry>, &expandComputedFlags<Code::AddCarry, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, sbb", TwoInstructions, &computesFlags<bil::FlagsKind::SubWithBorrow>, &expandComputedFlags<Code::SubBorrow, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, inc", TwoInstructions, &computesFlags<bil::FlagsKind::Increment>, &expandComputedFlags<Code::Increment, 1, true> },
@@ -3489,35 +3506,35 @@ namespace bjit::lower::amd64
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
         };
         constexpr Form StoreFormTable[] = {
-            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true },
+            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsLowBits = SecondOperand },
             { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { .Name = "computed in the low bits", .Cost = 0, .Matches = &insertsComputed, .Expand = &expandInsertComputed },
-                                             { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand },
+                                             { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = SecondOperand },
                                              { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
-            { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true }
+            { .Name = "add", .Cost = ThreeInstructions, .Matches = &computes<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Add, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         constexpr Form SubFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
-            { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true }
+            { .Name = "sub", .Cost = ThreeInstructions, .Matches = &computes<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Sub, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
         constexpr Form AndFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
-            { "and", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::And, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+            { .Name = "and", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         constexpr Form OrFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
-            { "or", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Or, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+            { .Name = "or", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         constexpr Form XorFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
-            { "xor", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Xor, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+            { .Name = "xor", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         constexpr Form NotFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .Unread = FirstOperand },
@@ -3535,12 +3552,12 @@ namespace bjit::lower::amd64
         };
         // Operands are zero-extended, and compared in their own bits: below and less are
         // the unsigned and the signed orders.
-        constexpr Form EqualFormTable[] = { { "cmp, sete", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::Equal>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
-        constexpr Form NotEqualFormTable[] = { { "cmp, setne", ThreeInstructions, &compares<bil::BitTypeMask>, &expandCompare<Condition::NotEqual>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
-        constexpr Form LessUnsignedFormTable[] = { { "cmp, setb", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Below>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
-        constexpr Form LessEqualUnsignedFormTable[] = { { "cmp, setbe", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::BelowEqual>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
-        constexpr Form LessSignedFormTable[] = { { "cmp, setl", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::Less>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
-        constexpr Form LessEqualSignedFormTable[] = { { "cmp, setle", ThreeInstructions, &compares<bil::IntegerTypeMask>, &expandCompare<Condition::LessEqual>, NoConditionRead, ConditionLeft::Own, &compareImmediates } };
+        constexpr Form EqualFormTable[] = { { .Name = "cmp, sete", .Cost = ThreeInstructions, .Matches = &compares<bil::BitTypeMask>, .Expand = &expandCompare<Condition::Equal>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
+        constexpr Form NotEqualFormTable[] = { { .Name = "cmp, setne", .Cost = ThreeInstructions, .Matches = &compares<bil::BitTypeMask>, .Expand = &expandCompare<Condition::NotEqual>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
+        constexpr Form LessUnsignedFormTable[] = { { .Name = "cmp, setb", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::Below>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
+        constexpr Form LessEqualUnsignedFormTable[] = { { .Name = "cmp, setbe", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::BelowEqual>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
+        constexpr Form LessSignedFormTable[] = { { .Name = "cmp, setl", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::Less>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
+        constexpr Form LessEqualSignedFormTable[] = { { .Name = "cmp, setle", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::LessEqual>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
         constexpr Form FCmpEqualFormTable[] = {
             { "ucomiss, sete, setnp, and", SixInstructions, &comparesSingles, &expandEqualFloats<Code::CompareSingles, VectorWidth> },
             { "x87 fucomip, sete, setnp, and", SevenInstructions, &comparesFloats, &expandEqualFloats<Code::CompareFloats, FloatWidth> },

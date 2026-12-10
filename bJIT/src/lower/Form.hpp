@@ -221,6 +221,10 @@ namespace bjit::lower
         // The operands, a bit each, that may be a load of the guest's memory it takes as
         // its instruction's memory operand, Demand::Loads.
         std::uint8_t FoldsLoad = 0;
+        // Operands 0 and 1, a bit each, that its instruction reads only the bits of their
+        // own type of: one that extracts a value's low bits may be that value,
+        // Demand::Narrowed.
+        std::uint8_t FoldsLowBits = 0;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack
