@@ -95,6 +95,7 @@ namespace bjit
         std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
         std::mutex s_CoherenceCaptureMutex;
         std::filesystem::path s_CoherenceCapture;
+        std::atomic<BlockComparison> s_BlockComparison = BlockComparison::None;
         std::atomic<LoweringOptimizations> s_LoweringOptimizations = DefaultLoweringOptimizations;
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
 
@@ -174,6 +175,16 @@ namespace bjit
     {
         const std::scoped_lock lock(s_CoherenceCaptureMutex);
         return s_CoherenceCapture;
+    }
+
+    void setBlockComparison(BlockComparison comparison) noexcept
+    {
+        s_BlockComparison.store(comparison, std::memory_order_relaxed);
+    }
+
+    BlockComparison blockComparison() noexcept
+    {
+        return s_BlockComparison.load(std::memory_order_relaxed);
     }
 
     // Members are destroyed in reverse order: the threads first, then what they run with.
@@ -294,6 +305,7 @@ namespace bjit
             .Mode = mode,
             .Coherence = mode == ExecutionMode::Lowered ? coherenceReference() : CoherenceReference::None,
             .CoherenceCapture = mode == ExecutionMode::Lowered ? coherenceCapture() : std::filesystem::path(),
+            .Comparison = mode == ExecutionMode::Lowered ? blockComparison() : BlockComparison::None,
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;

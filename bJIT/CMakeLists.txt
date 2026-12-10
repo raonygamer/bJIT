@@ -30,6 +30,7 @@ set(BJIT_SOURCES
     src/execute/CallFrame.cpp
     src/execute/CapturedBlock.cpp
     src/execute/CoherenceCheck.cpp
+    src/execute/DirectComparison.cpp
     src/execute/Dispatcher.cpp
     src/execute/FaultHandler.cpp
     src/execute/InstructionContext.cpp

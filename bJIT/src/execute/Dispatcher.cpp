@@ -1,5 +1,7 @@
 #include "execute/Dispatcher.hpp"
 
+#include "execute/DirectComparison.hpp"
+
 #include <bjit/Magnum.hpp>
 
 #include <algorithm>
@@ -696,6 +698,10 @@ namespace bjit
         else if (cached.CounterSlot && optimizer)
         {
             optimizer->track(cached);
+        }
+        if (inserted && lowered && m_Environment.Comparison == BlockComparison::Direct)
+        {
+            compareWithDirect(m_Environment, cached);
         }
         return &cached;
     }

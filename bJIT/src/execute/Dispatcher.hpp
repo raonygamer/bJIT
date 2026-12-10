@@ -51,6 +51,8 @@ namespace bjit
         CoherenceReference Coherence;
         // Where blocks that differ from it are captured, if anywhere.
         std::filesystem::path CoherenceCapture;
+        // What blocks are compared with as they are translated, if anything.
+        BlockComparison Comparison;
     };
 
     // Runs one guest thread: finds or translates the block at its EIP and enters it, and

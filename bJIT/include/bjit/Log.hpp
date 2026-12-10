@@ -24,11 +24,14 @@ namespace bjit
         // What each stage of the lowering made of a block, its lines starting with the
         // stage's name; see ExecutionMode::Lowered.
         Lowering = 1u << 5,
+        // Where a block's code differs from its comparison's; see BlockComparison. Each
+        // line starts "warning: " or "notice: ".
+        Comparison = 1u << 6,
     };
 
     using LogCategories = std::uint32_t;
 
-    inline constexpr LogCategories AllLogCategories = 0x3F;
+    inline constexpr LogCategories AllLogCategories = 0x7F;
 
     constexpr LogCategories operator|(LogCategory a, LogCategory b) noexcept
     {

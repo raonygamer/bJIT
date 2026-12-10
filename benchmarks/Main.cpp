@@ -46,6 +46,9 @@ namespace bjit::benchmarks
             std::string Only;
             // Logs where lowered blocks differ from the interpreter, in builds with the log.
             bool Coherence = false;
+            // Logs where lowered blocks' code differs from their direct translation's, in
+            // builds with the log.
+            bool Comparison = false;
             // Where translations are dumped, where not empty; see setTranslationDump.
             std::filesystem::path Dump;
             // Where the code map is written for profilers, where not empty; see
@@ -231,12 +234,12 @@ namespace bjit::benchmarks
                     return 1;
                 }
             }
-            if (options.Coherence)
+            if (options.Coherence || options.Comparison)
             {
                 recompiler.setLog([](LogCategory, std::string_view line)
                 {
                     std::println(stderr, "{}", line);
-                }, static_cast<LogCategories>(LogCategory::Coherence));
+                }, (options.Coherence ? static_cast<LogCategories>(LogCategory::Coherence) : 0) | (options.Comparison ? static_cast<LogCategories>(LogCategory::Comparison) : 0));
             }
 
             int failures = 0;
@@ -300,7 +303,8 @@ namespace bjit::benchmarks
 // --without=NAME for that one of the lowering's optimizations off, --with=NAME for one on
 // that does not start so,
 // --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
-// against the interpreter and log where they differ, --dump-translation FOLDER to write each
+// against the interpreter and log where they differ, --compare-blocks to log where lowered
+// blocks' code differs from their direct translation's, --dump-translation FOLDER to write each
 // translation's guest code, bIL and host code there.
 int main(int argc, char** argv)
 {
@@ -350,6 +354,12 @@ int main(int argc, char** argv)
         {
             bjit::setCoherenceReference(bjit::CoherenceReference::Interpreted);
             options.Coherence = true;
+            continue;
+        }
+        if (argument == "--compare-blocks")
+        {
+            bjit::setBlockComparison(bjit::BlockComparison::Direct);
+            options.Comparison = true;
             continue;
         }
         if (argument == "--magnum")

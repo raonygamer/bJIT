@@ -102,6 +102,24 @@ namespace bjit
     BJIT_API void setCoherenceCapture(std::filesystem::path folder);
     BJIT_API std::filesystem::path coherenceCapture();
 
+    // What the blocks the execution mode translates are compared with as they are
+    // translated, for finding where their code is worse. Direct, for Lowered only: each
+    // block lowered is translated directly too, that code discarded, and where the two
+    // differ it is logged (LogCategory::Comparison): a "warning: " where the lowered code
+    // covers other guest instructions or is larger, and a "notice: " where it is smaller,
+    // which is no proof of anything but most often only tighter code. Translation is about
+    // twice as slow; the blocks run as they would.
+    enum class BlockComparison
+    {
+        None,
+        Direct
+    };
+
+    // Chooses the comparison, for the whole process: a Recompiler takes it when its guest
+    // first runs.
+    BJIT_API void setBlockComparison(BlockComparison comparison) noexcept;
+    BJIT_API BlockComparison blockComparison() noexcept;
+
     // What the lowering does beyond what a block needs to run right, each a bit of a
     // LoweringOptimizations mask. Without one, lowered code is as right and slower: each
     // has under it what runs without it, for telling which of them a difference comes
