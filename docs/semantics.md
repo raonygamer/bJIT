@@ -565,8 +565,9 @@ lowered block run first and its stores undone, the interpreter keeps each flags 
 defined bits beside it, from the definitions' Defined, and coherence compares the status
 slot under them. A read of an unspecified flag (a Condition or FlagBit of a bit not
 defined) is reported as its own kind of difference, with the operation that left it,
-as section 1 says. The unit tests' comparisons across modes mask the flags they do not
-define already.
+as section 1 says. The gate's checksums across modes take the registers whole, EFLAGS
+among them: a mode that expands compares them under the same defined bits, which the
+stop then carries.
 
 ### Tested on amd64 before aarch64
 
