@@ -526,44 +526,25 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(width < NarrowestRegisterWrite ? Code::MovZeroExtend : Code::Mov), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
         }
 
-        // Marks the page of the byte offset after the guest address in the register address
-        // as written, in the map the register map holds: the byte's address in 64 bits,
-        // so the last byte of a store that runs past the guest's 4 GB has the map's
-        // trailing byte, no page's. Without the flags, which may be the guest's: LEA, and
-        // where the processor has it, SHRX by the register count's count.
-        void markPage(Builder& out, std::uint32_t address, std::uint32_t map, std::uint32_t count, unsigned offset, std::uint32_t index)
+        // What a block marks the pages its stores write with: the map's register, and the
+        // page shift's where SHRX takes it. The host's own, which keeps the map, and has
+        // the shift in its low half, where it has one and the marks are the direct
+        // translator's; else loaded at the store, or at the block's first marked store
+        // where the marks are the direct translator's.
+        struct MarkMap
         {
-            const std::uint32_t mark = out.add(bil::Type::I64);
-            if (offset != 0)
-            {
-                out.host(codeOf(Code::AddAddressImmediate), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), immediateOperand(offset) }, index);
-            }
-            // SHRX shifts into a register of its own: from the address itself where no
-            // offset is added.
-            const std::uint32_t from = offset != 0 ? mark : address;
-            if (count != NoRegister)
-            {
-                out.host(codeOf(Code::ShiftRightBy), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(from, Access::Read), virtualOperand(count, Access::Read) }, index);
-            }
-            else
-            {
-                if (offset == 0)
-                {
-                    out.copy(virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), index);
-                }
-                shift(out, Code::ShiftRight, FullWidth, mark, GuestWrites::PageShift, index);
-            }
-            out.host(codeOf(Code::AddAddress), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(mark, Access::Read), virtualOperand(map, Access::Read) }, index);
-            out.host(codeOf(Code::Mov), ByteWidth, { memoryOperand(virtualMemory(mark, 0, 1), Access::Write), immediateOperand(GuestWrites::Written) }, index);
-        }
+            AddressRegister Map;
+            std::optional<Operand> Count;
+        };
 
-        // The marks of the pages a store of size bytes at the guest address in the register
-        // wrote: those of its first byte and its last. The map's address, and the page
-        // shift where SHRX takes it, loaded for the store, or the block's from its first
-        // marked store where the marks are the direct translator's.
-        void markStore(CoverTarget& target, std::uint32_t address, unsigned size, std::uint32_t index)
+        MarkMap markMapOf(const CoverSource& source, CoverTarget& target, std::uint32_t index)
         {
             static const bool Shifts = HostFeatures::detect().BMI2;
+            if (target.Marks && source.Target.MarkMap)
+            {
+                const HostRegister map = *source.Target.MarkMap;
+                return { .Map = { .Virtual = false, .Host = map, .Number = 0 }, .Count = Shifts ? std::optional(hostOperand(map, Access::Read)) : std::nullopt };
+            }
             Builder& out = target.Out;
             std::uint32_t map = target.Marks ? target.MarkRegisters[0] : NoRegister;
             std::uint32_t count = target.Marks ? target.MarkRegisters[1] : NoRegister;
@@ -581,10 +562,109 @@ namespace bjit::lower::amd64
                     target.MarkRegisters = { map, count };
                 }
             }
-            markPage(out, address, map, count, 0, index);
+            return { .Map = { .Virtual = true, .Host = {}, .Number = map }, .Count = count != NoRegister ? std::optional(virtualOperand(count, Access::Read)) : std::nullopt };
+        }
+
+        // The mark of a page written: the page displacement's, plus the number in the
+        // register page where there is one.
+        void markPage(Builder& out, const MarkMap& with, std::uint32_t page, std::int32_t displacement, std::uint32_t index)
+        {
+            Memory mark = hostMemory({}, displacement, 1);
+            mark.Base = with.Map;
+            if (page != NoRegister)
+            {
+                mark.Adds = true;
+                mark.Added = { .Virtual = true, .Host = {}, .Number = page };
+            }
+            out.host(codeOf(Code::Mov), ByteWidth, { memoryOperand(mark, Access::Write), immediateOperand(GuestWrites::Written) }, index);
+        }
+
+        // Into a register of its own, the number of the page of the byte offset after the
+        // address in the register address, in width bits: of 64, the byte's address in
+        // 64 bits, so that the last byte of a store that runs past the guest's 4 GB has the
+        // map's trailing byte, no page's; of 32, wrapping as the guest's addresses do.
+        // Without the flags, which may be the guest's: LEA, and where the processor has
+        // it, SHRX by the map's count.
+        std::uint32_t pageOf(Builder& out, const MarkMap& with, std::uint32_t address, std::int32_t offset, std::uint8_t width, std::uint32_t index)
+        {
+            const std::uint32_t page = out.add(width == FullWidth ? bil::Type::I64 : bil::Type::I32);
+            if (offset != 0)
+            {
+                out.host(codeOf(Code::AddAddressImmediate), width, { virtualOperand(page, Access::Write), virtualOperand(address, Access::Read), immediateOperand(offset) }, index);
+            }
+            // SHRX shifts into a register of its own: from the address itself where no
+            // offset is added.
+            const std::uint32_t from = offset != 0 ? page : address;
+            if (with.Count)
+            {
+                out.host(codeOf(Code::ShiftRightBy), width, { virtualOperand(page, Access::Write), virtualOperand(from, Access::Read), *with.Count }, index);
+                return page;
+            }
+            if (offset == 0)
+            {
+                out.copy(virtualOperand(page, Access::Write), virtualOperand(address, Access::Read), index);
+            }
+            shift(out, Code::ShiftRight, width, page, GuestWrites::PageShift, index);
+            return page;
+        }
+
+        // The marks of the pages a store of size bytes at the guest address in the register
+        // wrote: those of its first byte and its last.
+        void markStore(const CoverSource& source, CoverTarget& target, std::uint32_t address, unsigned size, std::uint32_t index)
+        {
+            const MarkMap with = markMapOf(source, target, index);
+            markPage(target.Out, with, pageOf(target.Out, with, address, 0, FullWidth, index), 0, index);
             if (size > 1)
             {
-                markPage(out, address, map, count, size - 1, index);
+                markPage(target.Out, with, pageOf(target.Out, with, address, static_cast<std::int32_t>(size - 1), FullWidth, index), 0, index);
+            }
+        }
+
+        // The marks of the stores that share them, after the last, Demand::Marked::Span:
+        // the pages of the span's first byte and its last, from its base's register in 32
+        // bits, as the direct translator's are; or at a constant address, the pages
+        // themselves.
+        void markSpan(const CoverSource& source, CoverTarget& target, const Demand::Marked& span, std::uint32_t index)
+        {
+            Builder& out = target.Out;
+            const MarkMap with = markMapOf(source, target, index);
+            if (span.Base == Demand::NoFold)
+            {
+                const std::uint64_t first = static_cast<std::uint32_t>(span.First);
+                const auto firstPage = static_cast<std::int32_t>(first >> GuestWrites::PageShift);
+                const auto lastPage = static_cast<std::int32_t>((first + static_cast<std::uint32_t>(span.Size) - 1) >> GuestWrites::PageShift);
+                markPage(out, with, NoRegister, firstPage, index);
+                if (lastPage != firstPage)
+                {
+                    markPage(out, with, NoRegister, lastPage, index);
+                }
+                return;
+            }
+            const std::uint32_t base = target.RegisterOf[span.Base];
+            const std::uint32_t firstPage = pageOf(out, with, base, span.First, HalfWidth, index);
+            const std::uint32_t lastPage = span.Size > 1 ? pageOf(out, with, base, static_cast<std::int32_t>(static_cast<std::uint32_t>(span.First) + static_cast<std::uint32_t>(span.Size) - 1), HalfWidth, index) : NoRegister;
+            markPage(out, with, firstPage, 0, index);
+            if (lastPage != NoRegister)
+            {
+                markPage(out, with, lastPage, 0, index);
+            }
+        }
+
+        // After a store that marks the pages it writes, its marks: its own, none where a
+        // later store makes them, or those of the stores that share them.
+        void markAfter(const CoverSource& source, CoverTarget& target, std::uint32_t index, unsigned size)
+        {
+            const Demand::Marked& marked = target.Wanted.Marks[index];
+            switch (marked.Mark)
+            {
+            case Demand::Marked::Kind::Own:
+                markStore(source, target, target.RegisterOf[source.Code.Operations[index].Operands[0]], size, index);
+                break;
+            case Demand::Marked::Kind::Later:
+                break;
+            case Demand::Marked::Kind::Span:
+                markSpan(source, target, marked, index);
+                break;
             }
         }
 
@@ -609,7 +689,7 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target, target.RegisterOf[operation.Operands[0]], size, index);
+                markAfter(source, target, index, size);
             }
         }
 
@@ -645,7 +725,7 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target, target.RegisterOf[operation.Operands[0]], width / 8, index);
+                markAfter(source, target, index, width / 8);
             }
         }
 
@@ -3033,10 +3113,10 @@ namespace bjit::lower::amd64
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
         };
         constexpr Form StoreFormTable[] = {
-            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true },
-            { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true },
-            { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true },
-            { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true }
+            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true },
+            { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
+            { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
+            { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };

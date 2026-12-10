@@ -469,7 +469,9 @@ namespace
         const bjit::Address last = block.Instructions.empty() ? block.Entry : block.Instructions.back().At;
         if (lowered.InstructionCount != block.Instructions.size() || lowered.Last != last)
         {
-            return std::format("extent: lowered {} instructions to 0x{:08X}, direct {} to 0x{:08X}", lowered.InstructionCount, lowered.Last, block.Instructions.size(), last);
+            const auto at = std::ranges::find(block.Instructions, lowered.Last, &bjit::SurveyedInstruction::At);
+            const std::string_view ending = at != block.Instructions.end() ? std::string_view(at->Text) : std::string_view("?");
+            return std::format("extent: lowered {} instructions to 0x{:08X} ({}), direct {} to 0x{:08X}", lowered.InstructionCount, lowered.Last, ending, block.Instructions.size(), last);
         }
         if (lowered.Bytes > block.Direct.Bytes)
         {
@@ -501,6 +503,17 @@ namespace
         {
             std::println(out, "  lowering failed: {}", lowered.Failure.substr(0, lowered.Failure.find('\n')));
         }
+        const auto hex = [&](std::string_view name, std::span<const std::uint8_t> code)
+        {
+            std::print(out, "  {} code:", name);
+            for (const std::uint8_t byte : code)
+            {
+                std::print(out, " {:02x}", byte);
+            }
+            std::println(out);
+        };
+        hex("lowered", lowered.Code);
+        hex("direct", block.Direct.Code);
         std::println(out);
     }
 
@@ -752,7 +765,11 @@ namespace
             {
                 for (std::size_t index = 0; index < census.Blocks.size(); index++)
                 {
-                    if (census.Blocks[index].Entry == entry)
+                    const auto& instructions = census.Blocks[index].Instructions;
+                    if (std::ranges::any_of(instructions, [&](const bjit::SurveyedInstruction& instruction)
+                    {
+                        return instruction.At == entry;
+                    }))
                     {
                         describe(out, census.Blocks[index], census.Weights[index]);
                     }

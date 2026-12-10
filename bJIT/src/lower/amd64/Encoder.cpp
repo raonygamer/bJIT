@@ -6,6 +6,7 @@
 #include "lower/RecordedExit.hpp"
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "memory/WriteWatch.hpp"
 #include "translate/BlockLinker.hpp"
 
 #include <bjit/Recompiler.hpp>
@@ -14,6 +15,8 @@
 #include <bit>
 #include <cstddef>
 #include <format>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -27,9 +30,6 @@ namespace bjit::lower::amd64
 
         constexpr std::int32_t FrameAlignment = 16;
         constexpr std::int32_t PageSize = 4096;
-        // How far below a 16-byte boundary RSP is where a block is entered: the stubs enter
-        // one as a function is entered after its call, see ExecutionStubTable.
-        constexpr std::int32_t EntryMisalignment = 8;
 
         constexpr std::int32_t aligned(std::size_t size) noexcept
         {
@@ -374,16 +374,14 @@ namespace bjit::lower::amd64
         class Encoder
         {
         public:
-            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out) :
+            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out, std::size_t origin) :
                 m_Assembler(assembler),
                 m_Lowering(lowering),
                 m_Environment(environment),
                 m_Out(out),
-                m_Start(assembler.offset()),
+                m_Start(origin),
                 m_Leave(assembler.new_label())
             {
-                // The code points at them, so they must not move as they are added.
-                m_Out.Operations.reserve(lowering.Code.Calls.size());
                 m_Labels.reserve(lowering.Code.LabelCount);
                 for (std::uint32_t label = 0; label < lowering.Code.LabelCount; label++)
                 {
@@ -395,58 +393,79 @@ namespace bjit::lower::amd64
                 {
                     return instruction.Kind == InstructionKind::Call || (instruction.Kind == InstructionKind::Exit && instruction.Exit == ExitCode::Recorded);
                 });
-            }
-
-            std::optional<Failure> run()
-            {
-                const Block& block = m_Lowering.Code;
-                frame();
-                if (m_Environment.Offsets)
+                // The block's own exit to where the next segment's code is: its last, as
+                // landings follow the block's exits and are none of them.
+                if (environment.Continuation)
                 {
-                    m_Out.Offsets.reserve(block.Instructions.size() + 2);
-                }
-                for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
-                {
-                    const Instruction& instruction = block.Instructions[index];
-                    m_Last = index + 1 == block.Instructions.size();
-                    if (m_Environment.Offsets)
+                    const std::vector<Instruction>& instructions = lowering.Code.Instructions;
+                    for (std::size_t index = 0; index < instructions.size(); index++)
                     {
-                        m_Out.Offsets.resize(index, offset());
-                        m_Out.Offsets.push_back(offset());
-                    }
-                    if (m_Environment.Popped && !m_Last)
-                    {
-                        const std::optional<bool> fused = popped(instruction, block.Instructions[index + 1]);
-                        if (!fused)
+                        const Instruction& instruction = instructions[index];
+                        if (instruction.Kind != InstructionKind::Exit || instruction.Condition != ExitCondition::Always)
                         {
-                            return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: no popping encoding", index) };
-                        }
-                        if (*fused)
-                        {
-                            index++;
                             continue;
                         }
-                    }
-                    m_Before = index == 0 ? nullptr : &block.Instructions[index - 1];
-                    m_Index = index;
-                    if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
-                    {
-                        return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
+                        const bool called = (instruction.Exit == ExitCode::Call || instruction.Exit == ExitCode::CallIndirect) && instruction.Returns == *environment.Continuation;
+                        const bool jumped = instruction.Exit == ExitCode::Linked && instruction.Detail == *environment.Continuation;
+                        if (called || jumped)
+                        {
+                            m_Continuing = index;
+                        }
                     }
                 }
-                if (m_Environment.Offsets)
+                if (environment.Offsets)
                 {
-                    m_Out.Offsets.resize(block.Instructions.size(), offset());
-                    m_Out.Offsets.push_back(offset());
+                    m_Starts.assign(lowering.Code.Instructions.size(), 0);
+                    m_Ends.assign(lowering.Code.Instructions.size(), 0);
+                }
+            }
+
+            // Whether the block goes on at the next segment's code, which follows its own.
+            bool continues() const noexcept
+            {
+                return m_Continuing != NoContinuing;
+            }
+
+            // The block's code up to its exit to the next segment's, which falls into
+            // that, or all of it: the frame, and the instructions in order.
+            std::optional<Failure> hot()
+            {
+                m_AccessesFrom = m_Out.Accesses.size();
+                frame();
+                return encodeInstructions(0, continues() ? m_Continuing + 1 : m_Lowering.Code.Instructions.size());
+            }
+
+            // After every segment's hot code: what the block's exits keep off the way the
+            // code goes on, the instructions after the exit to the next segment's, the code
+            // that leaves as recorded, and the landings' offsets.
+            std::optional<Failure> cold()
+            {
+                const std::vector<Instruction>& instructions = m_Lowering.Code.Instructions;
+                for (const std::function<void()>& deferred : m_Cold)
+                {
+                    deferred();
+                }
+                if (continues())
+                {
+                    if (std::optional<Failure> failure = encodeInstructions(m_Continuing + 1, instructions.size()))
+                    {
+                        return failure;
+                    }
                 }
                 // Where its exits as recorded go, if it has any: the last falls into it.
                 if (m_Records)
                 {
+                    const std::uint32_t leaving = offset();
                     leave();
+                    if (m_Environment.Offsets)
+                    {
+                        m_Out.LeaveBytes += offset() - leaving;
+                    }
                 }
                 if (m_Environment.Offsets)
                 {
-                    m_Out.Offsets.push_back(offset());
+                    m_Out.Offsets.insert(m_Out.Offsets.end(), m_Starts.begin(), m_Starts.end());
+                    m_Out.Ends.insert(m_Out.Ends.end(), m_Ends.begin(), m_Ends.end());
                 }
                 // The labels that instructions named are bound by now.
                 for (std::uint32_t label = 0; label < m_Labels.size(); label++)
@@ -457,15 +476,63 @@ namespace bjit::lower::amd64
                     }
                 }
                 // Each access's landing, as its offset.
-                for (std::size_t i = 0; i < m_Out.Accesses.size(); i++)
+                for (std::size_t i = 0; i < m_Landings.size(); i++)
                 {
                     const std::uint32_t exit = m_Exits[m_Landings[i]];
-                    m_Out.Accesses[i].Landing = exit != 0 ? exit : static_cast<std::uint32_t>(m_Assembler.code()->label_offset(m_Labels[m_Landings[i]]) - m_Start);
+                    m_Out.Accesses[m_AccessesFrom + i].Landing = exit != 0 ? exit : static_cast<std::uint32_t>(m_Assembler.code()->label_offset(m_Labels[m_Landings[i]]) - m_Start);
                 }
                 return std::nullopt;
             }
 
         private:
+            static constexpr std::size_t NoContinuing = SIZE_MAX;
+
+            // The instructions from first up to end, in order, each where the one before
+            // it ends.
+            std::optional<Failure> encodeInstructions(std::size_t first, std::size_t end)
+            {
+                const Block& block = m_Lowering.Code;
+                for (std::size_t index = first; index < end; index++)
+                {
+                    const Instruction& instruction = block.Instructions[index];
+                    m_Last = index + 1 == block.Instructions.size();
+                    const std::uint32_t start = offset();
+                    if (m_Environment.Popped && index + 1 < end)
+                    {
+                        const std::optional<bool> fused = popped(instruction, block.Instructions[index + 1]);
+                        if (!fused)
+                        {
+                            return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: no popping encoding", index) };
+                        }
+                        if (*fused)
+                        {
+                            record(index, start);
+                            index++;
+                            record(index, offset());
+                            continue;
+                        }
+                    }
+                    m_Before = index == 0 ? nullptr : &block.Instructions[index - 1];
+                    m_Index = index;
+                    if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
+                    {
+                        return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
+                    }
+                    record(index, start);
+                }
+                return std::nullopt;
+            }
+
+            // Where the instruction's code starts and ends, where they are asked for.
+            void record(std::size_t index, std::uint32_t start)
+            {
+                if (m_Environment.Offsets)
+                {
+                    m_Starts[index] = start;
+                    m_Ends[index] = offset();
+                }
+            }
+
             std::uint32_t offset() const
             {
                 return static_cast<std::uint32_t>(m_Assembler.offset() - m_Start);
@@ -732,16 +799,18 @@ namespace bjit::lower::amd64
                 {
                     return 0;
                 }
-                return EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
+                return aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
             }
 
             // Makes the frame, where the block starts: every way through the block has it
             // then, whichever label it comes by, and so has the code that leaves, whose
             // record is in it. It leaves the flags, which the block has as it was entered
-            // with them: MOV and LEA do. A block is entered with RSP EntryMisalignment
-            // below a 16-byte boundary, so the frame is that and whole cells below. Frames
-            // of more than a page read each page on the way down, for hosts whose stacks
-            // grow a page at a time.
+            // with them: MOV and LEA do. A block is entered as its caller's call or jump
+            // left RSP, on a 16-byte boundary or 8 bytes below one, as the direct
+            // translator's code is: what calls the host's code aligns it there, see
+            // callAligned. The frame's pages are read on the way down, its last byte the
+            // last, so that the host's stack runs out at a read, as the block is entered,
+            // where nothing is lost, see StackProbe.
             void frame()
             {
                 const std::int32_t size = frameSize();
@@ -754,11 +823,18 @@ namespace bjit::lower::amd64
                 {
                     m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
                 }
-                if (offset() != probing)
+                m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -size));
+                m_Out.Probes.push_back({ probing, offset(), 0 });
+                if (m_Environment.Offsets)
                 {
-                    m_Out.Probes.push_back({ probing, offset(), 0 });
+                    m_Out.FrameBytes += offset() - probing;
                 }
+                const std::uint32_t lowered = offset();
                 m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, -size));
+                if (m_Environment.Offsets)
+                {
+                    m_Out.FrameBytes += offset() - lowered;
+                }
                 // What the handlers find their operands, the guest's state and the
                 // block's exit by: nothing reads it in a block that calls none.
                 if (std::ranges::none_of(m_Lowering.Code.Instructions, [](const Instruction& instruction)
@@ -780,6 +856,20 @@ namespace bjit::lower::amd64
             }
 
             using KindEncoder = Problem (Encoder::*)(const Instruction&);
+
+            // A call of the host's function in Scratch, with RSP on a 16-byte boundary, as
+            // the host's convention has it, whichever of the two the block was entered
+            // at: kept in R11, which the call changes, twice under the boundary, and
+            // taken back after. AND changes the flags, which the call does too.
+            void callAligned()
+            {
+                m_Assembler.mov(x86::r11, x86::rsp);
+                m_Assembler.and_(x86::rsp, -FrameAlignment);
+                m_Assembler.push(x86::r11);
+                m_Assembler.push(x86::r11);
+                bjit::amd64::callHost(m_Assembler, Scratch);
+                m_Assembler.mov(x86::rsp, x86::qword_ptr(x86::rsp));
+            }
 
             Problem call(const Instruction& instruction)
             {
@@ -811,7 +901,12 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(bjit::amd64::hostArgument(0), reinterpret_cast<std::uint64_t>(&operation));
                 m_Assembler.lea(bjit::amd64::hostArgument(1), x86::ptr(x86::rsp, FrameOffset));
                 m_Assembler.mov(Scratch, reinterpret_cast<std::uint64_t>(generic.Run));
-                bjit::amd64::callHost(m_Assembler, Scratch);
+                callAligned();
+                // The handler changes the marks' map's register, which the block keeps.
+                if (const std::optional<HostRegister> map = amd64::host(m_Environment.Based).MarkMap)
+                {
+                    m_Assembler.mov(x86::gpq(map->Number), static_cast<std::uint64_t>(WriteWatch::marks()));
+                }
                 return std::nullopt;
             }
 
@@ -857,6 +952,11 @@ namespace bjit::lower::amd64
                     return "an exit by a linked jump is not always taken";
                 }
                 dropFrame();
+                // To the next segment's code, which follows.
+                if (m_Index == m_Continuing)
+                {
+                    return std::nullopt;
+                }
                 linkedJump(instruction.Detail);
                 return std::nullopt;
             }
@@ -931,25 +1031,23 @@ namespace bjit::lower::amd64
                 m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
             }
 
-            // A call's: the frame dropped and 8 bytes more, so that the return frame is 16
-            // and the callee is entered as every block is, see EntryMisalignment. Then the
-            // host's stack read a page below the return frame, into R13, which no edge has
-            // guest state in: a frame of up to a page is above it, and a larger one reads
-            // its pages on from there, so that the stack runs out at a read, where nothing
-            // is lost, see StackProbe: RSP goes 8 bytes below the sentinel's frame then, as
-            // here. LEA and MOV leave the flags.
-            void dropFrameForCall()
+            // Code that goes after every segment's own, where the block goes on at the next
+            // one's: else here.
+            void offWay(std::function<void()> code)
             {
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize() - 8));
-                const std::uint32_t probing = offset();
-                m_Assembler.mov(x86::r13d, x86::dword_ptr(x86::rsp, -(PageSize + 16)));
-                m_Out.Probes.push_back({ probing, offset(), 8 });
+                if (continues())
+                {
+                    m_Cold.push_back(std::move(code));
+                    return;
+                }
+                code();
             }
 
             // Where a call's return comes back, with the guest address it returns to in R14D
-            // and the guest's state as at a linked exit, the status flags in the host's:
-            // on to the block at returns by a linked jump where it is that address, else to
-            // the address as an exit to a computed address goes. Where the flags are dead
+            // and the guest's state as at a linked exit, the status flags in the host's: on
+            // into the next segment's code where the call is the block's exit to it, or to
+            // the block at returns by a linked jump, where it is that address; else to the
+            // address as an exit to a computed address goes. Where the flags are dead
             // there, CMP R14D, imm32 checks it; else the check borrows RCX, kept in R13,
             // and leaves the flags: LEA ECX, [R14 + disp32] is zero where R14D is returns,
             // and JRCXZ tests it. The immediate or the displacement, aligned so that one
@@ -967,6 +1065,8 @@ namespace bjit::lower::amd64
                         m_Assembler.embed_uint8(NoOperationByte);
                     }
                 };
+                const bool continuing = m_Index == m_Continuing;
+                const Label miss = m_Assembler.new_label();
                 if (m_Environment.ReturnFlagsDead)
                 {
                     pad();
@@ -974,13 +1074,16 @@ namespace bjit::lower::amd64
                     static constexpr std::uint8_t Cmp[] = { 0x41, 0x81, 0xFE };
                     m_Assembler.embed(Cmp, sizeof(Cmp));
                     m_Assembler.embed_uint32(returns);
-                    const Label missed = m_Assembler.new_label();
-                    m_Assembler.jne(missed);
-                    m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
-                    linkedJump(returns);
-                    m_Assembler.bind(missed);
-                    m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
-                    lookUp(false);
+                    m_Assembler.jne(miss);
+                    if (!continuing)
+                    {
+                        linkedJump(returns);
+                    }
+                    offWay([this, miss]
+                    {
+                        m_Assembler.bind(miss);
+                        lookUp(false);
+                    });
                     return;
                 }
                 m_Assembler.mov(x86::r13, x86::rcx);
@@ -990,38 +1093,44 @@ namespace bjit::lower::amd64
                 m_Assembler.embed(Lea, sizeof(Lea));
                 m_Assembler.embed_uint32(0u - returns);
                 const Label hit = m_Assembler.new_label();
-                const Label miss = m_Assembler.new_label();
                 m_Assembler.short_().jecxz(x86::ecx, hit);
                 m_Assembler.jmp(miss);
                 m_Assembler.bind(hit);
                 m_Assembler.mov(x86::rcx, x86::r13);
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
-                linkedJump(returns);
-                m_Assembler.bind(miss);
-                m_Assembler.mov(x86::rcx, x86::r13);
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, 8));
-                lookUp(false);
+                if (!continuing)
+                {
+                    linkedJump(returns);
+                }
+                offWay([this, miss]
+                {
+                    m_Assembler.bind(miss);
+                    m_Assembler.mov(x86::rcx, x86::r13);
+                    lookUp(false);
+                });
             }
 
             // A call the dispatcher links, as a linked exit's jump: E8 and a displacement,
-            // aligned, to code after the return's that leaves for the dispatcher with the
-            // call's site until it is linked. The exit stub drops the return frame with
-            // the others.
+            // aligned, to code off the way that leaves for the dispatcher with the call's
+            // site until it is linked. The exit stub drops the return frame with the
+            // others.
             Problem exitCall(const Instruction& instruction)
             {
                 if (instruction.Condition != ExitCondition::Always)
                 {
                     return "an exit by a call is not always taken";
                 }
-                dropFrameForCall();
+                dropFrame();
                 alignLinkable();
                 const Label site = m_Assembler.new_label();
                 const Label unlinked = m_Assembler.new_label();
                 m_Assembler.bind(site);
                 m_Assembler.call(unlinked);
                 returnCheck(instruction.Returns);
-                m_Assembler.bind(unlinked);
-                leaveToLink(instruction.Detail, site);
+                offWay([this, site, unlinked, to = instruction.Detail]
+                {
+                    m_Assembler.bind(unlinked);
+                    leaveToLink(to, site);
+                });
                 return std::nullopt;
             }
 
@@ -1033,7 +1142,7 @@ namespace bjit::lower::amd64
                 {
                     return "an exit by a call to a computed address is not always taken";
                 }
-                dropFrameForCall();
+                dropFrame();
                 lookUp(true);
                 returnCheck(instruction.Returns);
                 return std::nullopt;
@@ -1149,7 +1258,7 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(bjit::amd64::hostArgument(0), x86::gpq(Context.Number));
                 m_Assembler.lea(bjit::amd64::hostArgument(1), x86::ptr(x86::rsp, ExitOffset));
                 m_Assembler.mov(Scratch, reinterpret_cast<std::uint64_t>(&leaveAsRecorded));
-                bjit::amd64::callHost(m_Assembler, Scratch);
+                callAligned();
                 m_Assembler.jmp(imm(m_Environment.LeaveStub));
             }
 
@@ -1236,6 +1345,11 @@ namespace bjit::lower::amd64
                 if (operand.Memory.Guest && m_Environment.Based)
                 {
                     out = x86::ptr(x86::gpq(Base.Number), base, 0, 0, operand.Memory.Size);
+                    return std::nullopt;
+                }
+                if (operand.Memory.Adds)
+                {
+                    out = x86::ptr(base, x86::gpq(operand.Memory.Added.Host.Number), 0, operand.Memory.Displacement, operand.Memory.Size);
                     return std::nullopt;
                 }
                 out = x86::ptr(base, operand.Memory.Displacement, operand.Memory.Size);
@@ -1597,6 +1711,12 @@ namespace bjit::lower::amd64
                 std::uint32_t bytes = 0;
                 for (std::size_t index = m_Index + 1; index < instructions.size(); index++)
                 {
+                    // Past the exit to the next segment's code, the label is after every
+                    // segment's.
+                    if (index > m_Continuing)
+                    {
+                        return false;
+                    }
                     const Instruction& next = instructions[index];
                     if (next.Kind == InstructionKind::Label && next.Detail == named->Label)
                     {
@@ -1641,17 +1761,47 @@ namespace bjit::lower::amd64
             // Whether the block has the guest's status flags in the host's at its edges: it
             // is entered so, by an EnterFlags.
             bool m_Status = false;
+            // The exit that goes on at the next segment's code, which follows the block's
+            // own, if any: see EncoderEnvironment::Continuation.
+            std::size_t m_Continuing = NoContinuing;
+            // What the exits keep off the way the code goes on, to go after every
+            // segment's own code.
+            std::vector<std::function<void()>> m_Cold;
+            // The first of the block's guarded accesses in Encoding::Accesses.
+            std::size_t m_AccessesFrom = 0;
+            // Where each instruction's code starts and ends, where offsets are asked for.
+            std::vector<std::uint32_t> m_Starts;
+            std::vector<std::uint32_t> m_Ends;
         };
     }
 
-    std::expected<Encoding, Failure> encode(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment)
+    std::optional<Failure> encode(x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out)
     {
-        Encoding encoding;
-        Encoder encoder(assembler, lowering, environment, encoding);
-        if (std::optional<Failure> failure = encoder.run())
+        // The code points at them, so they must not move as they are added.
+        std::size_t calls = 0;
+        for (const EncodedSegment& segment : segments)
         {
-            return std::unexpected(std::move(*failure));
+            calls += segment.Code->Code.Calls.size();
         }
-        return encoding;
+        out.Operations.reserve(out.Operations.size() + calls);
+        const std::size_t origin = assembler.offset();
+        std::vector<std::unique_ptr<Encoder>> encoders;
+        encoders.reserve(segments.size());
+        for (const EncodedSegment& segment : segments)
+        {
+            encoders.push_back(std::make_unique<Encoder>(assembler, *segment.Code, segment.Environment, out, origin));
+            if (std::optional<Failure> failure = encoders.back()->hot())
+            {
+                return failure;
+            }
+        }
+        for (const std::unique_ptr<Encoder>& encoder : encoders)
+        {
+            if (std::optional<Failure> failure = encoder->cold())
+            {
+                return failure;
+            }
+        }
+        return std::nullopt;
     }
 }

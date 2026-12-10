@@ -5,10 +5,12 @@
 #include "lower/amd64/Instruction.hpp"
 #include "lower/amd64/StackCover.hpp"
 #include "lower/amd64/Stacking.hpp"
+#include "translate/amd64/WriteMarks.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 
 namespace bjit::lower::amd64
@@ -448,13 +450,18 @@ namespace bjit::lower::amd64
         }
 
         // Registers no edge has guest state in, and that are no part's home, so a part
-        // may stay in its home through a block: R8, R10, R11 and R13, and XMM8 to XMM11.
-        // R12 is the guest's base where addressing is based, R14 the exit target and the
-        // encoder's scratch, R15 the context.
-        constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 10 }, { RegisterClass::General, 11 }, { RegisterClass::General, 13 } } };
+        // may stay in its home through a block: R8, R11, R12 and R13, and XMM8 to XMM11.
+        // R10 is the write marks' map, which translated code keeps as the direct
+        // translator does, R14 the exit target and the encoder's scratch, R15 the context.
+        // Where addressing is based, R12 is the guest's base, and R10 the temporary
+        // instead: the marks' map is loaded where it is used.
+        constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 11 }, { RegisterClass::General, 12 }, { RegisterClass::General, 13 } } };
+        constexpr std::array<HostRegister, MaxOperandCount> BasedGeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 10 }, { RegisterClass::General, 11 }, { RegisterClass::General, 13 } } };
+        constexpr HostRegister MarkMap{ RegisterClass::General, 10 };
+        static_assert(MarkMap.Number == marks::Map.id());
         constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 8 }, { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 } } };
 
-        constexpr Host describe(std::span<const Home> homes) noexcept
+        constexpr Host describe(std::span<const Home> homes, bool based) noexcept
         {
             return {
                 .Name = "amd64",
@@ -474,9 +481,10 @@ namespace bjit::lower::amd64
                 .Stack = &stack,
                 .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
                 .CoverStack = &coverStack,
-                .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
+                .Temporaries = { std::span<const HostRegister>(based ? BasedGeneralTemporaryTable : GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
                 .Context = Context,
                 .ExitTarget = ExitTarget,
+                .MarkMap = based ? std::nullopt : std::optional(MarkMap),
                 .Homes = homes,
                 .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
                 .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
@@ -485,8 +493,8 @@ namespace bjit::lower::amd64
             };
         }
 
-        constexpr Host Description = describe(HomeTable);
-        constexpr Host BasedDescription = describe(BasedHomeTable);
+        constexpr Host Description = describe(HomeTable, false);
+        constexpr Host BasedDescription = describe(BasedHomeTable, true);
     }
 
     const Host& host(bool based) noexcept

@@ -635,9 +635,9 @@ namespace bjit::lower
                 {
                     return std::format("operand {} is a spill slot before placement", i);
                 }
-                if (operand.Kind == OperandKind::Memory && operand.Memory.Adds && !operand.Memory.Guest)
+                if (operand.Kind == OperandKind::Memory && operand.Memory.Adds && !operand.Memory.Guest && operand.Memory.Scale != 0)
                 {
-                    return std::format("operand {} adds a register to memory that is not the guest's", i);
+                    return std::format("operand {} scales a register added to memory that is not the guest's", i);
                 }
                 if (operand.Kind == OperandKind::Memory && operand.Memory.Absolute && (!operand.Memory.Guest || operand.Memory.Adds || operand.Memory.Scale != 0 || operand.Memory.Displacement < 0))
                 {

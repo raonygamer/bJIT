@@ -41,6 +41,37 @@ namespace bjit::lower
 
         std::vector<Address> Addresses;
         static constexpr std::uint32_t NoFold = UINT32_MAX;
+
+        // How a store that marks the pages it writes marks them, where stores share their
+        // marks, as the direct translator's MarkPlan has them: stores at constants from
+        // one value, which no form folds, within a page's length of each other, are marked
+        // once, after the last of them, the pages of the first byte of the lowest and of
+        // the last byte of the highest, which are exactly the pages they wrote. Their
+        // marks come later than each store's own would, but before anything may see them:
+        // an exit, a handler, a hook or a watch marks what was gathered before it. A fault
+        // leaves without them, and stops the thread.
+        struct Marked
+        {
+            enum class Kind : std::uint8_t
+            {
+                // The store marks the pages it writes itself, from its address.
+                Own,
+                // A later store marks the pages this one writes.
+                Later,
+                // After the store, the pages of [Base's value plus First, that plus Size)
+                // are marked, its own among them, in 32 bits; of [First, First plus Size)
+                // where Base is NoFold.
+                Span
+            };
+
+            Kind Mark = Kind::Own;
+            std::uint32_t Base = UINT32_MAX;
+            std::int32_t First = 0;
+            std::int32_t Size = 0;
+        };
+
+        // For each operation, where marks are shared: Own but for the stores that share.
+        std::vector<Marked> Marks;
     };
 
     // The demand of source's operations, each taken by its form in chosen. A value is
@@ -50,8 +81,9 @@ namespace bjit::lower
     // in the flags it makes a value of too. With addresses, a form that folds an address
     // takes the constants added to it, an addition of two values under them, and a left
     // shift of 1 to 3 bits of one of those or of the address, where it is their only
-    // user, and so each of those is folded; a store's where it leaves
-    // no write marks, as marks has them. With indexed, an addition of two values is
+    // user, and so each of those is folded; a store's where it leaves no write marks, as
+    // marks has them, or shares them. With marks, stores whose form shares them do,
+    // Form::SharesMarks. With indexed, an addition of two values is
     // folded; else none is, the plain version. With absolute, a constant address below
     // 2 GB is the access's alone; else it is a register's, the plain version.
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false);

@@ -34,6 +34,12 @@ namespace bjit
             return static_cast<std::uint32_t>(block.HostSize + (block.HostStart - block.IndirectStart));
         }
 
+        std::vector<std::uint8_t> codeOf(const TranslatedBlock& block)
+        {
+            const auto* start = reinterpret_cast<const std::uint8_t*>(block.IndirectStart);
+            return { start, start + bytesOf(block) };
+        }
+
         // Where the block's code goes on that it names.
         std::vector<Address> successorsOf(const bil::Block& code)
         {
@@ -92,6 +98,7 @@ namespace bjit
         {
             survey.Lowered.InstructionCount = static_cast<std::uint32_t>((*lowered)->Instructions.size());
             survey.Lowered.Last = (*lowered)->Instructions.empty() ? entry : (*lowered)->Instructions.back().second;
+            survey.Lowered.Code = codeOf(**lowered);
             translator.discard((*lowered)->HostStart);
         }
 
@@ -106,6 +113,7 @@ namespace bjit
         const TranslatedBlock& block = **direct;
         survey.Direct.Bytes = bytesOf(block);
         survey.Direct.EntryBytes = static_cast<std::uint32_t>(block.HostStart - block.IndirectStart);
+        survey.Direct.Code = codeOf(block);
         survey.Instructions.reserve(block.Instructions.size());
         for (std::size_t index = 0; index < block.Instructions.size(); index++)
         {

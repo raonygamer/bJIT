@@ -79,6 +79,8 @@ namespace bjit
         std::string Refusal;
         // Whether a form it took has the vendor's results in their last bits.
         bool Vendor = false;
+        // Its host code, from where indirect branches enter it.
+        std::vector<std::uint8_t> Code;
     };
 
     // A block's direct translation.
@@ -88,6 +90,8 @@ namespace bjit
         std::uint32_t Bytes = 0;
         std::uint32_t EntryBytes = 0;
         SurveyedTime Time;
+        // Its host code, from where indirect branches enter it.
+        std::vector<std::uint8_t> Code;
     };
 
     // What one block of guest code is, lowered and translated directly: see

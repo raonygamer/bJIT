@@ -215,6 +215,9 @@ namespace bjit::lower
         // constants added to its operand 0 with its own, Demand::Addresses, as LEA's
         // displacement: the additions under it folded through.
         bool FoldsOffset = false;
+        // Whether, of a store that marks the pages it writes, it marks them as
+        // Demand::Marks has them, where stores share their marks.
+        bool SharesMarks = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

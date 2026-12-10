@@ -3,10 +3,15 @@
 #include "lower/Form.hpp"
 #include "lower/StackCover.hpp"
 
+#include <bjit/Memory.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace bjit::lower
 {
@@ -174,6 +179,130 @@ namespace bjit::lower
 
     namespace
     {
+        // The value a store's address is at constants from, and the sum of those, in 32
+        // bits: through additions and subtractions of constants; a constant itself is
+        // NoFold's.
+        std::pair<std::uint32_t, std::uint32_t> offsetOf(const bil::Block& code, std::uint32_t value)
+        {
+            const auto constantOf = [&](std::uint32_t at) -> std::optional<std::uint32_t>
+            {
+                const bil::Operation& operation = code.Operations[at];
+                return operation.Code == bil::Opcode::Const ? std::optional(static_cast<std::uint32_t>(operation.Immediate)) : std::nullopt;
+            };
+            std::uint32_t offset = 0;
+            std::uint32_t at = value;
+            for (;;)
+            {
+                const bil::Operation& operation = code.Operations[at];
+                if (operation.DataType != bil::Type::I32 || (operation.Code != bil::Opcode::Add && operation.Code != bil::Opcode::Sub))
+                {
+                    break;
+                }
+                const std::optional<std::uint32_t> right = constantOf(operation.Operands[1]);
+                const std::optional<std::uint32_t> left = constantOf(operation.Operands[0]);
+                if (right)
+                {
+                    offset = operation.Code == bil::Opcode::Add ? offset + *right : offset - *right;
+                    at = operation.Operands[0];
+                }
+                else if (left && operation.Code == bil::Opcode::Add)
+                {
+                    offset += *left;
+                    at = operation.Operands[1];
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (const std::optional<std::uint32_t> constant = constantOf(at))
+            {
+                return { Demand::NoFold, offset + *constant };
+            }
+            return { at, offset };
+        }
+
+        // Demand::Marks: the stores that share their marks, gathered by the value they
+        // are at constants from, which is no addition, subtraction or shift that an
+        // address might fold, so that it has a register where the last of them marks.
+        void shareMarks(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            constexpr std::int64_t PageSize = std::int64_t{ 1 } << GuestWrites::PageShift;
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+
+            struct Gathered
+            {
+                std::uint32_t Base = Demand::NoFold;
+                std::int64_t First = 0;
+                std::int64_t End = 0;
+                std::uint32_t Last = 0;
+            };
+
+            std::vector<Gathered> open;
+            const auto close = [&](const Gathered& gathered)
+            {
+                demanded.Marks[gathered.Last] = { .Mark = Demand::Marked::Kind::Span, .Base = gathered.Base, .First = static_cast<std::int32_t>(gathered.First), .Size = static_cast<std::int32_t>(gathered.End - gathered.First) };
+            };
+            const auto closeAll = [&]
+            {
+                for (const Gathered& gathered : open)
+                {
+                    close(gathered);
+                }
+                open.clear();
+            };
+            std::size_t marker = 0;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& operation = operations[index];
+                // A hook or a watch before the operation's instruction may see the marks.
+                bool seen = false;
+                for (; marker < source.Markers.size() && source.Markers[marker].At <= operation.Source; marker++)
+                {
+                    seen = seen || source.Markers[marker].Hooked || source.Markers[marker].Watched;
+                }
+                const bil::Effects effects = bil::effects(operation.Code);
+                const bool accesses = operation.Code == bil::Opcode::Load || operation.Code == bil::Opcode::Store;
+                if (seen || chosen[index] == &GenericForm || bil::has(effects, bil::Effect::Leaves) || (bil::has(effects, bil::Effect::AccessesMemory) && !accesses))
+                {
+                    closeAll();
+                }
+                if (operation.Code != bil::Opcode::Store || !chosen[index]->SharesMarks || !leavesMarks(operation, true))
+                {
+                    continue;
+                }
+                const auto [base, offset] = offsetOf(source.Code, operation.Operands[0]);
+                if (base != Demand::NoFold)
+                {
+                    const bil::Opcode code = operations[base].Code;
+                    if (code == bil::Opcode::Add || code == bil::Opcode::Sub || code == bil::Opcode::ShiftLeft)
+                    {
+                        continue;
+                    }
+                }
+                // Within a page of base's value, the stores' offsets are signed; at a
+                // constant address, they are the address.
+                const std::int64_t first = base == Demand::NoFold ? std::int64_t{ offset } : std::int64_t{ static_cast<std::int32_t>(offset) };
+                const std::int64_t end = first + bil::bitWidth(operation.DataType) / 8;
+                demanded.Marks[index].Mark = Demand::Marked::Kind::Later;
+                const auto same = std::ranges::find(open, base, &Gathered::Base);
+                if (same != open.end() && std::max(same->End, end) - std::min(same->First, first) <= PageSize)
+                {
+                    same->First = std::min(same->First, first);
+                    same->End = std::max(same->End, end);
+                    same->Last = index;
+                    continue;
+                }
+                if (same != open.end())
+                {
+                    close(*same);
+                    open.erase(same);
+                }
+                open.push_back({ .Base = base, .First = first, .End = end, .Last = index });
+            }
+            closeAll();
+        }
+
         // Whether value is one of the host's stack's, with a role in its cover.
         bool ofStack(const CoverSource& source, std::uint32_t value)
         {
@@ -207,6 +336,13 @@ namespace bjit::lower
                     continue;
                 }
                 const Demand::Address& address = demanded.Addresses[index];
+                // The marks of the stores before it, made after it, read what they are at
+                // constants from.
+                const Demand::Marked& marked = demanded.Marks[index];
+                if (marked.Mark == Demand::Marked::Kind::Span && marked.Base != Demand::NoFold)
+                {
+                    read[marked.Base] = true;
+                }
                 const std::uint32_t operands = bil::operandCount(operation);
                 const std::uint8_t immediate = immediates && !kept && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
                 for (std::uint32_t operand = 0; operand < operands; operand++)
@@ -236,7 +372,11 @@ namespace bjit::lower
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count) };
+        if (marks)
+        {
+            shareMarks(source, chosen, demanded);
+        }
         if (addresses)
         {
             std::vector<std::uint32_t> uses(count, 0);
@@ -252,7 +392,7 @@ namespace bjit::lower
             {
                 const Form& form = *chosen[index];
                 const bil::Operation& operation = source.Code.Operations[index];
-                if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(operation, marks)))
+                if (form.FoldsAddress || (form.FoldsUnmarkedAddress && (!leavesMarks(operation, marks) || demanded.Marks[index].Mark != Demand::Marked::Kind::Own)))
                 {
                     demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], indexed, absolute, demanded.Folded);
                 }
@@ -307,6 +447,11 @@ namespace bjit::lower
                 {
                     demanded.Registered[value] = true;
                 }
+            }
+            const Demand::Marked& marked = demanded.Marks[index];
+            if (marked.Mark == Demand::Marked::Kind::Span && marked.Base != Demand::NoFold)
+            {
+                demanded.Registered[marked.Base] = true;
             }
         }
         return demanded;

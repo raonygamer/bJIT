@@ -251,9 +251,16 @@ namespace bjit
 
     Result<Translator::LiftedBlock> Translator::liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack) const
     {
-        Throughput::Stages stages(TranslationStage::Decode);
-        static_cast<void>(decode(entry, decoded, hookedFirst));
-        stages.next(TranslationStage::Lift);
+        {
+            const Throughput::Stages stages(TranslationStage::Decode);
+            static_cast<void>(decode(entry, decoded, hookedFirst));
+        }
+        return liftDecoded(entry, decoded, stack);
+    }
+
+    Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const
+    {
+        Throughput::Stages stages(TranslationStage::Lift);
         LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0 };
         bil::Block& block = lifted.Code;
         lift::Lifter lifter(block);

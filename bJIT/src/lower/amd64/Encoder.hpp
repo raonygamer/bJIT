@@ -11,6 +11,8 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -49,6 +51,10 @@ namespace bjit::lower::amd64
         bool Popped = false;
         // Where the offsets of the block's instructions are asked for, as Encoding has them.
         bool Offsets = false;
+        // Where the next segment's code follows the block's: the guest address it starts
+        // at, which the block's own exit to it, a call returning there or a linked jump
+        // there, goes on at by falling into it, see encode.
+        std::optional<Address> Continuation;
     };
 
     // What the encoder tells of the code it wrote. Offsets are from where the code starts.
@@ -67,23 +73,39 @@ namespace bjit::lower::amd64
         std::vector<ReturnCheck> ReturnChecks;
         // Each read of the host's stack below where the code goes on, in order.
         std::vector<StackProbe> Probes;
-        // Where EncoderEnvironment::Offsets asks for them: where each of the lowering's
-        // instructions starts, and after them where the code after the last does, and its
-        // end. An instruction encoded with the one before it starts where that one ends.
+        // Where EncoderEnvironment::Offsets asks for them: where each of the lowerings'
+        // instructions starts and ends, in the segments' order, and of the frames' code and
+        // the code that leaves as recorded, how many bytes.
         std::vector<std::uint32_t> Offsets;
+        std::vector<std::uint32_t> Ends;
+        std::uint32_t FrameBytes = 0;
+        std::uint32_t LeaveBytes = 0;
     };
 
-    // Writes a lowered block's code with assembler, from where it is.
+    // A lowered block of a translation's, and what its code needs of where it runs.
+    struct EncodedSegment
+    {
+        const Lowering* Code = nullptr;
+        EncoderEnvironment Environment;
+    };
+
+    // Writes the code of a translation's lowered blocks with assembler, from where it is,
+    // into out: each block's in order, up to its exit to the next one's where it has one,
+    // which falls into that, then what each keeps off that way, in the same order, at the
+    // end. A translation goes on after a call as the direct translator's does: its blocks
+    // are those its calls end, each the next one's continuation.
     //
     // The code keeps a frame on the host's stack, made where the block starts: the
     // interpreter's frame, the exit a handler records, and a cell for each spill slot. A
-    // block is entered as a function is after its call, the stack 8 bytes below a 16-byte
-    // boundary (see ExecutionStubTable), and the frame's size leaves it on one; making the
-    // frame leaves the flags, which the block has as it was entered with them. A general
+    // block is entered as its caller's call or jump left the stack, on a 16-byte boundary
+    // or 8 bytes below one, as the direct translator's code is, and the frame's size is
+    // whole cells; making the frame reads its pages, its last byte last (Probes), and
+    // leaves the flags, which the block has as it was entered with them. A general
     // register is a cell's Low in its slot, a vector one the whole cell. A call passes its
-    // handler the operation and that frame, as the interpreter's loop does; an exit as
-    // recorded has leaveAsRecorded make the record the thread's and goes to the stubs'
-    // leave, which drops the frame with the return frames.
+    // handler the operation and that frame, as the interpreter's loop does, with the stack
+    // aligned for it; an exit as recorded has leaveAsRecorded make the record the
+    // thread's and goes to the stubs' leave, which drops the frame with the return
+    // frames.
     //
     // An instruction of the host's is the one Instruction.hpp names, on its operands as
     // Width and the host description's widths size them. The guest's memory is at its
@@ -99,18 +121,18 @@ namespace bjit::lower::amd64
     // up, in R14, in the context's table of indirect entries, as the direct translator's
     // code does.
     //
-    // An exit by a call drops the frame and 8 bytes more, so that the callee is entered as
-    // every block is, reads the host's stack a page below (Probes), and calls: as the
-    // linked exit's jump, linked by the dispatcher, or what the table has for R14. Its
-    // return comes back after the call with the guest address in R14D, checked against
-    // the address the call returns to (ReturnChecks): on to that block by a linked jump,
-    // else looked up. An exit by a return drops the frame and returns as the host does.
+    // An exit by a call drops the frame, and calls as the direct translator's code does:
+    // as the linked exit's jump, linked by the dispatcher, or what the table has for R14.
+    // Its return comes back after the call with the guest address in R14D, checked
+    // against the address the call returns to (ReturnChecks): on into the next segment's
+    // code where it continues there, else to that block by a linked jump; looked up where
+    // it is another. An exit by a return drops the frame and returns as the host does.
     // The stubs enter guest code by a call, so that the sentinel's frame is one too.
     //
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch
     // point, as in the direct translator's code.
-    std::expected<Encoding, Failure> encode(asmjit::x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment);
+    std::optional<Failure> encode(asmjit::x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out);
 
     // The optimizations a block encoded for based guest addressing, or not, may be lowered
     // with: based, without Addresses, whose folded addresses its base leaves no room for.

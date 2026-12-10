@@ -157,10 +157,11 @@ namespace bjit::tests
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
         asmjit::x86::Assembler assembler(&holder);
-        const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 });
-        if (!encoding)
+        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 } };
+        amd64::Encoding encoding;
+        if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {
-            return std::format("{}: {}", encoding.error().Stage, encoding.error().Reason);
+            return std::format("{}: {}", failure->Stage, failure->Reason);
         }
         void* host = nullptr;
         if (m_Runtime._add(&host, &holder) != asmjit::Error::kOk)

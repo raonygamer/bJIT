@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -190,6 +191,10 @@ namespace bjit::lower
         // and no temporary. A copy leaves it there, and it holds until an instruction
         // that is not a copy.
         HostRegister ExitTarget;
+        // The register translated code keeps the map of the guest's write marks in, where
+        // the host keeps one, see translate/amd64/WriteMarks.hpp: no home and no temporary, and
+        // loaded again after each of the host's calls, which change it.
+        std::optional<HostRegister> MarkMap;
         // In the order they are stored to the context, and loaded from it in reverse. The
         // guest's flags are none of them: Cover keeps the status flags, see LoadStatus.
         std::span<const Home> Homes;

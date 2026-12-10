@@ -197,9 +197,9 @@ namespace bjit
         Status = 1u << 15,
         // A guest call a call of the host's, and its return the host's return, which
         // the processor predicts: the return comes back to the code after the call,
-        // which goes on to the block the call returns to by a linked jump where the
-        // return is to it. Without it, a call is a linked jump, and a return finds its
-        // block as any computed address's is found.
+        // where the translation goes on as the direct translator's does, the bIL block
+        // after the call lowered too, its code right there. Without it, a call is a
+        // linked jump, and a return finds its block as any computed address's is found.
         Calls = 1u << 16,
         // A fault stops its thread with the guest's state as it is found: where the
         // status flags the context has are stale there, they become the host's flags as
@@ -213,9 +213,11 @@ namespace bjit
         // the address's 64-bit part. Without it, the address is computed first.
         Addresses = 1u << 18,
         // Write marks as the direct translator makes them: none for stores through the
-        // guest's stack pointer, as the stack is not tracked, and the map's address and
-        // the page shift loaded once in a block. Without it, every store marks, loading
-        // both.
+        // guest's stack pointer, as the stack is not tracked; stores at constants from
+        // one value within a page marked once, after the last of them; and the map's
+        // address, whose low half is the page shift, kept in the register the direct
+        // translator keeps it in, or where the host keeps none, loaded once in a block.
+        // Without it, every store marks, loading both.
         Marks = 1u << 19,
         // Of Addresses: an addition of two values under the constants, one of them
         // shifted left by 1 to 3 bits or neither, folded too, [ebx+ecx*4+8] one memory

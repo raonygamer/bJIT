@@ -33,6 +33,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <format>
 #include <optional>
@@ -2026,89 +2027,136 @@ namespace bjit
         // has the code go to the hook stub.
         const Throughput::Clock::time_point started = Throughput::Clock::now();
         std::vector<DecodedInstruction>& decoded = s_Decoded;
-        std::vector<lower::Marker> markers;
-        const auto mark = [&](std::uint32_t count)
         {
-            markers.clear();
-            markers.reserve(std::max<std::size_t>(count, 1));
-            for (const DecodedInstruction& instruction : std::span(decoded).first(count))
+            const Throughput::Stages decoding(TranslationStage::Decode);
+            static_cast<void>(decode(entry, decoded, false));
+        }
+
+        // The translation goes on after a call as the direct translator's does: each of the
+        // bIL blocks its calls end is lowered on its own, and the code of the next follows
+        // where the call returns, see lower::amd64::encode.
+        struct Segment
+        {
+            Address Entry = 0;
+            std::size_t First = 0;
+            std::uint32_t Count = 0;
+            LiftedBlock Lifted;
+            std::vector<lower::Marker> Markers;
+            std::optional<bil::Block> Expanded;
+            std::optional<bil::PreparedBlock> Reprepared;
+            std::optional<lower::Lowering> Lowering;
+            std::optional<Address> Continuation;
+
+            const bil::Block& lowered() const
             {
-                markers.push_back({ .At = instruction.Address, .Next = instruction.next(), .Hooked = instruction.Hooked, .Watched = instruction.Watched });
-            }
-            if (markers.empty())
-            {
-                // What does not decode stops the thread there; a watch still finds its
-                // place.
-                markers.push_back({ .At = entry, .Next = entry, .Hooked = false, .Watched = m_Watches.contains(entry) });
+                return Expanded ? *Expanded : Lifted.Code;
             }
         };
-        // Where the lowering may compute on the guest's stack in the host's, the block
-        // is lifted with its operations from the stack's top as they are; and again
-        // with them expanded where it does not, for the passes to follow what they are
-        // made of.
+
+        std::deque<Segment> segments;
         constexpr auto InPlace = static_cast<LoweringOptimizations>(LoweringOptimization::Resident) | static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
         const bool kept = (m_Optimizations & InPlace) == InPlace;
-        auto lifted = liftBlock(entry, decoded, false, kept ? magnum::StackOperations::Kept : magnum::StackOperations::Expanded);
-        if (!lifted)
+        const bool continues = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Calls)) != 0;
+        const bool dumped = dumping();
+        std::size_t first = 0;
+        for (;;)
         {
-            return std::unexpected(std::move(lifted.error()));
-        }
-        mark(lifted->InstructionCount);
-        bool stored = false;
-        if (kept && magnum::hasStackOperations(lifted->Code))
-        {
-            const Throughput::Stages residence(TranslationStage::Residence);
-            std::optional<lower::StackRefusal> refusal;
-            stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
-            if (survey != nullptr && refusal)
+            Segment& segment = segments.emplace_back();
+            segment.Entry = first == 0 ? entry : decoded[first].Address;
+            segment.First = first;
+            const std::span<DecodedInstruction> rest = std::span(decoded).subspan(first);
+            const auto mark = [&](std::uint32_t count)
             {
-                const std::string operation = refusal->Operation == lower::NoOperation ? std::string("the block") : bil::printOperation(lifted->Code, refusal->Operation);
-                survey->Refusal = std::format("{}: {}", operation, refusal->Reason);
-            }
-        }
-        if (stored)
-        {
-            lifted = liftBlock(entry, decoded, false, magnum::StackOperations::Expanded);
+                segment.Markers.clear();
+                segment.Markers.reserve(std::max<std::size_t>(count, 1));
+                for (const DecodedInstruction& instruction : rest.first(count))
+                {
+                    segment.Markers.push_back({ .At = instruction.Address, .Next = instruction.next(), .Hooked = instruction.Hooked, .Watched = instruction.Watched });
+                }
+                if (segment.Markers.empty())
+                {
+                    // What does not decode stops the thread there; a watch still finds its
+                    // place.
+                    segment.Markers.push_back({ .At = segment.Entry, .Next = segment.Entry, .Hooked = false, .Watched = m_Watches.contains(segment.Entry) });
+                }
+            };
+            // Where the lowering may compute on the guest's stack in the host's, the block
+            // is lifted with its operations from the stack's top as they are; and again
+            // with them expanded where it does not, for the passes to follow what they are
+            // made of.
+            auto lifted = liftDecoded(segment.Entry, rest, kept ? magnum::StackOperations::Kept : magnum::StackOperations::Expanded);
             if (!lifted)
             {
                 return std::unexpected(std::move(lifted.error()));
             }
             mark(lifted->InstructionCount);
-        }
-        const std::span<const DecodedInstruction> instructions = std::span(decoded).first(lifted->InstructionCount);
-
-        const bool dumped = dumping();
-        const auto failed = [&](const lower::Failure& failure)
-        {
-            const std::string operation = failure.Operation == lower::NoOperation ? std::string() : std::format(", operation {}", failure.Operation);
-            m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, entry, operation, failure.Reason);
-            return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}\n{}", entry, failure.Stage, operation, failure.Reason, bil::print(lifted->Code)));
-        };
-        // The lowering's own copy, where it expands operations: prepared again, for the
-        // generic forms of what its expansions made. The interpreter's stays as it was.
-        Throughput::Stages timing(TranslationStage::Expand);
-        const std::optional<bil::Block> expanded = lower::expand(lifted->Code, lower::amd64::host(m_Based), m_Expansion);
-        std::optional<bil::PreparedBlock> reprepared;
-        if (expanded)
-        {
-            timing.next(TranslationStage::Prepare);
-            auto prepared = bil::Interpreter::prepare(*expanded);
-            if (!prepared)
+            bool stored = false;
+            if (kept && magnum::hasStackOperations(lifted->Code))
             {
-                return fail(ErrorCode::Unsupported, std::format("the block at {:#x}, expanded, is not valid bIL: {}\n{}", entry, prepared.error().Message, bil::print(*expanded)));
+                const Throughput::Stages residence(TranslationStage::Residence);
+                std::optional<lower::StackRefusal> refusal;
+                stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
+                if (survey != nullptr && refusal && survey->Refusal.empty())
+                {
+                    const std::string operation = refusal->Operation == lower::NoOperation ? std::string("the block") : bil::printOperation(lifted->Code, refusal->Operation);
+                    survey->Refusal = std::format("{}: {}", operation, refusal->Reason);
+                }
             }
-            reprepared = std::move(*prepared);
-        }
-        const bil::Block& lowered = expanded ? *expanded : lifted->Code;
-        const bil::PreparedBlock& loweredPrepared = reprepared ? *reprepared : lifted->Prepared;
-        timing.stop();
-        auto lowering = lower::lower({ .Code = lowered, .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
-        if (!lowering)
-        {
-            return failed(lowering.error());
-        }
+            if (stored)
+            {
+                lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded);
+                if (!lifted)
+                {
+                    return std::unexpected(std::move(lifted.error()));
+                }
+                mark(lifted->InstructionCount);
+            }
+            segment.Lifted = std::move(*lifted);
+            segment.Count = segment.Lifted.InstructionCount;
 
-        timing.next(TranslationStage::Encode);
+            const auto failed = [&](const lower::Failure& failure)
+            {
+                const std::string operation = failure.Operation == lower::NoOperation ? std::string() : std::format(", operation {}", failure.Operation);
+                m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, segment.Entry, operation, failure.Reason);
+                return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}\n{}", segment.Entry, failure.Stage, operation, failure.Reason, bil::print(segment.Lifted.Code)));
+            };
+            // The lowering's own copy, where it expands operations: prepared again, for the
+            // generic forms of what its expansions made. The interpreter's stays as it was.
+            Throughput::Stages timing(TranslationStage::Expand);
+            segment.Expanded = lower::expand(segment.Lifted.Code, lower::amd64::host(m_Based), m_Expansion);
+            if (segment.Expanded)
+            {
+                timing.next(TranslationStage::Prepare);
+                auto prepared = bil::Interpreter::prepare(*segment.Expanded);
+                if (!prepared)
+                {
+                    return fail(ErrorCode::Unsupported, std::format("the block at {:#x}, expanded, is not valid bIL: {}\n{}", segment.Entry, prepared.error().Message, bil::print(*segment.Expanded)));
+                }
+                segment.Reprepared = std::move(*prepared);
+            }
+            const bil::PreparedBlock& loweredPrepared = segment.Reprepared ? *segment.Reprepared : segment.Lifted.Prepared;
+            timing.stop();
+            auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+            if (!lowering)
+            {
+                return failed(lowering.error());
+            }
+            segment.Lowering = std::move(*lowering);
+            // On after a call whose return is the next instruction the direct translator
+            // took, as its code goes on there.
+            const std::size_t next = first + segment.Count;
+            const std::vector<bil::Operation>& operations = segment.Lifted.Code.Operations;
+            const bool called = !operations.empty() && (operations.back().Code == bil::Opcode::Call || operations.back().Code == bil::Opcode::CallIndirect);
+            if (!continues || !called || segment.Count == 0 || next >= decoded.size() || operations.back().Auxiliary != decoded[next].Address)
+            {
+                break;
+            }
+            segment.Continuation = decoded[next].Address;
+            first = next;
+        }
+        const std::span<const DecodedInstruction> instructions = std::span(decoded).first(segments.back().First + segments.back().Count);
+
+        Throughput::Stages timing(TranslationStage::Encode);
         CodeHolder code;
         code.init(m_Runtime.environment());
         EncodingErrors errors;
@@ -2122,23 +2170,41 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
         }
-        // Where the block ends in a call whose return goes on at code that writes the
-        // flags before it reads them, the return's check may change them.
+        std::vector<lower::amd64::EncodedSegment> encoded;
+        encoded.reserve(segments.size());
+        // Where the translation ends in a call whose return goes on at code that writes the
+        // flags before it reads them, the return's check may change them. One that goes on
+        // in the translation has them as its code there does.
         std::pair<Address, Address> decided{};
-        for (const lower::Instruction& instruction : lowering->Code.Instructions)
+        for (const Segment& segment : segments)
         {
-            if (instruction.Kind == lower::InstructionKind::Exit && (instruction.Exit == lower::ExitCode::Call || instruction.Exit == lower::ExitCode::CallIndirect))
+            bool returnFlagsDead = false;
+            if (segment.Continuation)
             {
-                if (const std::optional<Address> written = flagsWrittenFrom(instruction.Returns))
+                returnFlagsDead = !flagsLiveAtEntry(std::span(decoded).subspan(segment.First + segment.Count));
+            }
+            else
+            {
+                for (const lower::Instruction& instruction : segment.Lowering->Code.Instructions)
                 {
-                    decided = { instruction.Returns, *written };
+                    if (instruction.Kind == lower::InstructionKind::Exit && (instruction.Exit == lower::ExitCode::Call || instruction.Exit == lower::ExitCode::CallIndirect))
+                    {
+                        if (const std::optional<Address> written = flagsWrittenFrom(instruction.Returns))
+                        {
+                            decided = { instruction.Returns, *written };
+                            returnFlagsDead = true;
+                        }
+                    }
                 }
             }
+            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr });
-        if (!encoding)
+        lower::amd64::Encoding encoding;
+        if (std::optional<lower::Failure> failure = lower::amd64::encode(assembler, encoded, encoding))
         {
-            return failed(encoding.error());
+            const std::string operation = failure->Operation == lower::NoOperation ? std::string() : std::format(", operation {}", failure->Operation);
+            m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure->Stage, entry, operation, failure->Reason);
+            return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}", entry, failure->Stage, operation, failure->Reason));
         }
         if (errors.Failed)
         {
@@ -2152,60 +2218,72 @@ namespace bjit
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the lowering of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         timing.stop();
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding->Instructions), .Spans = {}, .ReturnChecks = std::move(encoding->ReturnChecks), .PatchPoints = std::move(encoding->PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding->Operations), .Lowered = true, .Accesses = std::move(encoding->Accesses), .Probes = std::move(encoding->Probes), .Decided = decided, .Vendor = lowering->Vendor };
+        bool vendor = false;
+        for (const Segment& segment : segments)
+        {
+            vendor = vendor || segment.Lowering->Vendor;
+        }
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = decided, .Vendor = vendor };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        m_Log.print(LogCategory::Translation, "lowered 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
-        m_Log.print(LogCategory::Lowering, "encoder 0x{:08X}: {} instructions, {} bytes", entry, lowering->Code.Instructions.size(), block.HostSize);
+        m_Log.print(LogCategory::Translation, "lowered 0x{:08X} → {:#x}, {} instructions, {} segments, {} bytes", entry, block.HostStart, block.Instructions.size(), segments.size(), block.HostSize);
         if (dumped)
         {
-            std::vector<DumpedSegment> segments;
-            segments.push_back({ .Lifted = std::move(*lifted->Unoptimized), .Optimized = std::move(lifted->Code) });
+            std::vector<DumpedSegment> dumpedSegments;
             std::vector<DumpedStage> stages;
-            stages.reserve(lowering->Stages.size());
-            for (lower::StageText& stage : lowering->Stages)
+            for (Segment& segment : segments)
             {
-                stages.push_back({ .Name = std::string(stage.Stage), .Text = std::move(stage.Text) });
+                dumpedSegments.push_back({ .Lifted = std::move(*segment.Lifted.Unoptimized), .Optimized = segment.Lifted.Code });
+                for (lower::StageText& stage : segment.Lowering->Stages)
+                {
+                    stages.push_back({ .Name = segments.size() == 1 ? std::string(stage.Stage) : std::format("{} 0x{:08X}", stage.Stage, segment.Entry), .Text = std::move(stage.Text) });
+                }
             }
-            dump(block, instructions, std::move(segments), std::move(stages), reinterpret_cast<std::uintptr_t>(host), code.code_size(), false);
+            dump(block, instructions, std::move(dumpedSegments), std::move(stages), reinterpret_cast<std::uintptr_t>(host), code.code_size(), false);
         }
         Throughput::finish(started, guestBytes(instructions), m_Log);
         if (survey != nullptr)
         {
-            surveyLowering(*survey, lowered, *lowering, encoding->Offsets, block);
+            survey->Bytes = static_cast<std::uint32_t>(block.HostSize + (block.HostStart - block.IndirectStart));
+            survey->EntryBytes = static_cast<std::uint32_t>(block.HostStart - block.IndirectStart);
+            survey->FrameBytes = encoding.FrameBytes;
+            survey->LeaveBytes = encoding.LeaveBytes;
+            std::size_t from = 0;
+            for (const Segment& segment : segments)
+            {
+                const std::size_t count = segment.Lowering->Code.Instructions.size();
+                if (encoding.Offsets.size() >= from + count && encoding.Ends.size() >= from + count)
+                {
+                    surveyLowering(*survey, segment.lowered(), *segment.Lowering, std::span(encoding.Offsets).subspan(from, count), std::span(encoding.Ends).subspan(from, count));
+                }
+                from += count;
+            }
         }
         return block;
     }
 
-    void Translator::surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> offsets, const TranslatedBlock& block) const
+    void Translator::surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> starts, std::span<const std::uint32_t> ends) const
     {
         constexpr std::array<std::string_view, 4> ResidenceNameTable = { "context", "passed", "stored", "resident" };
-        survey.Bytes = static_cast<std::uint32_t>(block.HostSize + (block.HostStart - block.IndirectStart));
-        survey.EntryBytes = static_cast<std::uint32_t>(block.HostStart - block.IndirectStart);
-        survey.Residence = ResidenceNameTable[static_cast<std::size_t>(lowering.Stack)];
-        survey.Vendor = lowering.Vendor;
-        survey.Operations.reserve(code.Operations.size());
+        // The block's first segment's, and the most of the others'.
+        const std::string_view residence = ResidenceNameTable[static_cast<std::size_t>(lowering.Stack)];
+        if (survey.Residence.empty() || std::ranges::find(ResidenceNameTable, residence) > std::ranges::find(ResidenceNameTable, survey.Residence))
+        {
+            survey.Residence = residence;
+        }
+        survey.Vendor = survey.Vendor || lowering.Vendor;
+        const auto base = static_cast<std::uint32_t>(survey.Operations.size());
         for (std::uint32_t index = 0; index < code.Operations.size(); index++)
         {
             const lower::Form* form = index < lowering.Forms.size() ? lowering.Forms[index] : nullptr;
             survey.Operations.push_back({ .Text = bil::printOperation(code, index), .Form = form != nullptr ? form->Name : std::string_view(), .Source = code.Operations[index].Source });
         }
-        // The encoder's offsets: each instruction's start, then the end of the last, then
-        // the end of what follows it.
-        const std::size_t count = lowering.Code.Instructions.size();
-        if (offsets.size() != count + 2)
-        {
-            return;
-        }
-        survey.FrameBytes = count == 0 ? offsets[count] : offsets[0];
-        survey.LeaveBytes = offsets[count + 1] - offsets[count];
-        survey.HostInstructions.reserve(count);
         const lower::Host& host = lower::amd64::host(m_Based);
-        for (std::uint32_t index = 0; index < count; index++)
+        for (std::uint32_t index = 0; index < starts.size(); index++)
         {
             const std::uint32_t operation = lowering.Code.Instructions[index].Operation;
-            survey.HostInstructions.push_back({ .Text = lower::printInstruction(lowering.Code, host, index, &code), .Bytes = offsets[index + 1] - offsets[index], .Operation = operation == lower::NoOperation ? NoSurveyedOperation : operation });
+            survey.HostInstructions.push_back({ .Text = lower::printInstruction(lowering.Code, host, index, &code), .Bytes = ends[index] - starts[index], .Operation = operation == lower::NoOperation ? NoSurveyedOperation : base + operation });
         }
     }
 }

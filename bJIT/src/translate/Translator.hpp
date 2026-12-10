@@ -97,9 +97,10 @@ namespace bjit
         // Where kept is given, the bIL the interpreter's form is prepared from is left there.
         Result<std::optional<TranslatedBlock>> lift(Address entry, bool bypass, bil::Block* kept = nullptr) const;
 
-        // Fills survey with what lower made of the block whose bIL was code: the lowering,
-        // the encoder's offsets of its instructions, and the block placed.
-        void surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> offsets, const TranslatedBlock& block) const;
+        // Adds to survey what lower made of one of a translation's segments, whose bIL was
+        // code: its operations and the lowering's instructions, each from its start to its
+        // end as the encoder told them.
+        void surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> starts, std::span<const std::uint32_t> ends) const;
 
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;
@@ -194,6 +195,10 @@ namespace bjit
         // but the first ends the block before it where hookedFirst. The operations from
         // a stack's top are left as stack says.
         Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack = magnum::StackOperations::Expanded) const;
+
+        // Lifts the decoded instructions, the first at entry, as liftBlock does once it
+        // decoded them: up to the first that ends a bIL block.
+        Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const;
 
         // The bytes of the guest's code the instructions are.
         static std::size_t guestBytes(std::span<const DecodedInstruction> instructions) noexcept;

@@ -142,6 +142,7 @@ namespace bjit::lower
         // the landing it goes on at.
         bool Guest = false;
         std::uint8_t Scale = 0;
+        // Of the host's memory, Adds has Added's 64 bits added to Base's, unscaled.
         bool Adds = false;
         AddressRegister Added;
         // Of the guest's memory: whether its address is Displacement alone, below 2 GB,
