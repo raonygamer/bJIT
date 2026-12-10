@@ -72,6 +72,11 @@ namespace bjit::lower
 
         // For each operation, where marks are shared: Own but for the stores that share.
         std::vector<Marked> Marks;
+        // For each operation, the load its form takes as its memory operand, of the
+        // operand Form::FoldsLoad names: one of the same guest instruction, which nothing
+        // else reads, and no operation between the two has an effect. The load is
+        // folded, and its address read where its user is. NoFold of the others.
+        std::vector<std::uint32_t> Loads;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;

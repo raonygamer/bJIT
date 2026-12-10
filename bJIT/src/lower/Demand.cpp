@@ -438,6 +438,54 @@ namespace bjit::lower
                     }
                     read[operation.Operands[operand]] = true;
                 }
+                // A load it takes reads its address here.
+                const std::uint32_t load = demanded.Loads[index];
+                if (load != Demand::NoFold)
+                {
+                    const Demand::Address& loaded = demanded.Addresses[load];
+                    if (loaded.Register != Demand::NoFold)
+                    {
+                        read[loaded.Register] = true;
+                    }
+                    if (loaded.Added != Demand::NoFold)
+                    {
+                        read[loaded.Added] = true;
+                    }
+                    if (!loaded.Absolute && loaded.Register == Demand::NoFold)
+                    {
+                        read[source.Code.Operations[load].Operands[0]] = true;
+                    }
+                }
+            }
+        }
+
+        // Demand::Loads: each load a form takes as its memory operand.
+        void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& operation = operations[index];
+                const std::uint8_t folds = chosen[index]->FoldsLoad;
+                for (std::uint32_t operand = 0; folds != 0 && operand < bil::operandCount(operation); operand++)
+                {
+                    const std::uint32_t load = operation.Operands[operand];
+                    const bil::Operation& loaded = operations[load];
+                    if ((folds & (1u << operand)) == 0 || loaded.Code != bil::Opcode::Load || !chosen[load]->FoldsAddress || uses[load] != 1 || loaded.Source != operation.Source || demanded.Folded[load])
+                    {
+                        continue;
+                    }
+                    const bool alone = std::ranges::none_of(operations.begin() + load + 1, operations.begin() + index, [](const bil::Operation& between)
+                    {
+                        return bil::effects(between.Code) != 0;
+                    });
+                    if (alone)
+                    {
+                        demanded.Loads[index] = load;
+                        demanded.Folded[load] = true;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -445,7 +493,7 @@ namespace bjit::lower
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold) };
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -474,6 +522,7 @@ namespace bjit::lower
                     uses[marked.Base]++;
                 }
             }
+            foldLoads(source, chosen, uses, demanded);
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];
@@ -508,7 +557,7 @@ namespace bjit::lower
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
                 std::uint32_t value = operation.Operands[operand];
-                if (operand == 0 && demanded.Addresses[index].Absolute)
+                if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
                     continue;
                 }
@@ -538,6 +587,18 @@ namespace bjit::lower
             if (marked.Mark == Demand::Marked::Kind::Span && marked.Base != Demand::NoFold)
             {
                 demanded.Registered[marked.Base] = true;
+            }
+            // A load it takes reads its address here, in a register but where it is a
+            // constant alone.
+            const std::uint32_t load = demanded.Loads[index];
+            if (load != Demand::NoFold && !demanded.Addresses[load].Absolute)
+            {
+                const Demand::Address& loaded = demanded.Addresses[load];
+                demanded.Registered[loaded.Register != Demand::NoFold ? loaded.Register : source.Code.Operations[load].Operands[0]] = true;
+                if (loaded.Added != Demand::NoFold)
+                {
+                    demanded.Registered[loaded.Added] = true;
+                }
             }
         }
         return demanded;

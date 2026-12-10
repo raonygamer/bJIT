@@ -102,7 +102,7 @@ namespace bjit::lower::amd64
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
             { "mov", 2, { W, R }, {}, Leaves, { Place } },
             { "movzx", 2, { W, R }, { 32 }, Leaves, { Reg, Place } },
-            { "mov", 2, { RW, R }, {}, Leaves, { Reg, Reg | Imm } },
+            { "mov", 2, { RW, R }, {}, Leaves, { Reg, Place | Imm } },
             { "add", 2, { RW, R }, {}, Writes, { Place } },
             { "sub", 2, { RW, R }, {}, Writes, { Place } },
             { "and", 2, { RW, R }, {}, Writes, { Place } },

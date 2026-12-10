@@ -218,6 +218,9 @@ namespace bjit::lower
         // Whether, of a store that marks the pages it writes, it marks them as
         // Demand::Marks has them, where stores share their marks.
         bool SharesMarks = false;
+        // The operands, a bit each, that may be a load of the guest's memory it takes as
+        // its instruction's memory operand, Demand::Loads.
+        std::uint8_t FoldsLoad = 0;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

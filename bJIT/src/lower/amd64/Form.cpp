@@ -113,6 +113,10 @@ namespace bjit::lower::amd64
         // Of ImmediatesRead: operand 1.
         constexpr std::uint8_t SecondImmediate = 1u << 1;
 
+        // Of Form::FoldsLoad: operand 0, and operand 1.
+        constexpr std::uint8_t FirstOperand = 1u << 0;
+        constexpr std::uint8_t SecondOperand = 1u << 1;
+
         // The flags the operation's operand'th operand is in, an i1 that the form which
         // made it left there.
         FlagRead heldOf(const CoverSource& source, std::uint32_t index, std::uint32_t operand, const CoverTarget& target)
@@ -513,6 +517,30 @@ namespace bjit::lower::amd64
                 return guestMemory(target.RegisterOf[folded.Register], size, folded.Displacement, folded.Scale);
             }
             return guestMemory(target.RegisterOf[source.Code.Operations[index].Operands[0]], size);
+        }
+
+        // Whether it puts a loaded integer in the lowest lane of the constant zero.
+        template <bil::LaneFormat Format>
+        bool insertsLoadedLane(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return insertsLane<Format, 0>(source, index) && isZeroVector(source, operation.Operands[0]) && source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Load;
+        }
+
+        // The loaded integer the vector's lowest lane, the rest of it zero: by Load from the
+        // load's memory where Demand folds the load in, else moved from its register.
+        template <LaneMove Move, Code Load>
+        void expandInsertLoadedLane(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            const std::uint32_t load = target.Wanted.Loads[index];
+            if (load != Demand::NoFold)
+            {
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(Move.Width / 8), target);
+                target.Out.host(codeOf(Load), Move.Width, { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
+            target.Out.host(codeOf(Move.FromGeneral), Move.Width, { virtualOperand(result, Access::Write), operandOf(source, index, 1, target) }, index);
         }
 
         // mov from the guest's memory at operand 0, or movzx where the value is narrower
@@ -1874,13 +1902,23 @@ namespace bjit::lower::amd64
         }
 
         // By Instruction, of the operand's bits; an i16's is extended to 32 and narrowed.
+        // An operand loaded is its memory operand.
         template <Code Instruction>
         void expandSignExtend(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 0)));
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            const std::uint32_t load = target.Wanted.Loads[index];
+            if (load != Demand::NoFold)
+            {
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(width / 8), target);
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+            }
+            else
+            {
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            }
             narrow(target.Out, result, type, index);
         }
 
@@ -2115,12 +2153,19 @@ namespace bjit::lower::amd64
             return bil::isIn(operation.DataType, bil::IntegerTypeMask) && operation.Immediate == 0 && (bits == 8 || bits == 16) && bits < bil::bitWidth(operation.DataType);
         }
 
-        // A constant part is the mov's immediate.
+        // A constant part is the mov's immediate, and a part loaded its memory operand.
         void expandInsertLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const auto bits = static_cast<std::uint8_t>(source.Code.Operations[index].Auxiliary);
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            const std::uint32_t load = target.Wanted.Loads[index];
+            if (load != Demand::NoFold)
+            {
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(bits / 8), target);
+                target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
             target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), readOf(source, index, 1, bits, target) }, index);
         }
 
@@ -2904,6 +2949,8 @@ namespace bjit::lower::amd64
         };
         // Of another lane, the handler's still.
         constexpr Form InsertLaneFormTable[] = {
+            { .Name = "movss from guest", .Cost = OneInstruction, .Matches = &insertsLoadedLane<bil::LaneFormat::I32x4>, .Expand = &expandInsertLoadedLane<WordMove, Code::LoadSingle>, .ImmediatesRead = &insertImmediates, .FoldsLoad = SecondOperand },
+            { .Name = "movsd from guest", .Cost = OneInstruction, .Matches = &insertsLoadedLane<bil::LaneFormat::I64x2>, .Expand = &expandInsertLoadedLane<QuadwordMove, Code::LoadDouble>, .ImmediatesRead = &insertImmediates, .FoldsLoad = SecondOperand },
             { "movss", TwoInstructions, &insertsLowSingle, &expandInsertLowSingle },
             { "movd, movss", ThreeInstructions, &insertsLane<bil::LaneFormat::I32x4, 0>, &expandInsertLowInteger<WordMove, Code::MoveLowSingle>, NoConditionRead, ConditionLeft::None, &insertImmediates },
             { "movq, movsd", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 0>, &expandInsertLowInteger<QuadwordMove, Code::MoveLowDouble>, NoConditionRead, ConditionLeft::None, &insertImmediates },
@@ -3140,7 +3187,7 @@ namespace bjit::lower::amd64
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
-        constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow, NoConditionRead, ConditionLeft::None, &insertLowImmediates }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
+        constexpr Form InsertFormTable[] = { { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
         constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
@@ -3223,7 +3270,7 @@ namespace bjit::lower::amd64
         // The types computed in 32 bits that a narrower one extends to.
         constexpr bil::TypeMask HalfTypeMask = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32);
         constexpr Form SignExtendFormTable[] = {
-            { "movsx", TwoInstructions, &extends<NarrowTypeMask, HalfTypeMask>, &expandSignExtend<Code::MovSignExtend> },
+            { .Name = "movsx", .Cost = TwoInstructions, .Matches = &extends<NarrowTypeMask, HalfTypeMask>, .Expand = &expandSignExtend<Code::MovSignExtend>, .FoldsLoad = FirstOperand },
             { "movsx to 64", OneInstruction, &extends<NarrowTypeMask, bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendFull> },
             { "movsxd", OneInstruction, &extends<bil::maskOf(bil::Type::I32), bil::maskOf(bil::Type::I64)>, &expandSignExtend<Code::MovSignExtendHalf> },
             { "neg", ThreeInstructions, &extends<bil::maskOf(bil::Type::I1), bil::IntegerTypeMask>, &expandSignExtendBit }
