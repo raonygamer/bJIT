@@ -2034,7 +2034,27 @@ namespace bjit::lower::amd64
             if (held.Flags != NoRegister && held.Condition == conditionOf(Condition::Below) && computedWidth(type) == bil::bitWidth(type))
             {
                 const std::uint32_t result = define(source, index, target);
-                target.Out.passing(held.Flags, target.Out.flags(), codeOf(Code::BorrowMask), computedWidth(type), { virtualOperand(result, Access::Write) }, index);
+                // The flags sbb leaves are a flagsof soon after of a value less itself and
+                // the carry of the same flags: whatever the value, they are the
+                // instruction's.
+                std::uint32_t written = NoRegister;
+                const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
+                for (std::uint32_t later = index + 1; target.Fuses && later < count && later - index <= FusionReach; later++)
+                {
+                    const bil::Operation& flagsOf = source.Code.Operations[later];
+                    const bool borrowed = flagsOf.Code == bil::Opcode::FlagsOf && bil::kindOf(flagsOf.Auxiliary) == bil::FlagsKind::SubWithBorrow && bil::widthOf(flagsOf.Auxiliary) == type;
+                    if (borrowed && flagsOf.Operands[0] == flagsOf.Operands[1] && target.RegisterOf[flagsOf.Operands[2]] == held.Flags && target.RegisterOf[later] == NoRegister)
+                    {
+                        written = target.Out.add(bil::Type::Flags);
+                        target.RegisterOf[later] = written;
+                        break;
+                    }
+                }
+                if (written == NoRegister)
+                {
+                    written = target.Out.flags();
+                }
+                target.Out.passing(held.Flags, written, codeOf(Code::BorrowMask), computedWidth(type), { virtualOperand(result, Access::Write) }, index);
                 return;
             }
             // Another condition, or a narrower type: the bit read from the flags first.
