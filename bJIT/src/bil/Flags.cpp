@@ -85,11 +85,13 @@ namespace bjit::bil
         }
 #endif
 
-        // The flags the definition computes, and which bits those are.
+        // The flags the definition computes, which bits those are, and which of them it
+        // takes from the flags before.
         struct Computed
         {
             std::uint32_t Flags = 0;
             std::uint32_t Defined = StatusMask;
+            std::uint32_t Preserved = 0;
         };
 
         Computed compute(FlagsKind kind, unsigned width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept
@@ -123,9 +125,9 @@ namespace bjit::bil
             case FlagsKind::SubWithBorrow:
                 return { subtracting(a, b, carryIn) };
             case FlagsKind::Increment:
-                return { (adding(1, false) & ~bitOf(Flag::CF)) | carry };
+                return { (adding(1, false) & ~bitOf(Flag::CF)) | carry, StatusMask, bitOf(Flag::CF) };
             case FlagsKind::Decrement:
-                return { (subtracting(a, 1, false) & ~bitOf(Flag::CF)) | carry };
+                return { (subtracting(a, 1, false) & ~bitOf(Flag::CF)) | carry, StatusMask, bitOf(Flag::CF) };
             case FlagsKind::Negate:
                 return { subtracting(0, a, false) };
             case FlagsKind::Logic:
@@ -136,7 +138,7 @@ namespace bjit::bil
                 const unsigned count = static_cast<unsigned>(b & 31);
                 if (count == 0)
                 {
-                    return { previous };
+                    return { previous, StatusMask, StatusMask };
                 }
                 std::uint64_t result = 0;
                 bool out = false;
@@ -179,7 +181,7 @@ namespace bjit::bil
                 const unsigned count = static_cast<unsigned>(b & 31);
                 if (count == 0)
                 {
-                    return { previous };
+                    return { previous, StatusMask, StatusMask };
                 }
                 const unsigned rotation = count % width;
                 const std::uint64_t result = rotation == 0 ? a : kind == FlagsKind::RotateLeft ? ((a << rotation) | (a >> (width - rotation))) & mask
@@ -189,7 +191,7 @@ namespace bjit::bil
                 const bool overflow = kind == FlagsKind::RotateLeft ? out != high : high != (((result >> (top - 1)) & 1) != 0);
                 const std::uint32_t kept = previous & (bitOf(Flag::PF) | bitOf(Flag::AF) | bitOf(Flag::ZF) | bitOf(Flag::SF));
                 const std::uint32_t defined = count == 1 ? StatusMask : StatusMask & ~bitOf(Flag::OF);
-                return { kept | bitIf(out, Flag::CF) | bitIf(overflow, Flag::OF), defined };
+                return { kept | bitIf(out, Flag::CF) | bitIf(overflow, Flag::OF), defined, bitOf(Flag::PF) | bitOf(Flag::AF) | bitOf(Flag::ZF) | bitOf(Flag::SF) };
             }
             case FlagsKind::MultiplyUnsigned: {
                 const bool wide = ((a * b) >> width) != 0;
@@ -203,21 +205,32 @@ namespace bjit::bil
             case FlagsKind::BitScan:
                 return { bitIf(a == 0, Flag::ZF), bitOf(Flag::ZF) };
             case FlagsKind::BitTest:
-                return { bitIf(((a >> (b % width)) & 1) != 0, Flag::CF) | (previous & bitOf(Flag::ZF)), bitOf(Flag::CF) | bitOf(Flag::ZF) };
+                return { bitIf(((a >> (b % width)) & 1) != 0, Flag::CF) | (previous & bitOf(Flag::ZF)), bitOf(Flag::CF) | bitOf(Flag::ZF), bitOf(Flag::ZF) };
             default:
                 return {};
             }
         }
     }
 
-    std::uint32_t flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept
+    FlagsValue flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, FlagsValue previous) noexcept
     {
-        const Computed computed = compute(kind, bitWidth(width), a, b, previous);
+        const Computed computed = compute(kind, bitWidth(width), a, b, previous.Flags);
+        std::uint32_t undefined = (StatusMask & ~computed.Defined) | (previous.Undefined & computed.Preserved);
+        // ADC and SBB compute every flag from CF.
+        if ((kind == FlagsKind::AddWithCarry || kind == FlagsKind::SubWithBorrow) && (previous.Undefined & bitOf(Flag::CF)) != 0)
+        {
+            undefined = StatusMask;
+        }
         if (computed.Defined == StatusMask)
         {
-            return computed.Flags;
+            return { computed.Flags, undefined };
         }
-        const std::uint32_t unspecified = hostFlags(kind, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), previous) & ~computed.Defined;
-        return (computed.Flags & computed.Defined) | unspecified;
+        const std::uint32_t unspecified = hostFlags(kind, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), previous.Flags) & ~computed.Defined;
+        return { (computed.Flags & computed.Defined) | unspecified, undefined };
+    }
+
+    std::uint32_t flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept
+    {
+        return flagsOf(kind, width, a, b, FlagsValue{ previous, 0 }).Flags;
     }
 }

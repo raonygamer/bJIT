@@ -38,8 +38,9 @@ namespace bjit::tests
             return text;
         }
 
-        // The first slot of guest state the two ways left different, as text.
-        std::optional<std::string> slotDifference(const bil::StateLayout& layout, const ThreadContext& interpreted, const ThreadContext& lowered)
+        // The first slot of guest state the two ways left different, as text, but for the
+        // flags of EFLAGS no definition gave a value.
+        std::optional<std::string> slotDifference(const bil::StateLayout& layout, const ThreadContext& interpreted, const ThreadContext& lowered, std::uint32_t undefinedStatus)
         {
             const auto* const expected = reinterpret_cast<const std::byte*>(&interpreted);
             const auto* const actual = reinterpret_cast<const std::byte*>(&lowered);
@@ -69,6 +70,10 @@ namespace bjit::tests
                     {
                         continue;
                     }
+                }
+                if (number == lift::slots::Status && ((lowered.EFLAGS ^ interpreted.EFLAGS) & ~undefinedStatus) == 0)
+                {
+                    continue;
                 }
                 return std::format("{} lowered {} interpreted {}", slot.Name, hexOf({ actual + offset, size }), hexOf({ expected + offset, size }));
             }
@@ -109,8 +114,9 @@ namespace bjit::tests
         {
             return std::format("the interpreter does not take the block: {}", prepared.error().Message);
         }
-        Reference reference{ .State = start, .Left = {} };
+        Reference reference{ .State = start, .Left = {}, .UndefinedStatus = 0 };
         const bil::BlockExit exit = m_Interpreter.run(*prepared, &reference.State);
+        reference.UndefinedStatus = m_Interpreter.undefinedStatus();
         leaveAsRecorded(&reference.State, &exit);
         reference.Left = m_Left ? m_Left() : std::vector<std::byte>();
         // With every optimization, with those the process starts with, and with none but
@@ -173,7 +179,7 @@ namespace bjit::tests
         m_Runtime._release(host);
         const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
 
-        if (std::optional<std::string> slot = slotDifference(*code.Layout, interpreted, lowered))
+        if (std::optional<std::string> slot = slotDifference(*code.Layout, interpreted, lowered, reference.UndefinedStatus))
         {
             return slot;
         }

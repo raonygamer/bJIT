@@ -158,9 +158,18 @@ namespace bjit::bil
         return static_cast<Type>((auxiliary >> 8) & 0xFF);
     }
 
+    // A flags value, and its bits that no definition gave a value: those an operation left
+    // unspecified, and those taken or computed from such bits.
+    struct FlagsValue
+    {
+        std::uint32_t Flags = 0;
+        std::uint32_t Undefined = 0;
+    };
+
     // The flags an operation of kind leaves, of N-bit operands a and b, after previous:
     // computed by the definitions, unspecified flags as the host leaves them where it is
-    // an x86-64, clear elsewhere.
+    // an amd64, clear elsewhere.
+    FlagsValue flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, FlagsValue previous) noexcept;
     std::uint32_t flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept;
 
     // The i386's conditions, by the number Jcc, SETcc and CMOVcc encode: O, NO, B, AE, E,
@@ -201,6 +210,22 @@ namespace bjit::bil
             break;
         }
         return (condition & 1) != 0 ? !holds : holds;
+    }
+
+    // The flags condition reads.
+    constexpr std::uint32_t conditionFlags(std::uint32_t condition) noexcept
+    {
+        constexpr std::uint32_t ReadTable[] = {
+            bitOf(Flag::OF),
+            bitOf(Flag::CF),
+            bitOf(Flag::ZF),
+            bitOf(Flag::CF) | bitOf(Flag::ZF),
+            bitOf(Flag::SF),
+            bitOf(Flag::PF),
+            bitOf(Flag::SF) | bitOf(Flag::OF),
+            bitOf(Flag::ZF) | bitOf(Flag::SF) | bitOf(Flag::OF),
+        };
+        return ReadTable[(condition >> 1) & 7];
     }
 
     constexpr std::string_view conditionName(std::uint32_t condition) noexcept

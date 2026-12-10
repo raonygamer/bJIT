@@ -54,6 +54,8 @@ namespace bjit
             std::optional<TranslatedBlock> Block;
             std::uint32_t Runs = 0;
             std::uint32_t Reports = 0;
+            // Whether a read of flags no definition gave a value was logged.
+            bool ReadUnspecified = false;
             // The bIL Block was prepared from, where blocks that differ are captured.
             std::optional<bil::Block> Code;
         };

@@ -86,7 +86,7 @@ namespace bjit
         Reference& reference = m_References[address];
         if (reference.Checked != checked.HostStart)
         {
-            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0, .Code = std::nullopt };
+            reference = Reference{ .Checked = checked.HostStart, .Block = std::nullopt, .Runs = 0, .Reports = 0, .ReadUnspecified = false, .Code = std::nullopt };
             bil::Block code;
             auto lifted = m_Environment.BlockTranslator.lift(address, false, m_Capture.empty() ? nullptr : &code);
             if (lifted && *lifted && (*lifted)->Interpreted)
@@ -119,6 +119,12 @@ namespace bjit
             std::memcpy(stored.After.data(), toPointer<const void>(entry.At), entry.Size);
         }
         m_Journal.undo();
+        const bil::UnspecifiedRead& unspecified = m_Interpreter.unspecifiedRead();
+        if (left && unspecified.Flags != 0 && !reference.ReadUnspecified)
+        {
+            reference.ReadUnspecified = true;
+            m_Environment.Diagnostics.print(LogCategory::Coherence, "0x{:08X}: 0x{:08X} reads flags 0x{:03X} unspecified by 0x{:08X}", address, unspecified.Reader, unspecified.Flags, unspecified.LeftBy);
+        }
         // What faults, stops or leaves work for the dispatcher is left to the block itself.
         if (!left || exit.Kind == bil::ExitKind::Stop || m_Expected->Service != ServiceRequest::None)
         {
@@ -192,8 +198,9 @@ namespace bjit
         auto* const actual = reinterpret_cast<std::byte*>(&context);
         const auto* const expected = reinterpret_cast<const std::byte*>(m_Expected.get());
         bool differs = false;
-        // Every slot, whatever reads it next: the flags the i386 leaves undefined and the
-        // x87 registers tagged empty are bIL's too.
+        // Every slot, whatever reads it next: the x87 registers tagged empty are bIL's too.
+        // The flags no definition gave a value are the lowered block's own.
+        const std::uint32_t undefinedStatus = m_Interpreter.undefinedStatus();
         for (std::uint32_t number = 0; number < layout.size(); number++)
         {
             const bil::Slot& slot = layout.slot(number);
@@ -230,6 +237,17 @@ namespace bjit
             if (std::memcmp(actual + offset, expected + offset, size) == 0)
             {
                 continue;
+            }
+            if (number == lift::slots::Status)
+            {
+                std::uint32_t lowered = 0;
+                std::uint32_t interpreted = 0;
+                std::memcpy(&lowered, actual + offset, 4);
+                std::memcpy(&interpreted, expected + offset, 4);
+                if (((lowered ^ interpreted) & ~undefinedStatus) == 0)
+                {
+                    continue;
+                }
             }
             if (reference.Reports < ReportedRuns)
             {

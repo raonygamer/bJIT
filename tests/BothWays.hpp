@@ -53,6 +53,8 @@ namespace bjit::tests
         {
             ThreadContext State;
             std::vector<std::byte> Left;
+            // The flags of EFLAGS no definition gave a value: either way's own.
+            std::uint32_t UndefinedStatus = 0;
         };
 
         // The difference of the block lowered with optimizations from the reference.

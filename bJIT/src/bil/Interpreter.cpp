@@ -923,7 +923,7 @@ namespace bjit::bil
         {
             std::uint32_t bits = 0;
             std::memcpy(&bits, frame.State + instruction->Immediate, sizeof(bits));
-            put<std::uint32_t>(frame, instruction->Result, bits & StatusMask);
+            frame.Values[instruction->Result] = { bits & StatusMask, frame.StatusUndefined };
             return instruction + 1;
         }
 
@@ -933,6 +933,7 @@ namespace bjit::bil
             std::memcpy(&bits, frame.State + instruction->Immediate, sizeof(bits));
             bits = (bits & ~StatusMask) | (get<std::uint32_t>(frame, instruction->Operands[0]) & StatusMask);
             std::memcpy(frame.State + instruction->Immediate, &bits, sizeof(bits));
+            frame.StatusUndefined = frame.Values[instruction->Operands[0]].High;
             return instruction + 1;
         }
 
@@ -943,20 +944,43 @@ namespace bjit::bil
             const FlagsDefinition& definition = definitionOf(kind);
             const std::uint64_t a = frame.Values[instruction->Operands[0]].Low;
             const std::uint64_t b = definition.DataOperands > 1 ? frame.Values[instruction->Operands[1]].Low : 0;
-            const std::uint32_t previous = definition.TakesFlags ? static_cast<std::uint32_t>(frame.Values[instruction->Operands[definition.DataOperands]].Low) : 0;
-            put<std::uint32_t>(frame, instruction->Result, flagsOf(kind, widthOf(instruction->Auxiliary), a, b, previous));
+            Cell previous{};
+            if (definition.TakesFlags)
+            {
+                previous = frame.Values[instruction->Operands[definition.DataOperands]];
+            }
+            const FlagsValue flags = flagsOf(kind, widthOf(instruction->Auxiliary), a, b, FlagsValue{ static_cast<std::uint32_t>(previous.Low), static_cast<std::uint32_t>(previous.High) });
+            // Left so by this operation where it leaves undefined bits that were not already.
+            const std::uint64_t leftBy = (flags.Undefined & ~static_cast<std::uint32_t>(previous.High)) != 0 ? std::uint64_t{ instruction->Source } : previous.High >> 32;
+            frame.Values[instruction->Result] = { flags.Flags, flags.Undefined != 0 ? (leftBy << 32) | flags.Undefined : 0 };
             return instruction + 1;
+        }
+
+        // Notes the block's first read of read, of the flags value, where any is undefined and
+        // the frame keeps a note: a lowered block's does not, nor are its flags tracked.
+        void noteRead(const Instruction* instruction, Frame& frame, const Cell& flags, std::uint32_t read) noexcept
+        {
+            const std::uint32_t undefined = static_cast<std::uint32_t>(flags.High) & read;
+            if (undefined != 0 && frame.Unspecified != nullptr && frame.Unspecified->Flags == 0)
+            {
+                *frame.Unspecified = { .Reader = instruction->Source, .LeftBy = static_cast<Address>(flags.High >> 32), .Flags = undefined };
+            }
         }
 
         const Instruction* conditionHandler(const Instruction* instruction, Frame& frame) noexcept
         {
-            put<bool>(frame, instruction->Result, conditionHolds(static_cast<std::uint32_t>(instruction->Immediate), get<std::uint32_t>(frame, instruction->Operands[0])));
+            const Cell& flags = frame.Values[instruction->Operands[0]];
+            const auto condition = static_cast<std::uint32_t>(instruction->Immediate);
+            noteRead(instruction, frame, flags, conditionFlags(condition));
+            put<bool>(frame, instruction->Result, conditionHolds(condition, static_cast<std::uint32_t>(flags.Low)));
             return instruction + 1;
         }
 
         const Instruction* flagBitHandler(const Instruction* instruction, Frame& frame) noexcept
         {
-            put<bool>(frame, instruction->Result, ((get<std::uint32_t>(frame, instruction->Operands[0]) >> instruction->Immediate) & 1) != 0);
+            const Cell& flags = frame.Values[instruction->Operands[0]];
+            noteRead(instruction, frame, flags, std::uint32_t{ 1 } << instruction->Immediate);
+            put<bool>(frame, instruction->Result, ((flags.Low >> instruction->Immediate) & 1) != 0);
             return instruction + 1;
         }
 
@@ -1637,7 +1661,8 @@ namespace bjit::bil
             m_Values.resize(block.Instructions.size());
         }
         m_Exit = {};
-        m_Frame = { .Values = m_Values.data(), .State = static_cast<std::byte*>(state), .Exit = &m_Exit, .Current = nullptr, .Journal = journal };
+        m_Unspecified = {};
+        m_Frame = { .Values = m_Values.data(), .State = static_cast<std::byte*>(state), .Exit = &m_Exit, .Current = nullptr, .Journal = journal, .StatusUndefined = 0, .Unspecified = &m_Unspecified };
         const Instruction* next = block.Instructions.data();
         while (next != nullptr)
         {

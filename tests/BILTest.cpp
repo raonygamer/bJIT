@@ -5,6 +5,7 @@
 #include "bil/Interpreter.hpp"
 #include "bil/Printer.hpp"
 #include "bil/Verifier.hpp"
+#include "execute/ThreadContext.hpp"
 #include "lift/i386/GuestLayout.hpp"
 
 #include "magnum/BlockPass.hpp"
@@ -522,6 +523,69 @@ namespace bjit::tests
             BJIT_CHECK(block.Operations[stored(slots::EDX)].Operands[0] == vector.Index);
             BJIT_CHECK(block.Operations[block.Operations[stored(slots::ESI)].Operands[0]].Operands[0] == second.Index);
             BJIT_CHECK(block.Operations[stored(slots::XMM + 1)].Operands[0] == vector.Index);
+        });
+
+        const TestCase s_UndefinedFlags("The interpreter keeps which flags no definition gave a value, and notes a read of them", []
+        {
+            namespace slots = lift::slots;
+            Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+            Builder b(block);
+            b.setSource(0x1000);
+            const Value a = b.getState(slots::EAX);
+            const Value product = b.flagsOf(FlagsKind::MultiplyUnsigned, { a, b.getState(slots::EBX) });
+            b.setSource(0x1004);
+            const Value carry = b.condition(2, product);
+            b.setSource(0x1008);
+            const Value zero = b.condition(4, product);
+            b.setSource(0x100C);
+            // A rotation by 1 defines CF and OF, and keeps the others as they were.
+            const Value rotated = b.flagsOf(FlagsKind::RotateLeft, { a, b.getState(slots::ECX) }, product);
+            const Value incremented = b.flagsOf(FlagsKind::Increment, { a }, product);
+            b.setState(slots::ESI, b.convert(Opcode::ZeroExtend, Type::I32, carry));
+            b.setState(slots::EDI, b.convert(Opcode::ZeroExtend, Type::I32, zero));
+            b.setState(slots::EDX, b.convert(Opcode::ZeroExtend, Type::I32, b.flagBit(incremented, Flag::ZF)));
+            b.setState(slots::Status, rotated);
+            b.jump(0x2000);
+            auto prepared = Interpreter::prepare(block);
+            BJIT_CHECK(prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            ThreadContext state{};
+            // EAX, ECX and EBX, in the i386's order.
+            state.GPR[0] = 3;
+            state.GPR[1] = 1;
+            state.GPR[3] = 5;
+            Interpreter interpreter;
+            interpreter.run(*prepared, &state);
+            constexpr std::uint32_t Unspecified = bitOf(Flag::PF) | bitOf(Flag::AF) | bitOf(Flag::ZF) | bitOf(Flag::SF);
+            // CF is defined: only the read of ZF is noted, as left by the multiplication.
+            BJIT_CHECK(interpreter.unspecifiedRead().Reader == 0x1008);
+            BJIT_CHECK(interpreter.unspecifiedRead().LeftBy == 0x1000);
+            BJIT_CHECK(interpreter.unspecifiedRead().Flags == bitOf(Flag::ZF));
+            BJIT_CHECK(interpreter.undefinedStatus() == Unspecified);
+            BJIT_CHECK(interpreter.undefinedStatusSource() == 0x1000);
+
+            // An increment defines what the multiplication did not, and reads none of it.
+            Block defined{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+            Builder d(defined);
+            d.setSource(0x1000);
+            const Value x = d.getState(slots::EAX);
+            const Value multiplied = d.flagsOf(FlagsKind::MultiplyUnsigned, { x, x });
+            d.setSource(0x1004);
+            const Value after = d.flagsOf(FlagsKind::Increment, { x }, multiplied);
+            d.setState(slots::ESI, d.convert(Opcode::ZeroExtend, Type::I32, d.condition(4, after)));
+            d.setState(slots::Status, after);
+            d.jump(0x2000);
+            auto ready = Interpreter::prepare(defined);
+            BJIT_CHECK(ready);
+            if (ready)
+            {
+                interpreter.run(*ready, &state);
+                BJIT_CHECK(interpreter.unspecifiedRead().Flags == 0);
+                BJIT_CHECK(interpreter.undefinedStatus() == 0);
+            }
         });
 
         const TestCase s_StackExpands("bIL's stack operations do what the state operations they expand to do, optimized or not", []

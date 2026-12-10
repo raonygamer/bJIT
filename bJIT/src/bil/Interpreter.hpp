@@ -40,7 +40,8 @@ namespace bjit::bil
     };
 
     // A value while a block runs. Integers and floats are in Low, zero-extended from their
-    // width; a v128 fills both.
+    // width; a v128 fills both. A flags value holds, in High, its undefined bits in the low
+    // half, and in the high half the guest instruction whose operation left them so.
     struct Cell
     {
         std::uint64_t Low = 0;
@@ -90,6 +91,15 @@ namespace bjit::bil
         void undo() noexcept;
     };
 
+    // A read of flags that no definition gave a value: a condition or a flag bit of them.
+    struct UnspecifiedRead
+    {
+        // The guest instruction that read them, and the one whose operation left them so.
+        Address Reader = 0;
+        Address LeftBy = 0;
+        std::uint32_t Flags = 0;
+    };
+
     struct Frame;
     struct Instruction;
 
@@ -118,6 +128,11 @@ namespace bjit::bil
         const Instruction* Current;
         // Where accesses to guest memory are noted, if anywhere.
         MemoryJournal* Journal;
+        // The flags slot's undefined bits, as a flags value's High holds them: none where the
+        // block is entered.
+        std::uint64_t StatusUndefined;
+        // The block's first read of undefined flags, where they are noted.
+        UnspecifiedRead* Unspecified;
     };
 
     // A block made ready to interpret.
@@ -155,9 +170,28 @@ namespace bjit::bil
             return m_Frame.Current != nullptr ? m_Frame.Current->Source : 0;
         }
 
+        // Of the block that ran last: the flags its flags slot holds that no definition gave
+        // a value, and the guest instruction that left them so.
+        std::uint32_t undefinedStatus() const noexcept
+        {
+            return static_cast<std::uint32_t>(m_Frame.StatusUndefined);
+        }
+
+        Address undefinedStatusSource() const noexcept
+        {
+            return static_cast<Address>(m_Frame.StatusUndefined >> 32);
+        }
+
+        // Its first read of flags no definition gave a value, where it made one.
+        const UnspecifiedRead& unspecifiedRead() const noexcept
+        {
+            return m_Unspecified;
+        }
+
     private:
         std::vector<Cell> m_Values;
         Frame m_Frame{};
         BlockExit m_Exit;
+        UnspecifiedRead m_Unspecified;
     };
 }

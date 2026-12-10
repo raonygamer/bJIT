@@ -585,6 +585,18 @@ have before a host needs it.
 3. The flags kinds' expansions, each through the gate's expanded mode.
 4. aarch64's table and forms, with its lowering.
 
+### Where it stands
+
+- Step 1 is done. A flags value in the interpreter holds its undefined bits in its
+  cell's High: the flags its definition leaves unspecified, those it keeps from flags
+  that were, and for ADC and SBB every flag where CF was; and the guest instruction that
+  left them so. getstate and setstate of the flags slot carry them through the block. A
+  condition or flag bit that reads one is noted, the block's first, and coherence logs it
+  once a block as its own kind of report, not a difference: on amd64 the interpreter's
+  unspecified flags are the host's, so such a read is still coherent. Coherence and the
+  tests' both-ways comparison take the status slot under the defined bits. A lowered
+  block's frame keeps no note, and its flags no undefined bits.
+
 ### Done when
 
 Every expansion passes the expanded gate mode and a coherence-checked boot with

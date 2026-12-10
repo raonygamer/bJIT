@@ -717,6 +717,8 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Exit)), Scratch);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Current)), 0);
                 m_Assembler.mov(frameField(offsetof(bil::Frame, Journal)), 0);
+                m_Assembler.mov(frameField(offsetof(bil::Frame, StatusUndefined)), 0);
+                m_Assembler.mov(frameField(offsetof(bil::Frame, Unspecified)), 0);
             }
 
             using KindEncoder = Problem (Encoder::*)(const Instruction&);
