@@ -679,20 +679,58 @@ namespace bjit::bil
             }
         };
 
+        // The bytes of an f80: its significand's, then its sign and exponent's.
+        constexpr std::size_t SignificandSize = sizeof(std::uint64_t);
+        constexpr std::size_t Float80Size = SignificandSize + sizeof(std::uint16_t);
+
+        // Size bytes between a cell and a home. An f80's two parts are each copied whole,
+        // as the host's x87 reads and writes one: a copy that took bytes of both at once
+        // would wait for both of the x87's stores.
+        template <std::size_t Size>
+        Cell fromHome(const std::byte* home) noexcept
+        {
+            Cell cell;
+            if constexpr (Size == Float80Size)
+            {
+                std::uint16_t top = 0;
+                std::memcpy(&cell.Low, home, SignificandSize);
+                std::memcpy(&top, home + SignificandSize, sizeof(top));
+                cell.High = top;
+            }
+            else
+            {
+                std::memcpy(static_cast<void*>(&cell), home, Size);
+            }
+            return cell;
+        }
+
+        template <std::size_t Size>
+        void toHome(std::byte* home, const Cell& cell) noexcept
+        {
+            if constexpr (Size == Float80Size)
+            {
+                const auto top = static_cast<std::uint16_t>(cell.High);
+                std::memcpy(home, &cell.Low, SignificandSize);
+                std::memcpy(home + SignificandSize, &top, sizeof(top));
+            }
+            else
+            {
+                std::memcpy(home, &cell, Size);
+            }
+        }
+
         // Guest state at its home: Immediate is its offset in the state.
         template <std::size_t Size>
         const Instruction* getState(const Instruction* instruction, Frame& frame) noexcept
         {
-            Cell cell;
-            std::memcpy(static_cast<void*>(&cell), frame.State + instruction->Immediate, Size);
-            frame.Values[instruction->Result] = cell;
+            frame.Values[instruction->Result] = fromHome<Size>(frame.State + instruction->Immediate);
             return instruction + 1;
         }
 
         template <std::size_t Size>
         const Instruction* setState(const Instruction* instruction, Frame& frame) noexcept
         {
-            std::memcpy(frame.State + instruction->Immediate, &frame.Values[instruction->Operands[0]], Size);
+            toHome<Size>(frame.State + instruction->Immediate, frame.Values[instruction->Operands[0]]);
             return instruction + 1;
         }
 
@@ -723,16 +761,14 @@ namespace bjit::bil
         template <std::size_t Size>
         const Instruction* getStateAt(const Instruction* instruction, Frame& frame) noexcept
         {
-            Cell cell;
-            std::memcpy(static_cast<void*>(&cell), frame.State + elementOffset(instruction, frame), Size);
-            frame.Values[instruction->Result] = cell;
+            frame.Values[instruction->Result] = fromHome<Size>(frame.State + elementOffset(instruction, frame));
             return instruction + 1;
         }
 
         template <std::size_t Size>
         const Instruction* setStateAt(const Instruction* instruction, Frame& frame) noexcept
         {
-            std::memcpy(frame.State + elementOffset(instruction, frame), &frame.Values[instruction->Operands[1]], Size);
+            toHome<Size>(frame.State + elementOffset(instruction, frame), frame.Values[instruction->Operands[1]]);
             return instruction + 1;
         }
 
@@ -900,7 +936,7 @@ namespace bjit::bil
             // are: the 6 after are no part of it, and stay what they were. Nor is what a
             // cell holds above an f80's 80 bits, which host code that computes one leaves
             // as it was.
-            table[at(Type::F80)] = Access<10>::run;
+            table[at(Type::F80)] = Access<Float80Size>::run;
             return table;
         }
 
