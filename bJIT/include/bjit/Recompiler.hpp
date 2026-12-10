@@ -94,13 +94,14 @@ namespace bjit
         // Calls function instead of guest code whenever control reaches address. A block
         // that was translated before the binding and runs straight into address does not
         // see it, so bind before the guest runs. argumentCount is the number of 32-bit
-        // stack and register arguments, which callee-cleanup conventions remove.
-        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        // stack and register arguments, which callee-cleanup conventions remove; traits what
+        // function declares it leaves alone.
+        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
         BJIT_API Result<void> unbindFunction(Address address);
 
         // Binds a kernel function export. Calls through the image's kernel thunk table reach
         // it, as ordinals below 512 stay at their thunk value, 0x80000000 | ordinal.
-        BJIT_API Result<void> bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API Result<void> bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
         BJIT_API Result<void> unbindKernelExport(std::uint32_t ordinal);
 
         // Resolves a kernel data export: its thunk table entries are set to address, where

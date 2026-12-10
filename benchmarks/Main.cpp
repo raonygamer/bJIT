@@ -177,12 +177,14 @@ namespace bjit::benchmarks
             {
                 frame.returns(frame.registerValue(Register::EAX) + 1);
             };
-            recompiler.bindFunction(program.BoundTarget, increment, CallingConvention::Cdecl, 0);
+            // None of them uses the x87, as host code seldom does.
+            constexpr HostTraits Traits{ .LeavesX87 = true };
+            recompiler.bindFunction(program.BoundTarget, increment, CallingConvention::Cdecl, 0, Traits);
             HookManager& hooks = recompiler.hookManager();
-            hooks.hookFunction(program.HookedTarget, increment, CallingConvention::Cdecl, 0);
+            hooks.hookFunction(program.HookedTarget, increment, CallingConvention::Cdecl, 0, Traits);
             hooks.hookReturn(program.ReturnedTarget, [](CallFrame&)
             {
-            }, CallingConvention::Cdecl, 0);
+            }, CallingConvention::Cdecl, 0, Traits);
             hooks.hookInstruction(program.HookedInstruction, [](InstructionContext&)
             {
             });

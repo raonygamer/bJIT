@@ -396,10 +396,10 @@ namespace bjit
         return state.Threads.wait();
     }
 
-    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
     {
         State& state = *m_State;
-        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
         state.Links.forget(removed);
@@ -422,7 +422,7 @@ namespace bjit
         return {};
     }
 
-    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
     {
         if (auto valid = checkOrdinal(ordinal); !valid)
         {
@@ -433,7 +433,7 @@ namespace bjit
         {
             static_cast<void>(m_State->setThunks(ordinal, s_KernelThunkBase | ordinal));
         }
-        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
+        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount, traits);
         return {};
     }
 

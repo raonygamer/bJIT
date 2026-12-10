@@ -218,16 +218,22 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
-        // Every way out of the loop leaves the guest's x87 stack in the context.
+        // Every way out of the loop leaves the guest's x87 stack in the context, but into
+        // host functions that declare they leave the x87 alone, a stop's aside.
         struct Homing
         {
             Dispatcher& Owner;
+            bool Leaving;
 
             ~Homing()
             {
-                Owner.homeStack();
+                Owner.m_LeavingX87 = Leaving;
+                if (!Leaving)
+                {
+                    Owner.homeStack();
+                }
             }
-        } homing{ *this };
+        } homing{ *this, std::exchange(m_LeavingX87, false) };
 
         // Interpreted or lowered, a fault in guest memory that the interpreter or one of its
         // handlers took comes back here, from any block this loop runs; a nested loop's own
@@ -413,13 +419,33 @@ namespace bjit
         {
             return leave();
         }
-        // Host functions may use the host's x87.
-        homeStack();
+        // Host functions may use the host's x87, but where every one the call may run
+        // declares it leaves it alone: the guest's stays there, checked in a debug build.
+        const bool leavesX87 = std::ranges::all_of(chain->Layers, [](const BindingChain::Layer& layer)
+        {
+            return layer.Binding->Traits.LeavesX87;
+        });
+        if (leavesX87)
+        {
+            noteResidentStack();
+        }
+        else
+        {
+            homeStack();
+        }
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
         const Address returnAddress = frame.returnAddress();
-        binding.Function(frame);
+        {
+            const bool outer = std::exchange(m_LeavingX87, leavesX87);
+            binding.Function(frame);
+            m_LeavingX87 = outer;
+        }
+        if (leavesX87 && !keptResidentStack())
+        {
+            return leave();
+        }
         if (m_Stop)
         {
             return leave();

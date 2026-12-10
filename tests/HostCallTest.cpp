@@ -75,6 +75,81 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
+        // 2 on the guest's x87 across a call to the export, stored to EBX.
+        constexpr std::uint8_t s_StackAcrossCall[] = {
+            0xD9, 0xE8,                         // fld1
+            0xD9, 0xE8,                         // fld1
+            0xDE, 0xC1,                         // faddp st1, st0
+            0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+            0x50,                               // push eax
+            0xDB, 0x1C, 0x24,                   // fistp [esp]
+            0x5B,                               // pop ebx
+            0xC3,                               // ret
+        };
+
+        const TestCase s_LeavesX87("A host function that declares it leaves the x87 alone has the guest's x87 stack kept across its call", []
+        {
+            Recompiler recompiler = loadCode(s_StackAcrossCall);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                frame.returns(7);
+            }, CallingConvention::Stdcall, 0, HostTraits{ .LeavesX87 = true }));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 2);
+        });
+
+        const TestCase s_RunsX87Original("A hook that declares it leaves the x87 alone runs the guest's function that returns on the x87", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xE8, 0x06, 0x00, 0x00, 0x00, // call the function, 6 bytes on
+                0x50,                         // push eax
+                0xDB, 0x1C, 0x24,             // fistp [esp]
+                0x5B,                         // pop ebx
+                0xC3,                         // ret
+                0xD9, 0xE8,                   // fld1
+                0xD9, 0xE8,                   // fld1
+                0xDE, 0xC1,                   // faddp st1, st0
+                0xC3,                         // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            static_cast<void>(recompiler.hookManager().hookFunction(SyntheticXBE::TextAddress + 11, [](CallFrame& frame)
+            {
+                static_cast<void>(frame.callOriginal());
+                static_cast<void>(frame.callOriginal());
+            }, CallingConvention::Cdecl, 0, HostTraits{ .LeavesX87 = true }));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            // Twice: the second 2 the guest's, the first under it.
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 2);
+        });
+
+#if defined(__x86_64__) && !defined(NDEBUG)
+        const TestCase s_ChangesX87("A debug build stops the thread where a host function that declares it leaves the x87 alone changed it with the guest's stack in it", []
+        {
+            Recompiler recompiler = loadCode(s_StackAcrossCall);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                // The stack as it was, but the last instruction's address the x87 keeps.
+                asm volatile("fld1\n\tfstp %%st(0)" ::: "st");
+                frame.returns(7);
+            }, CallingConvention::Stdcall, 0, HostTraits{ .LeavesX87 = true }));
+            const bool resident = executionMode() == ExecutionMode::Lowered && (loweringOptimizations() & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
+            // Run outside the checksums: its end is the mode's.
+            const auto stop = recompiler.run();
+            BJIT_CHECK(stop.has_value() != resident);
+            BJIT_CHECK(!stop || stop->Registers.EBX == 2);
+        });
+#endif
+
         const TestCase s_Cdecl("A bound guest function leaves cdecl arguments to the caller", []
         {
             constexpr std::uint8_t code[] = {

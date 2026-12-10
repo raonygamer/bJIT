@@ -22,6 +22,17 @@ namespace bjit
         Fastcall
     };
 
+    // What a host function declares it leaves alone, through everything it calls, which
+    // spares its calls keeping it from the function. LeavesX87: the x87's registers, stack
+    // and control and status words, which a call then leaves the guest's in the host's as
+    // translated code has them, where storing and loading them costs more than most
+    // calls. A debug build compares the whole x87 state around every such call, and stops
+    // the thread where it changed.
+    struct HostTraits
+    {
+        bool LeavesX87 = false;
+    };
+
     // The guest's general purpose registers, in i386 encoding order.
     enum class Register : std::uint8_t
     {

@@ -443,6 +443,26 @@ The explicit stack operations (push, pop, entries from the top, tags), precision
 rounding from the control word, the C0 to C3 condition state, f80, and the transcendental
 operations whole, as the host's instructions.
 
+### Where it stands
+
+The lifter's x87 is a stack already (push, pop, entries from the top), and the lowering
+computes on the host's stack in place with LoweringOptimization::Resident and InPlace,
+which are not defaults yet. With both: x87 3.78 to 1.08 ns (-71%), release, lowered,
+median of three; what they cost is the stack's store and load, about 70 ns, wherever
+host code runs:
+
+- A host function, binding or hook, may declare it leaves the x87 alone
+  (HostTraits::LeavesX87, through everything it calls): a call to it, and a loop of guest
+  code it runs, leave the guest's stack in the host's. A debug build compares the whole
+  x87 state around every such call and stops the thread where it changed. With the
+  benchmark's bindings declared: call host binding +1%, hookFunction +1%, hookReturn +2%
+  (from +598%, +595% and +166% undeclared).
+- Still paid: instruction hooks, whose stub stores the stack so that a hook may call
+  guest code (+77%), and a host's call into guest code that ends its loop (the macro
+  program, a host call a root: +9%).
+- Before they are defaults: bKRNL's exports and bRunner's replaced libraries declare
+  what leaves the x87 alone.
+
 ## 6. The rest
 
 Partial registers as writes of their bits that keep the others (`mov al`, `mov ah`);

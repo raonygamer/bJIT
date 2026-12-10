@@ -179,6 +179,9 @@ namespace bjit
         std::optional<Address> m_Bypass;
         // The innermost nested loop's escapeESP.
         std::optional<Address> m_EscapeESP;
+        // Whether the host call running is of host functions that all declare they leave
+        // the x87 alone: a loop nested in it leaves the guest's stack where it is.
+        bool m_LeavingX87 = false;
         bil::Interpreter m_Interpreter;
         // Where blocks are checked against a reference.
         std::optional<CoherenceCheck> m_Coherence;

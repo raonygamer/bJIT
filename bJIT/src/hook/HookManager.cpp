@@ -38,15 +38,15 @@ namespace bjit
         return id;
     }
 
-    HookID HookManager::hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
     {
         const HookID id = nextID(m_Parts);
-        m_Parts.Bindings.hook(address, id, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        m_Parts.Bindings.hook(address, id, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
         retranslate(m_Parts, address, "function hooked");
         return id;
     }
 
-    HookID HookManager::hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
     {
         return hookFunction(
             address,
@@ -59,7 +59,8 @@ namespace bjit
             }
         },
             convention,
-            argumentCount
+            argumentCount,
+            traits
         );
     }
 
