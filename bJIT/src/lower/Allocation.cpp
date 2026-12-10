@@ -335,9 +335,64 @@ namespace bjit::lower
                 m_Aliases.push_back(reg);
             }
 
+            // Another home that holds what the home does: the last copy placed into it is
+            // from the home, nothing placed since writes either, and nothing between may
+            // change a register behind the block's back, as a call, a hooked or watched
+            // instruction, a label or an exit may. None is another virtual register.
+            std::optional<HostRegister> copiedHome(HostRegister home) const
+            {
+                std::array<HostRegister, 8> written{};
+                std::size_t writtenCount = 0;
+                const auto wrote = [&](HostRegister reg)
+                {
+                    return std::ranges::find(written.begin(), written.begin() + static_cast<std::ptrdiff_t>(writtenCount), reg) != written.begin() + static_cast<std::ptrdiff_t>(writtenCount);
+                };
+                for (std::size_t at = m_To.Instructions.size(); at-- > 0;)
+                {
+                    const Instruction& instruction = m_To.Instructions[at];
+                    if (instruction.Kind == InstructionKind::Marker)
+                    {
+                        const Marker& marker = m_From.Markers[instruction.Detail];
+                        if (marker.Hooked || marker.Watched)
+                        {
+                            return std::nullopt;
+                        }
+                        continue;
+                    }
+                    if (instruction.Kind != InstructionKind::Copy && instruction.Kind != InstructionKind::Host)
+                    {
+                        return std::nullopt;
+                    }
+                    const Operand& to = instruction.Operands[0];
+                    const Operand& from = instruction.Operands[1];
+                    const bool copied = instruction.Kind == InstructionKind::Copy && to.Kind == OperandKind::Host && from.Kind == OperandKind::Host && from.Host == home && to.Host != home;
+                    if (copied && !wrote(to.Host) && isAlias(to.Host, home.Class) && std::ranges::none_of(m_Aliases, [&](std::uint32_t other)
+                    {
+                        return m_Places[other].Register == to.Host;
+                    }))
+                    {
+                        return to.Host;
+                    }
+                    for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                    {
+                        const Operand& operand = instruction.Operands[i];
+                        if (operand.Kind != OperandKind::Host || !writes(operand.Access))
+                        {
+                            continue;
+                        }
+                        if (operand.Host == home || writtenCount == written.size())
+                        {
+                            return std::nullopt;
+                        }
+                        written[writtenCount++] = operand.Host;
+                    }
+                }
+                return std::nullopt;
+            }
+
             // The home is written next: the virtual registers that are it and are still
-            // read go to a free temporary, where one may hold them from here, or to their
-            // slots.
+            // read go to another home that holds the same, to a free temporary, where one
+            // may hold them from here, or to their slots.
             void vacate(HostRegister home, bool temporaries, bool kept = false)
             {
                 for (std::size_t at = 0; at < m_Aliases.size();)
@@ -346,6 +401,12 @@ namespace bjit::lower
                     Place& place = m_Places[reg];
                     if (place.Register != home)
                     {
+                        at++;
+                        continue;
+                    }
+                    if (const std::optional<HostRegister> same = temporaries && !kept && m_Borrowed && needed(reg) ? copiedHome(home) : std::nullopt)
+                    {
+                        place.Register = *same;
                         at++;
                         continue;
                     }
@@ -589,6 +650,12 @@ namespace bjit::lower
                     const std::uint32_t other = m_Aliases[at];
                     if (m_Places[other].Register != home || (needed(other) && !readAfter(other)))
                     {
+                        at++;
+                        continue;
+                    }
+                    if (const std::optional<HostRegister> same = m_Borrowed && readAfter(other) ? copiedHome(home) : std::nullopt)
+                    {
+                        m_Places[other].Register = *same;
                         at++;
                         continue;
                     }
