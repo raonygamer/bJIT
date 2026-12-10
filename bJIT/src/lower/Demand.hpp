@@ -26,13 +26,15 @@ namespace bjit::lower
         std::vector<bool> Folded;
 
         // For each operation whose form folds the address its operand 0 is, where it
-        // does: that address as the value of an operation, shifted left by Scale and plus
-        // Displacement, in 32 bits; Register is NoFold where it does not.
+        // does: that address as the value of an operation, shifted left by Scale, plus
+        // that of the operation Added where it is not NoFold, plus Displacement, in 32
+        // bits; Register is NoFold where it does not.
         struct Address
         {
             std::uint32_t Register = UINT32_MAX;
             std::int32_t Displacement = 0;
             std::uint8_t Scale = 0;
+            std::uint32_t Added = UINT32_MAX;
         };
 
         std::vector<Address> Addresses;
@@ -44,8 +46,10 @@ namespace bjit::lower
     // is; it is registered where a form reads it, and neither as a condition nor, with
     // immediates, as an immediate. Plain, every value is registered: what a form leaves
     // in the flags it makes a value of too. With addresses, a form that folds an address
-    // takes the constants added to it and a left shift of 1 to 3 bits under them, where
-    // it is their only user, and so each of those is folded; a store's where it leaves
-    // no write marks, as marks has them.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false);
+    // takes the constants added to it, an addition of two values under them, and a left
+    // shift of 1 to 3 bits of one of those or of the address, where it is their only
+    // user, and so each of those is folded; a store's where it leaves
+    // no write marks, as marks has them. With indexed, an addition of two values is
+    // folded; else none is, the plain version.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false);
 }

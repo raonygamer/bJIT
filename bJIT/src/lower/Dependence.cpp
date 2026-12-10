@@ -161,7 +161,14 @@ namespace bjit::lower
                 // A register of the host's own is no place a group is known to touch, but
                 // a home that only holds its part of guest state, and the context's,
                 // which no instruction of a block writes.
-                const bool hostBase = operand.Kind == OperandKind::Memory && !operand.Memory.Base.Virtual && operand.Memory.Base.Host != host.Context;
+                bool hostBase = false;
+                if (operand.Kind == OperandKind::Memory)
+                {
+                    forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                    {
+                        hostBase = hostBase || (!address.Virtual && address.Host != host.Context);
+                    });
+                }
                 const bool hostOwn = operand.Kind == OperandKind::Host && homeOf(host, operand.Host) == host.Homes.size();
                 if (operand.Kind == OperandKind::Label || hostOwn || operand.Kind == OperandKind::Slot || hostBase)
                 {
@@ -193,7 +200,13 @@ namespace bjit::lower
                     const Memory& memory = operand.Memory;
                     if (memory.Base.Virtual)
                     {
-                        read(group, progress.Registers[memory.Base.Number]);
+                        forEachAddressing(memory, [&](const AddressRegister& address)
+                        {
+                            if (address.Virtual)
+                            {
+                                read(group, progress.Registers[address.Number]);
+                            }
+                        });
                         touch(group, progress.Elsewhere, operand.Access);
                     }
                     else

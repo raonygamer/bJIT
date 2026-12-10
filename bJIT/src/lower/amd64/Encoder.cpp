@@ -1075,7 +1075,11 @@ namespace bjit::lower::amd64
 
             Problem encodeMemory(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
             {
-                if (operand.Memory.Base.Virtual || operand.Memory.Base.Host.Class != RegisterClass::General)
+                const auto hosts = [](const AddressRegister& address)
+                {
+                    return !address.Virtual && address.Host.Class == RegisterClass::General;
+                };
+                if (!hosts(operand.Memory.Base) || (operand.Memory.Adds && !hosts(operand.Memory.Added)))
                 {
                     return "its memory is not addressed by a general register of the host's";
                 }
@@ -1086,16 +1090,20 @@ namespace bjit::lower::amd64
                 const x86::Gp base = x86::gpq(operand.Memory.Base.Host.Number);
                 // The guest's memory: its address is the register's 64 bits, a guest
                 // address zero-extended, from the guest's base where there is one. Without
-                // one, a scale or a displacement is the address's own, in 32 bits, which
-                // wrap at 4 GB as the guest's do.
-                if (operand.Memory.Guest && (operand.Memory.Scale != 0 || operand.Memory.Displacement != 0))
+                // one, a scale, a register added or a displacement is the address's own,
+                // in 32 bits, which wrap at 4 GB as the guest's do.
+                if (operand.Memory.Guest && (operand.Memory.Scale != 0 || operand.Memory.Displacement != 0 || operand.Memory.Adds))
                 {
                     if (m_Environment.Based)
                     {
-                        return "its guest memory is at a scale or a displacement, which based addressing has not";
+                        return "its guest memory is at a scale, a register added or a displacement, which based addressing has not";
                     }
                     const x86::Gp address = x86::gpd(operand.Memory.Base.Host.Number);
-                    if (operand.Memory.Scale == 0)
+                    if (operand.Memory.Adds)
+                    {
+                        out = x86::ptr(x86::gpd(operand.Memory.Added.Host.Number), address, operand.Memory.Scale, operand.Memory.Displacement, operand.Memory.Size);
+                    }
+                    else if (operand.Memory.Scale == 0)
                     {
                         out = x86::ptr(address, operand.Memory.Displacement, operand.Memory.Size);
                     }

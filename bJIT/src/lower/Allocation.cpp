@@ -93,15 +93,8 @@ namespace bjit::lower
             {
                 m_NamedCount = 0;
                 m_Operation = instruction.Operation;
-                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                const auto named = [&](std::uint32_t reg, bool read, bool written)
                 {
-                    const Operand& operand = instruction.Operands[i];
-                    const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
-                    if (operand.Kind != OperandKind::Virtual && !addresses)
-                    {
-                        continue;
-                    }
-                    const std::uint32_t reg = addresses ? operand.Memory.Base.Number : operand.Virtual;
                     std::uint32_t at = 0;
                     while (at < m_NamedCount && m_Named[at] != reg)
                     {
@@ -114,8 +107,26 @@ namespace bjit::lower
                         m_Written[m_NamedCount] = false;
                         m_NamedCount++;
                     }
-                    m_Read[at] = m_Read[at] || addresses || reads(operand.Access);
-                    m_Written[at] = m_Written[at] || (!addresses && writes(operand.Access));
+                    m_Read[at] = m_Read[at] || read;
+                    m_Written[at] = m_Written[at] || written;
+                };
+                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    if (operand.Kind == OperandKind::Virtual)
+                    {
+                        named(operand.Virtual, reads(operand.Access), writes(operand.Access));
+                    }
+                    else if (operand.Kind == OperandKind::Memory)
+                    {
+                        forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                        {
+                            if (address.Virtual)
+                            {
+                                named(address.Number, true, false);
+                            }
+                        });
+                    }
                 }
             }
 
@@ -423,7 +434,14 @@ namespace bjit::lower
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
                 {
                     const Operand& operand = instruction.Operands[i];
-                    const bool addressed = operand.Kind == OperandKind::Memory && !operand.Memory.Base.Virtual && operand.Memory.Base.Host == home;
+                    bool addressed = false;
+                    if (operand.Kind == OperandKind::Memory)
+                    {
+                        forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                        {
+                            addressed = addressed || (!address.Virtual && address.Host == home);
+                        });
+                    }
                     if (addressed || (operand.Kind == OperandKind::Host && operand.Host == home))
                     {
                         return std::nullopt;
@@ -769,9 +787,15 @@ namespace bjit::lower
                     {
                         operand = isSlotBound(operand.Virtual) ? slot(operand.Virtual, operand.Access) : hostOperand(m_Places[operand.Virtual].Register, operand.Access);
                     }
-                    else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
+                    else if (operand.Kind == OperandKind::Memory)
                     {
-                        operand.Memory.Base = { .Virtual = false, .Host = m_Places[operand.Memory.Base.Number].Register, .Number = 0 };
+                        forEachAddressing(operand.Memory, [&](AddressRegister& address)
+                        {
+                            if (address.Virtual)
+                            {
+                                address = { .Virtual = false, .Host = m_Places[address.Number].Register, .Number = 0 };
+                            }
+                        });
                     }
                 }
                 m_To.Instructions.push_back(placed);
@@ -804,9 +828,9 @@ namespace bjit::lower
             // The instruction being placed, and what it names.
             std::uint32_t m_Index = 0;
             std::uint32_t m_Operation = NoOperation;
-            std::array<std::uint32_t, MaxOperandCount> m_Named{};
-            std::array<bool, MaxOperandCount> m_Read{};
-            std::array<bool, MaxOperandCount> m_Written{};
+            std::array<std::uint32_t, MaxNamedCount> m_Named{};
+            std::array<bool, MaxNamedCount> m_Read{};
+            std::array<bool, MaxNamedCount> m_Written{};
             std::uint32_t m_NamedCount = 0;
         };
     }

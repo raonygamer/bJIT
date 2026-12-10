@@ -196,11 +196,15 @@ namespace bjit
         // the page shift loaded once in a block. Without it, every store marks, loading
         // both.
         Marks = 1u << 19,
+        // Of Addresses: an addition of two values under the constants, one of them
+        // shifted left by 1 to 3 bits or neither, folded too, [ebx+ecx*4+8] one memory
+        // operand. Without it, the addition is computed first.
+        Indexed = 1u << 20,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

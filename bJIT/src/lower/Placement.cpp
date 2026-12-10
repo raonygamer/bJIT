@@ -125,10 +125,10 @@ namespace bjit::lower
                 Instruction placed = instruction;
                 // The virtual registers the instruction names, each once, and the
                 // temporary each is in.
-                std::array<std::uint32_t, MaxOperandCount> named{};
-                std::array<HostRegister, MaxOperandCount> held{};
-                std::array<bool, MaxOperandCount> read{};
-                std::array<bool, MaxOperandCount> written{};
+                std::array<std::uint32_t, MaxNamedCount> named{};
+                std::array<HostRegister, MaxNamedCount> held{};
+                std::array<bool, MaxNamedCount> read{};
+                std::array<bool, MaxNamedCount> written{};
                 std::uint32_t count = 0;
                 // The temporary of the virtual register reg, which the instruction reads or
                 // writes so: its own from the first time it is named.
@@ -157,8 +157,31 @@ namespace bjit::lower
                 for (std::uint32_t i = 0; i < placed.OperandCount; i++)
                 {
                     Operand& operand = placed.Operands[i];
-                    const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
-                    if (operand.Kind != OperandKind::Virtual && !addresses)
+                    // A register that addresses memory is read, whatever is done with the
+                    // memory.
+                    if (operand.Kind == OperandKind::Memory)
+                    {
+                        bool holds = true;
+                        forEachAddressing(operand.Memory, [&](AddressRegister& address)
+                        {
+                            if (!address.Virtual)
+                            {
+                                return;
+                            }
+                            const std::optional<HostRegister> reg = hold(address.Number, Access::Read);
+                            holds = holds && reg.has_value();
+                            if (reg)
+                            {
+                                address = { .Virtual = false, .Host = *reg, .Number = 0 };
+                            }
+                        });
+                        if (!holds)
+                        {
+                            return "the host has too few temporaries of the register's class";
+                        }
+                        continue;
+                    }
+                    if (operand.Kind != OperandKind::Virtual)
                     {
                         continue;
                     }
@@ -166,7 +189,7 @@ namespace bjit::lower
                     // the instruction, as an x87 value is: what the host makes of the
                     // instruction reads and writes it there. One of another class only
                     // where the instruction takes memory for it.
-                    if (!addresses && isSlotBound(operand.Virtual))
+                    if (isSlotBound(operand.Virtual))
                     {
                         const OperandKinds kinds = m_Host.Instructions[instruction.Code].Kinds[i];
                         if (m_From.Registers[operand.Virtual].Class != RegisterClass::Float && kinds != AnyKind && (kinds & MemoryKind) == 0)
@@ -176,21 +199,12 @@ namespace bjit::lower
                         operand = slotOperand(slotOf(operand.Virtual), operand.Access);
                         continue;
                     }
-                    // A register that addresses memory is read, whatever is done with the
-                    // memory.
-                    const std::optional<HostRegister> reg = addresses ? hold(operand.Memory.Base.Number, Access::Read) : hold(operand.Virtual, operand.Access);
+                    const std::optional<HostRegister> reg = hold(operand.Virtual, operand.Access);
                     if (!reg)
                     {
                         return "the host has too few temporaries of the register's class";
                     }
-                    if (addresses)
-                    {
-                        operand.Memory.Base = { .Virtual = false, .Host = *reg, .Number = 0 };
-                    }
-                    else
-                    {
-                        operand = hostOperand(*reg, operand.Access);
-                    }
+                    operand = hostOperand(*reg, operand.Access);
                 }
                 for (std::uint32_t i = 0; i < count; i++)
                 {

@@ -3369,6 +3369,44 @@ namespace bjit::tests
                 const bil::Value low = b.binary(bil::Opcode::Sub, b.getState(lift::slots::EDX), b.constant(bil::Type::I32, Buffer + 8));
                 keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, low, b.constant(bil::Type::I32, Buffer + 4)), bil::Ordering::Shared), bil::Type::I32);
             }));
+            // Two registers fold as one address, one of them scaled or neither, which wraps
+            // at 4 GB as the guest's.
+            ThreadContext indexed = start;
+            indexed.GPR[lift::slots::ECX] = 1;
+            const auto scaledLoad = [&](bil::Builder& b)
+            {
+                const bil::Value scaled = b.binary(bil::Opcode::ShiftLeft, b.getState(lift::slots::ECX), b.constant(bil::Type::I32, 2));
+                const bil::Value sum = b.binary(bil::Opcode::Add, b.getState(lift::slots::ESI), scaled);
+                keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, sum, b.constant(bil::Type::I32, 4)), bil::Ordering::Shared), bil::Type::I32);
+            };
+            BJIT_CHECK(formed(both, indexed, scaledLoad));
+            indexed.GPR[lift::slots::EDX] = 0x80000000;
+            indexed.GPR[lift::slots::EBX] = Buffer + 0x80000000;
+            BJIT_CHECK(formed(both, indexed, [&](bil::Builder& b)
+            {
+                keep(b, b.load(bil::Type::I32, b.binary(bil::Opcode::Add, b.getState(lift::slots::EDX), b.getState(lift::slots::EBX)), bil::Ordering::Shared), bil::Type::I32);
+            }));
+            {
+                bil::Block folding{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(folding);
+                b.setSource(0x11000);
+                scaledLoad(b);
+                b.jump(0x12000);
+                const auto prepared = bil::Interpreter::prepare(folding);
+                BJIT_CHECK(prepared);
+                const Host& host = amd64::host();
+                const auto textOf = [&](bool indexes)
+                {
+                    if (!prepared)
+                    {
+                        return std::string();
+                    }
+                    const auto covered = cover({ .Code = folding, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, indexes);
+                    return covered ? print(covered->Code, host) : std::string();
+                };
+                BJIT_CHECK(textOf(true).find("*4+0x4]:4") != std::string::npos && textOf(true).find("shl") == std::string::npos);
+                BJIT_CHECK(textOf(false).find("*4+0x4]:4") == std::string::npos);
+            }
             // What is loaded is the memory's: the same block leaves another value after a store.
             const bil::Block block = loadingBlock();
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));

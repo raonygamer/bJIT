@@ -59,9 +59,15 @@ namespace bjit::lower
                     {
                         last[operand.Virtual] = index;
                     }
-                    else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
+                    else if (operand.Kind == OperandKind::Memory)
                     {
-                        last[operand.Memory.Base.Number] = index;
+                        forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                        {
+                            if (address.Virtual)
+                            {
+                                last[address.Number] = index;
+                            }
+                        });
                     }
                 }
                 if (instruction.FlagsRead != NoRegister)
@@ -121,9 +127,15 @@ namespace bjit::lower
                     {
                         set(operand.Virtual, true);
                     }
-                    else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
+                    else if (operand.Kind == OperandKind::Memory)
                     {
-                        set(operand.Memory.Base.Number, true);
+                        forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                        {
+                            if (address.Virtual)
+                            {
+                                set(address.Number, true);
+                            }
+                        });
                     }
                     else if (operand.Kind == OperandKind::Label)
                     {

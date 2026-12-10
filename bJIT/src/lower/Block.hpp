@@ -136,28 +136,67 @@ namespace bjit::lower
         std::int32_t Displacement = 0;
         std::uint8_t Size = 0;
         // Whether it is the guest's memory: Base then holds an i32, and the guest address
-        // is it shifted left by Scale, 0 to 3 bits, plus Displacement, wrapping at 4 GB as
-        // the i386's addresses do; the host reaches the memory by the guest's base. An
-        // access may fault, and its instruction names the landing it goes on at.
+        // is it shifted left by Scale, 0 to 3 bits, plus Added's i32 where it Adds one,
+        // plus Displacement, wrapping at 4 GB as the i386's addresses do; the host reaches
+        // the memory by the guest's base. An access may fault, and its instruction names
+        // the landing it goes on at.
         bool Guest = false;
         std::uint8_t Scale = 0;
+        bool Adds = false;
+        AddressRegister Added;
     };
+
+    // The registers that address the memory, Base and Added where it adds one, each
+    // given to visit.
+    template <typename Visit>
+    constexpr void forEachAddressing(const Memory& memory, Visit&& visit)
+    {
+        visit(memory.Base);
+        if (memory.Adds)
+        {
+            visit(memory.Added);
+        }
+    }
+
+    template <typename Visit>
+    constexpr void forEachAddressing(Memory& memory, Visit&& visit)
+    {
+        visit(memory.Base);
+        if (memory.Adds)
+        {
+            visit(memory.Added);
+        }
+    }
+
+    // The most registers of the block's own an instruction names: each operand's, and the
+    // second of a memory operand that adds one.
+    constexpr std::uint32_t MaxNamedCount = 5;
 
     constexpr Memory hostMemory(HostRegister base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false };
+        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {} };
     }
 
     constexpr Memory virtualMemory(std::uint32_t base, std::int32_t displacement, std::uint8_t size) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {} };
     }
 
     // The guest's size bytes at the address the block's register holds, or at that
     // register shifted left by scale bits plus displacement, in 32 bits.
     constexpr Memory guestMemory(std::uint32_t address, std::uint8_t size, std::int32_t displacement = 0, std::uint8_t scale = 0) noexcept
     {
-        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = displacement, .Size = size, .Guest = true, .Scale = scale };
+        return { .Base = { .Virtual = true, .Host = {}, .Number = address }, .Displacement = displacement, .Size = size, .Guest = true, .Scale = scale, .Adds = false, .Added = {} };
+    }
+
+    // The guest's size bytes at the block's register scaled shifted left by scale bits,
+    // plus the register added, plus displacement, in 32 bits.
+    constexpr Memory guestMemory(std::uint32_t scaled, std::uint8_t scale, std::uint32_t added, std::uint8_t size, std::int32_t displacement) noexcept
+    {
+        Memory memory = guestMemory(scaled, size, displacement, scale);
+        memory.Adds = true;
+        memory.Added = { .Virtual = true, .Host = {}, .Number = added };
+        return memory;
     }
 
     struct Operand

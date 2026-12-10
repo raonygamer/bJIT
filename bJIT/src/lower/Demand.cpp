@@ -5,16 +5,18 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 
 namespace bjit::lower
 {
     namespace
     {
-        // The address the value is, as an access folds it: the constants added to it and a
-        // left shift of 1 to 3 bits under them, each of 32 bits and used only there, its
-        // operations marked folded. None where nothing folds, or where the address is a
+        // The address the value is, as an access folds it: the constants added to it, an
+        // addition of two values under them, and a left shift of 1 to 3 bits of one of
+        // those, or under the constants where nothing is added, each of 32 bits and used
+        // only there, its operations marked folded. None where nothing folds, or where the address is a
         // constant, which needs a register.
-        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, std::vector<bool>& folded)
+        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, std::vector<bool>& folded)
         {
             const auto foldable = [&](std::uint32_t at)
             {
@@ -58,16 +60,44 @@ namespace bjit::lower
                 }
                 interior[interiors++] = static_cast<std::uint32_t>(&operation - code.Operations.data());
             }
-            if (interiors < interior.size() && foldable(at))
+            // The bits a left shift of 1 to 3 bits at the operation shifts by, folded.
+            const auto shiftOf = [&](std::uint32_t shifted) -> std::uint8_t
             {
-                const bil::Operation& operation = code.Operations[at];
-                const std::optional<std::uint32_t> shift = constantOf(operation.Operands[1]);
-                if (operation.Code == bil::Opcode::ShiftLeft && shift && *shift >= 1 && *shift <= 3)
+                if (interiors >= interior.size() || !foldable(shifted))
                 {
-                    interior[interiors++] = at;
-                    scale = static_cast<std::uint8_t>(*shift);
-                    at = operation.Operands[0];
+                    return 0;
                 }
+                const bil::Operation& operation = code.Operations[shifted];
+                const std::optional<std::uint32_t> shift = constantOf(operation.Operands[1]);
+                if (operation.Code != bil::Opcode::ShiftLeft || !shift || *shift < 1 || *shift > 3)
+                {
+                    return 0;
+                }
+                interior[interiors++] = shifted;
+                return static_cast<std::uint8_t>(*shift);
+            };
+            std::uint32_t added = Demand::NoFold;
+            const bil::Operation& sum = code.Operations[at];
+            if (adds && interiors < interior.size() && foldable(at) && sum.Code == bil::Opcode::Add && !constantOf(sum.Operands[0]) && !constantOf(sum.Operands[1]))
+            {
+                interior[interiors++] = at;
+                std::uint32_t left = sum.Operands[0];
+                std::uint32_t right = sum.Operands[1];
+                if ((scale = shiftOf(right)) != 0)
+                {
+                    right = code.Operations[right].Operands[0];
+                }
+                else if ((scale = shiftOf(left)) != 0)
+                {
+                    std::swap(left, right);
+                    right = code.Operations[right].Operands[0];
+                }
+                at = right;
+                added = left;
+            }
+            else if ((scale = shiftOf(at)) != 0)
+            {
+                at = code.Operations[at].Operands[0];
             }
             if (interiors == 0 || constantOf(at))
             {
@@ -77,11 +107,11 @@ namespace bjit::lower
             {
                 folded[interior[i]] = true;
             }
-            return { .Register = at, .Displacement = static_cast<std::int32_t>(displacement), .Scale = scale };
+            return { .Register = at, .Displacement = static_cast<std::int32_t>(displacement), .Scale = scale, .Added = added };
         }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks)
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed)
     {
         const std::size_t count = source.Code.Operations.size();
         Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count) };
@@ -101,7 +131,7 @@ namespace bjit::lower
                 const Form& form = *chosen[index];
                 if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(source.Code.Operations[index], marks)))
                 {
-                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], demanded.Folded);
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], indexed, demanded.Folded);
                 }
             }
         }
@@ -124,6 +154,10 @@ namespace bjit::lower
                 if (operand == 0 && demanded.Addresses[index].Register != Demand::NoFold)
                 {
                     value = demanded.Addresses[index].Register;
+                    if (demanded.Addresses[index].Added != Demand::NoFold)
+                    {
+                        demanded.Registered[demanded.Addresses[index].Added] = true;
+                    }
                 }
                 const bool read = (form.ConditionsRead & (1u << operand)) != 0;
                 if ((immediate & (1u << operand)) != 0)

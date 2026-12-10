@@ -375,7 +375,7 @@ folds them instead (LoweringOptimization::Addresses, `--without=addresses`):
 - A load's address, a register plus constants or a register shifted left by 1 to 3 bits
   plus constants, each operation used only there, is one memory operand of 32-bit
   address size, which wraps at 4 GB as the guest's does; the operations it folds have no
-  instruction (Demand::Folded). One register per memory operand, as every stage has it.
+  instruction (Demand::Folded).
 - Not with based guest addressing, whose base takes the address's 64-bit part
   (`amd64::encodable`).
 - A store's address folds the same where the store leaves no write marks, which read
@@ -383,7 +383,13 @@ folds them instead (LoweringOptimization::Addresses, `--without=addresses`):
   direct translator's (Form::FoldsUnmarkedAddress, `leavesMarks`). Release, lowered,
   median of three: memory random 1.03 to 1.00 (-3%), others within ±2% (the hook
   kernels are bimodal, as step 1 has it).
-- Open: two registers (`[ebx+ecx*4+8]`), constant addresses, and marked stores.
+- Two registers, `[ebx+ecx*4+8]`: an addition of two values under the constants, one
+  of them shifted left by 1 to 3 bits or neither, folds too (LoweringOptimization::Indexed,
+  `--without=indexed`). Guest memory adds a second, unscaled register, `Memory::Added`,
+  which every stage names through `forEachAddressing`. Release, lowered, median of
+  three: the macro program 14.56 to 14.40 ms a pass (-1%); others within ±1.6%, none
+  of the kernels indexing.
+- Open: constant addresses, and marked stores.
 
 Release, lowered, median of three: memory random 1.10 to 0.99 (-10%), memory sequential
 0.38 to 0.36 (-6%), call indirect 1.91 to 1.83 (-4%); the macro program 16.47 to 16.45 ms

@@ -124,7 +124,7 @@ namespace bjit::lower
             }
             const auto addressed = [](const Operand& operand)
             {
-                return operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
+                return operand.Kind == OperandKind::Memory && (operand.Memory.Base.Virtual || operand.Memory.Adds);
             };
             if (addressed(to) || addressed(from))
             {
@@ -364,9 +364,17 @@ namespace bjit::lower
                     {
                         return std::format("{}'s operand {} is the guest's memory at a scale of {} bits", name, i, operand.Memory.Scale);
                     }
-                    if (operand.Memory.Base.Virtual && block.Registers[operand.Memory.Base.Number].Type != bil::Type::I32)
+                    std::optional<std::uint32_t> wide;
+                    forEachAddressing(operand.Memory, [&](const AddressRegister& address)
                     {
-                        return std::format("v{} addresses the guest's memory, and is not an i32", operand.Memory.Base.Number);
+                        if (address.Virtual && address.Number < block.Registers.size() && block.Registers[address.Number].Type != bil::Type::I32)
+                        {
+                            wide = address.Number;
+                        }
+                    });
+                    if (wide)
+                    {
+                        return std::format("v{} addresses the guest's memory, and is not an i32", *wide);
                     }
                 }
                 if (operand.Access != known.Accesses[i])
@@ -627,33 +635,52 @@ namespace bjit::lower
                 {
                     return std::format("operand {} is a spill slot before placement", i);
                 }
-                // The register of the block's own that the operand names, and whether the
-                // instruction reads it: one that addresses memory always is.
-                const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
-                if (operand.Kind != OperandKind::Virtual && !addresses)
+                if (operand.Kind == OperandKind::Memory && operand.Memory.Adds && !operand.Memory.Guest)
                 {
-                    continue;
+                    return std::format("operand {} adds a register to memory that is not the guest's", i);
                 }
-                const std::uint32_t named = addresses ? operand.Memory.Base.Number : operand.Virtual;
-                if (placed)
+                // The registers of the block's own that the operand names, and whether the
+                // instruction reads each: one that addresses memory always is.
+                std::array<std::uint32_t, 2> names{};
+                std::uint32_t count = 0;
+                const bool addresses = operand.Kind == OperandKind::Memory;
+                if (addresses)
                 {
-                    return std::format("v{} has no place", named);
+                    forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                    {
+                        if (address.Virtual)
+                        {
+                            names[count++] = address.Number;
+                        }
+                    });
                 }
-                if (named >= block.Registers.size())
+                else if (operand.Kind == OperandKind::Virtual)
                 {
-                    return std::format("v{} is not in the block", named);
+                    names[count++] = operand.Virtual;
                 }
-                if (block.Registers[named].Class == RegisterClass::Flags)
+                for (std::uint32_t at = 0; at < count; at++)
                 {
-                    return std::format("f{} is an operand, and a flags register has no place", named);
-                }
-                if ((addresses || reads(operand.Access)) && !written[named])
-                {
-                    return std::format("v{} is read before it is written", named);
-                }
-                if (addresses && block.Registers[named].Class != RegisterClass::General)
-                {
-                    return std::format("v{} addresses memory, and is not a general register", named);
+                    const std::uint32_t named = names[at];
+                    if (placed)
+                    {
+                        return std::format("v{} has no place", named);
+                    }
+                    if (named >= block.Registers.size())
+                    {
+                        return std::format("v{} is not in the block", named);
+                    }
+                    if (block.Registers[named].Class == RegisterClass::Flags)
+                    {
+                        return std::format("f{} is an operand, and a flags register has no place", named);
+                    }
+                    if ((addresses || reads(operand.Access)) && !written[named])
+                    {
+                        return std::format("v{} is read before it is written", named);
+                    }
+                    if (addresses && block.Registers[named].Class != RegisterClass::General)
+                    {
+                        return std::format("v{} addresses memory, and is not a general register", named);
+                    }
                 }
             }
             return std::nullopt;
