@@ -1567,7 +1567,15 @@ namespace bjit::lower::amd64
             const unsigned width = bil::bitWidth(operation.DataType);
             const auto count = static_cast<unsigned>(knownOperand(source, index, 1).value_or(0) % width);
             const std::uint32_t result = define(source, index, target);
-            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            const Operand value = operandOf(source, index, 0, target);
+            // Left by 1 to 3 bits, of 32 or 64, an address's scale: LEA, which leaves the
+            // flags. Whatever the guest's shift leaves of them is its flagsof's.
+            if (Instruction == Code::ShiftLeft && count >= 1 && count <= 3 && (width == HalfWidth || width == FullWidth) && value.Kind == OperandKind::Virtual)
+            {
+                target.Out.host(codeOf(Code::ScaleAddress), static_cast<std::uint8_t>(width), { virtualOperand(result, Access::Write), value, immediateOperand(count) }, index);
+                return;
+            }
+            target.Out.copy(virtualOperand(result, Access::Write), value, index);
             shift(target.Out, Instruction, static_cast<std::uint8_t>(width), result, count, index);
         }
 

@@ -387,6 +387,9 @@ namespace bjit::lower::amd64
         // flags left as they were: LEA, of 32 bits or 64.
         AddAddress,
         AddAddressImmediate,
+        // Operand 0 becomes operand 1 shifted left by the immediate operand 2, 1 to 3
+        // bits, the flags left as they were: LEA of a scaled index.
+        ScaleAddress,
         // The general register operand 0, all 64 bits, becomes the host's flags whole;
         // and they become it, as POPFQ takes them. Of PUSHFQ and POPFQ, through the
         // host's stack, below the frame.

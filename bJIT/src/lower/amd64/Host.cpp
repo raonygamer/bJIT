@@ -305,6 +305,7 @@ namespace bjit::lower::amd64
             { "dec", 1, { RW }, {}, ReadsAndWrites, { Place } },
             { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg } },
             { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Imm } },
+            { "lea scaled", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Imm } },
             { "readflags", 1, { W }, { 64 }, Reads, { Reg } },
             { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },
             { "enterflags", 0, {}, {}, Writes, {} },

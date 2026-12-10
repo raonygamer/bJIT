@@ -270,6 +270,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdDec,
             x86::Inst::kIdLea,
             x86::Inst::kIdLea,
+            x86::Inst::kIdLea,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
@@ -1104,6 +1105,18 @@ namespace bjit::lower::amd64
                     operands[0] = x86::st(static_cast<std::uint32_t>(number));
                 }
                 // LEA's address, of the registers' 64 bits: what it leaves is of its Width.
+                if (instruction.Code == codeOf(Code::ScaleAddress))
+                {
+                    const std::int64_t scale = instruction.Operands[2].Immediate;
+                    if (count != 3 || !operands[1].is_reg() || scale < 1 || scale > 3)
+                    {
+                        return std::format("{} scales no register by 2, 4 or 8", nameOf(description, instruction));
+                    }
+                    // By 2, the register added to itself: no displacement to encode.
+                    const x86::Gp index = x86::gpq(operands[1].as<x86::Gp>().id());
+                    operands[1] = scale == 1 ? x86::ptr(index, index) : x86::ptr_abs(0, index, static_cast<std::uint32_t>(scale));
+                    count = 2;
+                }
                 if (instruction.Code == codeOf(Code::AddAddress) || instruction.Code == codeOf(Code::AddAddressImmediate))
                 {
                     if (count != 3 || !operands[1].is_reg())

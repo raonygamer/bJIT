@@ -263,12 +263,16 @@ linked jump. Where it went otherwise than planned:
   flags every way to them has; a landing stores the status from its own flags value, so
   an access needs no flags of its own; and forms that compute no flags take LEA and, with
   BMI2, SHRX, the write marks included.
+- An address's scale, a left shift by 1 to 3 bits, is LEA too.
 - Open: a block that clobbers the host's flags without computing the status still
-  restores them at its exits. The release benchmark against the parent, lowered: alu
-  -29%, memory -35% and -46%, branch -48%, call -52%, rep movsd -81%, sse -17%; call
-  indirect +29% and the macro program +17%, both from that restore. A cheaper restore
-  (SAHF and an OF trick needs AH, which is EAX's home) or fewer clobbering forms are the
-  candidates.
+  restores them at its exits; REP's iterations, a block each, pay it on every one. The
+  release benchmark against the parent, lowered, ns an iteration: alu 1.77 to 1.26
+  (-29%), memory 1.66 to 0.39 (-77%) and 3.18 to 1.98 (-38%), branch 5.68 to 3.02 (-47%),
+  call 2.27 to 1.10 (-52%), sse 5.39 to 4.48 (-17%), x87 5.84 to 5.77 (-1%); rep movsd
+  64 to 314 (+387%), call indirect 3.57 to 7.43 (+108%, which moves with the code's
+  layout, 4.6 a build before with the same hot path but for its restores) and the macro
+  program 23.9 to 31.9 ms a pass (+33%). Candidates: REP whole (step 6), a cheaper restore
+  (SAHF needs AH, which is EAX's home), fewer forms that clobber.
 
 ## 2. Calls and returns
 
