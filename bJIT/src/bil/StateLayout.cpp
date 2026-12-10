@@ -18,8 +18,20 @@ namespace bjit::bil
         {
             m_Slots.push_back({ std::format("{}{}", name, i), type, { offset + i * stride, 0 } });
         }
-        m_Arrays.push_back({ std::move(name), first, length, stride });
+        m_Arrays.push_back({ .Name = std::move(name), .First = first, .Length = length, .Stride = stride });
         return first;
+    }
+
+    void StateLayout::makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held)
+    {
+        for (SlotArray& array : m_Arrays)
+        {
+            if (array.First == first)
+            {
+                array.Top = top;
+                array.Held = held;
+            }
+        }
     }
 
     const SlotArray* StateLayout::arrayAt(std::uint32_t first) const noexcept

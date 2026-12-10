@@ -1,0 +1,154 @@
+#include "magnum/BlockPass.hpp"
+
+#include "bil/Builder.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+namespace bjit::magnum
+{
+    namespace
+    {
+        using bil::Opcode;
+        using bil::Operation;
+        using bil::Type;
+        using bil::Value;
+
+        bool isFromTop(Opcode code)
+        {
+            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState;
+        }
+
+        // A stack's operations as the ones they are made of, appended to a block.
+        class Expansion
+        {
+        public:
+            Expansion(bil::Builder& out, const bil::StateLayout& layout, const bil::SlotArray& array) :
+                m_Out(out),
+                m_Layout(layout),
+                m_Array(array)
+            {
+            }
+
+            Value read(std::uint32_t position)
+            {
+                return m_Out.getStateAt(m_Array.First, entry(top(), position));
+            }
+
+            void write(std::uint32_t position, Value value)
+            {
+                const Value at = entry(top(), position);
+                m_Out.setStateAt(m_Array.First, at, value);
+                hold(at, true);
+            }
+
+            void push(Value value)
+            {
+                const Value at = moveTop(top(), m_Array.Length - 1);
+                m_Out.setStateAt(m_Array.First, at, value);
+                hold(at, true);
+            }
+
+            void pop(std::uint32_t count)
+            {
+                const Value from = top();
+                for (std::uint32_t i = 0; i < count; i++)
+                {
+                    hold(entry(from, i), false);
+                }
+                moveTop(from, count);
+            }
+
+        private:
+            Value top()
+            {
+                return m_Out.getState(m_Array.Top);
+            }
+
+            // The index of the entry position entries from top, which getstateat and
+            // setstateat take modulo the length.
+            Value entry(Value top, std::uint32_t position)
+            {
+                return position == 0 ? top : m_Out.binary(Opcode::Add, top, m_Out.constant(Type::I32, position));
+            }
+
+            Value reduce(Value index)
+            {
+                return m_Out.binary(Opcode::And, index, m_Out.constant(Type::I32, m_Array.Length - 1));
+            }
+
+            // The top by entries further, modulo the length: by the length less one, one
+            // entry down.
+            Value moveTop(Value top, std::uint32_t by)
+            {
+                const Value moved = reduce(m_Out.binary(Opcode::Add, top, m_Out.constant(Type::I32, by)));
+                m_Out.setState(m_Array.Top, moved);
+                return moved;
+            }
+
+            // The entry at index holds a value, or none.
+            void hold(Value index, bool held)
+            {
+                const Type type = m_Layout.slot(m_Array.Held).DataType;
+                const Value bits = m_Out.getState(m_Array.Held);
+                const Value number = reduce(index);
+                const Value count = type == Type::I32 ? number : m_Out.convert(Opcode::Truncate, type, number);
+                const Value bit = m_Out.binary(Opcode::ShiftLeft, m_Out.constant(type, 1), count);
+                m_Out.setState(m_Array.Held, held ? m_Out.binary(Opcode::Or, bits, bit) : m_Out.binary(Opcode::And, bits, m_Out.unary(Opcode::Not, bit)));
+            }
+
+            bil::Builder& m_Out;
+            const bil::StateLayout& m_Layout;
+            const bil::SlotArray& m_Array;
+        };
+    }
+
+    void expandStackOperations(bil::Block& block)
+    {
+        if (std::ranges::none_of(block.Operations, &isFromTop, &Operation::Code))
+        {
+            return;
+        }
+        bil::Block expanded{ .Layout = block.Layout, .Start = block.Start, .Operations = {} };
+        expanded.Operations.reserve(block.Operations.size() * 2);
+        bil::Builder out(expanded);
+        // Where each operation's value is in the expanded block.
+        std::vector<std::uint32_t> number(block.Operations.size(), 0);
+        for (std::uint32_t at = 0; at < block.Operations.size(); at++)
+        {
+            Operation operation = block.Operations[at];
+            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
+            for (std::uint32_t i = 0; i < operandCount; i++)
+            {
+                operation.Operands[i] = number[operation.Operands[i]];
+            }
+            if (!isFromTop(operation.Code))
+            {
+                number[at] = static_cast<std::uint32_t>(expanded.Operations.size());
+                expanded.Operations.push_back(operation);
+                continue;
+            }
+            out.setSource(operation.Source);
+            Expansion stack(out, *block.Layout, *block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate)));
+            const Value value{ operation.Operands[0] };
+            switch (operation.Code)
+            {
+            case Opcode::GetStateFromTop:
+                number[at] = stack.read(operation.Auxiliary).Index;
+                break;
+            case Opcode::SetStateFromTop:
+                stack.write(operation.Auxiliary, value);
+                break;
+            case Opcode::PushState:
+                stack.push(value);
+                break;
+            default:
+                stack.pop(operation.Auxiliary);
+                break;
+            }
+        }
+        block.Operations = std::move(expanded.Operations);
+    }
+}

@@ -12,12 +12,21 @@
 // the passes do not keep.
 namespace bjit::magnum
 {
+    // The operations from a stack's top, as the ones that compute what they do: getstates
+    // and setstates of the stack's top and of the bits that say which entries hold a
+    // value, and getstateats and setstateats of its entries. For a lowering that keeps
+    // no stack of its host's for the guest's, and to say what the operations mean: the
+    // block does the same with them and without.
+    void expandStackOperations(bil::Block& block);
+
     // A getstate after a setstate or a getstate of its slot is the value seen there, up to a
     // barrier, a setstateat of its array at an index that is not constant, or a call; a
     // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
     // A getstateat after a setstateat or getstateat of its array at an index of the same
     // form, as bil::indexOf gives it, is that value, up to a write the index may name: one
-    // of another base, a setstate of a slot of the array, a barrier, or a call.
+    // of another base, a setstate of a slot of the array, a barrier, or a call. What
+    // changes a stack from its top may write any of its entries, and writes its top and
+    // the bits that say which entries hold a value.
     void forwardState(bil::Block& block);
 
     // A load of what the block stored at its address, or of the same size and type, a
@@ -43,7 +52,8 @@ namespace bjit::magnum
     // Removes setstates whose value nothing reads: those of a slot written again before any
     // read, barrier, side exit or fault raised; and setstateats of an array whose length is
     // a power of two, at an index that a later write reaches as surely, by as wide a value,
-    // before anything reads the array.
+    // before anything reads the array. The operations from a stack's top stay, and read
+    // the top and the bits that say which entries hold a value.
     void eliminateDeadState(bil::Block& block);
 
     // Removes operations whose value is unused and that do nothing else, and numbers the rest

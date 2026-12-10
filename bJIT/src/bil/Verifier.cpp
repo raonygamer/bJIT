@@ -1,5 +1,6 @@
 #include "bil/Verifier.hpp"
 
+#include <bit>
 #include <format>
 #include <optional>
 #include <string>
@@ -33,6 +34,42 @@ namespace bjit::bil
             if (operation.Immediate > UINT32_MAX || block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate)) == nullptr)
             {
                 return std::format("s{} starts no slot array", operation.Immediate);
+            }
+            return std::nullopt;
+        }
+
+        // What an operation from a stack's top requires of the array it names: that the
+        // layout makes it a stack, of a top and of bits the operations can compute with.
+        Problem checkStack(const Block& block, const Operation& operation)
+        {
+            if (auto problem = checkArray(block, operation))
+            {
+                return problem;
+            }
+            const StateLayout& layout = *block.Layout;
+            const SlotArray& array = *layout.arrayAt(static_cast<std::uint32_t>(operation.Immediate));
+            if (!array.isStack() || array.Top >= layout.size() || array.Held >= layout.size())
+            {
+                return std::format("s{} starts no stack", operation.Immediate);
+            }
+            if (!std::has_single_bit(array.Length))
+            {
+                return std::format("the stack's length {} is no power of two", array.Length);
+            }
+            if (auto problem = expectType(layout.slot(array.Top).DataType, Type::I32, "the stack's top"))
+            {
+                return problem;
+            }
+            const Type held = layout.slot(array.Held).DataType;
+            if (!isIn(held, IntegerTypeMask) || bitWidth(held) > 32 || bitWidth(held) < array.Length)
+            {
+                return std::format("{} has no bit for each of the stack's {} entries", typeName(held), array.Length);
+            }
+            // A pop's count, and any other's position.
+            const bool pops = operation.Code == Opcode::PopState;
+            if (operation.Auxiliary >= array.Length + (pops ? 1u : 0u) || (pops && operation.Auxiliary == 0))
+            {
+                return std::format("{} is not of the stack's {} entries", operation.Auxiliary, array.Length);
             }
             return std::nullopt;
         }
@@ -134,6 +171,21 @@ namespace bjit::bil
                     return problem;
                 }
                 return expectType(operand(1), block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the value");
+            case Shape::GetStateFromTop:
+                if (auto problem = checkStack(block, operation))
+                {
+                    return problem;
+                }
+                return expectType(operation.DataType, block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the result");
+            case Shape::SetStateFromTop:
+            case Shape::PushState:
+                if (auto problem = checkStack(block, operation))
+                {
+                    return problem;
+                }
+                return expectType(operand(0), block.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType, "the value");
+            case Shape::PopState:
+                return checkStack(block, operation);
             case Shape::Extract:
                 if (!isIn(operand(0), BitTypeMask) || operation.Auxiliary == 0 || operation.Auxiliary > width || operation.Immediate + operation.Auxiliary > bitWidth(operand(0)))
                 {

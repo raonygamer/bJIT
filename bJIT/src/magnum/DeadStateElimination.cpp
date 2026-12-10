@@ -41,6 +41,13 @@ namespace bjit::magnum
         {
             return code == Opcode::Barrier || code == Opcode::ExitIf || code == Opcode::FaultIf || bil::info(code).Terminator;
         }
+
+        // The operations from a stack's top. None is removed: what one writes, no later
+        // write is known to cover.
+        bool readsStack(Opcode code)
+        {
+            return code == Opcode::GetStateFromTop || code == Opcode::SetStateFromTop || code == Opcode::PushState || code == Opcode::PopState;
+        }
     }
 
     void eliminateDeadState(bil::Block& block)
@@ -115,6 +122,25 @@ namespace bjit::magnum
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
                 std::fill_n(read.begin() + array->First, array->Length, true);
                 uncover(array->First);
+            }
+            else if (readsStack(operation.Code))
+            {
+                // The top finds its entries, and what changes the stack computes the top
+                // and the bits that say which entries hold a value from what they were.
+                const bil::SlotArray* array = block.Layout->arrayAt(slot);
+                for (const std::uint32_t found : { array->Top, array->Held })
+                {
+                    read[found] = true;
+                    if (const bil::SlotArray* of = block.Layout->arrayOf(found))
+                    {
+                        uncover(of->First);
+                    }
+                }
+                if (operation.Code == Opcode::GetStateFromTop)
+                {
+                    std::fill_n(read.begin() + array->First, array->Length, true);
+                    uncover(array->First);
+                }
             }
             else if (seesAllState(operation.Code))
             {

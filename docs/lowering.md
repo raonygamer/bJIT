@@ -29,7 +29,11 @@ or plain decisions with better ones.
   its comparisons, its conversions from an integer and truncated to one, and the x87
   registers read and written at a computed index, and since 5a-3 an f80 made of an f32
   or an f64 and made one, with an f64's loads and stores, and an f80 constant. The
-  transcendentals are handlers' still.
+  transcendentals are handlers' still. 5a is done with these: a block's x87 values are on
+  the host's stack between its instructions, and no block of the benchmarks loads a
+  control word.
+- bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below. Nothing
+  lifts to them yet.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -807,6 +811,31 @@ An f80 operation's environment is the x87 control word, whose precision and roun
 host's x87 computes by: a form takes the operation where that value is the guest's control
 word as it is there, as below for MXCSR, and has it in the host's by `controlHome`.
 
+### The guest's x87 stack
+
+Between blocks the guest's x87 registers are to stay in the host's (5b), the host's top
+the guest's. The lowering learns of the stack from bIL alone, so bIL says it: a slot array
+may be a stack, of a slot that numbers the entry at its top and a slot whose bits say
+which entries hold a value, and four operations reach it from the top.
+
+| Operation | Meaning |
+| --- | --- |
+| `getstatefromtop a[k]` | the entry `k` entries from the top |
+| `setstatefromtop a[k], v` | that entry becomes `v`, and holds a value |
+| `pushstate a, v` | the top moves one entry down, which becomes `v` and holds a value |
+| `popstate a, n` | the `n` entries from the top hold none, and the top moves up past them |
+
+Entries are numbered modulo the array's length, a power of two. Nothing faults: a push
+onto an entry that holds a value writes over it, and a read of one that holds none gives
+what it last held, as the lifter's own operations did.
+
+`magnum::expandStackOperations` rewrites the four as the `getstate`, `setstate`,
+`getstateat` and `setstateat` that compute the same, which is both what they mean, checked
+against the interpreter's own handlers over random blocks, and the foundation under 5b: a
+lowering that keeps no host stack for the guest's expands them, and lowers what it did
+before. The passes take them as they are, without following the top: a write from the top
+may be of any entry.
+
 ### The environment
 
 A bIL float operation names the environment it rounds in, a value. The host's instruction
@@ -912,8 +941,8 @@ translator, warm-up included, and the time to Press Start.
 | 5a-3 | an f80 from and to an f32 and an f64; an f64's loads and stores |
 | 5a-4 | an f80 constant, its bits stored to its slot |
 | 5a-5 | Stacking's kept version: values on the stack from what makes them to what reads them, within a block |
-| 5a | the other x87 forms, values kept on the stack, FloatControl for the control word, within a block |
-| 5b | x87 values resident across edges |
+| 5b-1 | bIL's stack operations, and their expansion to state operations |
+| 5b | the lifter's x87 stack through them; x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |
 

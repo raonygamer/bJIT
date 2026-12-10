@@ -55,6 +55,8 @@ namespace bjit::lift
             {
                 std::abort();
             }
+            // The x87's registers are a stack: ST(i) is the entry i from its top.
+            layout.makeStack(slots::FPR, slots::FPUTop, slots::FPUTags);
             return layout;
         }
     }

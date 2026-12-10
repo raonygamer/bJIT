@@ -26,14 +26,29 @@ namespace bjit::bil
         SlotHome Home;
     };
 
+    // No slot, where a slot's number may be absent.
+    constexpr std::uint32_t NoSlot = 0xFFFFFFFF;
+
     // Slots that getstateat and setstateat index: Length of them, from First, whose homes
     // are Stride bytes apart.
+    //
+    // An array may be a stack, which the operations from its top reach: Top is then the
+    // i32 slot that numbers the entry at the top, and Held the integer slot whose bit i
+    // is set where entry i holds a value. A push moves the top down, modulo the length,
+    // as an i386's x87 does.
     struct SlotArray
     {
         std::string Name;
         std::uint32_t First;
         std::uint32_t Length;
         std::uint32_t Stride;
+        std::uint32_t Top = NoSlot;
+        std::uint32_t Held = NoSlot;
+
+        bool isStack() const noexcept
+        {
+            return Top != NoSlot;
+        }
     };
 
     // The guest state a lifter declares: numbered slots, each a type and a home. bIL knows
@@ -46,6 +61,9 @@ namespace bjit::bil
         // Adds length slots of type, named name0, name1…, at offset and every stride bytes
         // after, and returns the first one's number. Not of i1.
         std::uint32_t addArray(std::string name, Type type, std::uint32_t length, std::uint32_t offset, std::uint32_t stride);
+        // Makes the array whose first slot is first a stack, of the slots top and held.
+        // Its length is a power of two that held has a bit for each of.
+        void makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held);
 
         std::uint32_t size() const noexcept
         {

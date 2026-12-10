@@ -61,6 +61,7 @@ These stay as they are: decoding, block boundaries, `BlockLinker`'s linkable jum
 | --- | --- |
 | `getstate s` / `setstate s, v` | a slot's value |
 | `getstateat base, i` / `setstateat base, i, v` | a slot of an array of slots, at a computed index; a pass resolves indices that turn out constant |
+| `getstatefromtop a[k]` / `setstatefromtop a[k], v` / `pushstate a, v` / `popstate a, n` | an array of slots as a stack, reached from its top, which is a slot, as the bits that say which entries hold a value are; a pass expands them to the operations above for a lowering that keeps no stack |
 | `extract v, offset, width` / `insert v, offset, width, part` | bitfields, for state narrower than its slot |
 
 How the i386 lifter uses them:

@@ -6,14 +6,18 @@
 #include "bil/Printer.hpp"
 #include "bil/Verifier.hpp"
 
+#include "magnum/BlockPass.hpp"
+
 #include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <functional>
 #include <print>
+#include <random>
 #include <string>
 #include <string_view>
 
@@ -33,6 +37,11 @@ namespace bjit::tests
             std::uint8_t Flags;
             std::uint8_t Padding[3];
             std::uint64_t Stack[4];
+            std::uint64_t Seen[4];
+            // Of Stack, as a stack: the entry at its top, and which entries hold a value.
+            std::uint32_t Top;
+            std::uint8_t Held;
+            std::uint8_t MorePadding[3];
         };
 
         struct TestLayout
@@ -42,6 +51,9 @@ namespace bjit::tests
             std::uint32_t C;
             std::uint32_t Z;
             std::uint32_t Stack;
+            std::uint32_t Seen;
+            std::uint32_t Top;
+            std::uint32_t Held;
 
             TestLayout()
             {
@@ -52,6 +64,10 @@ namespace bjit::tests
                 C = Layout.add("C", Type::I1, { offsetof(State, Flags), 0 });
                 Z = Layout.add("Z", Type::I1, { offsetof(State, Flags), 1 });
                 Stack = Layout.addArray("S", Type::I64, 4, offsetof(State, Stack), 8);
+                Seen = Layout.addArray("N", Type::I64, 4, offsetof(State, Seen), 8);
+                Top = Layout.add("T", Type::I32, { offsetof(State, Top), 0 });
+                Held = Layout.add("H", Type::I8, { offsetof(State, Held), 0 });
+                Layout.makeStack(Stack, Top, Held);
             }
         };
 
@@ -197,6 +213,33 @@ namespace bjit::tests
                 b.extract(Type::I8, b.constant(Type::I32, 0), 28, 8);
                 b.jump(0);
             }));
+            // From the top of an array that is no stack, past a stack's entries, of
+            // another type than they are, and no entry popped.
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.getStateFromTop(layout().Seen, 0);
+                b.jump(0);
+            }));
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.getStateFromTop(layout().Stack, 4);
+                b.jump(0);
+            }));
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.pushState(layout().Stack, b.constant(Type::I32, 0));
+                b.jump(0);
+            }));
+            BJIT_CHECK(rejects([](Builder& b)
+            {
+                b.popState(layout().Stack, 0);
+                b.jump(0);
+            }));
+            BJIT_CHECK(!rejects([](Builder& b)
+            {
+                b.popState(layout().Stack, 4);
+                b.jump(0);
+            }));
             // An operand that is no earlier result.
             {
                 Block block{ .Layout = &layout().Layout };
@@ -325,6 +368,197 @@ namespace bjit::tests
             BJIT_CHECK(exit.Kind == ExitKind::Jump && exit.Target == 0x2000);
         });
 
+        const TestCase s_Stack("bIL's stacks push, pop, read and write from their tops", []
+        {
+            State state{};
+            state.Top = 1;
+            state.Held = 0x2;
+            state.Stack[1] = 0x1111;
+            run(state, [](Builder& b, const TestLayout& l)
+            {
+                // Onto S1: 0x22 at S0, then 0x33 at S3, the top wrapping; S0 is read from
+                // the top and written over, S3 popped, and its value left.
+                b.pushState(l.Stack, b.constant(Type::I64, 0x22));
+                b.pushState(l.Stack, b.constant(Type::I64, 0x33));
+                b.setStateAt(l.Seen, b.constant(Type::I32, 0), b.getStateFromTop(l.Stack, 1));
+                b.setStateAt(l.Seen, b.constant(Type::I32, 1), b.getStateFromTop(l.Stack, 2));
+                b.setStateFromTop(l.Stack, 1, b.constant(Type::I64, 0x44));
+                b.setStateFromTop(l.Stack, 3, b.constant(Type::I64, 0x55));
+                b.popState(l.Stack, 1);
+                b.jump(0);
+            });
+            BJIT_CHECK(state.Top == 0);
+            BJIT_CHECK(state.Held == 0x7);
+            BJIT_CHECK(state.Stack[0] == 0x44 && state.Stack[1] == 0x1111 && state.Stack[2] == 0x55 && state.Stack[3] == 0x33);
+            BJIT_CHECK(state.Seen[0] == 0x22 && state.Seen[1] == 0x1111);
+
+            Block block{ .Layout = &layout().Layout, .Start = 0x11000 };
+            Builder b(block);
+            b.setSource(0x11000);
+            b.pushState(layout().Stack, b.getStateFromTop(layout().Stack, 2));
+            b.setStateFromTop(layout().Stack, 1, b.constant(Type::I64, 7));
+            b.popState(layout().Stack, 2);
+            b.jump(0x11002);
+            BJIT_CHECK(verify(block));
+            const std::string_view expected =
+                "block 0x00011000\n"
+                "  ; 0x00011000\n"
+                "  %0 = getstatefromtop s6 (S)[2]\n"
+                "  pushstate s6 (S), %0\n"
+                "  %2 = const.i64 0x7\n"
+                "  setstatefromtop s6 (S)[1], %2\n"
+                "  popstate s6 (S), 2\n"
+                "  jump 0x00011002\n";
+            BJIT_CHECK(print(block) == expected);
+            if (print(block) != expected)
+            {
+                std::println(stderr, "{}", print(block));
+            }
+        });
+
+        // What a block leaves of a state, run as it is.
+        State leftBy(const Block& block, const State& entered)
+        {
+            State state = entered;
+            auto prepared = Interpreter::prepare(block);
+            BJIT_CHECK(prepared);
+            if (!prepared)
+            {
+                std::println(stderr, "{}\n{}", prepared.error().Message, print(block));
+                return state;
+            }
+            Interpreter interpreter;
+            interpreter.run(*prepared, &state);
+            return state;
+        }
+
+        const TestCase s_StackExpands("bIL's stack operations do what the state operations they expand to do, optimized or not", []
+        {
+            std::mt19937 random(0x5B1);
+            const auto below = [&](std::uint32_t limit)
+            {
+                return static_cast<std::uint32_t>(random() % limit);
+            };
+            const TestLayout& l = layout();
+            for (int program = 0; program < 400; program++)
+            {
+                Block block{ .Layout = &l.Layout, .Start = 0x1000 };
+                Builder b(block);
+                b.setSource(0x1000);
+                std::uint32_t seen = 0;
+                // What the block reads, it writes where the states compared show it.
+                const auto see = [&](Value value)
+                {
+                    const Value at = b.constant(Type::I32, seen++ % 4);
+                    b.setStateAt(l.Seen, at, b.binary(Opcode::Xor, b.getStateAt(l.Seen, at), value));
+                };
+                const auto wide = [&](Value value)
+                {
+                    return b.convert(Opcode::ZeroExtend, Type::I64, value);
+                };
+                // An index into the stack: a constant, or one from the top.
+                const auto index = [&]
+                {
+                    return below(2) == 0 ? b.constant(Type::I32, below(9)) : b.binary(Opcode::Add, b.getState(l.Top), b.constant(Type::I32, below(5)));
+                };
+                const int steps = 4 + static_cast<int>(below(40));
+                for (int step = 0; step < steps; step++)
+                {
+                    b.setSource(0x1000 + static_cast<Address>(step));
+                    switch (below(20))
+                    {
+                    case 0:
+                    case 1:
+                    case 2:
+                        see(b.getStateFromTop(l.Stack, below(4)));
+                        break;
+                    case 3:
+                    case 4:
+                    case 5:
+                        b.setStateFromTop(l.Stack, below(4), b.constant(Type::I64, random()));
+                        break;
+                    case 6:
+                    case 7:
+                    case 8:
+                        b.pushState(l.Stack, b.constant(Type::I64, random()));
+                        break;
+                    case 9:
+                    case 10:
+                    case 11:
+                        b.popState(l.Stack, 1 + below(4));
+                        break;
+                    case 12:
+                        see(wide(b.getState(l.Top)));
+                        break;
+                    case 13:
+                        b.setState(l.Top, b.constant(Type::I32, below(3) == 0 ? random() : below(4)));
+                        break;
+                    case 14:
+                        see(wide(b.getState(l.Held)));
+                        break;
+                    case 15:
+                        b.setState(l.Held, b.constant(Type::I8, below(0x100)));
+                        break;
+                    case 16:
+                        see(b.getStateAt(l.Stack, index()));
+                        break;
+                    case 17:
+                        b.setStateAt(l.Stack, index(), b.constant(Type::I64, random()));
+                        break;
+                    case 18:
+                        see(b.getState(l.Stack + below(4)));
+                        break;
+                    default:
+                        if (below(3) == 0)
+                        {
+                            b.barrier();
+                        }
+                        else
+                        {
+                            b.setState(l.Stack + below(4), b.constant(Type::I64, random()));
+                        }
+                        break;
+                    }
+                }
+                b.jump(0x2000);
+                BJIT_CHECK(verify(block));
+                Block expanded = block;
+                magnum::expandStackOperations(expanded);
+                BJIT_CHECK(verify(expanded));
+                BJIT_CHECK(std::ranges::none_of(expanded.Operations, [](const Operation& operation)
+                {
+                    const Shape shape = info(operation.Code).Shape;
+                    return shape == Shape::GetStateFromTop || shape == Shape::SetStateFromTop || shape == Shape::PushState || shape == Shape::PopState;
+                }));
+                Block optimized = block;
+                magnum::optimize(optimized);
+                Block both = expanded;
+                magnum::optimize(both);
+                State entered{};
+                for (std::uint64_t& entry : entered.Stack)
+                {
+                    entry = random();
+                }
+                // A top that is no entry's number too: every operation takes it modulo
+                // the stack's length.
+                entered.Top = below(4) == 0 ? static_cast<std::uint32_t>(random()) : below(4);
+                entered.Held = static_cast<std::uint8_t>(below(0x100));
+                const State left = leftBy(block, entered);
+                bool same = true;
+                for (const Block* other : { &expanded, &optimized, &both })
+                {
+                    const State others = leftBy(*other, entered);
+                    same = same && std::ranges::equal(left.R, others.R) && left.Flags == others.Flags && std::ranges::equal(left.Stack, others.Stack) && std::ranges::equal(left.Seen, others.Seen) && left.Top == others.Top && left.Held == others.Held;
+                }
+                BJIT_CHECK(same);
+                if (!same)
+                {
+                    std::println(stderr, "{}\nexpanded:\n{}\noptimized:\n{}\nboth:\n{}", print(block), print(expanded), print(optimized), print(both));
+                    break;
+                }
+            }
+        });
+
         const TestCase s_Effects("bIL tells which operations touch guest state, may end a block or access the guest's memory", []
         {
             constexpr Effects None = 0;
@@ -338,6 +572,12 @@ namespace bjit::tests
             }
             BJIT_CHECK(effects(Opcode::GetState) == Reads && effects(Opcode::GetStateAt) == Reads);
             BJIT_CHECK(effects(Opcode::SetState) == Writes && effects(Opcode::SetStateAt) == Writes);
+            // A stack's entries are found from its top, which is guest state.
+            BJIT_CHECK(effects(Opcode::GetStateFromTop) == Reads);
+            for (const Opcode changing : { Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState })
+            {
+                BJIT_CHECK(effects(changing) == (Reads | Writes));
+            }
             for (const Opcode accessing : { Opcode::Load, Opcode::Store, Opcode::AtomicRMW, Opcode::CmpXchg })
             {
                 BJIT_CHECK(effects(accessing) == Memory);

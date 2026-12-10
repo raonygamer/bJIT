@@ -64,6 +64,26 @@ namespace bjit::bil
         append({ .Code = Opcode::SetStateAt, .DataType = m_Block.typeOf(value), .Operands = { index.Index, value.Index }, .Immediate = array });
     }
 
+    Value Builder::getStateFromTop(std::uint32_t array, std::uint32_t position)
+    {
+        return append({ .Code = Opcode::GetStateFromTop, .DataType = m_Block.Layout->slot(array).DataType, .Immediate = array, .Auxiliary = position });
+    }
+
+    void Builder::setStateFromTop(std::uint32_t array, std::uint32_t position, Value value)
+    {
+        append({ .Code = Opcode::SetStateFromTop, .DataType = m_Block.typeOf(value), .Operands = { value.Index }, .Immediate = array, .Auxiliary = position });
+    }
+
+    void Builder::pushState(std::uint32_t array, Value value)
+    {
+        append({ .Code = Opcode::PushState, .DataType = m_Block.typeOf(value), .Operands = { value.Index }, .Immediate = array });
+    }
+
+    void Builder::popState(std::uint32_t array, std::uint32_t count)
+    {
+        append({ .Code = Opcode::PopState, .Immediate = array, .Auxiliary = count });
+    }
+
     Value Builder::extract(Type type, Value value, std::uint32_t offset, std::uint32_t width)
     {
         return append({ .Code = Opcode::Extract, .DataType = type, .Operands = { value.Index }, .Immediate = offset, .Auxiliary = width });

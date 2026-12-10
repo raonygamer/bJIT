@@ -88,6 +88,18 @@ namespace bjit::bil
         case Shape::SetStateAt:
             std::format_to(out, "{} {}[{}], {}", opcode.Name, arrayName(block, operation.Immediate), operand(0), operand(1));
             break;
+        case Shape::GetStateFromTop:
+            std::format_to(out, "{} {}[{}]", opcode.Name, arrayName(block, operation.Immediate), operation.Auxiliary);
+            break;
+        case Shape::SetStateFromTop:
+            std::format_to(out, "{} {}[{}], {}", opcode.Name, arrayName(block, operation.Immediate), operation.Auxiliary, operand(0));
+            break;
+        case Shape::PushState:
+            std::format_to(out, "{} {}, {}", opcode.Name, arrayName(block, operation.Immediate), operand(0));
+            break;
+        case Shape::PopState:
+            std::format_to(out, "{} {}, {}", opcode.Name, arrayName(block, operation.Immediate), operation.Auxiliary);
+            break;
         case Shape::Extract:
             typed(operation.DataType);
             std::format_to(out, " {}, {}, {}", operand(0), operation.Immediate, operation.Auxiliary);

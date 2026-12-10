@@ -772,6 +772,111 @@ namespace bjit::bil
             return instruction + 1;
         }
 
+        // A stack's operation. Immediate holds three offsets in the state, StackOffsetBits
+        // each: of the first entry's home, of the top's, and of the bits that say which
+        // entries hold a value. Auxiliary holds the position or the count in its low
+        // byte, the length less one in the next, and the stride above them.
+        constexpr unsigned StackOffsetBits = 20;
+        constexpr std::uint64_t StackOffsetLimit = std::uint64_t{ 1 } << StackOffsetBits;
+        constexpr std::uint32_t StackLengthLimit = 0x100;
+        constexpr std::uint32_t StackStrideLimit = 0x10000;
+
+        struct StackAccess
+        {
+            std::byte* First;
+            std::byte* Top;
+            std::byte* Held;
+            // The position from the top, or the count of entries.
+            std::uint32_t Given;
+            // An entry's number is taken modulo the length: with its bits under Mask.
+            std::uint32_t Mask;
+            std::uint32_t Stride;
+
+            std::uint32_t top() const noexcept
+            {
+                std::uint32_t top = 0;
+                std::memcpy(&top, Top, sizeof(top));
+                return top;
+            }
+
+            void setTop(std::uint32_t top) const noexcept
+            {
+                std::memcpy(Top, &top, sizeof(top));
+            }
+
+            // The number of the entry position entries from top.
+            std::uint32_t numberOf(std::uint32_t top, std::uint32_t position) const noexcept
+            {
+                return (top + position) & Mask;
+            }
+
+            std::byte* entry(std::uint32_t number) const noexcept
+            {
+                return First + static_cast<std::size_t>(number) * Stride;
+            }
+
+            void hold(std::uint32_t number, bool held) const noexcept
+            {
+                std::byte& byte = Held[number / 8];
+                const auto bit = std::byte{ 1 } << (number % 8);
+                byte = held ? (byte | bit) : (byte & ~bit);
+            }
+        };
+
+        StackAccess stackOf(const Instruction* instruction, const Frame& frame) noexcept
+        {
+            const std::uint64_t offsets = instruction->Immediate;
+            return {
+                .First = frame.State + (offsets & (StackOffsetLimit - 1)),
+                .Top = frame.State + ((offsets >> StackOffsetBits) & (StackOffsetLimit - 1)),
+                .Held = frame.State + ((offsets >> (2 * StackOffsetBits)) & (StackOffsetLimit - 1)),
+                .Given = instruction->Auxiliary & 0xFF,
+                .Mask = (instruction->Auxiliary >> 8) & 0xFF,
+                .Stride = instruction->Auxiliary >> 16
+            };
+        }
+
+        template <std::size_t Size>
+        const Instruction* getStateFromTop(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const StackAccess stack = stackOf(instruction, frame);
+            frame.Values[instruction->Result] = fromHome<Size>(stack.entry(stack.numberOf(stack.top(), stack.Given)));
+            return instruction + 1;
+        }
+
+        template <std::size_t Size>
+        const Instruction* setStateFromTop(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const StackAccess stack = stackOf(instruction, frame);
+            const std::uint32_t number = stack.numberOf(stack.top(), stack.Given);
+            toHome<Size>(stack.entry(number), frame.Values[instruction->Operands[0]]);
+            stack.hold(number, true);
+            return instruction + 1;
+        }
+
+        template <std::size_t Size>
+        const Instruction* pushState(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const StackAccess stack = stackOf(instruction, frame);
+            const std::uint32_t number = stack.numberOf(stack.top(), stack.Mask);
+            stack.setTop(number);
+            toHome<Size>(stack.entry(number), frame.Values[instruction->Operands[0]]);
+            stack.hold(number, true);
+            return instruction + 1;
+        }
+
+        const Instruction* popState(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const StackAccess stack = stackOf(instruction, frame);
+            const std::uint32_t top = stack.top();
+            for (std::uint32_t i = 0; i < stack.Given; i++)
+            {
+                stack.hold(stack.numberOf(top, i), false);
+            }
+            stack.setTop(stack.numberOf(top, stack.Given));
+            return instruction + 1;
+        }
+
         const Instruction* constant(const Instruction* instruction, Frame& frame) noexcept
         {
             frame.Values[instruction->Result] = { instruction->Immediate, 0 };
@@ -964,6 +1069,24 @@ namespace bjit::bil
             static constexpr Handler run = &setStateAt<Size>;
         };
 
+        template <std::size_t Size>
+        struct GetStateFromTop
+        {
+            static constexpr Handler run = &getStateFromTop<Size>;
+        };
+
+        template <std::size_t Size>
+        struct SetStateFromTop
+        {
+            static constexpr Handler run = &setStateFromTop<Size>;
+        };
+
+        template <std::size_t Size>
+        struct PushState
+        {
+            static constexpr Handler run = &pushState<Size>;
+        };
+
         HandlerTable makeHandlers() noexcept
         {
             HandlerTable table{};
@@ -975,6 +1098,10 @@ namespace bjit::bil
             table[at(Opcode::SetState)][at(Type::I1)] = &setStateBit;
             table[at(Opcode::GetStateAt)] = bySize<GetStateAt>();
             table[at(Opcode::SetStateAt)] = bySize<SetStateAt>();
+            table[at(Opcode::GetStateFromTop)] = bySize<GetStateFromTop>();
+            table[at(Opcode::SetStateFromTop)] = bySize<SetStateFromTop>();
+            table[at(Opcode::PushState)] = bySize<PushState>();
+            table[at(Opcode::PopState)] = every(&popState);
             table[at(Opcode::Extract)] = every(&extract);
             table[at(Opcode::Insert)] = every(&insert);
             table[at(Opcode::Add)] = integerRow<Binary<Add>>();
@@ -1098,6 +1225,24 @@ namespace bjit::bil
             return s_HandlerTable[at(operation.Code)][at(first.DataType)];
         }
 
+        // None where the layout's offsets, length or stride are more than an instruction
+        // holds.
+        Handler stackAccess(const Block& block, const Operation& operation, Instruction& instruction)
+        {
+            const StateLayout& layout = *block.Layout;
+            const SlotArray& array = *layout.arrayAt(static_cast<std::uint32_t>(operation.Immediate));
+            const Slot& first = layout.slot(array.First);
+            const std::uint64_t top = layout.slot(array.Top).Home.Offset;
+            const std::uint64_t held = layout.slot(array.Held).Home.Offset;
+            if (first.Home.Offset >= StackOffsetLimit || top >= StackOffsetLimit || held >= StackOffsetLimit || array.Length >= StackLengthLimit || array.Stride >= StackStrideLimit)
+            {
+                return nullptr;
+            }
+            instruction.Immediate = first.Home.Offset | (top << StackOffsetBits) | (held << (2 * StackOffsetBits));
+            instruction.Auxiliary = operation.Auxiliary | ((array.Length - 1) << 8) | (array.Stride << 16);
+            return s_HandlerTable[at(operation.Code)][at(first.DataType)];
+        }
+
         Handler bitField(const Block&, const Operation& operation, Instruction& instruction)
         {
             instruction.Immediate = lowBits(operation.Auxiliary);
@@ -1166,6 +1311,10 @@ namespace bjit::bil
             table[at(Opcode::SetState)] = &slotAccess;
             table[at(Opcode::GetStateAt)] = &slotArrayAccess;
             table[at(Opcode::SetStateAt)] = &slotArrayAccess;
+            for (const Opcode code : { Opcode::GetStateFromTop, Opcode::SetStateFromTop, Opcode::PushState, Opcode::PopState })
+            {
+                table[at(code)] = &stackAccess;
+            }
             table[at(Opcode::Extract)] = &bitField;
             table[at(Opcode::Insert)] = &bitField;
             table[at(Opcode::Truncate)] = &truncation;

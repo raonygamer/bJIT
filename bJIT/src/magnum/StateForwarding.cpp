@@ -152,6 +152,23 @@ namespace bjit::magnum
                     indexed.push_back({ .Array = array.First, .At = *form, .Value = operation.Operands[1] });
                 }
             }
+            else if (operation.Code == Opcode::SetStateFromTop || operation.Code == Opcode::PushState || operation.Code == Opcode::PopState)
+            {
+                // Which entry it writes the stack's top says, which the pass does not
+                // follow: any of the array's may be; the top and the bits that say which
+                // entries hold a value are others from here.
+                const bil::SlotArray& array = *block.Layout->arrayAt(slot);
+                forget(array.First, array.Length);
+                forgetIndexed(array.First);
+                for (const std::uint32_t changed : { array.Top, array.Held })
+                {
+                    known[changed] = Unknown;
+                    if (const bil::SlotArray* of = block.Layout->arrayOf(changed))
+                    {
+                        forgetIndexed(of->First);
+                    }
+                }
+            }
             else if (operation.Code == Opcode::Barrier || operation.Code == Opcode::Call || operation.Code == Opcode::CallIndirect)
             {
                 // A hook may read or change anything, and a call's return comes back to

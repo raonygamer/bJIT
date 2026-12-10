@@ -45,6 +45,7 @@ namespace bjit::magnum
         constexpr Opcode ImpureTable[] = {
             Opcode::GetState,
             Opcode::GetStateAt,
+            Opcode::GetStateFromTop,
             Opcode::Load,
             Opcode::AtomicRMW,
             Opcode::CmpXchg,
