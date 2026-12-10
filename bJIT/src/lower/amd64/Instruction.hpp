@@ -263,6 +263,9 @@ namespace bjit::lower::amd64
         // control word's rounding says, the rest of the register zero.
         WidenToFloat,
         NarrowFloat,
+        // Operand 0 becomes the f80 whose 80 bits the vector register operand 1's low
+        // ones are.
+        FloatOfBits,
         // Of the x87 stack, which Stacking makes those of. Memory operand 0's Width bits
         // are pushed, an f80 or an f32 or f64 made one; and the top is popped into them,
         // rounded to an f32 or f64 as the control word's rounding says.

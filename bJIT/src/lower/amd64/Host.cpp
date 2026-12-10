@@ -232,6 +232,7 @@ namespace bjit::lower::amd64
             { "storef80", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Float } },
             { "widenf80", 2, { W, R }, { 80 }, Leaves, { Reg, Reg }, false, { Float, Vector } },
             { "narrowf80", 2, { W, R }, { 0, 80 }, Leaves, { Reg, Reg }, false, { Vector, Float } },
+            { "bitsf80", 2, { W, R }, { 80 }, Leaves, { Reg, Reg }, false, { Float, Vector } },
             { "fld", 1, { R }, {}, Leaves, { Mem }, false, {}, 0, 1 },
             { "fstp", 1, { W }, {}, Leaves, { Mem }, false, {}, 1, 0 },
             { "faddp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },

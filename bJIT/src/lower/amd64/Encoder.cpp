@@ -206,6 +206,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdFld,
             x86::Inst::kIdFstp,
             x86::Inst::kIdFaddp,

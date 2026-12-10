@@ -1478,6 +1478,28 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::TruncateFloat), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // An f80 constant's bits made in a vector register, the significand its low 64
+        // and the sign and exponent the word above them, and the value those: nothing is
+        // computed, so it is the constant bit for bit.
+        void expandConstantFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            constexpr std::int64_t TopWord = 4;
+            if (!target.Wanted.Registered[index])
+            {
+                return;
+            }
+            const bil::Operation& operation = source.Code.Operations[index];
+            const std::uint32_t significand = target.Out.add(bil::Type::I64);
+            target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(significand, Access::Write), immediateOperand(static_cast<std::int64_t>(operation.Immediate)) }, index);
+            const std::uint32_t bits = target.Out.add(bil::Type::V128);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(bits, Access::Write), virtualOperand(significand, Access::Read) }, index);
+            const std::uint32_t top = target.Out.add(bil::Type::I32);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(top, Access::Write), immediateOperand(static_cast<std::int64_t>(operation.Auxiliary)) }, index);
+            target.Out.host(codeOf(Code::InsertWord), HalfWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(top, Access::Read), immediateOperand(TopWord) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::FloatOfBits), VectorWidth, { virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read) }, index);
+        }
+
         // The float types the x87 exchanges with memory beside its own.
         constexpr bil::TypeMask NarrowFloatTypeMask = bil::maskOf(bil::Type::F32) | bil::maskOf(bil::Type::F64);
 
@@ -1572,7 +1594,8 @@ namespace bjit::lower::amd64
 
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
-            { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector }
+            { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector },
+            { "f80 bits", SixInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandConstantFloat }
         };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },

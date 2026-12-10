@@ -216,6 +216,20 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // The register stored whole to the value's slot, whose first 10 bytes are the
+            // value then: nothing of the stack's.
+            bool ofBits(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isSlot(to) || !isVector(from))
+                {
+                    return false;
+                }
+                m_Out.host(codeOf(Code::StoreVector), instruction.Width, { slotOperand(to.Slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
             using Expansion = bool (PlainStacking::*)(const Instruction&);
 
             // What each instruction of x87 values becomes, by its code: none for every
@@ -238,6 +252,7 @@ namespace bjit::lower::amd64
                 table[codeOf(Code::StoreFloat)] = &PlainStacking::store;
                 table[codeOf(Code::WidenToFloat)] = &PlainStacking::widen;
                 table[codeOf(Code::NarrowFloat)] = &PlainStacking::narrow;
+                table[codeOf(Code::FloatOfBits)] = &PlainStacking::ofBits;
                 return table;
             }
 

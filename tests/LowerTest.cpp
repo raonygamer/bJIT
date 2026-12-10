@@ -1584,7 +1584,7 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
         });
 
-        const TestCase s_FloatWidthFormsAgree("amd64's forms of an f80 made an f32 and an f64 and of those made an f80 leave what the interpreter leaves, in every rounding the guest's control word asks for", []
+        const TestCase s_FloatWidthFormsAgree("amd64's forms of an f80 made an f32 and an f64 and of those made an f80, and of an f80 constant, leave what the interpreter leaves, in every rounding the guest's control word asks for", []
         {
             BothWays both;
             ThreadContext start = startingState();
@@ -1641,6 +1641,9 @@ namespace bjit::tests
             const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
             b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }));
             b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control }));
+            // Registers 4 and 5 become constants bit for bit: pi, and a signaling NaN.
+            b.setStateAt(lift::slots::FPR, at(4), b.constant80(0xC90FDAA22168C235, 0x4000));
+            b.setStateAt(lift::slots::FPR, at(5), b.constant80(0xA000000000005678, 0xFFFF));
             b.jump(0x12000);
             BJIT_CHECK(bil::verify(block));
             std::uint32_t failures = 0;
