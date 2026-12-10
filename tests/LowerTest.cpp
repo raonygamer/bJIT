@@ -1584,6 +1584,82 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
         });
 
+        const TestCase s_FloatWidthFormsAgree("amd64's forms of an f80 made an f32 and an f64 and of those made an f80 leave what the interpreter leaves, in every rounding the guest's control word asks for", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            struct Float
+            {
+                std::uint64_t Significand;
+                std::uint16_t Top;
+            };
+            // Zeros, one, a third, values halfway between two f32s and two f64s, ones past
+            // each type's greatest and within and below its denormals, an f80 denormal,
+            // the infinities and NaNs.
+            constexpr std::array<Float, 17> FloatTable = { {
+                { 0, 0 },
+                { 0, 0x8000 },
+                { 0x8000000000000000, 0x3FFF },
+                { 0xAAAAAAAAAAAAAAAB, 0xBFFD },
+                { 0x8000008000000000, 0x3FFF },
+                { 0x8000000000000400, 0x3FFF },
+                { 0xFFFFFFFFFFFFFFFF, 0x407E },
+                { 0x8000000000000000, 0x7FFE },
+                { 0xC000000000000000, 0x3F6A },
+                { 0xC000000000000000, 0xBF69 },
+                { 0xC000000000000001, 0x3BCD },
+                { 0x8000000000000000, 0x3BCB },
+                { 0x0000000000000001, 0x0000 },
+                { 0x8000000000000000, 0x7FFF },
+                { 0x8000000000000000, 0xFFFF },
+                { 0xC000000000001234, 0x7FFF },
+                { 0xA000000000005678, 0xFFFF },
+            } };
+            // An f32's bits and an f64's: zeros, one, the least denormal and the greatest
+            // value, an infinity, a quiet NaN and a signaling one.
+            constexpr std::array<std::uint32_t, 8> SingleTable = { 0x00000000, 0x80000000, 0x3F800000, 0x00000001, 0x7F7FFFFF, 0xFF800000, 0x7FC01234, 0xFFA05678 };
+            constexpr std::array<std::uint64_t, 8> DoubleTable = { 0x0000000000000000, 0x8000000000000000, 0x3FF0000000000000, 0x0000000000000001, 0x7FEFFFFFFFFFFFFF, 0xFFF0000000000000, 0x7FF8000000001234, 0xFFF4000000005678 };
+            // The roundings, and one with a precision of 24 bits, which narrowing does not
+            // go by.
+            constexpr std::array<std::uint16_t, 5> ControlTable = { 0x037F, 0x077F, 0x0B7F, 0x0F7F, 0x007F };
+            // The two bitcasts, which no form takes.
+            constexpr std::uint32_t Bitcasts = 2;
+            // Of register 0: XMM1's low lane becomes it as an f32, and MM0 it as an f64.
+            // Registers 2 and 3 become XMM0's low lane and MM1's f64.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const auto at = [&](std::uint64_t number)
+            {
+                return b.constant(bil::Type::I32, number);
+            };
+            const bil::Value value = b.getStateAt(lift::slots::FPR, at(0));
+            const bil::Value control = b.getState(lift::slots::FPUControl);
+            const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { value, control });
+            b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+            b.setState(lift::slots::MM, b.convert(bil::Opcode::Bitcast, bil::Type::I64, b.emit(bil::Opcode::FConvert, bil::Type::F64, { value, control })));
+            const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }));
+            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control }));
+            b.jump(0x12000);
+            BJIT_CHECK(bil::verify(block));
+            std::uint32_t failures = 0;
+            std::uint32_t run = 0;
+            for (const std::uint16_t word : ControlTable)
+            {
+                start.FPUControl = word;
+                for (const Float& from : FloatTable)
+                {
+                    setFloat(start, 0, from.Significand, from.Top);
+                    std::memcpy(&start.XMM[0][0], &SingleTable[run % SingleTable.size()], sizeof(std::uint32_t));
+                    start.MM[1] = DoubleTable[run % DoubleTable.size()];
+                    run++;
+                    failures += both.agree(block, start, amd64::forms(), Bitcasts) ? 0 : 1;
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
         const TestCase s_PackedFormsAgree("amd64's forms of f32 lanes' arithmetic, lesser and greater, and a v128's bits leave what the interpreter leaves, in every rounding the guest's MXCSR asks for", []
         {
             BothWays both;
@@ -2623,7 +2699,7 @@ namespace bjit::tests
             BJIT_CHECK(both.agree(device, start, amd64::forms(), AllFormed + 1));
         });
 
-        const TestCase s_VectorMemoryFormsAgree("amd64's forms of f32 and v128 loads and stores, and of a v128's i32 and i64 lanes, leave what the interpreter leaves, memory and marks too", []
+        const TestCase s_VectorMemoryFormsAgree("amd64's forms of f32, f64 and v128 loads and stores, and of a v128's i32 and i64 lanes, leave what the interpreter leaves, memory and marks too", []
         {
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
@@ -2688,6 +2764,11 @@ namespace bjit::tests
                     run([&](bil::Builder& b, bil::Value address)
                     {
                         b.store(address, b.getState(lift::slots::XMM), ordering);
+                    }, offset);
+                    // An f64 loaded, and stored 5 bytes on.
+                    run([&](bil::Builder& b, bil::Value address)
+                    {
+                        b.store(b.binary(bil::Opcode::Add, address, b.constant(bil::Type::I32, 5)), b.load(bil::Type::F64, address, ordering), ordering);
                     }, offset);
                     run([&](bil::Builder& b, bil::Value address)
                     {

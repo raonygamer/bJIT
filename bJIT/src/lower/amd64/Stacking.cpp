@@ -15,6 +15,8 @@ namespace bjit::lower::amd64
     {
         // The bits of an f80, which the stack's pushes and pops of one are of.
         constexpr std::uint8_t FloatWidth = 80;
+        // The bits of an f32, the narrower of the two the stack exchanges with memory.
+        constexpr std::uint8_t SingleWidth = 32;
         // Of the stack's instructions that name no operand.
         constexpr std::uint8_t NoWidth = 0;
         // Of Stacking's own slot: none yet.
@@ -28,6 +30,11 @@ namespace bjit::lower::amd64
         bool isGeneral(const Operand& operand) noexcept
         {
             return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::General;
+        }
+
+        bool isVector(const Operand& operand) noexcept
+        {
+            return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::Vector;
         }
 
         // Makes the stack's instructions of one block's instructions of x87 values.
@@ -176,6 +183,39 @@ namespace bjit::lower::amd64
                 return true;
             }
 
+            // The f32 or f64 stored to the slot of the value it becomes, pushed from
+            // there, and popped into the slot as that value.
+            bool widen(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isSlot(to) || !isVector(from))
+                {
+                    return false;
+                }
+                m_Out.host(codeOf(instruction.Width == SingleWidth ? Code::StoreSingle : Code::StoreDouble), instruction.Width, { slotOperand(to.Slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(codeOf(Code::PushFloat), instruction.Width, { slotOperand(to.Slot, Access::Read) }, instruction.Operation);
+                pop(to.Slot, instruction.Operation);
+                return true;
+            }
+
+            // The value pushed, popped as an f32 or an f64 into Stacking's slot, and the
+            // register loaded from there.
+            bool narrow(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[0];
+                const Operand& from = instruction.Operands[1];
+                if (!isVector(to) || !isSlot(from))
+                {
+                    return false;
+                }
+                const std::uint32_t held = scratch();
+                push(from.Slot, instruction.Operation);
+                m_Out.host(codeOf(Code::PopFloat), instruction.Width, { slotOperand(held, Access::Write) }, instruction.Operation);
+                m_Out.host(codeOf(instruction.Width == SingleWidth ? Code::LoadSingle : Code::LoadDouble), instruction.Width, { hostOperand(to.Host, Access::Write), slotOperand(held, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
             using Expansion = bool (PlainStacking::*)(const Instruction&);
 
             // What each instruction of x87 values becomes, by its code: none for every
@@ -196,6 +236,8 @@ namespace bjit::lower::amd64
                 table[codeOf(Code::CompareFloats)] = &PlainStacking::compare;
                 table[codeOf(Code::LoadFloat)] = &PlainStacking::load;
                 table[codeOf(Code::StoreFloat)] = &PlainStacking::store;
+                table[codeOf(Code::WidenToFloat)] = &PlainStacking::widen;
+                table[codeOf(Code::NarrowFloat)] = &PlainStacking::narrow;
                 return table;
             }
 

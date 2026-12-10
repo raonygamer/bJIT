@@ -107,6 +107,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdCvttss2si,
             x86::Inst::kIdMovss,
             x86::Inst::kIdMovss,
+            x86::Inst::kIdMovsd,
+            x86::Inst::kIdMovsd,
             x86::Inst::kIdMovups,
             x86::Inst::kIdMovups,
             x86::Inst::kIdMovd,
@@ -189,6 +191,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdCvtps2dq,
             x86::Inst::kIdCvttps2dq,
             // Those of x87 values have no encoding: Stacking leaves none.
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,

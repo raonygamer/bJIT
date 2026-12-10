@@ -1478,6 +1478,40 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::TruncateFloat), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // The float types the x87 exchanges with memory beside its own.
+        constexpr bil::TypeMask NarrowFloatTypeMask = bil::maskOf(bil::Type::F32) | bil::maskOf(bil::Type::F64);
+
+        // Whether it makes an f80 of an f32 or an f64: every one is an f80 exactly,
+        // whatever the environment, and fld makes a NaN quiet as bIL does.
+        bool widensToFloat(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[index].DataType == bil::Type::F80 && bil::isIn(operandType(source, index, 0), NarrowFloatTypeMask);
+        }
+
+        void expandWidenToFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 0)));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::WidenToFloat), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // Whether it makes an f32 or an f64 of an f80, rounded as the guest's control
+        // word as it is there says, the environment: fstp rounds by the host's control
+        // word, which then holds the guest's.
+        bool narrowsFloat(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operandType(source, index, 0) == bil::Type::F80 && bil::isIn(operation.DataType, NarrowFloatTypeMask) && isControlAt(source, source.Target.FloatControl.Register, operation.Operands[1], index);
+        }
+
+        void expandNarrowFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::NarrowFloat), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
         // The bytes of an f80, which its home's first are.
         constexpr std::uint8_t FloatSize = FloatWidth / 8;
 
@@ -1709,6 +1743,10 @@ namespace bjit::lower::amd64
         };
         constexpr Form FNegFormTable[] = { { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> } };
         constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> } };
+        constexpr Form FConvertFormTable[] = {
+            { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
+            { "x87 fstp", ThreeInstructions, &narrowsFloat, &expandNarrowFloat }
+        };
         constexpr Form FRoundFormTable[] = { { "x87 rndint", ThreeInstructions, &roundsFloatByControl, &expandRoundFloat } };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
@@ -1730,11 +1768,13 @@ namespace bjit::lower::amd64
         constexpr Form LoadFormTable[] = {
             { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad },
             { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle> },
+            { "movsd from guest", OneInstruction, &accessesGuest<bil::Type::F64>, &expandLoadVector<Code::LoadDouble> },
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector> }
         };
         constexpr Form StoreFormTable[] = {
             { "mov to guest, marks", ThirteenInstructions, &accessesGuestInteger, &expandStore, NoConditionRead, ConditionLeft::None, &storeImmediates },
             { "movss to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::F32>, &expandStoreVector<Code::StoreSingle> },
+            { "movsd to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::F64>, &expandStoreVector<Code::StoreDouble> },
             { "movups to guest, marks", ThirteenInstructions, &accessesGuest<bil::Type::V128>, &expandStoreVector<Code::StoreVector> }
         };
         constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
@@ -1890,6 +1930,7 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FNeg) = FNegFormTable;
             at(bil::Opcode::FAbs) = FAbsFormTable;
             at(bil::Opcode::FRound) = FRoundFormTable;
+            at(bil::Opcode::FConvert) = FConvertFormTable;
             at(bil::Opcode::GetStateAt) = GetStateAtFormTable;
             at(bil::Opcode::SetStateAt) = SetStateAtFormTable;
             at(bil::Opcode::IntToFloat) = IntToFloatFormTable;

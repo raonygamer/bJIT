@@ -95,6 +95,9 @@ namespace bjit::lower::amd64
         // rest of it zero; and the memory operand 0 becomes operand 1's low 32 bits.
         LoadSingle,
         StoreSingle,
+        // The same of 8 bytes and the register's low 64 bits, an f64.
+        LoadDouble,
+        StoreDouble,
         // The same of all 16 bytes, at any address.
         LoadVector,
         StoreVector,
@@ -254,6 +257,12 @@ namespace bjit::lower::amd64
         // operand 0 become operand 1.
         LoadFloat,
         StoreFloat,
+        // Operand 0 becomes the vector register operand 1's low Width bits, an f32 or an
+        // f64, which every f80 holds exactly, a NaN made quiet; and the vector register
+        // operand 0 becomes operand 1 as an f32 or an f64 of Width bits, rounded as the
+        // control word's rounding says, the rest of the register zero.
+        WidenToFloat,
+        NarrowFloat,
         // Of the x87 stack, which Stacking makes those of. Memory operand 0's Width bits
         // are pushed, an f80 or an f32 or f64 made one; and the top is popped into them,
         // rounded to an f32 or f64 as the control word's rounding says.
