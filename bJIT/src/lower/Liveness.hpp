@@ -74,6 +74,8 @@ namespace bjit::lower
     };
 
     // The liveness of the block's registers and of the host's homes in it, at any stage
-    // before the block is placed.
-    Liveness liveness(const Block& block, const Host& host);
+    // before the block is placed. With stopped, a fault's landing needs nothing of the
+    // homes: the fault stops its thread with the guest's state as it is found there, see
+    // LoweringOptimization::Found.
+    Liveness liveness(const Block& block, const Host& host, bool stopped = false);
 }

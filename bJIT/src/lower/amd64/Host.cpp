@@ -158,6 +158,8 @@ namespace bjit::lower::amd64
             { "punpcklqdq", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             // pxor of the register with itself, which the encoder names twice.
             { "pxor", 1, { W }, {}, Leaves, { Reg }, false, { Vector } },
+            // xor of the register with itself, which the encoder names twice.
+            { "xor", 1, { W }, {}, Writes, { Reg } },
             { "addps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "subps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "mulps", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },

@@ -38,6 +38,8 @@ namespace
         std::size_t Limit = 0;
         // Blocks to write whole, besides the heaviest.
         std::vector<bjit::Address> Shown;
+        // Where the shown blocks' translations are dumped, stage by stage.
+        std::optional<std::filesystem::path> Dump;
     };
 
     // Each guest address a line names as guest_XXXXXXXX or 0xXXXXXXXX, with the
@@ -335,6 +337,10 @@ namespace
                     addresses = comma == std::string_view::npos ? std::string_view() : addresses.substr(comma + 1);
                 }
             }
+            else if (const auto dump = value("--dump"))
+            {
+                options.Dump = *dump;
+            }
             else if (const auto limit = value("--limit"))
             {
                 options.Limit = std::strtoull(std::string(*limit).c_str(), nullptr, 10);
@@ -527,6 +533,11 @@ namespace
         TallyMap edges;
         TallyMap shapes;
         TallyMap failures;
+        // Of the blocks larger than direct's: the shape each is most larger by, and the
+        // shapes whose excess alone is the block's.
+        std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> blockers;
+        std::map<std::string, bjit::Address> blockerExamples;
+        std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> blockerBytes;
         std::map<std::string, std::pair<std::uint64_t, double>> residence;
         std::uint64_t loweredBytes = 0;
         std::uint64_t directBytes = 0;
@@ -618,6 +629,55 @@ namespace
                 if (!operation.Form.empty())
                 {
                     forms[std::string(operation.Form)].LoweredBytes += host.Bytes;
+                }
+            }
+            if (lowered.InstructionCount == block.Instructions.size() && lowered.Bytes > block.Direct.Bytes)
+            {
+                std::map<std::string, std::int64_t> excessOf;
+                std::int64_t attributedLowered = 0;
+                std::int64_t attributedDirect = 0;
+                for (const bjit::SurveyedInstruction& instruction : block.Instructions)
+                {
+                    const auto at = static_cast<std::int64_t>(loweredAt[instruction.At]);
+                    excessOf[shapeOf(instruction.Text)] += at - static_cast<std::int64_t>(instruction.DirectBytes);
+                    attributedLowered += at;
+                    attributedDirect += instruction.DirectBytes;
+                }
+                // The zeros after the last instruction, to where the next block starts: direct
+                // counts its with its last instruction.
+                const auto padding = [](std::span<const std::uint8_t> code)
+                {
+                    return static_cast<std::int64_t>(std::ranges::find_if(code.rbegin(), code.rend(), [](std::uint8_t byte)
+                    {
+                        return byte != 0;
+                    }) - code.rbegin());
+                };
+                const std::int64_t loweredPadding = padding(lowered.Code);
+                const std::int64_t directPadding = padding(block.Direct.Code);
+                excessOf["(padding)"] += loweredPadding - directPadding;
+                if (!block.Instructions.empty())
+                {
+                    excessOf[shapeOf(block.Instructions.back().Text)] += directPadding;
+                }
+                excessOf["(edges)"] += (static_cast<std::int64_t>(lowered.Bytes) - attributedLowered - loweredPadding) - (static_cast<std::int64_t>(block.Direct.Bytes) - attributedDirect);
+                const auto excess = static_cast<std::int64_t>(lowered.Bytes - block.Direct.Bytes);
+                const auto worst = std::ranges::max_element(excessOf, {}, [](const auto& entry)
+                {
+                    return entry.second;
+                });
+                blockers[worst->first].first++;
+                blockerExamples.try_emplace(worst->first, block.Entry);
+                for (const auto& [shape, by] : excessOf)
+                {
+                    if (by >= excess)
+                    {
+                        blockers[shape].second++;
+                    }
+                    if (by > 0)
+                    {
+                        blockerBytes[shape].first++;
+                        blockerBytes[shape].second += static_cast<std::uint64_t>(by);
+                    }
                 }
             }
             for (const bjit::SurveyedInstruction& instruction : block.Instructions)
@@ -726,6 +786,21 @@ namespace
         table("edges.md", edges, "host instruction of no operation", true, false, "");
         table("shapes.md", shapes, "guest instruction", true, true, "forms");
         table("failures.md", failures, "lowering failure", false, false, "");
+        {
+            std::vector<std::pair<std::string, std::pair<std::uint64_t, std::uint64_t>>> order(blockers.begin(), blockers.end());
+            std::ranges::stable_sort(order, [](const auto& a, const auto& b)
+            {
+                return a.second.second > b.second.second || (a.second.second == b.second.second && a.second.first > b.second.first);
+            });
+            std::ofstream out(folder / "blockers.md");
+            std::println(out, "| guest instruction | larger blocks most by it | larger blocks by it alone | larger blocks with it larger | its excess B | example |");
+            std::println(out, "| --- | ---: | ---: | ---: | ---: | --- |");
+            for (const auto& [shape, counts] : order)
+            {
+                const auto bytes = blockerBytes[shape];
+                std::println(out, "| {} | {} | {} | {} | {} | 0x{:08X} |", shape, counts.first, counts.second, bytes.first, bytes.second, blockerExamples.contains(shape) ? blockerExamples[shape] : 0);
+            }
+        }
 
         // The heaviest blocks, whole.
         std::vector<std::size_t> order(census.Blocks.size());
@@ -790,6 +865,7 @@ int main(int argc, char** argv)
             std::println("usage: bJITCensus <default.xbe> [--entries=FILE]... [--weights=FILE] [--out=FOLDER] [--without=NAME,...] [--limit=N] [--show=ADDRESS,...]");
             std::println("  --entries   addresses as guest_XXXXXXXX or 0xXXXXXXXX, a perf map's for one");
             std::println("  --weights   perf report lines: a percentage and a guest_XXXXXXXX symbol");
+            std::println("  --dump      a folder the shown blocks' translations are dumped to, stage by stage");
             return EXIT_FAILURE;
         }
         bjit::Recompiler recompiler;
@@ -837,6 +913,24 @@ int main(int argc, char** argv)
         weigh(census, weights);
         const std::size_t failing = write(census, options.Out, options.Weights.has_value(), options.Shown);
         std::println("census: {} blocks, {} unreadable, {} failing, written to {}", census.Blocks.size(), census.Unreadable, failing, options.Out.string());
+        if (options.Dump)
+        {
+            if (auto dumping = recompiler.setTranslationDump(*options.Dump); !dumping)
+            {
+                std::println(stderr, "bJITCensus: {}", dumping.error().Message);
+                return EXIT_FAILURE;
+            }
+            for (const bjit::BlockSurvey& block : census.Blocks)
+            {
+                if (std::ranges::any_of(block.Instructions, [&](const bjit::SurveyedInstruction& instruction)
+                {
+                    return std::ranges::contains(options.Shown, instruction.At);
+                }))
+                {
+                    (void)recompiler.survey(block.Entry);
+                }
+            }
+        }
         if (failing != 0)
         {
             std::println("census: FAIL");

@@ -36,6 +36,7 @@
 #include <deque>
 #include <expected>
 #include <format>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <vector>
@@ -2258,6 +2259,16 @@ namespace bjit
                     surveyLowering(*survey, segment.lowered(), *segment.Lowering, std::span(encoding.Offsets).subspan(from, count), std::span(encoding.Ends).subspan(from, count));
                 }
                 from += count;
+            }
+            // The code kept off the way the block goes on is after the last instruction's,
+            // and counted with it, as the direct translator's survey counts its own.
+            const auto last = std::ranges::find_if(survey->HostInstructions.rbegin(), survey->HostInstructions.rend(), [](const SurveyedHostInstruction& host)
+            {
+                return host.Operation != NoSurveyedOperation;
+            });
+            if (last != survey->HostInstructions.rend())
+            {
+                last->Bytes += std::accumulate(encoding.OffWayBytes.begin(), encoding.OffWayBytes.end(), std::uint32_t{ 0 });
             }
         }
         return block;

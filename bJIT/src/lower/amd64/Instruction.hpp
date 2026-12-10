@@ -114,6 +114,9 @@ namespace bjit::lower::amd64
         UnpackLowQuadwords,
         // Operand 0 becomes zero.
         ZeroVector,
+        // The general register operand 0 becomes zero, and the flags those of a xor of
+        // it with itself.
+        Zero,
         // Each of operand 0's four f32 lanes becomes it and operand 1's added and so on,
         // and operand 1's square root, rounded as MXCSR says.
         AddSingleLanes,

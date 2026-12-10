@@ -154,7 +154,7 @@ namespace bjit::lower
         }
     }
 
-    Liveness liveness(const Block& block, const Host& host)
+    Liveness liveness(const Block& block, const Host& host, bool stopped)
     {
         const std::size_t count = block.Instructions.size();
         Liveness found{ .LastRead = lastReads(block), .HomesAfter = std::vector<std::uint64_t>(count, 0), .AtLabel = {}, .LabelWords = 0 };
@@ -193,9 +193,10 @@ namespace bjit::lower
             if (instruction.Kind == InstructionKind::Exit)
             {
                 // The next block is entered with every home where the exit is by a
-                // linked jump, to a computed address, by a call or a return; any other
-                // leaves by the context.
-                read = instruction.Exit == ExitCode::Linked || instruction.Exit == ExitCode::Indirect || instruction.Exit >= ExitCode::Call ? every : 0;
+                // linked jump, to a computed address, by a call or a return, and a fault's
+                // landing stores them, but where stopped; any other leaves by the context.
+                const bool stops = stopped && instruction.Exit == ExitCode::Faulted;
+                read = !stops && (instruction.Exit == ExitCode::Linked || instruction.Exit == ExitCode::Indirect || instruction.Exit >= ExitCode::Call) ? every : 0;
                 // Nothing after an exit always taken is on its way.
                 if (instruction.Condition == ExitCondition::Always)
                 {

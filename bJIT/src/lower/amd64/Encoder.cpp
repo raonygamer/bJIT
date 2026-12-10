@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace bjit::lower::amd64
 {
@@ -119,6 +120,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMovq,
             x86::Inst::kIdPunpcklqdq,
             x86::Inst::kIdPxor,
+            x86::Inst::kIdXor,
             x86::Inst::kIdAddps,
             x86::Inst::kIdSubps,
             x86::Inst::kIdMulps,
@@ -417,6 +419,7 @@ namespace bjit::lower::amd64
                 {
                     m_Starts.assign(lowering.Code.Instructions.size(), 0);
                     m_Ends.assign(lowering.Code.Instructions.size(), 0);
+                    m_OffWayBytes.assign(lowering.Code.Instructions.size(), 0);
                 }
             }
 
@@ -441,9 +444,14 @@ namespace bjit::lower::amd64
             std::optional<Failure> cold()
             {
                 const std::vector<Instruction>& instructions = m_Lowering.Code.Instructions;
-                for (const std::function<void()>& deferred : m_Cold)
+                for (const auto& [index, deferred] : m_Cold)
                 {
+                    const std::uint32_t start = offset();
                     deferred();
+                    if (m_Environment.Offsets)
+                    {
+                        m_OffWayBytes[index] += offset() - start;
+                    }
                 }
                 if (continues())
                 {
@@ -466,6 +474,7 @@ namespace bjit::lower::amd64
                 {
                     m_Out.Offsets.insert(m_Out.Offsets.end(), m_Starts.begin(), m_Starts.end());
                     m_Out.Ends.insert(m_Out.Ends.end(), m_Ends.begin(), m_Ends.end());
+                    m_Out.OffWayBytes.insert(m_Out.OffWayBytes.end(), m_OffWayBytes.begin(), m_OffWayBytes.end());
                 }
                 // The labels that instructions named are bound by now.
                 for (std::uint32_t label = 0; label < m_Labels.size(); label++)
@@ -1037,7 +1046,7 @@ namespace bjit::lower::amd64
             {
                 if (continues())
                 {
-                    m_Cold.push_back(std::move(code));
+                    m_Cold.emplace_back(static_cast<std::uint32_t>(m_Index), std::move(code));
                     return;
                 }
                 code();
@@ -1606,10 +1615,10 @@ namespace bjit::lower::amd64
                     encoded = x86::Inst::kIdCqo;
                 }
                 const std::uint32_t start = offset();
-                // The one whose encoding names its one operand twice: a register cleared
-                // by itself.
+                // The ones whose encodings name their one operand twice: a register
+                // cleared by itself.
                 std::uint32_t count = instruction.OperandCount;
-                if (instruction.Code == codeOf(Code::ZeroVector) && count == 1)
+                if ((instruction.Code == codeOf(Code::ZeroVector) || instruction.Code == codeOf(Code::Zero)) && count == 1)
                 {
                     operands[count++] = operands[0];
                 }
@@ -1766,12 +1775,13 @@ namespace bjit::lower::amd64
             std::size_t m_Continuing = NoContinuing;
             // What the exits keep off the way the code goes on, to go after every
             // segment's own code.
-            std::vector<std::function<void()>> m_Cold;
+            std::vector<std::pair<std::uint32_t, std::function<void()>>> m_Cold;
             // The first of the block's guarded accesses in Encoding::Accesses.
             std::size_t m_AccessesFrom = 0;
             // Where each instruction's code starts and ends, where offsets are asked for.
             std::vector<std::uint32_t> m_Starts;
             std::vector<std::uint32_t> m_Ends;
+            std::vector<std::uint32_t> m_OffWayBytes;
         };
     }
 

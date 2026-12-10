@@ -204,8 +204,12 @@ namespace bjit
         // A fault stops its thread with the guest's state as it is found: where the
         // status flags the context has are stale there, they become the host's flags as
         // the access found them, so no access needs the guest's own standing, nor the
-        // block to keep those it was entered with for its accesses. Without it, an
-        // access has the status standing in the host's flags, restored where needed.
+        // block to keep those it was entered with for its accesses; and the guest's
+        // registers are what their homes hold, so a value may be in a home before an
+        // access the guest's instruction order has it written after, as the direct
+        // translator's PUSH writes ESP before its store. Without it, an access has the
+        // status standing in the host's flags, restored where needed, and every home the
+        // guest's value there.
         Found = 1u << 17,
         // An access's address, a register plus constants or a register shifted left by
         // 1 to 3 bits plus constants, folded into its addressing, which wraps at 4 GB as

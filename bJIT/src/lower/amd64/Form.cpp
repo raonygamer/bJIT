@@ -972,19 +972,21 @@ namespace bjit::lower::amd64
             // An and whose value only the flags of it are read of: test, which writes no
             // register.
             const bool tests = Instruction == Code::And && fused && !stepped && !offset && !readElsewhere(source, index, fused->Later);
+            // A value with itself is the result with itself, its copy: the value is read
+            // no more where nothing after reads it, and the result may be where it is, as
+            // XOR EAX, EAX. Xored with or less itself, it is zero whatever it is: the
+            // result alone, cleared, with the flags a subtraction leaves too.
+            const bool itself = !offset && !tests && first.Kind == OperandKind::Virtual && second.Kind == OperandKind::Virtual && first.Virtual == second.Virtual;
+            const bool zeroes = itself && !stepped && (Instruction == Code::Xor || Instruction == Code::Sub);
+            const Operand other = itself ? virtualOperand(result, Access::Read) : second;
             if (offset && folded.Displacement != 0)
             {
                 target.Out.host(codeOf(Code::AddAddressImmediate), HalfWidth, { virtualOperand(result, Access::Write), first, immediateOperand(folded.Displacement) }, index);
             }
-            else if (!tests)
+            else if (!tests && !zeroes)
             {
                 target.Out.copy(virtualOperand(result, Access::Write), first, index);
             }
-            // A value with itself is the result with itself, its copy: the value is read
-            // no more where nothing after reads it, and the result may be where it is, as
-            // XOR EAX, EAX.
-            const bool itself = !offset && !tests && first.Kind == OperandKind::Virtual && second.Kind == OperandKind::Virtual && first.Virtual == second.Virtual;
-            const Operand other = itself ? virtualOperand(result, Access::Read) : second;
             std::uint32_t flags = fused ? fusedRegister(*fused, target) : NoRegister;
             if (flags == NoRegister && conditionCount != 0)
             {
@@ -998,6 +1000,14 @@ namespace bjit::lower::amd64
             else if (tests)
             {
                 target.Out.leaving(flags, codeOf(Code::Test), width, { first, second }, index);
+            }
+            else if (zeroes && flags != NoRegister)
+            {
+                target.Out.leaving(flags, codeOf(Code::Zero), HalfWidth, { virtualOperand(result, Access::Write) }, index);
+            }
+            else if (zeroes)
+            {
+                target.Out.host(codeOf(Code::Zero), HalfWidth, { virtualOperand(result, Access::Write) }, index);
             }
             else if (flags != NoRegister)
             {
@@ -1019,7 +1029,7 @@ namespace bjit::lower::amd64
                     target.Out.truth(flags, conditionOf(holds), made);
                 }
             }
-            if (Carries && !fused)
+            if (Carries && !fused && !zeroes)
             {
                 narrow(target.Out, result, type, index);
             }

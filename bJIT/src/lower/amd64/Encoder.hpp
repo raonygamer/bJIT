@@ -74,10 +74,12 @@ namespace bjit::lower::amd64
         // Each read of the host's stack below where the code goes on, in order.
         std::vector<StackProbe> Probes;
         // Where EncoderEnvironment::Offsets asks for them: where each of the lowerings'
-        // instructions starts and ends, in the segments' order, and of the frames' code and
-        // the code that leaves as recorded, how many bytes.
+        // instructions starts and ends, in the segments' order, how many bytes of the code
+        // kept off the way the block goes on each has, and of the frames' code and the code
+        // that leaves as recorded, how many bytes.
         std::vector<std::uint32_t> Offsets;
         std::vector<std::uint32_t> Ends;
+        std::vector<std::uint32_t> OffWayBytes;
         std::uint32_t FrameBytes = 0;
         std::uint32_t LeaveBytes = 0;
     };

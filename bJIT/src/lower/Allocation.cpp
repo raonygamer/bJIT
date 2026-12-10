@@ -405,7 +405,8 @@ namespace bjit::lower
 
             // The home the register's value goes to, where the instruction may write the
             // register there: the first copy of it after the instruction is to a home
-            // that may be a virtual register, Liveness has the home free from the
+            // that may be a virtual register, or to a register that it is read last by,
+            // whose first copy is so in turn, Liveness has the home free from the
             // instruction to that copy, and the instruction does not need the home after
             // it writes it: it does not name the home, and no other virtual register still
             // read is the home; or it only writes the register, and only reads the home
@@ -420,28 +421,46 @@ namespace bjit::lower
                 {
                     return std::nullopt;
                 }
-                std::uint32_t copied = m_Index + 1;
-                for (; copied <= last; copied++)
+                // The first copy of it, or of what it is copied to last, and so on.
+                std::uint32_t copied = m_Index;
+                std::uint32_t copiedReg = reg;
+                for (;;)
                 {
-                    const Instruction& read = m_From.Instructions[copied];
-                    if (read.Kind == InstructionKind::Copy && read.Operands[1].Kind == OperandKind::Virtual && read.Operands[1].Virtual == reg)
+                    const std::uint32_t copiedLast = m_Liveness.LastRead[copiedReg];
+                    if (copiedLast == NeverRead || copiedLast <= copied)
+                    {
+                        return std::nullopt;
+                    }
+                    std::uint32_t at = copied + 1;
+                    for (; at <= copiedLast; at++)
+                    {
+                        const Instruction& read = m_From.Instructions[at];
+                        if (read.Kind == InstructionKind::Copy && read.Operands[1].Kind == OperandKind::Virtual && read.Operands[1].Virtual == copiedReg)
+                        {
+                            break;
+                        }
+                    }
+                    if (at > copiedLast)
+                    {
+                        return std::nullopt;
+                    }
+                    copied = at;
+                    const Operand& to = m_From.Instructions[copied].Operands[0];
+                    if (to.Kind == OperandKind::Host)
                     {
                         break;
                     }
-                }
-                if (copied > last)
-                {
-                    return std::nullopt;
+                    if (to.Kind != OperandKind::Virtual || copiedLast != copied || classOf(to.Virtual) != classOf(reg))
+                    {
+                        return std::nullopt;
+                    }
+                    copiedReg = to.Virtual;
                 }
                 const Instruction& end = m_From.Instructions[copied];
-                if (end.Operands[0].Kind != OperandKind::Host)
-                {
-                    return std::nullopt;
-                }
                 const HostRegister home = end.Operands[0].Host;
                 if (home == m_Host.ExitTarget)
                 {
-                    return exitTarget(reg, copied) ? std::optional(home) : std::nullopt;
+                    return copiedReg == reg && exitTarget(reg, copied) ? std::optional(home) : std::nullopt;
                 }
                 if (!isAlias(home, classOf(reg)))
                 {
