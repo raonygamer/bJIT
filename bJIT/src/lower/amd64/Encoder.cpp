@@ -188,6 +188,19 @@ namespace bjit::lower::amd64
             x86::Inst::kIdCvtdq2ps,
             x86::Inst::kIdCvtps2dq,
             x86::Inst::kIdCvttps2dq,
+            // Those of x87 values have no encoding: Stacking leaves none.
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdFld,
+            x86::Inst::kIdFstp,
+            x86::Inst::kIdFaddp,
+            x86::Inst::kIdFsubp,
+            x86::Inst::kIdFmulp,
+            x86::Inst::kIdFdivp,
+            x86::Inst::kIdFsqrt,
             x86::Inst::kIdNone
         };
 
@@ -779,6 +792,21 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // A spill slot's cell as memory, the instruction's bits of it from its first.
+            Problem encodeSlot(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
+            {
+                if (operand.Slot >= m_Lowering.SlotCount)
+                {
+                    return std::format("s{} is not in the frame", operand.Slot);
+                }
+                if (width == 0 || width % 8 != 0 || width / 8 > CellSize)
+                {
+                    return std::format("its spill slot is read as {} bits", width);
+                }
+                out = x86::ptr(x86::rsp, CellsOffset + CellSize * static_cast<std::int32_t>(operand.Slot), width / 8u);
+                return std::nullopt;
+            }
+
             // The immediate's low width bits, as the instruction's encoding extends them.
             Problem encodeImmediate(const Operand& operand, std::uint8_t width, asmjit::Operand& out)
             {
@@ -801,7 +829,7 @@ namespace bjit::lower::amd64
             using OperandEncoder = Problem (Encoder::*)(const Operand&, std::uint8_t, asmjit::Operand&);
 
             // In OperandKind's order.
-            static constexpr std::array<OperandEncoder, OperandKindCount> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::unplaced, &Encoder::encodeLabel };
+            static constexpr std::array<OperandEncoder, OperandKindCount> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::encodeSlot, &Encoder::encodeLabel };
 
             Problem host(const Instruction& instruction)
             {

@@ -227,6 +227,27 @@ namespace bjit::lower::amd64
         ConvertDoublewordsToSingles,
         ConvertSinglesToDoublewords,
         TruncateSinglesToDoublewords,
+        // Of x87 values, f80s, each a register of that class until Stacking has it on the
+        // host's x87 stack; their Width 80. Operand 0 becomes operand 1 and operand 2
+        // added and so on, and operand 1's square root, rounded as the control word's
+        // precision and rounding say.
+        AddFloat,
+        SubtractFloat,
+        MultiplyFloat,
+        DivideFloat,
+        SquareRootFloat,
+        // Of the x87 stack, which Stacking makes those of. The 10 bytes of memory operand
+        // 0, an f80, are pushed; and the top is popped into them.
+        PushFloat,
+        PopFloat,
+        // The top is popped, and the new top becomes itself and the old one added and so
+        // on, rounded as the control word says: the new top is the first operand.
+        AddStack,
+        SubtractStack,
+        MultiplyStack,
+        DivideStack,
+        // The top becomes its square root, rounded so.
+        SquareRootStack,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

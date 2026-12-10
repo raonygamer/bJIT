@@ -451,6 +451,37 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // The bits of an x87 value, which its instructions are of.
+        constexpr std::uint8_t FloatWidth = 80;
+
+        // Whether it is an f80's arithmetic rounded in the guest's x87 control word as it
+        // is there, the operand at Environment: the host's x87 computes by the host's
+        // control word, which then holds the guest's, its precision and its rounding. In
+        // any other environment, the handler's.
+        template <std::uint32_t Environment>
+        bool roundsFloat(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.DataType == bil::Type::F80 && isControlAt(source, source.Target.FloatControl.Register, operation.Operands[Environment], index);
+        }
+
+        // The result becomes operand 0 and operand 1 by Instruction, with the guest's
+        // control word in the host's.
+        template <Code Instruction>
+        void expandFloatBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), FloatWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+        }
+
+        void expandFloatSquareRoot(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::SquareRootFloat), FloatWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
         // Whether the operation is an integer's access to the guest's memory, ordered as
         // amd64 orders every access of its own: a device's order needs more.
         bool accessesGuestInteger(const CoverSource& source, std::uint32_t index)
@@ -1396,11 +1427,26 @@ namespace bjit::lower::amd64
             { "movq, punpcklqdq", ThreeInstructions, &insertsLane<bil::LaneFormat::I64x2, 1>, &expandInsertHighQuadword },
             { "pinsrw", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandInsertWord }
         };
-        constexpr Form FAddFormTable[] = { { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> } };
-        constexpr Form FSubFormTable[] = { { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> } };
-        constexpr Form FMulFormTable[] = { { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> } };
-        constexpr Form FDivFormTable[] = { { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> } };
-        constexpr Form FSqrtFormTable[] = { { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot<Code::SquareRootSingle> } };
+        constexpr Form FAddFormTable[] = {
+            { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> },
+            { "x87 add", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::AddFloat> }
+        };
+        constexpr Form FSubFormTable[] = {
+            { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> },
+            { "x87 sub", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::SubtractFloat> }
+        };
+        constexpr Form FMulFormTable[] = {
+            { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> },
+            { "x87 mul", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::MultiplyFloat> }
+        };
+        constexpr Form FDivFormTable[] = {
+            { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> },
+            { "x87 div", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::DivideFloat> }
+        };
+        constexpr Form FSqrtFormTable[] = {
+            { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot<Code::SquareRootSingle> },
+            { "x87 sqrt", ThreeInstructions, &roundsFloat<1>, &expandFloatSquareRoot }
+        };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
         constexpr Form VFAddFormTable[] = { { "addps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::AddSingleLanes> } };

@@ -8,11 +8,13 @@
 #include "execute/ExecutionStubTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "lift/i386/GuestLayout.hpp"
+#include "lower/Allocation.hpp"
 #include "lower/Block.hpp"
 #include "lower/Boundary.hpp"
 #include "lower/Builder.hpp"
 #include "lower/Cover.hpp"
 #include "lower/FloatControl.hpp"
+#include "lower/Liveness.hpp"
 #include "lower/Lowering.hpp"
 #include "lower/Placement.hpp"
 #include "lower/Printer.hpp"
@@ -377,12 +379,15 @@ namespace bjit::tests
             BJIT_CHECK(lowered->GenericForms == 5);
             // Every virtual register in a spill slot of its own.
             BJIT_CHECK(lowered->SlotCount == 3);
-            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement");
+            BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Stacked));
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement" && lowered->Stages[5].Stage == "stacking");
             // The texts name each instruction's operation after it; a call's registers are
-            // their slots once placed. With every operation a call, nothing is moved.
-            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
-            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[1].Text == lowered->Stages[0].Text);
-            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[4].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            // their slots once placed. With every operation a call, nothing is moved, and
+            // with no x87 value, nothing stacked.
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[1].Text == lowered->Stages[0].Text);
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[4].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[5].Text == lowered->Stages[4].Text);
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
@@ -390,7 +395,8 @@ namespace bjit::tests
                     "schedule 0x00011000: 62 groups, 0 moved",
                     "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
-                    "placement 0x00011000: 3 registers, 3 slots, 0 copies"
+                    "placement 0x00011000: 3 registers, 3 slots, 0 copies",
+                    "stacking 0x00011000: 0 stack instructions"
                 };
                 // The census after Cover's line: an operation the generic form took a line.
                 constexpr std::string_view Census = "cover 0x00011000: generic ";
@@ -954,6 +960,69 @@ namespace bjit::tests
             BJIT_CHECK(print(through->Code, amd64::host()) == addressedExpected);
         });
 
+        const TestCase s_Stacks("Stacking pushes the x87 values an instruction reads from their slots, in their order, and pops the one it writes into its own", []
+        {
+            const Host& host = amd64::host();
+            Block block;
+            Builder builder(block);
+            const std::uint32_t left = builder.add(bil::Type::F80);
+            const std::uint32_t right = builder.add(bil::Type::F80);
+            const std::uint32_t made = builder.add(bil::Type::F80);
+            builder.call(Handled, left, {}, NoOperation);
+            builder.call(Handled, right, {}, NoOperation);
+            builder.host(amd64::codeOf(amd64::Code::SubtractFloat), 80, { virtualOperand(made, Access::Write), virtualOperand(left, Access::Read), virtualOperand(right, Access::Read) });
+            const std::array<std::uint32_t, 1> read = { made };
+            builder.call(Handled, std::nullopt, read, NoOperation);
+            builder.exit(ExitCode::Recorded, ExitCondition::Always);
+            BJIT_CHECK(verify(block, host, BlockStage::Covered));
+            constexpr std::string_view expected =
+                "  s0 = call\n"
+                "  s1 = call\n"
+                "  fld.80 s0\n"
+                "  fld.80 s1\n"
+                "  fsubp\n"
+                "  fstp.80 s2\n"
+                "  call s2\n"
+                "  exit recorded\n";
+            // An x87 value is in its slot however the block is placed, the instruction's
+            // operand there until the block is stacked.
+            auto plain = place(block, host);
+            auto allocated = allocate(block, host, liveness(block, host), true, true);
+            BJIT_CHECK(plain && allocated);
+            if (!plain || !allocated)
+            {
+                return;
+            }
+            for (Block* placed : { &plain->Code, &allocated->Code })
+            {
+                BJIT_CHECK(verify(*placed, host, BlockStage::Placed));
+                BJIT_CHECK(print(*placed, host).find("  subf80.80 s2, s0, s1\n") != std::string::npos);
+                const auto unstacked = verify(*placed, host, BlockStage::Stacked);
+                BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
+                host.Stack(*placed);
+                BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
+                BJIT_CHECK(print(*placed, host) == expected);
+            }
+
+            // The verifier holds the stack's instructions to what the stack holds: one
+            // takes no more off it than is there, and nothing is on it where the block
+            // leaves.
+            Block& stacked = plain->Code;
+            const Instruction push = stacked.Instructions[2];
+            stacked.Instructions.erase(stacked.Instructions.begin() + 3);
+            const auto taken = verify(stacked, host, BlockStage::Stacked);
+            BJIT_CHECK(!taken && taken.error().Instruction == 3);
+            stacked.Instructions.insert(stacked.Instructions.begin() + 3, push);
+            stacked.Instructions.insert(stacked.Instructions.begin() + 3, push);
+            const auto kept = verify(stacked, host, BlockStage::Stacked);
+            BJIT_CHECK(!kept && kept.error().Instruction == 7);
+            // And to the stack's registers: a ninth value has none.
+            stacked.Instructions.erase(stacked.Instructions.begin() + 3);
+            stacked.Instructions.insert(stacked.Instructions.begin() + 2, 7, push);
+            const auto filled = verify(stacked, host, BlockStage::Stacked);
+            BJIT_CHECK(!filled && filled.error().Instruction == 10);
+        });
+
         // A state for BothWays, with what the stubs need of it as a thread's has it.
         ThreadContext startingState()
         {
@@ -1321,6 +1390,106 @@ namespace bjit::tests
             o.setState(lift::slots::XMM + 1, o.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { o.getState(lift::slots::XMM + 1), fixed }, 0));
             o.jump(0x12000);
             BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), AllFormed + 2));
+        });
+
+        // An f80 in the context's x87 register number, as FXSAVE has one.
+        void setFloat(ThreadContext& context, std::size_t number, std::uint64_t significand, std::uint16_t top)
+        {
+            std::memcpy(context.FPR[number], &significand, sizeof(significand));
+            std::memcpy(context.FPR[number] + sizeof(significand), &top, sizeof(top));
+        }
+
+        const TestCase s_FloatFormsAgree("amd64's forms of f80 arithmetic leave what the interpreter leaves, in every precision and rounding the guest's control word asks for", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            struct Float
+            {
+                std::uint64_t Significand;
+                std::uint16_t Top;
+            };
+            // Zeros, one, values whose sums and quotients round, the ends of the range, a
+            // denormal, the infinities and NaNs, quiet and signaling.
+            constexpr std::array<Float, 14> FloatTable = { {
+                { 0, 0 },
+                { 0, 0x8000 },
+                { 0x8000000000000000, 0x3FFF },
+                { 0xC000000000000000, 0x4000 },
+                { 0xAAAAAAAAAAAAAAAB, 0x3FFD },
+                { 0x8000000000000001, 0xBFFF },
+                { 0xFFFFFFFFFFFFFFFF, 0x403E },
+                { 0x8000000000000000, 0x0001 },
+                { 0xFFFFFFFFFFFFFFFF, 0x7FFE },
+                { 0x0000000000000001, 0x0000 },
+                { 0x8000000000000000, 0x7FFF },
+                { 0x8000000000000000, 0xFFFF },
+                { 0xC000000000001234, 0x7FFF },
+                { 0xA000000000005678, 0xFFFF },
+            } };
+            // Each precision, 24 bits, 53 and 64, in each rounding: to nearest, down, up
+            // and toward zero.
+            constexpr std::array<std::uint16_t, 3> PrecisionTable = { 0x007F, 0x027F, 0x037F };
+            constexpr std::array<std::uint16_t, 4> RoundingTable = { 0x0000, 0x0400, 0x0800, 0x0C00 };
+            constexpr std::array<bil::Opcode, 4> BinaryTable = { bil::Opcode::FAdd, bil::Opcode::FSub, bil::Opcode::FMul, bil::Opcode::FDiv };
+            // The x87 registers are an array's, which a handler reads and writes: two
+            // reads and a write.
+            constexpr std::uint32_t Accesses = 3;
+            // Register 2 becomes what the operation makes of registers 0 and 1.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value left = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 0));
+                const bil::Value right = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 1));
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value made = code == bil::Opcode::FSqrt ? b.emit(code, bil::Type::F80, { left, control }) : b.emit(code, bil::Type::F80, { left, right, control });
+                b.setStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 2), made);
+                b.jump(0x12000);
+                return block;
+            };
+            std::uint32_t failures = 0;
+            for (const std::uint16_t precision : PrecisionTable)
+            {
+                for (const std::uint16_t rounding : RoundingTable)
+                {
+                    start.FPUControl = precision | rounding;
+                    for (const Float& left : FloatTable)
+                    {
+                        setFloat(start, 0, left.Significand, left.Top);
+                        const bil::Block root = blockOf(bil::Opcode::FSqrt);
+                        failures += bil::verify(root) && both.agree(root, start, amd64::forms(), Accesses) ? 0 : 1;
+                        for (const Float& right : FloatTable)
+                        {
+                            setFloat(start, 1, right.Significand, right.Top);
+                            for (const bil::Opcode code : BinaryTable)
+                            {
+                                const bil::Block block = blockOf(code);
+                                failures += bil::verify(block) && both.agree(block, start, amd64::forms(), Accesses) ? 0 : 1;
+                            }
+                        }
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+
+            // An environment that is not the guest's control word as it is there is the
+            // handler's: the word's value from before a write of it.
+            start.FPUControl = 0x0C7F;
+            setFloat(start, 0, 0x8000000000000000, 0x3FFF);
+            setFloat(start, 1, 0xC000000000000000, 0x4000);
+            bil::Block other{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder o(other);
+            o.setSource(0x11000);
+            const bil::Value one = o.getStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 0));
+            const bil::Value three = o.getStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 1));
+            const bil::Value before = o.getState(lift::slots::FPUControl);
+            o.setState(lift::slots::FPUControl, o.constant(bil::Type::I16, 0x037F));
+            const bil::Value stale = o.emit(bil::Opcode::FDiv, bil::Type::F80, { one, three, before });
+            const bil::Value fresh = o.emit(bil::Opcode::FDiv, bil::Type::F80, { stale, three, o.getState(lift::slots::FPUControl) });
+            o.setStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 2), fresh);
+            o.jump(0x12000);
+            BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), Accesses + 1));
         });
 
         const TestCase s_PackedFormsAgree("amd64's forms of f32 lanes' arithmetic, lesser and greater, and a v128's bits leave what the interpreter leaves, in every rounding the guest's MXCSR asks for", []
@@ -2897,8 +3066,8 @@ namespace bjit::tests
                     }
                 }, static_cast<LogCategories>(LogCategory::Lowering));
                 const auto lowered = lower::lower(source, {}, amd64::forms(), optimizations, log, true);
-                BJIT_CHECK(lowered && lowered->Stages.size() == 5 && verify(lowered->Code, host, BlockStage::Placed));
-                return { lowered && lowered->Stages.size() == 5 ? lowered->Stages[1].Text : std::string(), settled };
+                BJIT_CHECK(lowered && lowered->Stages.size() == 6 && verify(lowered->Code, host, BlockStage::Stacked));
+                return { lowered && lowered->Stages.size() == 6 ? lowered->Stages[1].Text : std::string(), settled };
             };
             const auto text = [](const std::string& staged)
             {

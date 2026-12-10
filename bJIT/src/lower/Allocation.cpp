@@ -141,6 +141,13 @@ namespace bjit::lower
                 return m_From.Registers[reg].Class;
             }
 
+            // Whether the register is in its slot and nowhere else, an instruction's operand
+            // there: the host has no temporary of its class, as of an x87 value's.
+            bool isSlotBound(std::uint32_t reg) const
+            {
+                return m_Host.Temporaries[static_cast<std::size_t>(classOf(reg))].empty();
+            }
+
             // The register's spill slot, its own from the first time it is asked for.
             Operand slot(std::uint32_t reg, Access access)
             {
@@ -509,9 +516,10 @@ namespace bjit::lower
                 for (std::uint32_t at = 0; at < m_NamedCount; at++)
                 {
                     const std::uint32_t reg = m_Named[at];
+                    // But what is in its slot alone, which the instruction wrote there.
                     if (m_Written[at])
                     {
-                        m_Places[reg].Stored = false;
+                        m_Places[reg].Stored = isSlotBound(reg);
                     }
                     if (!readAfter(reg))
                     {
@@ -740,6 +748,15 @@ namespace bjit::lower
                 }
                 for (std::uint32_t at = 0; at < m_NamedCount; at++)
                 {
+                    // What is in its slot alone is the instruction's operand there.
+                    if (isSlotBound(m_Named[at]))
+                    {
+                        if (m_Read[at] && !m_Places[m_Named[at]].Stored)
+                        {
+                            return std::format("v{} is read, and is nowhere", m_Named[at]);
+                        }
+                        continue;
+                    }
                     if (Problem problem = m_Written[at] ? own(m_Named[at], m_Read[at]) : load(m_Named[at]))
                     {
                         return problem;
@@ -750,7 +767,7 @@ namespace bjit::lower
                     Operand& operand = placed.Operands[i];
                     if (operand.Kind == OperandKind::Virtual)
                     {
-                        operand = hostOperand(m_Places[operand.Virtual].Register, operand.Access);
+                        operand = isSlotBound(operand.Virtual) ? slot(operand.Virtual, operand.Access) : hostOperand(m_Places[operand.Virtual].Register, operand.Access);
                     }
                     else if (operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual)
                     {

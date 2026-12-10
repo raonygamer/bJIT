@@ -76,6 +76,10 @@ namespace bjit::lower
         // The class of the register each operand is, where it is one: general, but where
         // the instruction says otherwise.
         std::array<RegisterClass, MaxOperandCount> Classes{};
+        // Of an instruction of the host's x87 stack: how many of the stack's registers it
+        // takes off the top, and how many it leaves there after.
+        std::uint8_t Popped = 0;
+        std::uint8_t Pushed = 0;
 
         constexpr std::uint8_t widthOf(std::uint32_t operand, std::uint8_t width) const noexcept
         {
@@ -122,6 +126,13 @@ namespace bjit::lower
         void (*WriteBits)(Builder& out, std::uint32_t offset, std::span<const StateBit> bits, std::uint32_t operation) = nullptr;
         // The condition the flags say exactly where they do not say condition.
         std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
+        // How the instructions of x87 values become the host's, in a placed block, where
+        // each value is a spill slot: every such instruction of the block's is replaced
+        // by those of the host's x87 stack, which is empty before each and after. None
+        // where the host has no instruction of x87 values.
+        void (*Stack)(Block& block) = nullptr;
+        // How many registers the host's x87 stack has.
+        std::uint8_t StackDepth = 0;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

@@ -3,6 +3,7 @@
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/HostCall.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "lower/amd64/Stacking.hpp"
 
 #include <algorithm>
 #include <array>
@@ -82,6 +83,7 @@ namespace bjit::lower::amd64
         constexpr OperandKinds Target = LabelKind;
         constexpr RegisterClass Vector = RegisterClass::Vector;
         constexpr RegisterClass General = RegisterClass::General;
+        constexpr RegisterClass Float = RegisterClass::Float;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
@@ -213,6 +215,18 @@ namespace bjit::lower::amd64
             { "cvtdq2ps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "cvtps2dq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "cvttps2dq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "addf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
+            { "subf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
+            { "mulf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
+            { "divf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
+            { "sqrtf80", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Float, Float } },
+            { "fld", 1, { R }, {}, Leaves, { Mem }, false, {}, 0, 1 },
+            { "fstp", 1, { W }, {}, Leaves, { Mem }, false, {}, 1, 0 },
+            { "faddp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
+            { "fsubp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
+            { "fmulp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
+            { "fdivp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
+            { "fsqrt", 0, {}, {}, Leaves, {}, false, {}, 1, 1 },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 
@@ -301,6 +315,8 @@ namespace bjit::lower::amd64
             .ValueSet = conditionOf(Condition::NotEqual),
             .WriteBits = &writeBits,
             .Opposite = &opposite,
+            .Stack = &stack,
+            .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
             .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,

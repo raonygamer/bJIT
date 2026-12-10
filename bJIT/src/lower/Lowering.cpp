@@ -25,6 +25,7 @@ namespace bjit::lower
         constexpr std::string_view SettleStage = "settle";
         constexpr std::string_view FloatControlStage = "floatcontrol";
         constexpr std::string_view PlacementStage = "placement";
+        constexpr std::string_view StackingStage = "stacking";
 
         // Without the host's forms, every operation has the generic one.
         constexpr FormTable GenericOnly{};
@@ -122,6 +123,18 @@ namespace bjit::lower
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size()) - unplaced);
+
+        // A host with no x87 stack has no instruction of x87 values, and nothing to stack.
+        if (source.Target.Stack != nullptr)
+        {
+            const std::size_t placing = lowering.Code.Instructions.size();
+            source.Target.Stack(lowering.Code);
+            if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, staged, lowering.Stages))
+            {
+                return std::unexpected(std::move(*failure));
+            }
+            log.print(LogCategory::Lowering, "{} 0x{:08X}: {} stack instructions", StackingStage, start, lowering.Code.Instructions.size() - placing);
+        }
         return lowering;
     }
 }

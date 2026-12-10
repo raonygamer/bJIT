@@ -1,0 +1,16 @@
+#pragma once
+
+#include "lower/Block.hpp"
+
+namespace bjit::lower::amd64
+{
+    // Has the x87 values of a placed block on the host's x87 stack: each instruction of
+    // x87 values, whose operands Placement left as the values' spill slots, becomes the
+    // stack's instructions. See docs/lowering.md.
+    //
+    // The plain version, which is all there is so far: every value an instruction reads is
+    // pushed from its slot, in the operands' order, and the one it writes is popped into
+    // its slot, so the stack is empty before each instruction and after. A slot's cell
+    // holds an f80 as the stack's instructions read and write one, in its first 10 bytes.
+    void stack(Block& block);
+}

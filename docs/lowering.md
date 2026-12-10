@@ -17,10 +17,13 @@ through the plain version of each stage. A lowered guest leaves what an interpre
 does, slot for slot: the gate below passes, and from here each step replaces generic forms
 or plain decisions with better ones.
 
-- Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Verifier,
-  the amd64 Encoder. Stacking has nothing to do yet: no x87 value is in a host register.
+- Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Stacking,
+  Verifier, the amd64 Encoder. Stacking has its plain version, see "x87 values" below.
   Demand and Dependence have their first parts, below. Liveness is what Placement
   allocates by.
+- f80 sums, differences, products, quotients and square roots are the host's x87's since
+  5a-1, where they round in the guest's control word as it is there. Every other f80
+  operation is a handler's still.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -738,6 +741,31 @@ set, FMA never fused. MMX is lowered to SSE2's integer instructions, its effect 
 state (TOP zero, tags valid, EMMS) modelled in bIL and produced only where something reads
 it.
 
+### x87 values
+
+An f80 is a virtual register of its own class, and the host has instructions of such
+values (`addf80`, …), which forms expand to as they do to any other: operand 0 becomes
+operands 1 and 2 added. The host has no register to keep one in between instructions, so
+both placements leave an x87 value in its spill slot, and the instruction's operand is the
+slot: a cell holds an f80 in its first 10 bytes, as `fld` and `fstp` read and write one,
+and as a handler leaves it.
+
+Stacking, the host's own stage (`Host::Stack`, `amd64/Stacking.cpp`), then makes each such
+instruction the x87 stack's: plain, it pushes the values read from their slots, in the
+operands' order, runs the stack's instruction, and pops the value written into its slot.
+The stack is empty before each and after, so nothing of a block's is on it where a
+handler, a hook or the next block runs. The verifier counts the stack's registers through
+a block (`HostInstruction::Popped`, `Pushed`): an instruction finds what it takes, the
+stack never holds more than it has, and it is empty at a marker, a call, an exit, a label
+and whatever names a label or a landing. Once stacked, no instruction of x87 values is
+left; the encoder has none.
+
+An f80 operation's environment is the x87 control word, whose precision and rounding the
+host's x87 computes by: a form takes the operation where that value is the guest's control
+word as it is there, as below for MXCSR, and has it in the host's by `controlHome`.
+
+### The environment
+
 A bIL float operation names the environment it rounds in, a value. The host's instruction
 rounds by the host's MXCSR, so a form of one takes the operation only where that value is
 the guest's MXCSR as it is there (`isControlAt`): a `getstate` of it, with no `setstate` of
@@ -836,7 +864,8 @@ translator, warm-up included, and the time to Press Start.
 | 4a-6 | packed comparisons, shuffles and unpacks, sign masks |
 | 4b-1 | MMX as SSE2, its x87 effect being bIL's already: integer lanes' sums, products, comparisons, packs and unpacks |
 | 4b-2 | lanes' shifts, word shuffles and moves, conversions |
-| 5a | x87 forms, Stacking, FloatControl for the control word, within a block |
+| 5a-1 | x87 values as instructions' operands, in their slots; Stacking's plain version; f80 arithmetic in the guest's control word |
+| 5a | the other x87 forms, values kept on the stack, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

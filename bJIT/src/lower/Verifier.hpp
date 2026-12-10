@@ -24,8 +24,12 @@ namespace bjit::lower
         Covered,
         // Out of Settle: one that names a flags register reads the flags that stand.
         Settled,
-        // Out of Placement: no virtual register is an operand, and spill slots are.
-        Placed
+        // Out of Placement: no virtual register is an operand, and spill slots are. An
+        // x87 value is its slot, as an operand of the instructions of such values.
+        Placed,
+        // Out of Stacking: no instruction is of x87 values, which are on the host's x87
+        // stack where its instructions compute them.
+        Stacked
     };
 
     // Checks what every stage must leave true of a block for host, and names the first
@@ -50,7 +54,14 @@ namespace bjit::lower
     // - an exit taken where a call ended the block follows a call, and an exit as recorded
     //   has a call before it;
     // - the block ends with an exit always taken, and only a label follows another.
+    // - an instruction of the host's x87 stack finds on it the registers it takes, and
+    //   leaves it no more than the stack has; the stack is empty wherever the block may be
+    //   left or reached from elsewhere, and where code that is not the block's runs: at a
+    //   marker, a call, an exit and a label, and at an instruction that names a label or
+    //   a landing.
     // Until a block is placed it has no spill slot; once placed, no virtual register is an
-    // operand.
+    // operand, and a spill slot is one only of a copy, of a call, and of a host instruction
+    // where that takes an x87 value, which the slot holds, or memory, which the slot's
+    // cell is. Once stacked, no host instruction takes an x87 value.
     std::expected<void, Violation> verify(const Block& block, const Host& host, BlockStage stage = BlockStage::Covered);
 }

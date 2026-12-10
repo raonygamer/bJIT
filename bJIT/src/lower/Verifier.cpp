@@ -26,6 +26,10 @@ namespace bjit::lower
             // Whether the block is settled: a read of a flags register is of the flags
             // that stand.
             bool Settled = false;
+            // Whether the block is stacked: no instruction is of x87 values.
+            bool Stacked = false;
+            // How many registers of the host's x87 stack hold a value.
+            std::uint32_t Depth = 0;
             // Whether the host's exit target register is as a copy left it.
             bool TargetHeld = false;
             // Each label: whether it is bound, and the registers written wherever an
@@ -215,7 +219,7 @@ namespace bjit::lower
         }
 
         // What an operand of each kind is to a host instruction, in OperandKind's order: a
-        // spill slot is nothing to one.
+        // spill slot is what the instruction takes it as, see checkHost.
         constexpr std::array<OperandKinds, OperandKindCount> OperandKindTable = { 0, RegisterKind, RegisterKind, MemoryKind, ImmediateKind, 0, LabelKind };
 
         // The bits an instruction is of: those of its operands, none where it has only
@@ -230,7 +234,9 @@ namespace bjit::lower
             {
                 return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", name, instruction.Width));
             }
-            if (instruction.Width != 8 && instruction.Width != 16 && instruction.Width != 32 && instruction.Width != 64 && instruction.Width != 128)
+            // An integer's, an f80's, or a vector register's.
+            constexpr std::array<std::uint8_t, 6> WidthTable = { 8, 16, 32, 64, 80, 128 };
+            if (std::ranges::find(WidthTable, instruction.Width) == WidthTable.end())
             {
                 return std::format("{} is of {} bits", name, instruction.Width);
             }
@@ -346,11 +352,18 @@ namespace bjit::lower
                 {
                     return std::format("{} writes an immediate", name);
                 }
-                if (operand.Kind == OperandKind::Slot)
+                // A spill slot is the x87 value it holds where the instruction takes one,
+                // until Stacking has the value on the host's stack, and its cell as memory
+                // anywhere else.
+                const bool valued = operand.Kind == OperandKind::Slot && known.Classes[i] == RegisterClass::Float && (known.Kinds[i] & RegisterKind) != 0;
+                if (valued && progress.Stacked)
                 {
-                    return std::format("{}'s operand {} is a spill slot, which only copies and calls take", name, i);
+                    return std::format("{}'s operand {} is an x87 value, which is not on the host's stack", name, i);
                 }
-                if (known.Kinds[i] != AnyKind && (known.Kinds[i] & OperandKindTable[static_cast<std::size_t>(operand.Kind)]) == 0)
+                const bool stored = operand.Kind == OperandKind::Memory || (operand.Kind == OperandKind::Slot && !valued);
+                const OperandKinds kind = valued ? RegisterKind : stored ? MemoryKind
+                                                                         : OperandKindTable[static_cast<std::size_t>(operand.Kind)];
+                if (known.Kinds[i] != AnyKind && (known.Kinds[i] & kind) == 0)
                 {
                     return std::format("{}'s operand {} is of a kind the instruction does not take there", name, i);
                 }
@@ -371,11 +384,11 @@ namespace bjit::lower
                         return std::format("{} goes to L{}, which is before it", name, operand.Label);
                     }
                 }
-                if (operand.Kind == OperandKind::Memory && addressed)
+                if (stored && addressed)
                 {
                     return std::format("{} has two operands in memory", name);
                 }
-                addressed = addressed || operand.Kind == OperandKind::Memory;
+                addressed = addressed || stored;
                 // An operand read too has the rest of its register as it was.
                 const bool isRegister = operand.Kind == OperandKind::Virtual || operand.Kind == OperandKind::Host;
                 // A register is of the class the instruction takes there.
@@ -393,6 +406,25 @@ namespace bjit::lower
                 {
                     return std::format("{} writes {} bits of a register, and leaves the rest", name, known.widthOf(i, instruction.Width));
                 }
+            }
+            // The x87 stack has what the instruction takes off it and room for what it
+            // leaves, and nothing where the block may go on elsewhere.
+            if (known.Popped > progress.Depth)
+            {
+                return std::format("{} takes {} registers off the x87 stack, which holds {}", name, known.Popped, progress.Depth);
+            }
+            if (progress.Depth - known.Popped + known.Pushed > host.StackDepth)
+            {
+                return std::format("{} leaves the x87 stack more than its {} registers", name, host.StackDepth);
+            }
+            const auto isLabel = [](const Operand& operand)
+            {
+                return operand.Kind == OperandKind::Label;
+            };
+            const bool leaves = instruction.Landing != NoLabel || std::any_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isLabel);
+            if (leaves && progress.Depth != 0)
+            {
+                return std::format("{} may go on elsewhere, with {} values on the x87 stack", name, progress.Depth);
             }
             // An access to the guest's memory may fault, and goes on at a label after it.
             if (guarded != (instruction.Landing != NoLabel))
@@ -467,7 +499,9 @@ namespace bjit::lower
         void advanceHost(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
         {
             const Instruction& instruction = block.Instructions[index];
-            const bool leaves = writesFlags(host.Instructions[instruction.Code].Flags);
+            const HostInstruction& known = host.Instructions[instruction.Code];
+            progress.Depth = progress.Depth - known.Popped + known.Pushed;
+            const bool leaves = writesFlags(known.Flags);
             progress.FlagsHeld = progress.FlagsHeld || leaves;
             progress.Standing = leaves ? instruction.FlagsWritten : progress.Standing;
             progress.TargetHeld = false;
@@ -564,7 +598,7 @@ namespace bjit::lower
 
     std::expected<void, Violation> verify(const Block& block, const Host& host, BlockStage stage)
     {
-        const bool placed = stage == BlockStage::Placed;
+        const bool placed = stage == BlockStage::Placed || stage == BlockStage::Stacked;
         for (const Truth& truth : block.Truths)
         {
             const bool general = truth.Value < block.Registers.size() && block.Registers[truth.Value].Class == RegisterClass::General;
@@ -573,7 +607,7 @@ namespace bjit::lower
                 return std::unexpected(Violation{ .Instruction = 0, .Reason = std::format("a truth has v{} hold what v{} says by condition {}: a general register, a flags register and a condition of {}'s they are not", truth.Value, truth.Flags, truth.Condition, host.Name) });
             }
         }
-        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Standing = NoRegister, .Settled = stage != BlockStage::Covered, .TargetHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount) };
+        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Standing = NoRegister, .Settled = stage != BlockStage::Covered, .Stacked = stage == BlockStage::Stacked, .Depth = 0, .TargetHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount) };
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -587,6 +621,11 @@ namespace bjit::lower
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "it names a flags register, and is no instruction of the host's" });
             }
             Problem problem = checkOperands(block, instruction, placed, progress.Written);
+            // Only the host's instructions and copies are between two of its x87 stack's.
+            if (!problem && progress.Depth != 0 && instruction.Kind != InstructionKind::Host && instruction.Kind != InstructionKind::Copy)
+            {
+                problem = std::format("{} values are on the x87 stack where the block may be left, or code that is not its own runs", progress.Depth);
+            }
             if (!problem)
             {
                 problem = KindTable[kind](block, host, index, progress);

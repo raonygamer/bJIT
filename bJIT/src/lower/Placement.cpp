@@ -59,6 +59,13 @@ namespace bjit::lower
                 return temporaries[operand];
             }
 
+            // Whether the register is in its slot and nowhere else, an instruction's operand
+            // there: the host has no temporary of its class.
+            bool isSlotBound(std::uint32_t reg) const
+            {
+                return m_Host.Temporaries[static_cast<std::size_t>(m_From.Registers[reg].Class)].empty();
+            }
+
             Problem unchanged(const Instruction& instruction)
             {
                 m_To.Instructions.push_back(instruction);
@@ -153,6 +160,14 @@ namespace bjit::lower
                     const bool addresses = operand.Kind == OperandKind::Memory && operand.Memory.Base.Virtual;
                     if (operand.Kind != OperandKind::Virtual && !addresses)
                     {
+                        continue;
+                    }
+                    // A register of a class the host has no temporary of is its slot to
+                    // the instruction, as an x87 value is: what the host makes of the
+                    // instruction reads and writes it there.
+                    if (!addresses && isSlotBound(operand.Virtual))
+                    {
+                        operand = slotOperand(slotOf(operand.Virtual), operand.Access);
                         continue;
                     }
                     // A register that addresses memory is read, whatever is done with the
