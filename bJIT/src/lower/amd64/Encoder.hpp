@@ -38,6 +38,9 @@ namespace bjit::lower::amd64
         // Whether the flags are dead where a call's return goes on, so that the return's
         // check may change them, see ExitCode::Call.
         bool ReturnFlagsDead = false;
+        // Whether a block that puts nothing in a frame makes none, see
+        // LoweringOptimization::Frames.
+        bool Frames = false;
     };
 
     // What the encoder tells of the code it wrote. Offsets are from where the code starts.

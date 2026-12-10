@@ -129,11 +129,20 @@ namespace bjit::lower
 
     namespace
     {
+        // Whether value is one of the host's stack's, with a role in its cover.
+        bool ofStack(const CoverSource& source, std::uint32_t value)
+        {
+            return source.Stack != nullptr && source.Stack->Of[value] != NoStackRole;
+        }
+
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
-        // access's folded address reading what it folds to. An operation in place on
-        // the host's stack keeps its role, and reads every operand.
-        void foldUnread(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        // access's folded address reading what it folds to, an operand its form takes
+        // as an immediate read by none. An operation in place on the host's stack keeps
+        // its role, and reads every operand of the stack's; one its form does not read
+        // that is none of the stack's, such as a rounding control the host's own holds,
+        // it does not.
+        void foldUnread(const CoverSource& source, std::span<const Form* const> chosen, bool immediates, Demand& demanded)
         {
             const std::size_t count = source.Code.Operations.size();
             std::vector<bool> read(count, false);
@@ -154,9 +163,10 @@ namespace bjit::lower
                 }
                 const Demand::Address& address = demanded.Addresses[index];
                 const std::uint32_t operands = bil::operandCount(operation);
+                const std::uint8_t immediate = immediates && !kept && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
                 for (std::uint32_t operand = 0; operand < operands; operand++)
                 {
-                    if (!kept && (form.Unread & (1u << operand)) != 0)
+                    if ((immediate & (1u << operand)) != 0 || ((form.Unread & (1u << operand)) != 0 && (!kept || !ofStack(source, operation.Operands[operand]))))
                     {
                         continue;
                     }
@@ -204,7 +214,7 @@ namespace bjit::lower
         }
         if (!plain)
         {
-            foldUnread(source, chosen, demanded);
+            foldUnread(source, chosen, immediates, demanded);
         }
         // In bIL's order, an operand's before its user's. A folded operation reads
         // nothing; the access that folds it reads the register its address is of.
@@ -234,7 +244,7 @@ namespace bjit::lower
                         demanded.Registered[demanded.Addresses[index].Added] = true;
                     }
                 }
-                if (!plain && (form.Unread & (1u << operand)) != 0 && !form.InPlace)
+                if (!plain && (form.Unread & (1u << operand)) != 0 && (!form.InPlace || !ofStack(source, operation.Operands[operand])))
                 {
                     continue;
                 }

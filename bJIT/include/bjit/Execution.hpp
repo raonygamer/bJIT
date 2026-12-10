@@ -161,13 +161,12 @@ namespace bjit
         // its registers the host's of the same numbers. The stubs carry it between the
         // context and the host, and a block that touches it stores it to the context
         // first and loads it where it goes on to another. Without it, the stack is in
-        // the context at every edge, and the host's is empty there. Not among the
-        // defaults yet: until blocks compute in place on it, it costs what it saves.
+        // the context at every edge, and the host's is empty there.
         Resident = 1u << 13,
         // With Resident, a block whose operations of the guest's x87 stack each have an
         // instruction of the host's that does it where the entries are computes on the
         // host's stack in place, and stores nothing. Without it, every block that
-        // touches the stack stores it. Not among the defaults yet, as Resident.
+        // touches the stack stores it.
         InPlace = 1u << 14,
         // The guest's status flags moved from the host's flags to a register and back
         // by LAHF and SAHF, with SETO and an addition for the overflow flag, where the
@@ -204,14 +203,17 @@ namespace bjit
         // the access's memory operand alone, no register holding it. Without it, the
         // address is a register's.
         Absolute = 1u << 21,
+        // A frame on the host's stack only for a block that puts something in it: spill
+        // slots, calls of handlers, exits as recorded. Without it, every block makes one.
+        Frames = 1u << 22,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFF;
 
     // The ones chosen as the process starts.
-    inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
+    inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

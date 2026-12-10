@@ -138,8 +138,10 @@ namespace bjit::tests
             Recompiler recompiler = loadCode(s_StackAcrossCall);
             BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
             {
-                // The stack as it was, but the last instruction's address the x87 keeps.
-                asm volatile("fld1\n\tfstp %%st(0)" ::: "st");
+                // The guest's top, 2, made pi, the stack as deep as it was. Not by its
+                // last instruction's address alone: the check leaves that out, see
+                // Dispatcher::keptResidentStack.
+                asm volatile("fldpi\n\tfstp %%st(1)" ::: "st");
                 frame.returns(7);
             }, CallingConvention::Stdcall, 0, HostTraits{ .X87 = X87Use::Leaves }));
             // Where the guest's stack is in the host's: in directly translated code, and in

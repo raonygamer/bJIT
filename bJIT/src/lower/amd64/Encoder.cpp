@@ -381,6 +381,10 @@ namespace bjit::lower::amd64
                     m_Labels.push_back(assembler.new_label());
                 }
                 m_Named.assign(lowering.Code.LabelCount, false);
+                m_Framed = !environment.Frames || lowering.SlotCount != 0 || std::ranges::any_of(lowering.Code.Instructions, [](const Instruction& instruction)
+                {
+                    return instruction.Kind == InstructionKind::Call || (instruction.Kind == InstructionKind::Exit && instruction.Exit == ExitCode::Recorded);
+                });
             }
 
             std::optional<Failure> run()
@@ -675,9 +679,15 @@ namespace bjit::lower::amd64
             }
 
             // The frame's bytes: what a block is entered off a 16-byte boundary by, and whole
-            // cells, the spill slots' and a spare one.
+            // cells, the spill slots' and a spare one. None where nothing is put in it:
+            // no slot, no handler's call, no exit as recorded, whose record is in it; the
+            // block calls no host code then that needs the stack aligned.
             std::int32_t frameSize() const
             {
+                if (!m_Framed)
+                {
+                    return 0;
+                }
                 return EntryMisalignment + aligned(static_cast<std::size_t>(CellsOffset) + static_cast<std::size_t>(CellSize) * (m_Lowering.SlotCount + 1));
             }
 
@@ -691,6 +701,10 @@ namespace bjit::lower::amd64
             void frame()
             {
                 const std::int32_t size = frameSize();
+                if (size == 0)
+                {
+                    return;
+                }
                 const std::uint32_t probing = offset();
                 for (std::int32_t page = PageSize; page < size; page += PageSize)
                 {
@@ -798,9 +812,18 @@ namespace bjit::lower::amd64
                 {
                     return "an exit by a linked jump is not always taken";
                 }
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                dropFrame();
                 linkedJump(instruction.Detail);
                 return std::nullopt;
+            }
+
+            // Drops the frame, by an LEA, which leaves the flags; nothing where there is none.
+            void dropFrame()
+            {
+                if (frameSize() != 0)
+                {
+                    m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                }
             }
 
             // Where the dispatcher may link: the rel32 of the next instruction, of an opcode
@@ -977,7 +1000,7 @@ namespace bjit::lower::amd64
                 {
                     return "an exit by a return is not always taken";
                 }
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                dropFrame();
                 m_Assembler.ret();
                 return std::nullopt;
             }
@@ -994,7 +1017,7 @@ namespace bjit::lower::amd64
                 {
                     return "an exit to a computed address is not always taken";
                 }
-                m_Assembler.lea(x86::rsp, x86::ptr(x86::rsp, frameSize()));
+                dropFrame();
                 lookUp(false);
                 return std::nullopt;
             }
@@ -1456,6 +1479,8 @@ namespace bjit::lower::amd64
             bool m_Last = false;
             // Whether an exit as recorded was encoded.
             bool m_Records = false;
+            // Whether the block makes a frame, see frameSize.
+            bool m_Framed = true;
             // Whether the block has the guest's status flags in the host's at its edges: it
             // is entered so, by an EnterFlags.
             bool m_Status = false;

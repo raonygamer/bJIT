@@ -195,18 +195,31 @@ if(BJIT_BUILD_SHARED)
     endif()
 endif()
 
-# bjit_check_x87: on amd64, the built library, with what it links statically, has no x87
-# instruction but in functions of long double, which bJIT never computes with. MSVC never
-# emits one for amd64.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC AND CMAKE_HOST_UNIX AND CMAKE_OBJDUMP)
-    if(BJIT_BUILD_SHARED)
-        set(BJIT_X87_CHECKED bJITShared)
-    else()
-        set(BJIT_X87_CHECKED bJIT)
+# bjit_check_x87(target [ALLOW name...]): on amd64, fails target's build where the library
+# it builds, with what it links statically, has an x87 instruction in a function but one of
+# long double or one allowed by name, demangled as objdump shows it: code known never to run
+# on a guest's thread, whose x87 holds the guest's stack. For bJIT's own code, and for the
+# host code that embedders declare leaves the x87 alone (X87Use::Leaves). MSVC never emits
+# one for amd64.
+set(BJIT_CHECK_X87_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../tools/check-x87.sh" CACHE INTERNAL "")
+function(bjit_check_x87 target)
+    cmake_parse_arguments(PARSE_ARGV 1 BJIT_CHECK "" "" "ALLOW")
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR MSVC OR NOT CMAKE_HOST_UNIX OR NOT CMAKE_OBJDUMP)
+        return()
     endif()
-    add_custom_command(TARGET ${BJIT_X87_CHECKED} POST_BUILD
-        COMMAND sh "${CMAKE_CURRENT_LIST_DIR}/../tools/check-x87.sh" "${CMAKE_OBJDUMP}" "$<TARGET_FILE:${BJIT_X87_CHECKED}>"
-        COMMENT "Checking that bJIT leaves the x87 alone"
+    set(allowed)
+    foreach(name IN LISTS BJIT_CHECK_ALLOW)
+        list(APPEND allowed --allow "${name}")
+    endforeach()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND sh "${BJIT_CHECK_X87_SCRIPT}" "${CMAKE_OBJDUMP}" ${allowed} "$<TARGET_FILE:${target}>"
+        COMMENT "Checking that ${target} leaves the x87 alone"
         VERBATIM
     )
+endfunction()
+
+if(BJIT_BUILD_SHARED)
+    bjit_check_x87(bJITShared)
+else()
+    bjit_check_x87(bJIT)
 endif()

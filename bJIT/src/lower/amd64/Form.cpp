@@ -2647,6 +2647,11 @@ namespace bjit::lower::amd64
         }
 
         constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
+        // Of an x87 computation whose operand Control is the guest's control word, or a
+        // field of it: what takes it in place computes under the host's, which is the
+        // guest's, see controlHome, and reads no value of it.
+        template <std::uint32_t Control>
+        constexpr Form TakenUnderControl{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true, .Unread = 1u << Control };
 
         constexpr Form GetStateFromTopFormTable[] = { TakenForm };
         constexpr Form PopStateFormTable[] = {
@@ -2702,27 +2707,27 @@ namespace bjit::lower::amd64
         constexpr Form FAddFormTable[] = {
             { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4 },
             { .Name = "x87 add", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::AddFloat>, .Unread = 4 },
-            TakenForm
+            TakenUnderControl<2>
         };
         constexpr Form FSubFormTable[] = {
             { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4 },
             { .Name = "x87 sub", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::SubtractFloat>, .Unread = 4 },
-            TakenForm
+            TakenUnderControl<2>
         };
         constexpr Form FMulFormTable[] = {
             { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4 },
             { .Name = "x87 mul", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::MultiplyFloat>, .Unread = 4 },
-            TakenForm
+            TakenUnderControl<2>
         };
         constexpr Form FDivFormTable[] = {
             { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4 },
             { .Name = "x87 div", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::DivideFloat>, .Unread = 4 },
-            TakenForm
+            TakenUnderControl<2>
         };
         constexpr Form FSqrtFormTable[] = {
             { .Name = "sqrtss", .Cost = OneInstruction, .Matches = &roundsSingle<1>, .Expand = &expandSquareRoot<Code::SquareRootSingle>, .Unread = 2 },
             { .Name = "x87 sqrt", .Cost = ThreeInstructions, .Matches = &roundsFloat<1>, .Expand = &expandFloatSquareRoot, .Unread = 2 },
-            TakenForm
+            TakenUnderControl<1>
         };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
@@ -2847,7 +2852,7 @@ namespace bjit::lower::amd64
         constexpr Form IntToFloatFormTable[] = {
             { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToSingle, .Expand = &expandConvertToSingle, .Unread = 2 },
             { .Name = "x87 fild", .Cost = ThreeInstructions, .Matches = &convertsToFloat, .Expand = &expandConvertToFloat, .Unread = 2 },
-            TakenForm
+            TakenUnderControl<1>
         };
         constexpr Form FloatToIntFormTable[] = {
             { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle },
@@ -2861,10 +2866,10 @@ namespace bjit::lower::amd64
         constexpr Form FConvertFormTable[] = {
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
-            TakenForm,
+            TakenUnderControl<1>,
             { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true }
         };
-        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenForm };
+        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenUnderControl<1> };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateFormTable[] = {

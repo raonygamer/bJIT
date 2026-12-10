@@ -2110,7 +2110,7 @@ namespace bjit
                 }
             }
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0 });
+        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = decided.second != 0, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0 });
         if (!encoding)
         {
             return failed(encoding.error());

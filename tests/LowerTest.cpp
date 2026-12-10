@@ -143,7 +143,9 @@ namespace bjit::tests
 
         // Every optimization the process starts with but Homes: what the texts here
         // expect of a block's edges is the plain boundary's copies.
-        constexpr LoweringOptimizations PlainBoundary = DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
+        // Without Resident and InPlace too: the plain boundary has the x87 stack in the
+        // context.
+        constexpr LoweringOptimizations PlainBoundary = DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
         // And without Registers too: what the texts expect of a placed block is the plain
         // placement's slots. AllocationTest has what Allocation leaves.
         constexpr LoweringOptimizations PlainPlaced = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
@@ -3191,7 +3193,7 @@ namespace bjit::tests
                         held = held && (!made.Resident || calls || std::ranges::none_of(instructions, movesStack));
                     }
                     // Without the two, and without forms, it is the context's.
-                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations, log, false);
+                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log, false);
                     held = held && plain && plain->Stack == StackResidence::Context;
                     held = held && !both.difference(block, start, amd64::forms()).has_value();
                 }

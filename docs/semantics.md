@@ -450,7 +450,8 @@ operations whole, as the host's instructions.
 
 The lifter's x87 is a stack already (push, pop, entries from the top), and the lowering
 computes on the host's stack in place with LoweringOptimization::Resident and InPlace,
-which are not defaults yet. With both: x87 3.78 to 1.08 ns (-71%), release, lowered,
+defaults since bKRNL's exports and bRunner's replaced libraries declare Leaves where they
+leave the x87 alone, which spares them the raw save. With both: x87 3.78 to 1.08 ns (-71%), release, lowered,
 median of three; what they cost is the stack's store and load, about 70 ns, wherever
 host code runs:
 
@@ -475,8 +476,9 @@ host code runs:
   movsd 77.8 to 9.1 ns (-88%), hookInstruction 149.4 to 15.5 ns (-90%), hookReturn
   42.7 to 43.5 ns (+2%), macro 14.02 to 13.09 ms a pass (-7%). Direct's declared hooks
   86.6 to 15.3 ns (-82%), as its hook stub no longer saves the x87 itself.
-- Before Resident and InPlace are defaults: bKRNL's exports and bRunner's replaced
-  libraries declare Leaves where they leave the x87 alone, which spares them the raw save.
+- The debug build's comparison leaves out the last instruction's pointers (FIP, FCS,
+  FOP, FDP, FDS): Linux on AMD loads a dummy value before it restores a thread's x87, so
+  that FXSAVE leaks nothing, which changes them across any context switch.
 
 ## 6. The rest
 

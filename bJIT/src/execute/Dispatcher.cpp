@@ -931,11 +931,19 @@ namespace bjit
     bool Dispatcher::keptResidentStack()
     {
 #ifndef NDEBUG
-        // The whole image: the control, status and tag words, the registers, and the last
-        // instruction's addresses, which any x87 computation sets.
+        // The control, status and tag words and the registers. Not the last instruction's
+        // pointers (bytes 12 to 27: FIP, FCS, FOP, FDP, FDS): an operating system may
+        // change them across a context switch, as Linux does on AMD, which loads a
+        // dummy value before restoring the x87 so that FXSAVE leaks nothing.
+        constexpr std::size_t PointersBegin = 12;
+        constexpr std::size_t PointersEnd = 28;
         const std::optional<ExecutionStubTable::StackImage> noted = std::exchange(m_ResidentStack, std::nullopt);
         ExecutionStubTable::StackImage image;
-        if (!noted || !stackInHost() || !m_Environment.Stubs.snapshotStack(image) || image == *noted)
+        const auto same = [&]
+        {
+            return std::equal(image.begin(), image.begin() + PointersBegin, noted->begin()) && std::equal(image.begin() + PointersEnd, image.end(), noted->begin() + PointersEnd);
+        };
+        if (!noted || !stackInHost() || !m_Environment.Stubs.snapshotStack(image) || same())
         {
             return true;
         }

@@ -472,10 +472,12 @@ namespace bjit::magnum
             }
         }
         // Truncations narrowed first, while the extensions of constants they read are
-        // still extensions: the folds below make them wide constants.
+        // still extensions: the folds below make them wide constants. Described ones
+        // too: the narrow operation is the same value, and no flag's idiom names a
+        // truncation.
         for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
-            if (!described[at] && block.Operations[at].Code == Opcode::Truncate)
+            if (block.Operations[at].Code == Opcode::Truncate)
             {
                 narrow(block, at);
             }

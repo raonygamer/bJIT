@@ -13,14 +13,11 @@
 #                                  on, which must agree with interpreted as they do. Twelve
 #   plain-registers                modes, so that a stage's switches go together: generic is
 #   plain-writes                   without forms; conditions without flags, demand, immediates, fused,
-#                                  schedule and status; boundary without homes, transitions and calls;
-#                                  registers without registers and stack; writes without writes,
-#                                  targets and kept. Which switch of a mode that differs it is, a run
-#                                  with one --without tells. A switch that does not start on
-#                                  is on (--with) in some modes and off in the others:
-#                                  resident in lowered + based, plain-boundary and
-#                                  plain-writes, and inplace, which stands on it, in the
-#                                  first and the last of those.
+#                                  schedule and status; boundary without homes, transitions, calls,
+#                                  found, resident and inplace; registers without registers, stack,
+#                                  inplace and frames; writes without writes, targets and kept. Which
+#                                  switch of a mode that differs it is, a run with one --without
+#                                  tells.
 #   expanded                       lowered with every operation an expansion exists for
 #                                  expanded (--expand-all), and coherence: each expansion
 #                                  against the interpreter's definition, exactly, as the
@@ -55,12 +52,12 @@ declare -A modes=(
     [magnum]="--magnum"
     [interpreted]="--interpreted"
     [lowered]="--lowered"
-    [lowered-based]="--lowered --based --with=resident --with=inplace"
+    [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
-    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --with=resident --coherence"
-    [plain-registers]="--lowered --without=registers --without=stack --without=addresses --without=indexed --without=absolute --coherence"
-    [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --with=resident --with=inplace --coherence"
+    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=resident --without=inplace --coherence"
+    [plain-registers]="--lowered --without=registers --without=stack --without=inplace --without=frames --without=addresses --without=indexed --without=absolute --coherence"
+    [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )
 order=(default based magnum interpreted lowered expanded lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)
