@@ -406,6 +406,21 @@ namespace bjit::lower
         // may fault or end the block. A fault of the block's own code has its address from
         // the fault's site, and an exit stores where it goes. Plain, every marker stores.
         bool Stored = true;
+        // Where the translation plans its stores' marks as the direct translator's
+        // MarkPlan does, across the blocks of its calls: whether the instruction's store
+        // marks the pages it writes itself, or a later store does, or it marks a span,
+        // those of [its address plus SpanFirst, that plus SpanSize). Unplanned, Demand
+        // gathers each block's stores itself.
+        enum class Marking : std::uint8_t
+        {
+            Unplanned,
+            Own,
+            Later,
+            Span
+        };
+        Marking Marks = Marking::Unplanned;
+        std::int32_t SpanFirst = 0;
+        std::int32_t SpanSize = 0;
     };
 
     // An operation as the interpreter prepares it, but for its cells, which are the spill

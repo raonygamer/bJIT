@@ -67,6 +67,24 @@ namespace bjit
         // wrap around 4 GB. Guest addresses are all above it.
         constexpr std::int64_t s_ShortDisplacement = 0x10000;
 
+        // A lowered marker's plan of each of MarkPlan::Kind's.
+        constexpr std::array<lower::Marker::Marking, 3> MarkingTable = { lower::Marker::Marking::Own, lower::Marker::Marking::Later, lower::Marker::Marking::Span };
+
+        // The displacement of the guest memory the instruction stores to, which MarkPlan
+        // gives a span's First as: its first written memory operand's.
+        std::int32_t storedDisplacement(const DecodedInstruction& decoded)
+        {
+            for (std::uint8_t i = 0; i < decoded.Instruction.operand_count; i++)
+            {
+                const ZydisDecodedOperand& operand = decoded.Operands[i];
+                if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.type == ZYDIS_MEMOP_TYPE_MEM && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0)
+                {
+                    return static_cast<std::int32_t>(operand.mem.disp.value);
+                }
+            }
+            return 0;
+        }
+
         constexpr ZyanU64 s_SegmentPrefixes = ZYDIS_ATTRIB_HAS_SEGMENT | ZYDIS_ATTRIB_HAS_SEGMENT_CS | ZYDIS_ATTRIB_HAS_SEGMENT_SS | ZYDIS_ATTRIB_HAS_SEGMENT_DS | ZYDIS_ATTRIB_HAS_SEGMENT_ES | ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS;
 
         x86::Mem contextField(std::size_t offset)
@@ -2114,35 +2132,6 @@ namespace bjit
             }
             segment.Lifted = std::move(*lifted);
             segment.Count = segment.Lifted.InstructionCount;
-
-            const auto failed = [&](const lower::Failure& failure)
-            {
-                const std::string operation = failure.Operation == lower::NoOperation ? std::string() : std::format(", operation {}", failure.Operation);
-                m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, segment.Entry, operation, failure.Reason);
-                return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}\n{}", segment.Entry, failure.Stage, operation, failure.Reason, bil::print(segment.Lifted.Code)));
-            };
-            // The lowering's own copy, where it expands operations: prepared again, for the
-            // generic forms of what its expansions made. The interpreter's stays as it was.
-            Throughput::Stages timing(TranslationStage::Expand);
-            segment.Expanded = lower::expand(segment.Lifted.Code, lower::amd64::host(m_Based), m_Expansion);
-            if (segment.Expanded)
-            {
-                timing.next(TranslationStage::Prepare);
-                auto prepared = bil::Interpreter::prepare(*segment.Expanded);
-                if (!prepared)
-                {
-                    return fail(ErrorCode::Unsupported, std::format("the block at {:#x}, expanded, is not valid bIL: {}\n{}", segment.Entry, prepared.error().Message, bil::print(*segment.Expanded)));
-                }
-                segment.Reprepared = std::move(*prepared);
-            }
-            const bil::PreparedBlock& loweredPrepared = segment.Reprepared ? *segment.Reprepared : segment.Lifted.Prepared;
-            timing.stop();
-            auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
-            if (!lowering)
-            {
-                return failed(lowering.error());
-            }
-            segment.Lowering = std::move(*lowering);
             // On after a call whose return is the next instruction the direct translator
             // took, as its code goes on there.
             const std::size_t next = first + segment.Count;
@@ -2156,6 +2145,77 @@ namespace bjit
             first = next;
         }
         const std::span<const DecodedInstruction> instructions = std::span(decoded).first(segments.back().First + segments.back().Count);
+
+        // The stores' marks planned as the direct translator's are, over all the
+        // segments: a span may end in a later one than its first store's.
+        const bool marksPlanned = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Marks)) != 0;
+        const auto plan = [&](bool planned)
+        {
+            const std::vector<MarkPlan> plans = planned ? MarkPlan::plan(instructions) : std::vector<MarkPlan>();
+            for (Segment& segment : segments)
+            {
+                for (std::size_t at = 0; at < segment.Markers.size() && segment.Count != 0; at++)
+                {
+                    lower::Marker& marker = segment.Markers[at];
+                    marker.Marks = lower::Marker::Marking::Unplanned;
+                    if (!planned)
+                    {
+                        continue;
+                    }
+                    const MarkPlan& chosen = plans[segment.First + at];
+                    marker.Marks = MarkingTable[static_cast<std::size_t>(chosen.Mark)];
+                    marker.SpanFirst = chosen.Mark == MarkPlan::Kind::Span ? chosen.First - storedDisplacement(instructions[segment.First + at]) : 0;
+                    marker.SpanSize = chosen.Size;
+                }
+            }
+        };
+        // Each segment lowered, with its bIL expanded where the lowering expands
+        // operations, and prepared again, for the generic forms of what its expansions
+        // made: the interpreter's stays as it was.
+        const auto lowerSegments = [&]() -> std::expected<void, lower::Failure>
+        {
+            for (Segment& segment : segments)
+            {
+                Throughput::Stages timing(TranslationStage::Expand);
+                segment.Expanded = lower::expand(segment.Lifted.Code, lower::amd64::host(m_Based), m_Expansion);
+                segment.Reprepared.reset();
+                if (segment.Expanded)
+                {
+                    timing.next(TranslationStage::Prepare);
+                    auto prepared = bil::Interpreter::prepare(*segment.Expanded);
+                    if (!prepared)
+                    {
+                        return std::unexpected(lower::Failure{ .Stage = "prepare", .Operation = lower::NoOperation, .Form = {}, .Reason = std::format("the block at {:#x}, expanded, is not valid bIL: {}\n{}", segment.Entry, prepared.error().Message, bil::print(*segment.Expanded)) });
+                    }
+                    segment.Reprepared = std::move(*prepared);
+                }
+                const bil::PreparedBlock& loweredPrepared = segment.Reprepared ? *segment.Reprepared : segment.Lifted.Prepared;
+                timing.stop();
+                auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+                if (!lowering)
+                {
+                    lower::Failure failure = std::move(lowering.error());
+                    failure.Reason = std::format("0x{:08X}: {}", segment.Entry, failure.Reason);
+                    return std::unexpected(std::move(failure));
+                }
+                segment.Lowering = std::move(*lowering);
+            }
+            return {};
+        };
+        plan(marksPlanned);
+        auto lowered = lowerSegments();
+        if (!lowered && marksPlanned && lowered.error().Stage == lower::UnplannedMarks)
+        {
+            plan(false);
+            lowered = lowerSegments();
+        }
+        if (!lowered)
+        {
+            const lower::Failure& failure = lowered.error();
+            const std::string operation = failure.Operation == lower::NoOperation ? std::string() : std::format(", operation {}", failure.Operation);
+            m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure.Stage, entry, operation, failure.Reason);
+            return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}", entry, failure.Stage, operation, failure.Reason));
+        }
 
         Throughput::Stages timing(TranslationStage::Encode);
         CodeHolder code;

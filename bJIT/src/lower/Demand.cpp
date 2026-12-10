@@ -303,6 +303,51 @@ namespace bjit::lower
             closeAll();
         }
 
+        // Demand::Marks as the markers plan them: each store of an instruction planned
+        // Later is, and the last of one planned Span marks the span from the value its
+        // address is at a constant from; the others of it are Later. A span that its store
+        // cannot mark, or one of no store, leaves the plan Unplanned.
+        void planMarks(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            std::vector<std::uint32_t> lastStore(source.Markers.size(), Demand::NoFold);
+            std::size_t marker = 0;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& operation = operations[index];
+                while (marker + 1 < source.Markers.size() && source.Markers[marker + 1].At <= operation.Source)
+                {
+                    marker++;
+                }
+                if (marker >= source.Markers.size() || source.Markers[marker].At != operation.Source || operation.Code != bil::Opcode::Store || !leavesMarks(operation, true))
+                {
+                    continue;
+                }
+                const Marker::Marking planned = source.Markers[marker].Marks;
+                if (planned == Marker::Marking::Later || planned == Marker::Marking::Span)
+                {
+                    demanded.Marks[index].Mark = Demand::Marked::Kind::Later;
+                    lastStore[marker] = index;
+                }
+            }
+            for (std::size_t at = 0; at < source.Markers.size(); at++)
+            {
+                const Marker& planned = source.Markers[at];
+                if (planned.Marks != Marker::Marking::Span)
+                {
+                    continue;
+                }
+                const std::uint32_t index = lastStore[at];
+                if (index == Demand::NoFold || !chosen[index]->SharesMarks)
+                {
+                    demanded.Unplanned = true;
+                    return;
+                }
+                const auto [base, offset] = offsetOf(source.Code, operations[index].Operands[0]);
+                demanded.Marks[index] = { .Mark = Demand::Marked::Kind::Span, .Base = base, .First = static_cast<std::int32_t>(offset + static_cast<std::uint32_t>(planned.SpanFirst)), .Size = planned.SpanSize };
+            }
+        }
+
         // Whether value is one of the host's stack's, with a role in its cover.
         bool ofStack(const CoverSource& source, std::uint32_t value)
         {
@@ -373,7 +418,12 @@ namespace bjit::lower
     {
         const std::size_t count = source.Code.Operations.size();
         Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count) };
-        if (marks)
+        const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
+        if (marks && planned)
+        {
+            planMarks(source, chosen, demanded);
+        }
+        else if (marks)
         {
             shareMarks(source, chosen, demanded);
         }
@@ -386,6 +436,14 @@ namespace bjit::lower
                 for (std::uint32_t operand = 0; operand < operands; operand++)
                 {
                     uses[operation.Operands[operand]]++;
+                }
+            }
+            // A span's marks read its base too, which no access folds so.
+            for (const Demand::Marked& marked : demanded.Marks)
+            {
+                if (marked.Mark == Demand::Marked::Kind::Span && marked.Base != Demand::NoFold)
+                {
+                    uses[marked.Base]++;
                 }
             }
             for (std::size_t index = 0; index < count; index++)

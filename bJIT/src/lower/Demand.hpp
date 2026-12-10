@@ -72,6 +72,9 @@ namespace bjit::lower
 
         // For each operation, where marks are shared: Own but for the stores that share.
         std::vector<Marked> Marks;
+        // Whether the markers' plan has a store mark a span that its operation cannot:
+        // the plan does not stand, and the translation is to be lowered without it.
+        bool Unplanned = false;
     };
 
     // The demand of source's operations, each taken by its form in chosen. A value is
@@ -83,7 +86,8 @@ namespace bjit::lower
     // shift of 1 to 3 bits of one of those or of the address, where it is their only
     // user, and so each of those is folded; a store's where it leaves no write marks, as
     // marks has them, or shares them. With marks, stores whose form shares them do,
-    // Form::SharesMarks. With indexed, an addition of two values is
+    // Form::SharesMarks, gathered as the markers' plan has them where they carry one.
+    // With indexed, an addition of two values is
     // folded; else none is, the plain version. With absolute, a constant address below
     // 2 GB is the access's alone; else it is a register's, the plain version.
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false);

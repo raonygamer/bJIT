@@ -553,6 +553,10 @@ namespace bjit::lower
             }
         }
         const Demand wanted = demand(source, chosen, !demanded, immediates, addresses, marks, indexed, absolute);
+        if (wanted.Unplanned)
+        {
+            return std::unexpected(Failure{ .Stage = UnplannedMarks, .Operation = NoOperation, .Form = {}, .Reason = "a store cannot mark the span planned for it" });
+        }
         std::vector<Landing> landings;
         Residence held = entered(boundary);
         std::vector<StateBit> deferring;

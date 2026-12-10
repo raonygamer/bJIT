@@ -18,4 +18,8 @@ namespace bjit::lower
         std::string_view Form;
         std::string Reason;
     };
+
+    // The stage of a failure where the markers' plan of the stores' marks did not stand:
+    // without it, the block may be lowered, see Marker::Marks.
+    constexpr std::string_view UnplannedMarks = "marks";
 }
