@@ -1,5 +1,6 @@
 #include "execute/ExecutionStubTable.hpp"
 
+#include "bil/Flags.hpp"
 #include "execute/amd64/HostCall.hpp"
 
 #include "execute/ThreadContext.hpp"
@@ -18,7 +19,7 @@
 // and R10 what translated code marks its writes with, see amd64/WriteMarks.hpp. With based
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
-// is RFLAGS, or with EdgeFlags::Context stays in the context, the host's direction flag
+// is RFLAGS, or with EdgeFlags::Status only its status flags are, the host's direction flag
 // clear throughout. Translated code keeps the guest's x87 in the host's, and with
 // EdgeStack::Carried, the context's FloatStackHome says where it is outside that code.
 namespace bjit
@@ -224,6 +225,25 @@ namespace bjit
             closeThunk(a);
         }
 
+        // EdgeFlags::Status: the host's status flags into the context's EFLAGS, its other
+        // bits kept, by scratch; and the context's into the host's flags, the others clear.
+        void storeStatus(x86::Assembler& a, const x86::Gp& scratch)
+        {
+            a.pushfq();
+            a.pop(scratch);
+            a.and_(scratch.r32(), bil::StatusMask);
+            a.and_(field(offsetof(ThreadContext, EFLAGS), 4), static_cast<std::int32_t>(~bil::StatusMask));
+            a.or_(field(offsetof(ThreadContext, EFLAGS), 4), scratch.r32());
+        }
+
+        void loadStatus(x86::Assembler& a, const x86::Gp& scratch)
+        {
+            a.mov(scratch.r32(), field(offsetof(ThreadContext, EFLAGS), 4));
+            a.and_(scratch.r32(), bil::StatusMask);
+            a.push(scratch.r64());
+            a.popfq();
+        }
+
         // Calls load where the guest's stack is in the context, and goes on where it is in
         // the host's already. CMP changes the flags, which both callers load after.
         void loadUnlessHome(x86::Assembler& a, const Label& load)
@@ -241,6 +261,7 @@ namespace bjit
         // Whether the stubs carry the guest's flags between the context and the host's,
         // and its x87 stack.
         const bool carried = flags == EdgeFlags::Host;
+        const bool status = flags == EdgeFlags::Status;
         const bool stacked = stack == EdgeStack::Carried;
         CodeHolder code;
         code.init(runtime.environment());
@@ -295,6 +316,10 @@ namespace bjit
             a.push(field(offsetof(ThreadContext, EFLAGS), 8));
             a.popfq();
         }
+        if (status)
+        {
+            loadStatus(a, x86::rax);
+        }
         loadRegisters(a, guestBase);
         a.jmp(field(offsetof(ThreadContext, Target), 8));
 
@@ -334,8 +359,13 @@ namespace bjit
         a.ret();
 
         // miss: an indirect branch whose target is not in the table, with the target in R14D.
+        // The look-up took R11 and R13.
         Label miss = a.new_label();
         a.bind(miss);
+        if (status)
+        {
+            storeStatus(a, x86::r11);
+        }
         a.mov(field(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
 
@@ -352,6 +382,8 @@ namespace bjit
         // those stay on the host stack. A call runs where the guest calls a function, with
         // none of them live.
         Label leave = a.new_label();
+        // With EdgeFlags::Status, a call is reached by a linked or an indirect exit, with the
+        // status flags in the host's; lowered code stores them before a hook.
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
         {
             storeRegisters(a);
@@ -360,6 +392,10 @@ namespace bjit
                 a.pushfq();
                 a.pop(x86::rax);
                 a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
+            }
+            if (status && !anywhere)
+            {
+                storeStatus(a, x86::rax);
             }
             Label within = a.new_label();
             a.cmp(x86::rsp, field(offsetof(ThreadContext, StackLimit), 8));
@@ -421,6 +457,10 @@ namespace bjit
             {
                 a.push(field(offsetof(ThreadContext, EFLAGS), 8));
                 a.popfq();
+            }
+            if (status && !anywhere)
+            {
+                loadStatus(a, x86::rax);
             }
             // From here on, MOV, LEA, RET and JMP leave the flags as loaded.
             loadRegisters(a, guestBase);

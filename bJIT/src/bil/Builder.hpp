@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 
 namespace bjit::bil
 {
@@ -55,6 +56,12 @@ namespace bjit::bil
         Value binary(Opcode code, Value left, Value right);
         Value compare(Opcode code, Value left, Value right);
         Value flag(Opcode code, Value left, Value right, Value carry);
+        // The flags an operation of kind leaves, of data, and before where the kind takes
+        // the flags before it.
+        Value flagsOf(FlagsKind kind, std::initializer_list<Value> data, std::optional<Value> before = std::nullopt);
+        // Whether the i386 condition, by its Jcc number, holds of flags.
+        Value condition(std::uint32_t code, Value flags);
+        Value flagBit(Value flags, Flag flag);
         // ZeroExtend, SignExtend or Truncate, to type.
         Value convert(Opcode code, Type type, Value value);
         Value select(Value condition, Value whenSet, Value otherwise);

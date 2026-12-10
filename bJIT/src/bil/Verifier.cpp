@@ -230,6 +230,40 @@ namespace bjit::bil
                     return problem;
                 }
                 return expectType(operand(2), Type::I1, "the carry");
+            case Shape::FlagsOf: {
+                if (static_cast<std::size_t>(kindOf(operation.Auxiliary)) >= FlagsKindCount)
+                {
+                    return std::format("flags kind {} is unknown", operation.Auxiliary & 0xFF);
+                }
+                const FlagsDefinition& definition = definitionOf(kindOf(operation.Auxiliary));
+                const Type data = widthOf(operation.Auxiliary);
+                if (!isIn(data, IntegerTypeMask) || bitWidth(data) > 32)
+                {
+                    return std::format("flags of {} are not the i386's", typeName(data));
+                }
+                for (std::uint32_t i = 0; i < definition.DataOperands; i++)
+                {
+                    if (auto problem = expectType(operand(i), data, "a data operand"))
+                    {
+                        return problem;
+                    }
+                }
+                if (definition.TakesFlags)
+                {
+                    return expectType(operand(definition.DataOperands), Type::Flags, "the flags before");
+                }
+                return std::nullopt;
+            }
+            case Shape::Condition:
+                if (operation.Code == Opcode::Condition ? operation.Immediate > 15 : (StatusMask & (std::uint64_t{ 1 } << (operation.Immediate & 63))) == 0)
+                {
+                    return std::format("{} is no {}", operation.Immediate, operation.Code == Opcode::Condition ? "condition" : "flag");
+                }
+                return expectType(operand(0), Type::Flags, "the flags");
+            case Shape::FlagsFrom:
+                return expectType(operand(0), Type::I32, "the bits");
+            case Shape::FlagsBits:
+                return expectType(operand(0), Type::Flags, "the flags");
             case Shape::Select:
                 if (auto problem = expectType(operand(0), Type::I1, "the condition"))
                 {
@@ -377,7 +411,7 @@ namespace bjit::bil
                 return std::format("opcode {} is unknown", static_cast<unsigned>(operation.Code));
             }
             const OpcodeInfo& opcode = info(operation.Code);
-            for (std::uint32_t i = 0; i < opcode.OperandCount; i++)
+            for (std::uint32_t i = 0; i < operandCount(operation); i++)
             {
                 const std::uint32_t operand = operation.Operands[i];
                 if (operand >= index || !info(block.Operations[operand].Code).HasResult)

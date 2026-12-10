@@ -232,11 +232,11 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
-        // Lowered code has the guest's flags in the context at its edges, and its x87
+        // Lowered code has the guest's status flags in the host's at its edges, and its x87
         // stack in the host's where the lowering keeps it there.
         const LoweringOptimizations optimizations = loweringOptimizations();
         const bool resident = mode == ExecutionMode::Lowered && (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Context : EdgeFlags::Host, resident ? EdgeStack::Carried : EdgeStack::Kept);
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Status : EdgeFlags::Host, resident ? EdgeStack::Carried : EdgeStack::Kept);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));

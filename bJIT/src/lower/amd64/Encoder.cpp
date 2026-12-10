@@ -1,5 +1,6 @@
 #include "lower/amd64/Encoder.hpp"
 
+#include "bil/Flags.hpp"
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/HostCall.hpp"
 #include "lower/RecordedExit.hpp"
@@ -264,6 +265,14 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFistp,
             x86::Inst::kIdFisttp,
             x86::Inst::kIdFnstsw,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdInc,
+            x86::Inst::kIdDec,
+            x86::Inst::kIdLea,
+            x86::Inst::kIdLea,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdNone
         };
 
@@ -756,7 +765,8 @@ namespace bjit::lower::amd64
             // displacement, aligned so that one store replaces it, which leads to the code
             // right after it until it is linked. That code leaves for the dispatcher with
             // where the jump is, by the exit stub, which stores the homes: they hold what
-            // the context has.
+            // the context has. The status flags, which the host's hold at the exit, it
+            // stores first, the context's other bits of EFLAGS kept.
             Problem exitLinked(const Instruction& instruction)
             {
                 if (instruction.Condition != ExitCondition::Always)
@@ -772,6 +782,14 @@ namespace bjit::lower::amd64
                 m_Assembler.bind(jump);
                 m_Assembler.embed_uint8(JumpByte);
                 m_Assembler.embed_uint32(0);
+                if (m_Status)
+                {
+                    m_Assembler.pushfq();
+                    m_Assembler.pop(Scratch);
+                    m_Assembler.and_(Scratch.r32(), bil::StatusMask);
+                    m_Assembler.and_(contextField(offsetof(ThreadContext, EFLAGS), 4), static_cast<std::int32_t>(~bil::StatusMask));
+                    m_Assembler.or_(contextField(offsetof(ThreadContext, EFLAGS), 4), Scratch.r32());
+                }
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), instruction.Detail);
                 m_Assembler.lea(Scratch, x86::ptr(jump));
                 m_Assembler.mov(contextField(offsetof(ThreadContext, ExitLink), 8), Scratch);
@@ -993,6 +1011,39 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The flags whole, which no one instruction moves: through the host's stack,
+            // below the frame. And those that only say what the flags are, which have no
+            // code.
+            Problem flags(const Instruction& instruction)
+            {
+                const auto code = static_cast<Code>(instruction.Code);
+                if (code == Code::EnterFlags)
+                {
+                    m_Status = true;
+                }
+                if (code != Code::ReadFlags && code != Code::WriteFlags)
+                {
+                    return std::nullopt;
+                }
+                const Operand& operand = instruction.Operands[0];
+                if (instruction.OperandCount != 1 || operand.Kind != OperandKind::Host || operand.Host.Class != RegisterClass::General)
+                {
+                    return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(), instruction));
+                }
+                const x86::Gp reg = x86::gpq(operand.Host.Number);
+                if (code == Code::ReadFlags)
+                {
+                    m_Assembler.pushfq();
+                    m_Assembler.pop(reg);
+                }
+                else
+                {
+                    m_Assembler.push(reg);
+                    m_Assembler.popfq();
+                }
+                return std::nullopt;
+            }
+
             Problem host(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host();
@@ -1004,6 +1055,10 @@ namespace bjit::lower::amd64
                 if (EntryTable[instruction.Code])
                 {
                     return entry(instruction);
+                }
+                if (instruction.Code >= codeOf(Code::ReadFlags))
+                {
+                    return flags(instruction);
                 }
                 std::array<asmjit::Operand, MaxOperandCount> operands{};
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
@@ -1048,6 +1103,24 @@ namespace bjit::lower::amd64
                     }
                     operands[0] = x86::st(static_cast<std::uint32_t>(number));
                 }
+                // LEA's address, of the registers' 64 bits: what it leaves is of its Width.
+                if (instruction.Code == codeOf(Code::AddAddress) || instruction.Code == codeOf(Code::AddAddressImmediate))
+                {
+                    if (count != 3 || !operands[1].is_reg())
+                    {
+                        return std::format("{} adds no register", nameOf(description, instruction));
+                    }
+                    const x86::Gp base = x86::gpq(operands[1].as<x86::Gp>().id());
+                    if (instruction.Code == codeOf(Code::AddAddress))
+                    {
+                        operands[1] = x86::ptr(base, x86::gpq(operands[2].as<x86::Gp>().id()));
+                    }
+                    else
+                    {
+                        operands[1] = x86::ptr(base, static_cast<std::int32_t>(instruction.Operands[2].Immediate));
+                    }
+                    count = 2;
+                }
                 if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
@@ -1086,6 +1159,9 @@ namespace bjit::lower::amd64
             bool m_Last = false;
             // Whether an exit as recorded was encoded.
             bool m_Records = false;
+            // Whether the block has the guest's status flags in the host's at its edges: it
+            // is entered so, by an EnterFlags.
+            bool m_Status = false;
         };
     }
 

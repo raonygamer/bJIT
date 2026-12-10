@@ -45,9 +45,23 @@ namespace bjit::lower
     // the block brings guest state to.
     // Where a block goes on if an access to the guest's memory faults: its label, and where
     // guest state is at the accesses that name it.
+    // The guest's status flags, the slot of bil::Type::Flags, as the block has them where
+    // the next instruction goes: the flags register that is them, NoRegister where the
+    // context alone has them; and whether the context's are stale, which they are while a
+    // register is them and they were not stored since. The block is entered with them in
+    // the host's flags, and leaves so for a block linked to it.
+    struct StatusHeld
+    {
+        std::uint32_t Flags = NoRegister;
+        bool Stale = false;
+
+        friend bool operator==(const StatusHeld&, const StatusHeld&) = default;
+    };
+
     struct Landing
     {
         Residence Held;
+        StatusHeld Status;
         std::uint32_t Label = NoLabel;
     };
 
@@ -74,7 +88,21 @@ namespace bjit::lower
         // conditions of the flags its instruction leaves read those flags; else each
         // makes its own.
         bool Fuses = false;
+        // The guest's status flags where the next instruction goes, and the offset of
+        // their slot's home in the context: NoSlot where the layout has no such slot.
+        StatusHeld& Status;
+        std::uint32_t StatusOffset = bil::NoSlot;
     };
+
+    // The flags register that is the guest's status flags from here: loaded from the
+    // context where it alone has them.
+    std::uint32_t statusFlags(const CoverSource& source, CoverTarget& target, std::uint32_t operation);
+
+    // The guest's status flags become the flags register from here, the context's stale.
+    void setStatus(CoverTarget& target, std::uint32_t flags);
+
+    // The context has the guest's status flags from here: stored where they are stale.
+    void storeStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation);
 
     // Has the bit of the context's byte at offset hold the i1 in value, from where the
     // block next has that byte read, leaves or runs what may see it: with the byte's
@@ -89,17 +117,19 @@ namespace bjit::lower
 
     // The label a form's access to the guest's memory names, where the block goes on if
     // the access faults: Cover has the block leave there, with guest state brought to the
-    // context from where it is at the access, and the fault the thread's stop.
+    // context from where it is at the access, and the fault the thread's stop. Where the
+    // status flags are a register's there, the access needs the host's flags to be it,
+    // and the landing stores those it finds.
     inline std::uint32_t landingOf(CoverTarget& target)
     {
         for (const Landing& landing : target.Landings)
         {
-            if (landing.Held == target.Held)
+            if (landing.Held == target.Held && landing.Status == target.Status)
             {
                 return landing.Label;
             }
         }
-        target.Landings.push_back({ .Held = target.Held, .Label = target.Out.label() });
+        target.Landings.push_back({ .Held = target.Held, .Status = target.Status, .Label = target.Out.label() });
         return target.Landings.back().Label;
     }
 

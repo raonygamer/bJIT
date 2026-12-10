@@ -10,6 +10,10 @@ namespace bjit::bil
     // its integer bit explicit and a 15-bit exponent, which a value holds as memory does,
     // its significand in the low 64 bits and its sign and exponent in the 16 above. Memory
     // has it as an i64 and an i16, which unpackf80 and packf80lo and packf80hi take apart.
+    //
+    // flags is the status flags an arithmetic operation leaves, as one value: CF, PF, AF,
+    // ZF, SF and OF, at the bits EFLAGS has them in (bil/Flags.hpp). Conditions and single
+    // flags are read of it; nothing computes on it as an integer.
     enum class Type : std::uint8_t
     {
         I1,
@@ -20,10 +24,11 @@ namespace bjit::bil
         F32,
         F64,
         V128,
-        F80
+        F80,
+        Flags
     };
 
-    constexpr std::size_t TypeCount = 9;
+    constexpr std::size_t TypeCount = 10;
 
     // A set of types, a bit for each.
     using TypeMask = std::uint16_t;
@@ -48,21 +53,21 @@ namespace bjit::bil
 
     constexpr unsigned bitWidth(Type type) noexcept
     {
-        constexpr unsigned WidthTable[TypeCount] = { 1, 8, 16, 32, 64, 32, 64, 128, 80 };
+        constexpr unsigned WidthTable[TypeCount] = { 1, 8, 16, 32, 64, 32, 64, 128, 80, 32 };
         return WidthTable[static_cast<std::size_t>(type)];
     }
 
     // The bits of a float type's significand, its integer bit counted; 0 for the others.
     constexpr unsigned significandWidth(Type type) noexcept
     {
-        constexpr unsigned WidthTable[TypeCount] = { 0, 0, 0, 0, 0, 24, 53, 0, 64 };
+        constexpr unsigned WidthTable[TypeCount] = { 0, 0, 0, 0, 0, 24, 53, 0, 64, 0 };
         return WidthTable[static_cast<std::size_t>(type)];
     }
 
-    // bIL's name for the type: i1, i8, i16, i32, i64, f32, f64, v128, f80.
+    // bIL's name for the type: i1, i8, i16, i32, i64, f32, f64, v128, f80, flags.
     constexpr std::string_view typeName(Type type) noexcept
     {
-        constexpr std::string_view NameTable[TypeCount] = { "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v128", "f80" };
+        constexpr std::string_view NameTable[TypeCount] = { "i1", "i8", "i16", "i32", "i64", "f32", "f64", "v128", "f80", "flags" };
         return NameTable[static_cast<std::size_t>(type)];
     }
 }

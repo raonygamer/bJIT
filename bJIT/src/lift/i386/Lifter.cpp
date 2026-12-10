@@ -391,19 +391,64 @@ namespace bjit::lift
         b().setState(part.Slot, b().insert(b().getState(part.Slot), value, part.Shift, part.Width));
     }
 
-    Value Lifter::flag(std::uint32_t slot)
+    Value Lifter::flags()
     {
-        return b().getState(slot);
+        return b().getState(slots::Status);
     }
 
-    void Lifter::setFlag(std::uint32_t slot, Value value)
+    void Lifter::setFlags(Value flags)
+    {
+        b().setState(slots::Status, flags);
+    }
+
+    void Lifter::setFlagsOf(bil::FlagsKind kind, std::initializer_list<Value> data)
+    {
+        const bool before = bil::definitionOf(kind).TakesFlags;
+        setFlags(b().flagsOf(kind, data, before ? std::optional<Value>(flags()) : std::nullopt));
+    }
+
+    Value Lifter::flagOf(bil::Flag flag)
+    {
+        return b().flagBit(flags(), flag);
+    }
+
+    void Lifter::setStatusBit(std::uint32_t slot, Value value)
     {
         b().setState(slot, value);
     }
 
-    void Lifter::setFlag(std::uint32_t slot, bool value)
+    void Lifter::setStatusBit(std::uint32_t slot, bool value)
     {
         b().setState(slot, b().constant(Type::I1, value ? 1 : 0));
+    }
+
+    Value Lifter::withFlags(Value base, std::initializer_list<std::pair<bil::Flag, Value>> replaced)
+    {
+        Value bits = b().emit(Opcode::FlagsBits, Type::I32, { base });
+        for (const auto& [flag, value] : replaced)
+        {
+            bits = b().insert(bits, b().convert(Opcode::ZeroExtend, Type::I32, value), static_cast<std::uint32_t>(flag), 1);
+        }
+        return b().emit(Opcode::FlagsFrom, Type::Flags, { bits });
+    }
+
+    void Lifter::replaceFlags(std::initializer_list<std::pair<bil::Flag, Value>> replaced)
+    {
+        setFlags(withFlags(flags(), replaced));
+    }
+
+    void Lifter::setFlagsUnlessZero(Value count, Value flags)
+    {
+        const bil::Operation& operation = m_Block.Operations[count.Index];
+        if (operation.Code == Opcode::Const)
+        {
+            if (operation.Immediate != 0)
+            {
+                setFlags(flags);
+            }
+            return;
+        }
+        setFlags(b().select(b().compare(Opcode::Equal, count, constant(32, 0)), this->flags(), flags));
     }
 
     Value Lifter::address(const ZydisDecodedOperand& operand)
@@ -482,56 +527,9 @@ namespace bjit::lift
         return read(place(operand(index)), width);
     }
 
-    Value Lifter::parity(Value result)
-    {
-        const Value count = b().unary(Opcode::PopCount, truncate(result, 8));
-        return b().unary(Opcode::Not, truncate(count, 1));
-    }
-
-    void Lifter::setResultFlags(Value result)
-    {
-        setFlag(slots::ZF, b().compare(Opcode::Equal, result, constant(widthOf(result), 0)));
-        setFlag(slots::SF, bit(result, widthOf(result) - 1));
-        setFlag(slots::PF, parity(result));
-    }
-
-    void Lifter::setAdjustFlag(Value left, Value right, Value result)
-    {
-        setFlag(slots::AF, bit(b().binary(Opcode::Xor, b().binary(Opcode::Xor, left, right), result), 4));
-    }
-
     Value Lifter::condition(std::uint32_t code)
     {
-        Value holds;
-        switch (code >> 1)
-        {
-        case 0:
-            holds = flag(slots::OF);
-            break;
-        case 1:
-            holds = flag(slots::CF);
-            break;
-        case 2:
-            holds = flag(slots::ZF);
-            break;
-        case 3:
-            holds = b().binary(Opcode::Or, flag(slots::CF), flag(slots::ZF));
-            break;
-        case 4:
-            holds = flag(slots::SF);
-            break;
-        case 5:
-            holds = flag(slots::PF);
-            break;
-        case 6:
-            holds = b().binary(Opcode::Xor, flag(slots::SF), flag(slots::OF));
-            break;
-        default:
-            holds = b().binary(Opcode::Or, flag(slots::ZF), b().binary(Opcode::Xor, flag(slots::SF), flag(slots::OF)));
-            break;
-        }
-        // The odd codes are the even ones' inverses.
-        return (code & 1) != 0 ? b().unary(Opcode::Not, holds) : holds;
+        return b().condition(code, flags());
     }
 
     void Lifter::push(Value value)

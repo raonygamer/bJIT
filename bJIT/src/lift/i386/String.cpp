@@ -29,7 +29,7 @@ namespace bjit::lift
                 sourceBase = b().getState(slots::KPCR);
             }
         }
-        const Value step = b().select(flag(slots::DF), constant(32, -static_cast<std::int64_t>(width / 8)), constant(32, width / 8));
+        const Value step = b().select(b().getState(slots::DF), constant(32, -static_cast<std::int64_t>(width / 8)), constant(32, width / 8));
         const auto advance = [&](std::uint32_t slot)
         {
             b().setState(slot, b().binary(Opcode::Add, b().getState(slot), step));
@@ -40,12 +40,7 @@ namespace bjit::lift
         };
         const auto compare = [&](Value left, Value right)
         {
-            const Value none = b().constant(Type::I1, 0);
-            setFlag(slots::CF, b().flag(Opcode::SubBorrow, left, right, none));
-            setFlag(slots::OF, b().flag(Opcode::SubOverflow, left, right, none));
-            const Value result = b().binary(Opcode::Sub, left, right);
-            setAdjustFlag(left, right, result);
-            setResultFlags(result);
+            setFlagsOf(bil::FlagsKind::Sub, { left, right });
         };
         bool compares = false;
         switch (mnemonic)
@@ -98,11 +93,11 @@ namespace bjit::lift
         Value again = b().compare(Opcode::NotEqual, remaining, constant(32, 0));
         if (compares && (repeat & ZYDIS_ATTRIB_HAS_REPE) != 0)
         {
-            again = b().binary(Opcode::And, again, flag(slots::ZF));
+            again = b().binary(Opcode::And, again, condition(4));
         }
         else if (compares && (repeat & ZYDIS_ATTRIB_HAS_REPNE) != 0)
         {
-            again = b().binary(Opcode::And, again, b().unary(Opcode::Not, flag(slots::ZF)));
+            again = b().binary(Opcode::And, again, condition(5));
         }
         b().branch(again, address(), next());
         return Outcome::EndBlock;

@@ -17,9 +17,9 @@
 // of guest state is a getstate and every write a setstate, as the instruction does them;
 // keeping values in between is for bIL's passes, not the lifter.
 //
-// Flags are computed as the i386 defines them: CF, PF, AF, ZF, SF and OF each to its slot
-// when the instruction defines it. Where the i386 leaves a flag undefined, the lifter
-// leaves the slot as it was.
+// An instruction that leaves the status flags leaves them as one flagsof of its kind, over
+// the operands its result is computed of: the flags' semantics are the kind's definition
+// (bil/Flags.hpp), unspecified flags included, never computed flag by flag here.
 namespace bjit::lift
 {
     // The bIL type of an integer of width bits: 1, 8, 16, 32 or 64.
@@ -133,10 +133,22 @@ namespace bjit::lift
         // The low width bits of general register slot.
         bil::Value readPart(std::uint32_t slot, std::uint32_t width);
         void writePart(std::uint32_t slot, bil::Value value);
-        // The flag slot's value, and a new one.
-        bil::Value flag(std::uint32_t slot);
-        void setFlag(std::uint32_t slot, bil::Value value);
-        void setFlag(std::uint32_t slot, bool value);
+        // The status flags, and new ones.
+        bil::Value flags();
+        void setFlags(bil::Value flags);
+        // The flags an operation of kind leaves, of data, after the flags it takes where its
+        // kind takes them.
+        void setFlagsOf(bil::FlagsKind kind, std::initializer_list<bil::Value> data);
+        bil::Value flagOf(bil::Flag flag);
+        // An i1 slot of the x87 status word's conditions.
+        void setStatusBit(std::uint32_t slot, bil::Value value);
+        void setStatusBit(std::uint32_t slot, bool value);
+        // Flags with some of them replaced, for the instructions whose flags no kind
+        // defines (CLC, RCL, SHLD): each i1 at its flag.
+        bil::Value withFlags(bil::Value base, std::initializer_list<std::pair<bil::Flag, bil::Value>> replaced);
+        void replaceFlags(std::initializer_list<std::pair<bil::Flag, bil::Value>> replaced);
+        // The flags become flags where the masked count is not zero, and stay where it is.
+        void setFlagsUnlessZero(bil::Value count, bil::Value flags);
 
         // Operands.
         // A memory operand's guest address: flat, or past the KPCR where FS-relative.
@@ -149,13 +161,6 @@ namespace bjit::lift
         void write(const Place& place, bil::Value value);
         bil::Value readOperand(std::uint32_t index, std::uint32_t width = 0);
 
-        // Flags.
-        // PF of a result: whether its low byte has an even number of ones.
-        bil::Value parity(bil::Value result);
-        // ZF, SF and PF from a result.
-        void setResultFlags(bil::Value result);
-        // AF: the carry out of bit 3 of left operation right = result.
-        void setAdjustFlag(bil::Value left, bil::Value right, bil::Value result);
         // Whether the i386 condition code holds, as Jcc, SETcc and CMOVcc encode it.
         bil::Value condition(std::uint32_t code);
 
@@ -192,9 +197,6 @@ namespace bjit::lift
         // Shift.cpp
         // The count of a shift or rotate, masked to 5 bits as the i386 masks it.
         bil::Value shiftCount(std::uint32_t index);
-        // Each flag slot set to its new value where the count is not zero, and kept where
-        // it is.
-        void setFlagUnlessZero(std::uint32_t slot, bil::Value count, bil::Value value);
         // Whether count is a constant zero: the shift or rotate then writes nothing.
         bool isZeroCount(bil::Value count) const;
         Outcome shift();

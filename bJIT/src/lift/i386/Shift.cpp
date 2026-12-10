@@ -1,9 +1,9 @@
 #include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
 
-// Shifts and rotates. Each computes in 64 bits where the bits shifted out matter, so that
-// the last one out, CF, is kept. A count of zero, once masked, changes nothing, the flags
-// included; where the count is CL, each flag is selected between its new value and its old.
+// Shifts and rotates. Each computes in 64 bits where the bits shifted out matter. SHL, SHR,
+// SAR, ROL and ROR leave the flags their kinds define, a masked count of zero none; RCL, RCR,
+// SHLD and SHRD, which no kind defines, replace theirs where the count is not zero.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -25,20 +25,6 @@ namespace bjit::lift
         return operation.Code == Opcode::Const && operation.Immediate == 0;
     }
 
-    void Lifter::setFlagUnlessZero(std::uint32_t slot, Value count, Value value)
-    {
-        const bil::Operation& operation = m_Block.Operations[count.Index];
-        if (operation.Code == Opcode::Const)
-        {
-            if (operation.Immediate != 0)
-            {
-                setFlag(slot, value);
-            }
-            return;
-        }
-        setFlag(slot, b().select(b().compare(Opcode::Equal, count, constant(32, 0)), flag(slot), value));
-    }
-
     Outcome Lifter::shift()
     {
         const ZydisMnemonic mnemonic = instruction().mnemonic;
@@ -52,33 +38,21 @@ namespace bjit::lift
         }
         const Value wideCount = zeroExtend(count, 64);
         Value result;
-        Value carry;
-        Value overflow;
+        bil::FlagsKind kind = bil::FlagsKind::ShiftLeft;
         if (mnemonic == ZYDIS_MNEMONIC_SHL)
         {
-            // The last bit out is bit width of the shifted value.
-            const Value shifted = b().binary(Opcode::ShiftLeft, zeroExtend(value, 64), wideCount);
-            result = truncate(shifted, width);
-            carry = bit(shifted, width);
-            overflow = b().binary(Opcode::Xor, bit(result, width - 1), carry);
+            result = truncate(b().binary(Opcode::ShiftLeft, zeroExtend(value, 64), wideCount), width);
         }
         else
         {
-            // Shifted one bit short, the last bit out is bit 0.
             const bool arithmetic = mnemonic == ZYDIS_MNEMONIC_SAR;
             const Opcode right = arithmetic ? Opcode::ShiftRightArithmetic : Opcode::ShiftRight;
             const Value extended = arithmetic ? signExtend(value, 64) : zeroExtend(value, 64);
-            const Value shifted = b().binary(right, b().binary(Opcode::ShiftLeft, extended, constant(64, 1)), wideCount);
-            result = truncate(b().binary(right, shifted, constant(64, 1)), width);
-            carry = bit(shifted, 0);
-            overflow = arithmetic ? b().constant(Type::I1, 0) : bit(value, width - 1);
+            result = truncate(b().binary(right, extended, wideCount), width);
+            kind = arithmetic ? bil::FlagsKind::ShiftRightArithmetic : bil::FlagsKind::ShiftRight;
         }
         write(destination, result);
-        setFlagUnlessZero(slots::CF, count, carry);
-        setFlagUnlessZero(slots::OF, count, overflow);
-        setFlagUnlessZero(slots::ZF, count, b().compare(Opcode::Equal, result, constant(width, 0)));
-        setFlagUnlessZero(slots::SF, count, bit(result, width - 1));
-        setFlagUnlessZero(slots::PF, count, parity(result));
+        setFlagsOf(kind, { value, truncate(count, width) });
         return Outcome::Continue;
     }
 
@@ -96,11 +70,7 @@ namespace bjit::lift
         const bool left = instruction().mnemonic == ZYDIS_MNEMONIC_ROL;
         const Value result = b().binary(left ? Opcode::RotateLeft : Opcode::RotateRight, value, truncate(count, width));
         write(destination, result);
-        const Value top = bit(result, width - 1);
-        const Value carry = left ? bit(result, 0) : top;
-        const Value overflow = b().binary(Opcode::Xor, top, left ? carry : bit(result, width - 2));
-        setFlagUnlessZero(slots::CF, count, carry);
-        setFlagUnlessZero(slots::OF, count, overflow);
+        setFlagsOf(left ? bil::FlagsKind::RotateLeft : bil::FlagsKind::RotateRight, { value, truncate(count, width) });
         return Outcome::Continue;
     }
 
@@ -113,7 +83,7 @@ namespace bjit::lift
         const Place destination = place(operand(0));
         const Value value = read(destination);
         const Value count = shiftCount(1);
-        const Value oldCarry = flag(slots::CF);
+        const Value oldCarry = flagOf(bil::Flag::CF);
         const Value steps = width == 32 ? count : b().binary(Opcode::RemUnsigned, count, constant(32, ring));
         const Value joined = b().binary(Opcode::Or, zeroExtend(value, 64), b().binary(Opcode::ShiftLeft, fromBit(oldCarry, 64), constant(64, width)));
         const Value forward = zeroExtend(steps, 64);
@@ -128,8 +98,7 @@ namespace bjit::lift
         // the old.
         const Value overflow = left ? b().binary(Opcode::Xor, bit(result, width - 1), carry) : b().binary(Opcode::Xor, bit(value, width - 1), oldCarry);
         write(destination, result);
-        setFlagUnlessZero(slots::CF, count, carry);
-        setFlagUnlessZero(slots::OF, count, overflow);
+        setFlagsUnlessZero(count, withFlags(flags(), { { bil::Flag::CF, carry }, { bil::Flag::OF, overflow } }));
         return Outcome::Continue;
     }
 
@@ -163,11 +132,10 @@ namespace bjit::lift
             carry = bit(shifted, 0);
         }
         write(destination, result);
-        setFlagUnlessZero(slots::CF, count, carry);
-        setFlagUnlessZero(slots::OF, count, b().binary(Opcode::Xor, bit(result, width - 1), bit(value, width - 1)));
-        setFlagUnlessZero(slots::ZF, count, b().compare(Opcode::Equal, result, constant(width, 0)));
-        setFlagUnlessZero(slots::SF, count, bit(result, width - 1));
-        setFlagUnlessZero(slots::PF, count, parity(result));
+        // ZF, SF and PF of the result, as a logic operation's, AF unspecified; CF the last
+        // bit out, OF where the sign changed.
+        const Value overflow = b().binary(Opcode::Xor, bit(result, width - 1), bit(value, width - 1));
+        setFlagsUnlessZero(count, withFlags(b().flagsOf(bil::FlagsKind::Logic, { result }), { { bil::Flag::CF, carry }, { bil::Flag::OF, overflow } }));
         return Outcome::Continue;
     }
 }

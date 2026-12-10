@@ -17,6 +17,7 @@ set(BJIT_SOURCES
     src/Recompiler.cpp
     src/bil/Builder.cpp
     src/bil/Estimate.cpp
+    src/bil/Flags.cpp
     src/bil/Float80.cpp
     src/bil/FloatUnit.cpp
     src/bil/Interpreter.cpp

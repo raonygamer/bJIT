@@ -22,8 +22,9 @@ namespace bjit::lower::amd64
         // What the execution stubs carry, see amd64/ExecutionStubTable.cpp: the guest's
         // registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and the
         // guest's MXCSR and x87 control word in the host's. EFLAGS has no home: a lowered
-        // block's edges have it in the context (EdgeFlags::Context), and the host's flags
-        // are its instructions' own. Last, the guest's x87 stack, which the stubs carry
+        // block's edges have its status flags in the host's (EdgeFlags::Status), which
+        // Cover keeps as a flags register, and the rest in the context. Last, the guest's
+        // x87 stack, which the stubs carry
         // in the host's only where Boundary says so (EdgeStack::Carried): its registers
         // in the context, with their top and which of them hold a value, FPUTop and
         // FPUTags, which the copies move with them.
@@ -300,6 +301,14 @@ namespace bjit::lower::amd64
             { "fisttp entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "fnstsw entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
+            { "inc", 1, { RW }, {}, ReadsAndWrites, { Place } },
+            { "dec", 1, { RW }, {}, ReadsAndWrites, { Place } },
+            { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg } },
+            { "lea", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Imm } },
+            { "readflags", 1, { W }, { 64 }, Reads, { Reg } },
+            { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },
+            { "enterflags", 0, {}, {}, Writes, {} },
+            { "leaveflags", 0, {}, {}, Reads, {} },
         } };
 
         // In Condition's order.
@@ -317,6 +326,44 @@ namespace bjit::lower::amd64
         void testValue(Builder& out, std::uint32_t value, std::uint32_t operation)
         {
             out.host(codeOf(Code::Test), 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) }, operation);
+        }
+
+        void makeFlags(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation)
+        {
+            out.needing(flags, codeOf(Code::ReadFlags), 64, { virtualOperand(value, Access::Write) }, operation);
+        }
+
+        void restoreFlags(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation)
+        {
+            if (flags == NoRegister)
+            {
+                out.host(codeOf(Code::WriteFlags), 64, { virtualOperand(value, Access::Read) }, operation);
+                return;
+            }
+            out.leaving(flags, codeOf(Code::WriteFlags), 64, { virtualOperand(value, Access::Read) }, operation);
+        }
+
+        // The context's status bits, the host's direction flag clear as the stubs keep it,
+        // made the flags by POPFQ: the bits the host's other flags are at are zero, which
+        // POPFQ takes as they are or leaves as they were.
+        void loadStatus(Builder& out, std::uint32_t offset, std::uint32_t flags, std::uint32_t operation)
+        {
+            const std::uint32_t bits = out.add(bil::Type::I32);
+            out.host(codeOf(Code::Mov), 32, { virtualOperand(bits, Access::Write), memoryOperand(hostMemory(Context, static_cast<std::int32_t>(offset), 4), Access::Read) }, operation);
+            out.host(codeOf(Code::And), 32, { virtualOperand(bits, Access::ReadWrite), immediateOperand(bil::StatusMask) }, operation);
+            out.leaving(flags, codeOf(Code::WriteFlags), 64, { virtualOperand(bits, Access::Read) }, operation);
+        }
+
+        // The flags register's status bits into the context's, the others there as they
+        // were.
+        void storeStatus(Builder& out, std::uint32_t offset, std::uint32_t flags, std::uint32_t operation)
+        {
+            const std::uint32_t bits = out.add(bil::Type::I64);
+            const Memory home = hostMemory(Context, static_cast<std::int32_t>(offset), 4);
+            makeFlags(out, bits, flags, operation);
+            out.host(codeOf(Code::And), 32, { virtualOperand(bits, Access::ReadWrite), immediateOperand(bil::StatusMask) }, operation);
+            out.host(codeOf(Code::And), 32, { memoryOperand(home, Access::ReadWrite), immediateOperand(static_cast<std::int32_t>(~bil::StatusMask)) }, operation);
+            out.host(codeOf(Code::Or), 32, { memoryOperand(home, Access::ReadWrite), virtualOperand(bits, Access::Read) }, operation);
         }
 
         // The values gathered in one register, each shifted to its bit, then the byte's
@@ -386,6 +433,12 @@ namespace bjit::lower::amd64
             .MakeValue = &makeValue,
             .TestValue = &testValue,
             .ValueSet = conditionOf(Condition::NotEqual),
+            .MakeFlags = &makeFlags,
+            .RestoreFlags = &restoreFlags,
+            .LoadStatus = &loadStatus,
+            .StoreStatus = &storeStatus,
+            .EnterFlags = codeOf(Code::EnterFlags),
+            .LeaveFlags = codeOf(Code::LeaveFlags),
             .WriteBits = &writeBits,
             .Opposite = &opposite,
             .Stack = &stack,

@@ -114,6 +114,32 @@ namespace bjit::bil
         return append({ .Code = code, .DataType = Type::I1, .Operands = { left.Index, right.Index, carry.Index } });
     }
 
+    Value Builder::flagsOf(FlagsKind kind, std::initializer_list<Value> data, std::optional<Value> before)
+    {
+        Operation operation{ .Code = Opcode::FlagsOf, .DataType = Type::Flags };
+        std::uint32_t count = 0;
+        for (const Value value : data)
+        {
+            operation.Operands[count++] = value.Index;
+        }
+        if (before)
+        {
+            operation.Operands[count++] = before->Index;
+        }
+        operation.Auxiliary = flagsAuxiliary(kind, m_Block.typeOf(*data.begin()));
+        return append(operation);
+    }
+
+    Value Builder::condition(std::uint32_t code, Value flags)
+    {
+        return append({ .Code = Opcode::Condition, .DataType = Type::I1, .Operands = { flags.Index }, .Immediate = code });
+    }
+
+    Value Builder::flagBit(Value flags, Flag flag)
+    {
+        return append({ .Code = Opcode::FlagBit, .DataType = Type::I1, .Operands = { flags.Index }, .Immediate = static_cast<std::uint64_t>(flag) });
+    }
+
     Value Builder::convert(Opcode code, Type type, Value value)
     {
         return append({ .Code = code, .DataType = type, .Operands = { value.Index } });

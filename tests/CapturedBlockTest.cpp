@@ -41,8 +41,8 @@ namespace bjit::tests
             put(lift::slots::EAX, &eax, sizeof(eax));
             put(lift::slots::ESP, &esp, sizeof(esp));
             // ZF set and CF clear, at their bits of EFLAGS.
-            const bil::SlotHome zf = layout.slot(lift::slots::ZF).Home;
-            written.State[zf.Offset] |= static_cast<std::byte>(1u << zf.Bit);
+            const bil::SlotHome status = layout.slot(lift::slots::Status).Home;
+            written.State[status.Offset] |= static_cast<std::byte>(1u << static_cast<std::uint32_t>(bil::Flag::ZF));
             written.Memory.push_back({ .At = 0x00020000, .Data = { std::byte{ 1 }, std::byte{ 2 }, std::byte{ 3 }, std::byte{ 4 } } });
             written.Memory.push_back({ .At = 0x00030000, .Data = { std::byte{ 0xFF } } });
 

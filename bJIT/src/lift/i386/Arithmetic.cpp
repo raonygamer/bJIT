@@ -61,7 +61,7 @@ namespace bjit::lift
         const std::uint32_t width = operand(0).size;
         const Place destination = place(operand(0));
         const Value right = readOperand(1, width);
-        const Value carry = withCarry ? flag(slots::CF) : b().constant(Type::I1, 0);
+        const Value carry = withCarry ? flagOf(bil::Flag::CF) : b().constant(Type::I1, 0);
 
         Opcode logic = Opcode::And;
         if (mnemonic == ZYDIS_MNEMONIC_OR)
@@ -114,20 +114,14 @@ namespace bjit::lift
             {
                 result = b().binary(adds ? Opcode::Add : Opcode::Sub, result, fromBit(carry, width));
             }
-            setFlag(slots::CF, b().flag(adds ? Opcode::AddCarry : Opcode::SubBorrow, left, right, carry));
-            setFlag(slots::OF, b().flag(adds ? Opcode::AddOverflow : Opcode::SubOverflow, left, right, carry));
-            setAdjustFlag(left, right, result);
+            using bil::FlagsKind;
+            setFlagsOf(adds ? (withCarry ? FlagsKind::AddWithCarry : FlagsKind::Add) : (withCarry ? FlagsKind::SubWithBorrow : FlagsKind::Sub), { left, right });
         }
         else
         {
-            // AND, OR, XOR and TEST clear CF and OF; AF is undefined, and the processors
-            // clear it too.
             result = b().binary(logic, left, right);
-            setFlag(slots::CF, false);
-            setFlag(slots::OF, false);
-            setFlag(slots::AF, false);
+            setFlagsOf(bil::FlagsKind::Logic, { result });
         }
-        setResultFlags(result);
         if (writes && !(locked() && destination.Address))
         {
             write(destination, result);
@@ -142,7 +136,6 @@ namespace bjit::lift
         const std::uint32_t width = operand(0).size;
         const Place destination = place(operand(0));
         const Value one = constant(width, 1);
-        const Value none = b().constant(Type::I1, 0);
         Value left;
         if (locked() && destination.Address)
         {
@@ -152,10 +145,10 @@ namespace bjit::lift
         {
             left = read(destination);
         }
+        // The flags it keeps CF of are read where it starts, before its result.
+        const Value before = flags();
         const Value result = b().binary(increments ? Opcode::Add : Opcode::Sub, left, one);
-        setFlag(slots::OF, b().flag(increments ? Opcode::AddOverflow : Opcode::SubOverflow, left, one, none));
-        setAdjustFlag(left, one, result);
-        setResultFlags(result);
+        setFlags(b().flagsOf(increments ? bil::FlagsKind::Increment : bil::FlagsKind::Decrement, { left }, before));
         if (!(locked() && destination.Address))
         {
             write(destination, result);
@@ -169,15 +162,10 @@ namespace bjit::lift
         {
             return unsupported();
         }
-        const std::uint32_t width = operand(0).size;
         const Place destination = place(operand(0));
         const Value value = read(destination);
-        const Value zero = constant(width, 0);
         const Value result = b().unary(Opcode::Neg, value);
-        setFlag(slots::CF, b().compare(Opcode::NotEqual, value, zero));
-        setFlag(slots::OF, b().flag(Opcode::SubOverflow, zero, value, b().constant(Type::I1, 0)));
-        setAdjustFlag(zero, value, result);
-        setResultFlags(result);
+        setFlagsOf(bil::FlagsKind::Negate, { value });
         write(destination, result);
         return Outcome::Continue;
     }
@@ -198,16 +186,14 @@ namespace bjit::lift
     Outcome Lifter::multiply()
     {
         // IMUL with two or three operands: the product's low half, CF and OF set where the
-        // whole product does not fit it. SF, ZF, AF and PF are undefined.
+        // whole product does not fit it; SF, ZF, AF and PF unspecified.
         const std::uint32_t width = operand(0).size;
         const bool three = instruction().operand_count_visible == 3;
         const Value left = readOperand(three ? 1 : 0, width);
         const Value right = readOperand(three ? 2 : 1, width);
         const Value product = b().binary(Opcode::Mul, signExtend(left, width * 2), signExtend(right, width * 2));
         const Value low = truncate(product, width);
-        const Value overflow = b().compare(Opcode::NotEqual, signExtend(low, width * 2), product);
-        setFlag(slots::CF, overflow);
-        setFlag(slots::OF, overflow);
+        setFlagsOf(bil::FlagsKind::MultiplySigned, { left, right });
         writeRegister(operand(0).reg.value, low);
         return Outcome::Continue;
     }
@@ -226,9 +212,7 @@ namespace bjit::lift
         const Value product = b().binary(Opcode::Mul, extend(accumulator), extend(value));
         const Value low = truncate(product, width);
         const Value high = truncate(b().binary(Opcode::ShiftRight, product, constant(width * 2, width)), width);
-        const Value overflow = signedness ? b().compare(Opcode::NotEqual, extend(low), product) : b().compare(Opcode::NotEqual, high, constant(width, 0));
-        setFlag(slots::CF, overflow);
-        setFlag(slots::OF, overflow);
+        setFlagsOf(signedness ? bil::FlagsKind::MultiplySigned : bil::FlagsKind::MultiplyUnsigned, { accumulator, value });
         if (width == 8)
         {
             writePart(slots::EAX, product);
@@ -285,11 +269,7 @@ namespace bjit::lift
         const Value right = readRegister(source);
         const Value left = locked() && destination.Address ? b().atomic(AtomicOperation::Add, *destination.Address, right) : read(destination);
         const Value result = b().binary(Opcode::Add, left, right);
-        const Value none = b().constant(Type::I1, 0);
-        setFlag(slots::CF, b().flag(Opcode::AddCarry, left, right, none));
-        setFlag(slots::OF, b().flag(Opcode::AddOverflow, left, right, none));
-        setAdjustFlag(left, right, result);
-        setResultFlags(result);
+        setFlagsOf(bil::FlagsKind::Add, { left, right });
         // The source first, so that with one register for both the sum wins.
         writeRegister(source, left);
         if (!(locked() && destination.Address))
@@ -323,12 +303,7 @@ namespace bjit::lift
             writePart(slots::EAX, b().select(equal, accumulator, old));
             write(destination, b().select(equal, source, old));
         }
-        const Value result = b().binary(Opcode::Sub, accumulator, old);
-        const Value none = b().constant(Type::I1, 0);
-        setFlag(slots::CF, b().flag(Opcode::SubBorrow, accumulator, old, none));
-        setFlag(slots::OF, b().flag(Opcode::SubOverflow, accumulator, old, none));
-        setAdjustFlag(accumulator, old, result);
-        setResultFlags(result);
+        setFlagsOf(bil::FlagsKind::Sub, { accumulator, old });
         return Outcome::Continue;
     }
 
@@ -379,7 +354,7 @@ namespace bjit::lift
         {
             value = read(destination);
         }
-        setFlag(slots::CF, bit(b().binary(Opcode::ShiftRight, value, index), 0));
+        setFlagsOf(bil::FlagsKind::BitTest, { value, index });
         if (atomic || mnemonic == ZYDIS_MNEMONIC_BT)
         {
             return Outcome::Continue;
@@ -404,7 +379,7 @@ namespace bjit::lift
     Outcome Lifter::bitScan()
     {
         // ZF is whether the source is zero, which leaves the destination as it was; the
-        // other flags are undefined.
+        // other flags are unspecified.
         const std::uint32_t width = operand(0).size;
         const Value value = readOperand(1);
         const Value zero = b().compare(Opcode::Equal, value, constant(width, 0));
@@ -418,7 +393,7 @@ namespace bjit::lift
             // width - 1 - the leading zeros, which are fewer than width.
             index = b().binary(Opcode::Xor, b().unary(Opcode::LeadingZeros, value), constant(width, width - 1));
         }
-        setFlag(slots::ZF, zero);
+        setFlagsOf(bil::FlagsKind::BitScan, { value });
         const ZydisRegister destination = operand(0).reg.value;
         writeRegister(destination, b().select(zero, readRegister(destination), index));
         return Outcome::Continue;
@@ -488,12 +463,8 @@ namespace bjit::lift
     Outcome Lifter::loadFlags()
     {
         // AH = SF, ZF, AF, PF and CF in EFLAGS' places, bit 1 set.
-        Value flags = constant(8, 2);
-        constexpr std::pair<std::uint32_t, std::uint32_t> Bits[] = { { slots::CF, 0 }, { slots::PF, 2 }, { slots::AF, 4 }, { slots::ZF, 6 }, { slots::SF, 7 } };
-        for (const auto& [slot, position] : Bits)
-        {
-            flags = b().binary(Opcode::Or, flags, b().binary(Opcode::ShiftLeft, fromBit(flag(slot), 8), constant(8, position)));
-        }
+        const Value bits = truncate(b().emit(Opcode::FlagsBits, Type::I32, { this->flags() }), 8);
+        const Value flags = b().binary(Opcode::Or, bits, constant(8, 2));
         const Value eax = b().getState(slots::EAX);
         b().setState(slots::EAX, b().insert(eax, flags, 8, 8));
         return Outcome::Continue;
@@ -502,12 +473,10 @@ namespace bjit::lift
     Outcome Lifter::storeFlags()
     {
         // SF, ZF, AF, PF and CF from AH; OF is kept.
-        const Value flags = b().extract(Type::I8, b().getState(slots::EAX), 8, 8);
-        setFlag(slots::CF, bit(flags, 0));
-        setFlag(slots::PF, bit(flags, 2));
-        setFlag(slots::AF, bit(flags, 4));
-        setFlag(slots::ZF, bit(flags, 6));
-        setFlag(slots::SF, bit(flags, 7));
+        constexpr std::uint32_t Low = bil::StatusMask & 0xFF;
+        const Value ah = b().binary(Opcode::And, b().extract(Type::I32, b().getState(slots::EAX), 8, 8), constant(32, Low));
+        const Value kept = b().binary(Opcode::And, b().emit(Opcode::FlagsBits, Type::I32, { flags() }), constant(32, ~std::uint64_t{ Low }));
+        setFlags(b().emit(Opcode::FlagsFrom, Type::Flags, { b().binary(Opcode::Or, kept, ah) }));
         return Outcome::Continue;
     }
 
@@ -516,13 +485,13 @@ namespace bjit::lift
         switch (instruction().mnemonic)
         {
         case ZYDIS_MNEMONIC_CLC:
-            setFlag(slots::CF, false);
+            replaceFlags({ { bil::Flag::CF, b().constant(Type::I1, 0) } });
             break;
         case ZYDIS_MNEMONIC_STC:
-            setFlag(slots::CF, true);
+            replaceFlags({ { bil::Flag::CF, b().constant(Type::I1, 1) } });
             break;
         default:
-            setFlag(slots::CF, b().unary(Opcode::Not, flag(slots::CF)));
+            replaceFlags({ { bil::Flag::CF, b().unary(Opcode::Not, flagOf(bil::Flag::CF)) } });
             break;
         }
         return Outcome::Continue;
@@ -530,7 +499,7 @@ namespace bjit::lift
 
     Outcome Lifter::directionFlag()
     {
-        setFlag(slots::DF, instruction().mnemonic == ZYDIS_MNEMONIC_STD);
+        b().setState(slots::DF, b().constant(Type::I1, instruction().mnemonic == ZYDIS_MNEMONIC_STD ? 1 : 0));
         return Outcome::Continue;
     }
 }

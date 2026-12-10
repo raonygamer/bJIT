@@ -158,7 +158,7 @@ namespace bjit::tests
         const TestCase s_RoundTrip("the stack thunks carry the x87 stack to the host and back, bit for bit", []
         {
             JitRuntime runtime;
-            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Context);
+            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
             BJIT_CHECK(stubs);
             if (!stubs)
             {
@@ -189,7 +189,7 @@ namespace bjit::tests
         const TestCase s_HostPush("a value the host pushes between the stack thunks is the guest's new top", []
         {
             JitRuntime runtime;
-            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Context);
+            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
             BJIT_CHECK(stubs);
             if (!stubs)
             {
@@ -241,7 +241,7 @@ namespace bjit::tests
         const TestCase s_Home("homeStack stores the stack the load thunk left in the host's, and FloatStackHome follows it", []
         {
             JitRuntime runtime;
-            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Context, EdgeStack::Carried);
+            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status, EdgeStack::Carried);
             BJIT_CHECK(stubs);
             if (!stubs)
             {
@@ -281,7 +281,7 @@ namespace bjit::tests
         const TestCase s_HostPop("a sum the host pops to between the stack thunks is the guest's, one entry up", []
         {
             JitRuntime runtime;
-            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Context);
+            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
             BJIT_CHECK(stubs);
             if (!stubs)
             {

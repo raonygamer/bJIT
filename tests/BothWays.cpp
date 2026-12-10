@@ -78,7 +78,7 @@ namespace bjit::tests
 
     std::optional<BothWays::Edge> BothWays::makeEdge(EdgeStack stack)
     {
-        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Context, stack);
+        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Status, stack);
         BJIT_CHECK(stubs);
         if (!stubs)
         {

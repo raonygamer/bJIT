@@ -175,20 +175,20 @@ namespace bjit::lift
 
     void Lifter::setConditions(bool c0, bool c1, bool c2, bool c3)
     {
-        setFlag(slots::C0, c0);
-        setFlag(slots::C1, c1);
-        setFlag(slots::C2, c2);
-        setFlag(slots::C3, c3);
+        setStatusBit(slots::C0, c0);
+        setStatusBit(slots::C1, c1);
+        setStatusBit(slots::C2, c2);
+        setStatusBit(slots::C3, c3);
     }
 
     void Lifter::compareStatus(Value left, Value right)
     {
         // C3, C2 and C0: 000 greater, 001 less, 100 equal, 111 unordered; C1 clear.
         const Value unordered = b().compare(Opcode::FCmpUnordered, left, right);
-        setFlag(slots::C0, b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered));
-        setFlag(slots::C1, false);
-        setFlag(slots::C2, unordered);
-        setFlag(slots::C3, b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered));
+        setStatusBit(slots::C0, b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered));
+        setStatusBit(slots::C1, false);
+        setStatusBit(slots::C2, unordered);
+        setStatusBit(slots::C3, b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered));
     }
 
     void Lifter::compareFlags(Value left, Value right)
@@ -196,19 +196,21 @@ namespace bjit::lift
         // As COMISS sets them: ZF, PF and CF 111 unordered, 100 equal, 001 less; the other
         // arithmetic flags clear.
         const Value unordered = b().compare(Opcode::FCmpUnordered, left, right);
-        setFlag(slots::ZF, b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered));
-        setFlag(slots::PF, unordered);
-        setFlag(slots::CF, b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered));
-        setFlag(slots::OF, false);
-        setFlag(slots::SF, false);
-        setFlag(slots::AF, false);
+        const Value zero = b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered);
+        const Value carry = b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered);
+        Value bits = constant(32, 0);
+        for (const auto& [value, flag] : { std::pair{ zero, bil::Flag::ZF }, std::pair{ unordered, bil::Flag::PF }, std::pair{ carry, bil::Flag::CF } })
+        {
+            bits = b().insert(bits, fromBit(value, 32), static_cast<std::uint32_t>(flag), 1);
+        }
+        setFlags(b().emit(Opcode::FlagsFrom, Type::Flags, { bits }));
     }
 
     Value Lifter::statusWord()
     {
         const auto at = [&](std::uint32_t slot, std::uint32_t shift)
         {
-            return b().binary(Opcode::ShiftLeft, fromBit(flag(slot), 16), constant(16, shift));
+            return b().binary(Opcode::ShiftLeft, fromBit(b().getState(slot), 16), constant(16, shift));
         };
         const Value top = b().binary(Opcode::ShiftLeft, truncate(stackTop(), 16), constant(16, TopShift));
         Value status = b().binary(Opcode::Or, at(slots::C0, 8), at(slots::C1, 9));
@@ -219,10 +221,10 @@ namespace bjit::lift
 
     void Lifter::setStatusWord(Value status)
     {
-        setFlag(slots::C0, bit(status, 8));
-        setFlag(slots::C1, bit(status, 9));
-        setFlag(slots::C2, bit(status, 10));
-        setFlag(slots::C3, bit(status, 14));
+        setStatusBit(slots::C0, bit(status, 8));
+        setStatusBit(slots::C1, bit(status, 9));
+        setStatusBit(slots::C2, bit(status, 10));
+        setStatusBit(slots::C3, bit(status, 14));
         b().setState(slots::FPUTop, b().extract(Type::I32, status, TopShift, 3));
     }
 
@@ -344,10 +346,10 @@ namespace bjit::lift
         // Out of range, the quotient's bits are those of the most negative i32: zero.
         const Value low = b().binary(Opcode::FRem, b().unary(Opcode::FAbs, whole), floatConstant(x87constants::Eight));
         const Value quotient = b().emit(Opcode::FloatToInt, Type::I32, { low });
-        setFlag(slots::C0, bit(quotient, 2));
-        setFlag(slots::C1, bit(quotient, 0));
-        setFlag(slots::C2, false);
-        setFlag(slots::C3, bit(quotient, 1));
+        setStatusBit(slots::C0, bit(quotient, 2));
+        setStatusBit(slots::C1, bit(quotient, 0));
+        setStatusBit(slots::C2, false);
+        setStatusBit(slots::C3, bit(quotient, 1));
     }
 
     void Lifter::examine()
@@ -364,10 +366,10 @@ namespace bjit::lift
         const Value empty = b().compare(Opcode::Equal, b().binary(Opcode::And, b().getState(slots::FPUTags), tagBit), constant(8, 0));
         // C3, C2 and C0: 001 NaN, 010 normal, 011 infinity, 100 zero, 110 denormal, 101
         // empty; C1 the sign.
-        setFlag(slots::C0, b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), empty));
-        setFlag(slots::C1, signOf(value));
-        setFlag(slots::C2, b().binary(Opcode::And, b().unary(Opcode::Not, b().binary(Opcode::Or, nan, zero)), b().unary(Opcode::Not, empty)));
-        setFlag(slots::C3, b().binary(Opcode::Or, b().binary(Opcode::Or, zero, subnormal), empty));
+        setStatusBit(slots::C0, b().binary(Opcode::Or, b().binary(Opcode::Or, nan, infinite), empty));
+        setStatusBit(slots::C1, signOf(value));
+        setStatusBit(slots::C2, b().binary(Opcode::And, b().unary(Opcode::Not, b().binary(Opcode::Or, nan, zero)), b().unary(Opcode::Not, empty)));
+        setStatusBit(slots::C3, b().binary(Opcode::Or, b().binary(Opcode::Or, zero, subnormal), empty));
     }
 
     Outcome Lifter::x87()

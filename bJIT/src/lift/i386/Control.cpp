@@ -14,10 +14,10 @@ namespace bjit::lift
 
     namespace
     {
-        // The flag slots, by their bits in EFLAGS.
-        constexpr std::pair<std::uint32_t, std::uint32_t> FlagBitTable[] = { { slots::CF, 0 }, { slots::PF, 2 }, { slots::AF, 4 }, { slots::ZF, 6 }, { slots::SF, 7 }, { slots::DF, 10 }, { slots::OF, 11 } };
+        // DF's bit in EFLAGS.
+        constexpr std::uint32_t DirectionBit = 10;
 
-        // What PUSHFD pushes besides the slots: bit 1, always set, and IF.
+        // What PUSHFD pushes besides the flags and DF: bit 1, always set, and IF.
         constexpr std::uint32_t FixedEFLAGS = 0x202;
     }
 
@@ -53,11 +53,11 @@ namespace bjit::lift
             taken = b().compare(Opcode::NotEqual, remaining, constant(32, 0));
             if (instruction().mnemonic == ZYDIS_MNEMONIC_LOOPE)
             {
-                taken = b().binary(Opcode::And, taken, flag(slots::ZF));
+                taken = b().binary(Opcode::And, taken, condition(4));
             }
             else if (instruction().mnemonic == ZYDIS_MNEMONIC_LOOPNE)
             {
-                taken = b().binary(Opcode::And, taken, b().unary(Opcode::Not, flag(slots::ZF)));
+                taken = b().binary(Opcode::And, taken, condition(5));
             }
             break;
         }
@@ -128,12 +128,9 @@ namespace bjit::lift
 
     Outcome Lifter::pushFlags()
     {
-        Value flags = constant(32, FixedEFLAGS);
-        for (const auto& [slot, position] : FlagBitTable)
-        {
-            flags = b().binary(Opcode::Or, flags, b().binary(Opcode::ShiftLeft, fromBit(flag(slot), 32), constant(32, position)));
-        }
-        push(truncate(flags, instruction().operand_width));
+        Value bits = b().binary(Opcode::Or, b().emit(Opcode::FlagsBits, Type::I32, { flags() }), constant(32, FixedEFLAGS));
+        bits = b().binary(Opcode::Or, bits, b().binary(Opcode::ShiftLeft, fromBit(b().getState(slots::DF), 32), constant(32, DirectionBit)));
+        push(truncate(bits, instruction().operand_width));
         return Outcome::Continue;
     }
 
@@ -143,11 +140,9 @@ namespace bjit::lift
         {
             return unsupported();
         }
-        const Value flags = pop(32);
-        for (const auto& [slot, position] : FlagBitTable)
-        {
-            setFlag(slot, bit(flags, position));
-        }
+        const Value bits = pop(32);
+        setFlags(b().emit(Opcode::FlagsFrom, Type::Flags, { bits }));
+        b().setState(slots::DF, bit(bits, DirectionBit));
         return Outcome::Continue;
     }
 

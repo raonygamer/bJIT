@@ -16,7 +16,7 @@ namespace bjit::lower
             const bil::Operation& operation = source.Code.Operations[index];
             const Form& form = *chosen[index];
             demanded.Conditional[index] = form.Left == ConditionLeft::Own || (form.Left == ConditionLeft::Operand && demanded.Conditional[operation.Operands[0]]);
-            const std::uint32_t operands = bil::info(operation.Code).OperandCount;
+            const std::uint32_t operands = bil::operandCount(operation);
             const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {

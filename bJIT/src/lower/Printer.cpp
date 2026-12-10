@@ -175,7 +175,8 @@ namespace bjit::lower
         // The truths first: they are the block's, and no instruction's.
         for (const Truth& truth : block.Truths)
         {
-            const std::string condition = truth.Condition < host.Conditions.size() ? std::string(host.Conditions[truth.Condition]) : std::format("unknown{}", truth.Condition);
+            const std::string condition = truth.Condition < host.Conditions.size() ? std::string(host.Conditions[truth.Condition]) : truth.Condition == WholeFlags ? std::string("whole")
+                                                                                                                                                                   : std::format("unknown{}", truth.Condition);
             text += std::format("  truth v{} = f{} {}\n", truth.Value, truth.Flags, condition);
         }
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)

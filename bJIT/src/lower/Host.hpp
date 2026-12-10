@@ -123,6 +123,24 @@ namespace bjit::lower
         // zero.
         void (*TestValue)(Builder& out, std::uint32_t value, std::uint32_t operation) = nullptr;
         std::uint8_t ValueSet = 0;
+        // And the flags whole: appends the instructions that make the general register
+        // value hold the flags register, as the flags still are it there; and those after
+        // which the flags are what value holds again, as the flags register, where one is
+        // named, from there.
+        void (*MakeFlags)(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        void (*RestoreFlags)(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        // The guest's status flags, which a slot of bil::Type::Flags is: in the host's
+        // flags at the block's edges, as the stubs carry them, and else in the context's
+        // bits at the slot's offset, the others there the guest's own too. Appends the
+        // instructions after which the flags register is the context's status flags, and
+        // those that write the flags register's to the context.
+        void (*LoadStatus)(Builder& out, std::uint32_t offset, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        void (*StoreStatus)(Builder& out, std::uint32_t offset, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        // The instruction, of no code, after which a flags register is the flags the
+        // block was entered with; and the one before a linked exit, which reads a flags
+        // register whole.
+        std::uint16_t EnterFlags = 0;
+        std::uint16_t LeaveFlags = 0;
         // How bits of one byte of the context are written at once: appends the
         // instructions after which each of bits, all of the byte at offset, holds its
         // value, and the byte's other bits what they held.
@@ -159,7 +177,7 @@ namespace bjit::lower
         // that is not a copy.
         HostRegister ExitTarget;
         // In the order they are stored to the context, and loaded from it in reverse. The
-        // guest's flags are none of them: they are in the context at a block's edges.
+        // guest's flags are none of them: Cover keeps the status flags, see LoadStatus.
         std::span<const Home> Homes;
         // The control registers, and where the context has the values host code runs with,
         // rather than the guest's.

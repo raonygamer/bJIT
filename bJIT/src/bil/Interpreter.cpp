@@ -750,6 +750,55 @@ namespace bjit::bil
             return instruction + 1;
         }
 
+        // A flags slot: the status bits of the 32 bits at Immediate, as EFLAGS has them; a
+        // store keeps the other bits there.
+        const Instruction* getStateFlags(const Instruction* instruction, Frame& frame) noexcept
+        {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, frame.State + instruction->Immediate, sizeof(bits));
+            put<std::uint32_t>(frame, instruction->Result, bits & StatusMask);
+            return instruction + 1;
+        }
+
+        const Instruction* setStateFlags(const Instruction* instruction, Frame& frame) noexcept
+        {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, frame.State + instruction->Immediate, sizeof(bits));
+            bits = (bits & ~StatusMask) | (get<std::uint32_t>(frame, instruction->Operands[0]) & StatusMask);
+            std::memcpy(frame.State + instruction->Immediate, &bits, sizeof(bits));
+            return instruction + 1;
+        }
+
+        // flagsof: Auxiliary its kind and width, as bil/Flags.hpp packs them.
+        const Instruction* flagsOfHandler(const Instruction* instruction, Frame& frame) noexcept
+        {
+            const FlagsKind kind = kindOf(instruction->Auxiliary);
+            const FlagsDefinition& definition = definitionOf(kind);
+            const std::uint64_t a = frame.Values[instruction->Operands[0]].Low;
+            const std::uint64_t b = definition.DataOperands > 1 ? frame.Values[instruction->Operands[1]].Low : 0;
+            const std::uint32_t previous = definition.TakesFlags ? static_cast<std::uint32_t>(frame.Values[instruction->Operands[definition.DataOperands]].Low) : 0;
+            put<std::uint32_t>(frame, instruction->Result, flagsOf(kind, widthOf(instruction->Auxiliary), a, b, previous));
+            return instruction + 1;
+        }
+
+        const Instruction* conditionHandler(const Instruction* instruction, Frame& frame) noexcept
+        {
+            put<bool>(frame, instruction->Result, conditionHolds(static_cast<std::uint32_t>(instruction->Immediate), get<std::uint32_t>(frame, instruction->Operands[0])));
+            return instruction + 1;
+        }
+
+        const Instruction* flagBitHandler(const Instruction* instruction, Frame& frame) noexcept
+        {
+            put<bool>(frame, instruction->Result, ((get<std::uint32_t>(frame, instruction->Operands[0]) >> instruction->Immediate) & 1) != 0);
+            return instruction + 1;
+        }
+
+        const Instruction* flagsMasked(const Instruction* instruction, Frame& frame) noexcept
+        {
+            put<std::uint32_t>(frame, instruction->Result, get<std::uint32_t>(frame, instruction->Operands[0]) & StatusMask);
+            return instruction + 1;
+        }
+
         // A slot of an array: Immediate holds the first home's offset in its low half and
         // the stride in its high half, Auxiliary the length.
         std::size_t elementOffset(const Instruction* instruction, const Frame& frame) noexcept
@@ -1096,6 +1145,8 @@ namespace bjit::bil
             table[at(Opcode::GetState)][at(Type::I1)] = &getStateBit;
             table[at(Opcode::SetState)] = bySize<SetState>();
             table[at(Opcode::SetState)][at(Type::I1)] = &setStateBit;
+            table[at(Opcode::GetState)][at(Type::Flags)] = &getStateFlags;
+            table[at(Opcode::SetState)][at(Type::Flags)] = &setStateFlags;
             table[at(Opcode::GetStateAt)] = bySize<GetStateAt>();
             table[at(Opcode::SetStateAt)] = bySize<SetStateAt>();
             table[at(Opcode::GetStateFromTop)] = bySize<GetStateFromTop>();
@@ -1142,6 +1193,11 @@ namespace bjit::bil
             table[at(Opcode::AddOverflow)] = integerRow<Flag<AddOverflow>>();
             table[at(Opcode::SubBorrow)] = integerRow<Flag<SubBorrow>>();
             table[at(Opcode::SubOverflow)] = integerRow<Flag<SubOverflow>>();
+            table[at(Opcode::FlagsOf)][at(Type::Flags)] = &flagsOfHandler;
+            table[at(Opcode::Condition)][at(Type::I1)] = &conditionHandler;
+            table[at(Opcode::FlagBit)][at(Type::I1)] = &flagBitHandler;
+            table[at(Opcode::FlagsFrom)][at(Type::Flags)] = &flagsMasked;
+            table[at(Opcode::FlagsBits)][at(Type::I32)] = &flagsMasked;
             // Loads, stores and atomics are chosen from their own tables, by ordering and
             // operation too.
             table[at(Opcode::CmpXchg)] = integerRow<CompareExchange>();

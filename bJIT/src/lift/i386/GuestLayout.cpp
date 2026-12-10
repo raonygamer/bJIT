@@ -30,13 +30,8 @@ namespace bjit::lift
             {
                 layout.add(RegisterNameTable[i], Type::I32, { static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 0 });
             }
-            layout.add("CF", Type::I1, flagHome(0));
-            layout.add("PF", Type::I1, flagHome(2));
-            layout.add("AF", Type::I1, flagHome(4));
-            layout.add("ZF", Type::I1, flagHome(6));
-            layout.add("SF", Type::I1, flagHome(7));
+            layout.add("Status", Type::Flags, { offsetof(ThreadContext, EFLAGS), 0 });
             layout.add("DF", Type::I1, flagHome(10));
-            layout.add("OF", Type::I1, flagHome(11));
             layout.add("KPCR", Type::I32, { offsetof(ThreadContext, KPCR), 0 });
             layout.add("Service", Type::I32, { offsetof(ThreadContext, Service), 0 });
             layout.add("FPUTop", Type::I32, { offsetof(ThreadContext, FPUTop), 0 });
@@ -51,7 +46,7 @@ namespace bjit::lift
             const std::uint32_t mm = layout.addArray("MM", Type::I64, 8, offsetof(ThreadContext, MM), 8);
             const std::uint32_t last = layout.add("FPUTags", Type::I8, { offsetof(ThreadContext, FPUTags), 0 });
             // The numbers in slots are the order they are added in.
-            if (mm != slots::MM || last != slots::FPUTags)
+            if (mm != slots::MM || last != slots::FPUTags || layout.slot(slots::Status).DataType != Type::Flags)
             {
                 std::abort();
             }

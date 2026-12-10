@@ -99,7 +99,7 @@ namespace bjit::lower
 
     std::uint32_t Builder::flags()
     {
-        m_Block.Registers.push_back({ .Class = RegisterClass::Flags, .Type = bil::Type::I1 });
+        m_Block.Registers.push_back({ .Class = RegisterClass::Flags, .Type = bil::Type::Flags });
         return static_cast<std::uint32_t>(m_Block.Registers.size() - 1);
     }
 
@@ -115,6 +115,19 @@ namespace bjit::lower
         Instruction& instruction = m_Block.Instructions.back();
         instruction.FlagCondition = condition;
         instruction.FlagsRead = flags;
+    }
+
+    void Builder::needing(std::uint32_t flags, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation, std::uint32_t landing)
+    {
+        host(code, width, operands, operation, landing);
+        m_Block.Instructions.back().FlagsRead = flags;
+    }
+
+    void Builder::passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation)
+    {
+        host(code, width, operands, operation);
+        m_Block.Instructions.back().FlagsRead = read;
+        m_Block.Instructions.back().FlagsWritten = written;
     }
 
     void Builder::truth(std::uint32_t flags, std::uint8_t condition, std::uint32_t value)

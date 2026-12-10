@@ -9,10 +9,12 @@
 #include <bjit/Memory.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace bjit::lower::amd64
 {
@@ -507,17 +509,31 @@ namespace bjit::lower::amd64
         // Marks the page of the byte offset after the guest address in the register address
         // as written, in the map the register map holds: the byte's address in 64 bits,
         // so the last byte of a store that runs past the guest's 4 GB has the map's
-        // trailing byte, no page's.
-        void markPage(Builder& out, std::uint32_t address, std::uint32_t map, unsigned offset, std::uint32_t index)
+        // trailing byte, no page's. Without the flags, which may be the guest's: LEA, and
+        // where the processor has it, SHRX by the register count's count.
+        void markPage(Builder& out, std::uint32_t address, std::uint32_t map, std::uint32_t count, unsigned offset, std::uint32_t index)
         {
             const std::uint32_t mark = out.add(bil::Type::I64);
-            out.copy(virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), index);
             if (offset != 0)
             {
-                out.host(codeOf(Code::Add), FullWidth, { virtualOperand(mark, Access::ReadWrite), immediateOperand(offset) }, index);
+                out.host(codeOf(Code::AddAddressImmediate), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), immediateOperand(offset) }, index);
             }
-            shift(out, Code::ShiftRight, FullWidth, mark, GuestWrites::PageShift, index);
-            out.host(codeOf(Code::Add), FullWidth, { virtualOperand(mark, Access::ReadWrite), virtualOperand(map, Access::Read) }, index);
+            // SHRX shifts into a register of its own: from the address itself where no
+            // offset is added.
+            const std::uint32_t from = offset != 0 ? mark : address;
+            if (count != NoRegister)
+            {
+                out.host(codeOf(Code::ShiftRightBy), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(from, Access::Read), virtualOperand(count, Access::Read) }, index);
+            }
+            else
+            {
+                if (offset == 0)
+                {
+                    out.copy(virtualOperand(mark, Access::Write), virtualOperand(address, Access::Read), index);
+                }
+                shift(out, Code::ShiftRight, FullWidth, mark, GuestWrites::PageShift, index);
+            }
+            out.host(codeOf(Code::AddAddress), FullWidth, { virtualOperand(mark, Access::Write), virtualOperand(mark, Access::Read), virtualOperand(map, Access::Read) }, index);
             out.host(codeOf(Code::Mov), ByteWidth, { memoryOperand(virtualMemory(mark, 0, 1), Access::Write), immediateOperand(GuestWrites::Written) }, index);
         }
 
@@ -525,12 +541,19 @@ namespace bjit::lower::amd64
         // wrote: those of its first byte and its last.
         void markStore(Builder& out, std::uint32_t address, unsigned size, std::uint32_t index)
         {
+            static const bool Shifts = HostFeatures::detect().BMI2;
             const std::uint32_t map = out.add(bil::Type::I64);
             out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
-            markPage(out, address, map, 0, index);
+            std::uint32_t count = NoRegister;
+            if (Shifts)
+            {
+                count = out.add(bil::Type::I64);
+                out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(count, Access::Write), immediateOperand(GuestWrites::PageShift) }, index);
+            }
+            markPage(out, address, map, count, 0, index);
             if (size > 1)
             {
-                markPage(out, address, map, size - 1, index);
+                markPage(out, address, map, count, size - 1, index);
             }
         }
 
@@ -637,12 +660,12 @@ namespace bjit::lower::amd64
         // nothing carried in, or of the result compared with zero. An add's or a sub's
         // only where it computes in the type's own bits; the others leave no bit above
         // them. None where it is no such operation.
-        std::optional<Condition> fusedWith(const CoverSource& source, std::uint32_t index, std::uint32_t later, Code instruction)
+        std::optional<Condition> fusedWith(const CoverSource& source, std::uint32_t index, std::uint32_t later, Code instruction, unsigned width)
         {
             const bil::Operation& computed = source.Code.Operations[index];
             const bil::Operation& operation = source.Code.Operations[later];
             const bool arithmetic = instruction == Code::Add || instruction == Code::Sub;
-            if (arithmetic && bil::bitWidth(computed.DataType) != computedWidth(computed.DataType))
+            if (arithmetic && bil::bitWidth(computed.DataType) != width)
             {
                 return std::nullopt;
             }
@@ -671,52 +694,185 @@ namespace bjit::lower::amd64
         // the flags the instruction leaves are those flags' from here: each has the flags
         // register the instruction names, and its register, where one is demanded, set by
         // a read of them right after, while they stand. Their own forms then make nothing.
+        // Whether the value is the constant one.
+        bool isOne(const CoverSource& source, std::uint32_t value)
+        {
+            const bil::Operation& operation = source.Code.Operations[value];
+            return operation.Code == bil::Opcode::Const && operation.Immediate == 1;
+        }
+
+        // A flagsof soon after an operation whose instruction leaves the flags it computes,
+        // in the type's own bits: its index, and the instruction that leaves them, where it
+        // is inc or dec in place of add or sub of one. Those two read the flags before, a
+        // register by then.
+        struct FlagsFusion
+        {
+            std::uint32_t Later = 0;
+            Code Instruction = Code::Mov;
+        };
+
+        // The flagsof the instruction computing the operation at index leaves: of its
+        // kind, over the same operands or of its result, at the type's width, and made by
+        // no other form yet.
+        std::optional<FlagsFusion> fusedFlags(const CoverSource& source, std::uint32_t index, Code instruction, const CoverTarget& target)
+        {
+            const bil::Operation& computed = source.Code.Operations[index];
+            const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
+            for (std::uint32_t later = index + 1; later < count && later - index <= FusionReach; later++)
+            {
+                const bil::Operation& operation = source.Code.Operations[later];
+                if (operation.Code != bil::Opcode::FlagsOf || bil::widthOf(operation.Auxiliary) != computed.DataType || target.RegisterOf[later] != NoRegister)
+                {
+                    continue;
+                }
+                const bil::FlagsKind kind = bil::kindOf(operation.Auxiliary);
+                const bool operands = operation.Operands[0] == computed.Operands[0] && operation.Operands[1] == computed.Operands[1];
+                const bool logic = instruction == Code::And || instruction == Code::Or || instruction == Code::Xor;
+                if ((instruction == Code::Add && kind == bil::FlagsKind::Add && operands) || (instruction == Code::Sub && kind == bil::FlagsKind::Sub && operands) || (logic && kind == bil::FlagsKind::Logic && operation.Operands[0] == index) || (instruction == Code::Neg && kind == bil::FlagsKind::Negate && operation.Operands[0] == computed.Operands[0]))
+                {
+                    return FlagsFusion{ .Later = later, .Instruction = instruction };
+                }
+                const bool stepped = (instruction == Code::Add && kind == bil::FlagsKind::Increment) || (instruction == Code::Sub && kind == bil::FlagsKind::Decrement);
+                if (stepped && operation.Operands[0] == computed.Operands[0] && isOne(source, computed.Operands[1]) && target.RegisterOf[operation.Operands[1]] != NoRegister)
+                {
+                    return FlagsFusion{ .Later = later, .Instruction = instruction == Code::Add ? Code::Increment : Code::Decrement };
+                }
+            }
+            return std::nullopt;
+        }
+
+        // The flags register the instruction of the operation at index leaves the guest's
+        // flags of the fused flagsof in: the flagsof's register from here.
+        std::uint32_t fusedRegister(const FlagsFusion& fused, CoverTarget& target)
+        {
+            const std::uint32_t flags = target.Out.add(bil::Type::Flags);
+            target.RegisterOf[fused.Later] = flags;
+            return flags;
+        }
+
+        // The result becomes operand 0, then itself and operand 1 by Instruction, narrowed
+        // where Carries: where the instruction may leave bits above a narrow type's.
+        // Where Holds, the instruction holds an immediate, and operand 1 may be one.
+        //
+        // Where the block's forms fuse, the operations soon after that are conditions of
+        // the flags the instruction leaves are those flags' from here: each has the flags
+        // register the instruction names, and its register, where one is demanded, set by
+        // a read of them right after, while they stand. Their own forms then make nothing.
+        // Whether LEA computes Instruction of the operands in width's bits: an add of two
+        // registers, or an add or a sub of a register and an immediate its displacement
+        // holds, negated for a sub.
+        template <Code Instruction>
+        bool addsAddress(const Operand& first, const Operand& second, std::uint8_t width)
+        {
+            if ((Instruction != Code::Add && Instruction != Code::Sub) || first.Kind != OperandKind::Virtual || (width != HalfWidth && width != FullWidth))
+            {
+                return false;
+            }
+            if (second.Kind == OperandKind::Virtual)
+            {
+                return Instruction == Code::Add;
+            }
+            if (second.Kind != OperandKind::Immediate)
+            {
+                return false;
+            }
+            // Of 32 bits, any: the displacement is the immediate modulo 2^32.
+            const std::int64_t added = Instruction == Code::Sub ? -second.Immediate : second.Immediate;
+            return width == HalfWidth || (added >= INT32_MIN && added <= INT32_MAX);
+        }
+
+        // A flagsof of the guest's flags the instruction leaves is that register, the
+        // instruction made in the type's own bits: of values zero-extended, it leaves none
+        // above them. Of an add or a sub of one, the flagsof an inc's or a dec's, which
+        // keep CF from the flags before: inc or dec, which keeps it from the host's, the
+        // flags before restored where they no longer stand.
         template <Code Instruction, bool Carries, bool Holds>
         void expandBinary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
-            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
-            const Operand second = Holds ? readOf(source, index, 1, computedWidth(type), target) : operandOf(source, index, 1, target);
+            const Operand first = operandOf(source, index, 0, target);
+            const std::optional<FlagsFusion> fused = target.Fuses ? fusedFlags(source, index, Instruction, target) : std::nullopt;
+            const auto width = static_cast<std::uint8_t>(fused ? bil::bitWidth(type) : computedWidth(type));
+            const Operand second = Holds ? readOf(source, index, 1, width, target) : operandOf(source, index, 1, target);
+            const bool stepped = fused && fused->Instruction != Instruction;
+            std::array<std::pair<std::uint32_t, Condition>, FusionReach> conditions{};
+            std::uint32_t conditionCount = 0;
             const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
-            std::uint32_t flags = NoRegister;
             for (std::uint32_t later = index + 1; target.Fuses && later < count && later - index <= FusionReach; later++)
             {
-                const std::optional<Condition> holds = fusedWith(source, index, later, Instruction);
-                if (!holds)
+                // None of inc's and dec's, whose CF is the guest's flags' before.
+                const std::optional<Condition> holds = fusedWith(source, index, later, stepped ? Code::Mov : Instruction, width);
+                if (holds)
                 {
-                    continue;
+                    conditions[conditionCount++] = { later, *holds };
                 }
-                if (flags == NoRegister)
+            }
+            // A sum or a difference whose flags nothing reads leaves the host's, which may
+            // be the guest's: LEA, into the result's own register.
+            if (!fused && conditionCount == 0 && addsAddress<Instruction>(first, second, width))
+            {
+                const bool immediate = second.Kind == OperandKind::Immediate;
+                const std::int64_t added = Instruction == Code::Sub ? -second.Immediate : second.Immediate;
+                const Operand addend = immediate ? immediateOperand(width == FullWidth ? added : static_cast<std::int32_t>(static_cast<std::uint32_t>(added))) : second;
+                target.Out.host(codeOf(immediate ? Code::AddAddressImmediate : Code::AddAddress), width, { virtualOperand(result, Access::Write), first, addend }, index);
+                if (Carries)
                 {
-                    flags = target.Out.flags();
-                    target.Out.leaving(flags, codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite), second }, index);
+                    narrow(target.Out, result, type, index);
                 }
-                target.ConditionOf[later] = { .Flags = flags, .Condition = conditionOf(*holds) };
+                return;
+            }
+            target.Out.copy(virtualOperand(result, Access::Write), first, index);
+            std::uint32_t flags = fused ? fusedRegister(*fused, target) : NoRegister;
+            if (flags == NoRegister && conditionCount != 0)
+            {
+                flags = target.Out.flags();
+            }
+            if (stepped)
+            {
+                const std::uint32_t before = target.RegisterOf[source.Code.Operations[fused->Later].Operands[1]];
+                target.Out.passing(before, flags, codeOf(fused->Instruction), width, { virtualOperand(result, Access::ReadWrite) }, index);
+            }
+            else if (flags != NoRegister)
+            {
+                target.Out.leaving(flags, codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), second }, index);
+            }
+            else
+            {
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), second }, index);
+            }
+            for (std::uint32_t i = 0; i < conditionCount; i++)
+            {
+                const auto [later, holds] = conditions[i];
+                target.ConditionOf[later] = { .Flags = flags, .Condition = conditionOf(holds) };
                 if (target.Wanted.Registered[later])
                 {
                     const std::uint32_t made = define(source, later, target);
                     target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(made, Access::Write), immediateOperand(0) }, later);
-                    target.Out.conditional(codeOf(Code::Set), conditionOf(*holds), ByteWidth, { virtualOperand(made, Access::ReadWrite) }, later, flags);
-                    target.Out.truth(flags, conditionOf(*holds), made);
+                    target.Out.conditional(codeOf(Code::Set), conditionOf(holds), ByteWidth, { virtualOperand(made, Access::ReadWrite) }, later, flags);
+                    target.Out.truth(flags, conditionOf(holds), made);
                 }
             }
-            if (flags == NoRegister)
-            {
-                target.Out.host(codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite), second }, index);
-            }
-            if (Carries)
+            if (Carries && !fused)
             {
                 narrow(target.Out, result, type, index);
             }
         }
 
+        // Where the block's forms fuse, a flagsof of a negation of the same value is the
+        // flags neg leaves, made in the type's own bits.
         template <Code Instruction>
         void expandUnary(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            const std::optional<FlagsFusion> fused = target.Fuses && Instruction == Code::Neg ? fusedFlags(source, index, Instruction, target) : std::nullopt;
+            if (fused)
+            {
+                target.Out.leaving(fusedRegister(*fused, target), codeOf(Instruction), static_cast<std::uint8_t>(bil::bitWidth(type)), { virtualOperand(result, Access::ReadWrite) }, index);
+                return;
+            }
             target.Out.host(codeOf(Instruction), computedWidth(type), { virtualOperand(result, Access::ReadWrite) }, index);
             narrow(target.Out, result, type, index);
         }
@@ -923,6 +1079,180 @@ namespace bjit::lower::amd64
                 held.Condition = conditionOf(Condition::NotEqual);
             }
             target.Out.conditional(codeOf(Code::MoveIf), held.Condition, computedWidth(type), { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index, held.Flags);
+        }
+
+        // Whether the operation's slot is the guest's status flags.
+        bool accessesStatus(const CoverSource& source, std::uint32_t index)
+        {
+            return slotOf(source, index).DataType == bil::Type::Flags;
+        }
+
+        // The flags register that is the status flags: none, where the block has one.
+        void expandGetStatus(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            target.RegisterOf[index] = statusFlags(source, target, index);
+        }
+
+        // The value's flags register is the status flags from here: nothing is written.
+        void expandSetStatus(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            setStatus(target, target.RegisterOf[source.Code.Operations[index].Operands[0]]);
+        }
+
+        template <bil::FlagsKind Kind>
+        bool computesFlags(const CoverSource& source, std::uint32_t index)
+        {
+            return bil::kindOf(source.Code.Operations[index].Auxiliary) == Kind;
+        }
+
+        // The bits a flagsof's operation is of.
+        std::uint8_t flagsWidth(const CoverSource& source, std::uint32_t index)
+        {
+            return static_cast<std::uint8_t>(bil::bitWidth(bil::widthOf(source.Code.Operations[index].Auxiliary)));
+        }
+
+        // The flags register of a flagsof, from here; none where the form of the operation
+        // that computes its result made it, fused.
+        std::uint32_t flagsDefined(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (target.RegisterOf[index] != NoRegister)
+            {
+                return NoRegister;
+            }
+            return define(source, index, target);
+        }
+
+        // cmp of the operands, which leaves the flags a sub's would; and test of the
+        // result with itself, which leaves those of and, or and xor.
+        void expandCompareFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint8_t width = flagsWidth(source, index);
+            if (const std::uint32_t flags = flagsDefined(source, index, target); flags != NoRegister)
+            {
+                target.Out.leaving(flags, codeOf(Code::Compare), width, { operandOf(source, index, 0, target), readOf(source, index, 1, width, target) }, index);
+            }
+        }
+
+        void expandTestFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (const std::uint32_t flags = flagsDefined(source, index, target); flags != NoRegister)
+            {
+                const Operand result = operandOf(source, index, 0, target);
+                target.Out.leaving(flags, codeOf(Code::Test), flagsWidth(source, index), { result, result }, index);
+            }
+        }
+
+        // Instruction on a copy of operand 0, and of operand 1 where Operands is 2, in the
+        // operation's bits; where Passes, it reads the flags before, the operand after
+        // those, as its own: CF, which inc and dec keep, and adc and sbb add or subtract.
+        template <Code Instruction, std::uint32_t Operands, bool Passes>
+        void expandComputedFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::uint8_t width = flagsWidth(source, index);
+            const std::uint32_t computed = target.Out.add(bil::widthOf(source.Code.Operations[index].Auxiliary));
+            target.Out.copy(virtualOperand(computed, Access::Write), operandOf(source, index, 0, target), index);
+            const Operand result = virtualOperand(computed, Access::ReadWrite);
+            const std::uint32_t before = Passes ? target.RegisterOf[source.Code.Operations[index].Operands[Operands]] : NoRegister;
+            if constexpr (Operands == 2)
+            {
+                const Operand second = readOf(source, index, 1, width, target);
+                if constexpr (Passes)
+                {
+                    target.Out.passing(before, flags, codeOf(Instruction), width, { result, second }, index);
+                }
+                else
+                {
+                    target.Out.leaving(flags, codeOf(Instruction), width, { result, second }, index);
+                }
+            }
+            else if constexpr (Passes)
+            {
+                target.Out.passing(before, flags, codeOf(Instruction), width, { result }, index);
+            }
+            else
+            {
+                target.Out.leaving(flags, codeOf(Instruction), width, { result }, index);
+            }
+        }
+
+        // What a flagsof of two operands takes as an immediate: operand 1, in its bits.
+        std::uint8_t flagsImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return immediateAt(source, index, 1, flagsWidth(source, index)) ? SecondImmediate : std::uint8_t{ 0 };
+        }
+
+        // An i1 that is the flags register's, by condition: in the host's flags, and in a
+        // register, where one is demanded, set by a read of them.
+        void readCondition(const CoverSource& source, std::uint32_t index, CoverTarget& target, std::uint8_t condition)
+        {
+            const std::uint32_t flags = target.RegisterOf[source.Code.Operations[index].Operands[0]];
+            target.ConditionOf[index] = { .Flags = flags, .Condition = condition };
+            if (target.Wanted.Registered[index])
+            {
+                const std::uint32_t made = define(source, index, target);
+                target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(made, Access::Write), immediateOperand(0) }, index);
+                target.Out.conditional(codeOf(Code::Set), condition, ByteWidth, { virtualOperand(made, Access::ReadWrite) }, index, flags);
+                target.Out.truth(flags, condition, made);
+            }
+        }
+
+        // The i386's condition numbers are amd64's.
+        void expandCondition(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            readCondition(source, index, target, static_cast<std::uint8_t>(source.Code.Operations[index].Immediate & 15));
+        }
+
+        // The condition that is a flag set: AF has none.
+        std::optional<Condition> conditionOfFlag(bil::Flag flag) noexcept
+        {
+            switch (flag)
+            {
+            case bil::Flag::CF:
+                return Condition::Below;
+            case bil::Flag::PF:
+                return Condition::Parity;
+            case bil::Flag::ZF:
+                return Condition::Equal;
+            case bil::Flag::SF:
+                return Condition::Sign;
+            case bil::Flag::OF:
+                return Condition::Overflow;
+            default:
+                return std::nullopt;
+            }
+        }
+
+        bool readsConditionFlag(const CoverSource& source, std::uint32_t index)
+        {
+            return conditionOfFlag(static_cast<bil::Flag>(source.Code.Operations[index].Immediate)).has_value();
+        }
+
+        void expandFlagBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            readCondition(source, index, target, conditionOf(*conditionOfFlag(static_cast<bil::Flag>(source.Code.Operations[index].Immediate))));
+        }
+
+        // The flags register read into the result, its status bits kept.
+        void expandFlagsBits(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            source.Target.MakeFlags(target.Out, result, target.RegisterOf[source.Code.Operations[index].Operands[0]], index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(bil::StatusMask) }, index);
+        }
+
+        // The value's status bits made the host's flags, the others clear: DF, which the
+        // host's code has clear, and TF.
+        void expandFlagsFrom(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = target.Out.add(bil::Type::I64);
+            target.Out.copy(virtualOperand(bits, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(bits, Access::ReadWrite), immediateOperand(bil::StatusMask) }, index);
+            source.Target.RestoreFlags(target.Out, bits, define(source, index, target), index);
         }
 
         // A register holds its value zero-extended, so a wider type's is the same register's.
@@ -2017,6 +2347,7 @@ namespace bjit::lower::amd64
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
             { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector },
+            { "status flags", OneInstruction, &accessesStatus, &expandGetStatus },
             { .Name = "fnstsw top", .Cost = FourInstructions, .Matches = &hasRole<roleOf(StackIdiom::ReadTop)>, .Expand = &expandReadTop, .InPlace = true }
         };
         constexpr Form ExtractLaneFormTable[] = {
@@ -2204,8 +2535,25 @@ namespace bjit::lower::amd64
         constexpr Form SetStateFormTable[] = {
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
-            { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector }
+            { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector },
+            { "status flags", OneInstruction, &accessesStatus, &expandSetStatus }
         };
+        // The flags of a kind as the instruction that computes it leaves them, the guest's
+        // where the flagsof is of an operation the i386 has: its own, on the operands.
+        constexpr Form FlagsOfFormTable[] = {
+            { "cmp", OneInstruction, &computesFlags<bil::FlagsKind::Sub>, &expandCompareFlags, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { "test", OneInstruction, &computesFlags<bil::FlagsKind::Logic>, &expandTestFlags },
+            { "copy, add", TwoInstructions, &computesFlags<bil::FlagsKind::Add>, &expandComputedFlags<Code::Add, 2, false>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { "copy, adc", TwoInstructions, &computesFlags<bil::FlagsKind::AddWithCarry>, &expandComputedFlags<Code::AddCarry, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { "copy, sbb", TwoInstructions, &computesFlags<bil::FlagsKind::SubWithBorrow>, &expandComputedFlags<Code::SubBorrow, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
+            { "copy, inc", TwoInstructions, &computesFlags<bil::FlagsKind::Increment>, &expandComputedFlags<Code::Increment, 1, true> },
+            { "copy, dec", TwoInstructions, &computesFlags<bil::FlagsKind::Decrement>, &expandComputedFlags<Code::Decrement, 1, true> },
+            { "copy, neg", TwoInstructions, &computesFlags<bil::FlagsKind::Negate>, &expandComputedFlags<Code::Neg, 1, false> }
+        };
+        constexpr Form ConditionFormTable[] = { { "setcc", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandCondition, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form FlagBitFormTable[] = { { "setcc", TwoInstructions, &readsConditionFlag, &expandFlagBit, NoConditionRead, ConditionLeft::Own } };
+        constexpr Form FlagsBitsFormTable[] = { { "pushfq, pop, and", ThreeInstructions, &computes<bil::maskOf(bil::Type::I32)>, &expandFlagsBits } };
+        constexpr Form FlagsFromFormTable[] = { { "and, push, popfq", FourInstructions, &computes<bil::maskOf(bil::Type::Flags)>, &expandFlagsFrom } };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf, ConditionRead, ConditionLeft::None } };
@@ -2438,6 +2786,11 @@ namespace bjit::lower::amd64
             at(bil::Opcode::AddOverflow) = AddOverflowFormTable;
             at(bil::Opcode::SubBorrow) = SubBorrowFormTable;
             at(bil::Opcode::SubOverflow) = SubOverflowFormTable;
+            at(bil::Opcode::FlagsOf) = FlagsOfFormTable;
+            at(bil::Opcode::Condition) = ConditionFormTable;
+            at(bil::Opcode::FlagBit) = FlagBitFormTable;
+            at(bil::Opcode::FlagsBits) = FlagsBitsFormTable;
+            at(bil::Opcode::FlagsFrom) = FlagsFromFormTable;
             return table;
         }
 

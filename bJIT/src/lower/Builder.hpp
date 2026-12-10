@@ -53,6 +53,14 @@ namespace bjit::lower
         // flags register, or with none, as the instruction before it left them.
         void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t flags = NoRegister);
 
+        // One that is not conditional and needs the flags to be the flags register where it
+        // runs: one that reads them whole, or one whose landing finds them there.
+        void needing(std::uint32_t flags, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
+
+        // One that needs the flags to be the flags register read where it runs, keeps some
+        // of them, and leaves them as written from here.
+        void passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation);
+
         // The general register value holds what the flags register says by condition.
         void truth(std::uint32_t flags, std::uint8_t condition, std::uint32_t value);
 

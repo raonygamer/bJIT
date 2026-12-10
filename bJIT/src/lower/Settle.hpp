@@ -22,6 +22,9 @@ namespace bjit::lower
         // The values made for them, where no truth of the block's had one: each where
         // its flags register is left.
         std::uint32_t Made = 0;
+        // The instructions that need a flags register whole where the flags are no longer
+        // it, restored before each from a value made where it is left.
+        std::uint32_t Restored = 0;
     };
 
     // Decides where each read of a flags register reads its condition from; see

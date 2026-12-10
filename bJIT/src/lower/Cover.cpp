@@ -27,12 +27,11 @@ namespace bjit::lower
         bool computesIntegers(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            const bil::OpcodeInfo& shape = bil::info(operation.Code);
             if (bil::effects(operation.Code) != 0 || !bil::isIn(operation.DataType, bil::BitTypeMask))
             {
                 return false;
             }
-            for (std::uint32_t i = 0; i < shape.OperandCount; i++)
+            for (std::uint32_t i = 0; i < bil::operandCount(operation); i++)
             {
                 if (!bil::isIn(source.Code.Operations[operation.Operands[i]].DataType, bil::BitTypeMask))
                 {
@@ -45,14 +44,31 @@ namespace bjit::lower
         void expandGeneric(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            const bil::OpcodeInfo& shape = bil::info(operation.Code);
+            const Host& host = source.Target;
+            const std::uint32_t operandCount = bil::operandCount(operation);
             std::array<std::uint32_t, bil::MaxOperandCount> operands{};
-            for (std::uint32_t i = 0; i < shape.OperandCount; i++)
+            // A flags value is a flags register, and the handler's cell holds the flags
+            // whole: made where the register is read, and the register made of the
+            // result's.
+            for (std::uint32_t i = 0; i < operandCount; i++)
             {
                 operands[i] = target.RegisterOf[operation.Operands[i]];
+                if (source.Code.Operations[operation.Operands[i]].DataType == bil::Type::Flags)
+                {
+                    const std::uint32_t whole = target.Out.add(bil::Type::I64);
+                    host.MakeFlags(target.Out, whole, operands[i], index);
+                    operands[i] = whole;
+                }
             }
             std::optional<std::uint32_t> result;
-            if (shape.HasResult)
+            std::uint32_t flagsResult = NoRegister;
+            if (bil::info(operation.Code).HasResult && operation.DataType == bil::Type::Flags)
+            {
+                result = target.Out.add(bil::Type::I64);
+                flagsResult = target.Out.add(bil::Type::Flags);
+                target.RegisterOf[index] = flagsResult;
+            }
+            else if (bil::info(operation.Code).HasResult)
             {
                 result = target.Out.add(operation.DataType);
                 target.RegisterOf[index] = *result;
@@ -64,9 +80,13 @@ namespace bjit::lower
             // A handler that only computes integers runs with whatever the control
             // registers hold, where the contract is lazy; any other needs the host's own
             // values there, which FloatControl loads, so the guest's are in the context.
-            const Host& host = source.Target;
             const Boundary& edge = target.Edge;
             const bil::Effects effects = bil::effects(operation.Code);
+            // A handler that touches guest state finds the status flags in the context.
+            if (effects != 0)
+            {
+                storeStatus(source, target, index);
+            }
             const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
             // A part that is moved is the host's floating-point stack, which the
             // convention lets a function change and has it find empty: one that only
@@ -84,12 +104,21 @@ namespace bjit::lower
                 }
             }
             const bil::Instruction& prepared = source.Prepared.Instructions[index];
-            target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source, .HostControls = controls }, result, std::span(operands).first(shape.OperandCount), index);
+            target.Out.call({ .Run = prepared.Run, .Immediate = prepared.Immediate, .Auxiliary = prepared.Auxiliary, .Source = prepared.Source, .HostControls = controls }, result, std::span(operands).first(operandCount), index);
             // The last operation is the terminator, whose handler always ends the block.
             const bool last = index + 1 == source.Code.Operations.size();
             if (bil::has(effects, bil::Effect::Leaves))
             {
                 target.Out.exit(ExitCode::Recorded, last ? ExitCondition::Always : ExitCondition::Ended, index);
+            }
+            if (flagsResult != NoRegister)
+            {
+                host.RestoreFlags(target.Out, *result, flagsResult, index);
+            }
+            // One that writes guest state may write them: the context has them alone.
+            if (bil::has(effects, bil::Effect::WritesState))
+            {
+                target.Status = {};
             }
             // What the call may have changed is in the context alone from here: a home
             // the convention does not keep, the control registers with the host's values,
@@ -355,14 +384,57 @@ namespace bjit::lower
         storeParts(source, target, offset, size, written, operation);
     }
 
+    std::uint32_t statusFlags(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
+    {
+        if (target.Status.Flags == NoRegister)
+        {
+            const std::uint32_t flags = target.Out.add(bil::Type::Flags);
+            source.Target.LoadStatus(target.Out, target.StatusOffset, flags, operation);
+            target.Status = { .Flags = flags, .Stale = false };
+        }
+        return target.Status.Flags;
+    }
+
+    void setStatus(CoverTarget& target, std::uint32_t flags)
+    {
+        target.Status = { .Flags = flags, .Stale = true };
+    }
+
+    void storeStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
+    {
+        if (target.StatusOffset == bil::NoSlot || !target.Status.Stale)
+        {
+            return;
+        }
+        source.Target.StoreStatus(target.Out, target.StatusOffset, target.Status.Flags, operation);
+        target.Status.Stale = false;
+    }
+
+    namespace
+    {
+        // The status flags in the host's, for a block linked to this one, or one an
+        // indirect branch reaches: read whole by the exit.
+        void leaveStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
+        {
+            if (target.StatusOffset == bil::NoSlot)
+            {
+                return;
+            }
+            target.Out.needing(statusFlags(source, target, operation), source.Target.LeaveFlags, 0, {}, operation);
+        }
+    }
+
     void exitLinked(const CoverSource& source, std::uint32_t index, CoverTarget& target, Address to)
     {
         // Where the exit is jumped over, the block goes on with guest state where it
         // was before the way out brought it elsewhere.
         const Residence before = target.Held;
+        const StatusHeld status = target.Status;
         bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Linked, index);
+        leaveStatus(source, target, index);
         target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, to);
         target.Held = before;
+        target.Status = status;
     }
 
     void expandLinkedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -375,13 +447,20 @@ namespace bjit::lower
         const Host& host = source.Target;
         // Before the homes are loaded: until then one may hold a register of the block's.
         const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
+        // The status flags in a register before the target is: loading them writes one.
+        if (target.StatusOffset != bil::NoSlot)
+        {
+            statusFlags(source, target, index);
+        }
         target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
         bring(target.Out, host, target.Edge, target.Held, target.Edge.Linked, index);
+        leaveStatus(source, target, index);
         target.Out.exit(ExitCode::Indirect, ExitCondition::Always, index);
     }
 
     void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
     {
+        storeStatus(source, target, index);
         bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
         target.Out.exit(ExitCode::Dispatched, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
     }
@@ -389,8 +468,11 @@ namespace bjit::lower
     void exitStopping(const CoverSource& source, std::uint32_t index, CoverTarget& target, StopReason reason, FaultKind fault)
     {
         const Residence before = target.Held;
+        const StatusHeld status = target.Status;
+        storeStatus(source, target, index);
         bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
         target.Held = before;
+        target.Status = status;
         target.Out.stop({ .Reason = reason, .Fault = fault, .Source = source.Code.Operations[index].Source }, index);
     }
 
@@ -434,8 +516,22 @@ namespace bjit::lower
         std::vector<Landing> landings;
         Residence held = entered(boundary);
         std::vector<StateBit> deferring;
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused };
+        // The guest's status flags, where the layout has them: in the host's flags as the
+        // block is entered.
+        StatusHeld status;
+        std::uint32_t statusOffset = bil::NoSlot;
         const Host& host = source.Target;
+        for (std::uint32_t slot = 0; slot < source.Code.Layout->size(); slot++)
+        {
+            if (source.Code.Layout->slot(slot).DataType == bil::Type::Flags)
+            {
+                statusOffset = source.Code.Layout->slot(slot).Home.Offset;
+                const std::uint32_t entered = out.add(bil::Type::Flags);
+                out.leaving(entered, host.EnterFlags, 0, {});
+                status = { .Flags = entered, .Stale = true };
+            }
+        }
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
@@ -448,15 +544,18 @@ namespace bjit::lower
                 if (seen)
                 {
                     writeDeferred(source, target, NoOperation);
+                    storeStatus(source, target, NoOperation);
                     bring(out, host, boundary, held, boundary.Seen);
                 }
                 out.marker(marker);
                 // What sees the instruction may change guest state, and leaves it where
-                // it found it: the context's copies are stale.
+                // it found it: the context's copies are stale, and its status flags are
+                // the guest's.
                 if (seen)
                 {
                     held = entered(boundary);
                     settle(out, host, boundary, held);
+                    status = {};
                 }
             }
         };
@@ -512,6 +611,13 @@ namespace bjit::lower
         for (Landing& landing : landings)
         {
             out.bind(landing.Label);
+            // The status flags are the landing's own: where every access that goes there
+            // has them standing, the host's flags are them, and Settle restores them
+            // where one has not.
+            if (landing.Status.Stale)
+            {
+                host.StoreStatus(out, statusOffset, landing.Status.Flags, NoOperation);
+            }
             bring(out, host, boundary, landing.Held, boundary.Dispatched);
             out.exit(ExitCode::Stopped, ExitCondition::Always);
         }

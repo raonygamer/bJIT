@@ -126,6 +126,53 @@ namespace bjit::bil
             typed(block.Operations[operation.Operands[0]].DataType);
             std::format_to(out, " {}, {}, {}", operand(0), operand(1), operand(2));
             break;
+        case Shape::FlagsOf: {
+            // flagsof.dec.i32 %77, %0  ; u(PF,AF,ZF,SF,OF) p(CF): the flags it computes,
+            // preserves and leaves unspecified, from its kind's definition.
+            const FlagsDefinition& definition = definitionOf(kindOf(operation.Auxiliary));
+            std::format_to(out, "{}.{}.{}", opcode.Name, definition.Name, typeName(widthOf(operation.Auxiliary)));
+            for (std::uint32_t i = 0; i < operandCount(operation); i++)
+            {
+                std::format_to(out, "{}{}", i == 0 ? " " : ", ", operand(i));
+            }
+            constexpr std::string_view FlagNameTable[] = { "CF", "PF", "AF", "ZF", "SF", "OF" };
+            constexpr std::string_view OutcomeTable[] = { "u", "p", "x" };
+            std::format_to(out, "  ;");
+            for (std::uint32_t outcome = 0; outcome < 3; outcome++)
+            {
+                std::string names;
+                for (std::size_t flag = 0; flag < FlagOrder.size(); flag++)
+                {
+                    if (static_cast<std::uint32_t>(definition.Outcomes[flag]) == outcome)
+                    {
+                        names += std::format("{}{}", names.empty() ? "" : ",", FlagNameTable[flag]);
+                    }
+                }
+                if (!names.empty())
+                {
+                    std::format_to(out, " {}({})", OutcomeTable[outcome], names);
+                }
+            }
+            if (definition.CountZeroPreserves)
+            {
+                std::format_to(out, " count 0: p(all)");
+            }
+            break;
+        }
+        case Shape::Condition:
+            if (operation.Code == Opcode::Condition)
+            {
+                std::format_to(out, "{}.{} {}", opcode.Name, conditionName(static_cast<std::uint32_t>(operation.Immediate)), operand(0));
+            }
+            else
+            {
+                std::format_to(out, "{} {}, {}", opcode.Name, operand(0), operation.Immediate);
+            }
+            break;
+        case Shape::FlagsFrom:
+        case Shape::FlagsBits:
+            std::format_to(out, "{} {}", opcode.Name, operand(0));
+            break;
         case Shape::Select:
         case Shape::CmpXchg:
             typed(operation.DataType);

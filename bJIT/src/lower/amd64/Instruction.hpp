@@ -379,6 +379,23 @@ namespace bjit::lower::amd64
         StoreEntryStatusToMemory,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
+        // Operand 0 becomes itself plus one, and less one: the carry flag stays as the
+        // flags register the instruction reads has it.
+        Increment,
+        Decrement,
+        // Operand 0 becomes operand 1 plus operand 2, a register or an immediate, the
+        // flags left as they were: LEA, of 32 bits or 64.
+        AddAddress,
+        AddAddressImmediate,
+        // The general register operand 0, all 64 bits, becomes the host's flags whole;
+        // and they become it, as POPFQ takes them. Of PUSHFQ and POPFQ, through the
+        // host's stack, below the frame.
+        ReadFlags,
+        WriteFlags,
+        // No code: where the block is entered, the flags become those it is entered with;
+        // and where it leaves to a block linked to it, they are those it leaves with.
+        EnterFlags,
+        LeaveFlags,
         Count
     };
 

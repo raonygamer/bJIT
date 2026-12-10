@@ -90,6 +90,18 @@ namespace bjit::bil
         // overflows as signed values.
         SubBorrow,
         SubOverflow,
+        // The flags an operation leaves, as its kind defines them (bil/Flags.hpp): over its
+        // data operands, of the integer type Auxiliary gives with the kind, and the flags
+        // before it last where the kind takes them.
+        FlagsOf,
+        // Whether the i386 condition Immediate, as Jcc encodes it, holds of the flags.
+        Condition,
+        // The flag at bit Immediate of the flags, as EFLAGS numbers it.
+        FlagBit,
+        // The flags of the status bits of the i32 operand, at their EFLAGS bits.
+        FlagsFrom,
+        // The i32 of the flags' bits at their EFLAGS bits, the others clear.
+        FlagsBits,
         // The value at the i32 guest address operand 0. Auxiliary is its Ordering.
         Load,
         // Operand 1 is stored at the guest address operand 0. Auxiliary is its Ordering.
@@ -355,6 +367,14 @@ namespace bjit::bil
         Compare,
         // Two operands of one type and an i1, an i1 result.
         Flag,
+        // A kind's data operands and, where it takes them, flags; a flags result.
+        FlagsOf,
+        // Flags, an i1 result.
+        Condition,
+        // An i32, a flags result.
+        FlagsFrom,
+        // Flags, an i32 result.
+        FlagsBits,
         Select,
         Load,
         Store,
@@ -468,6 +488,11 @@ namespace bjit::bil
         { Opcode::AddOverflow, "addoverflow", Shape::Flag, 3, true, false, IntegerTypeMask },
         { Opcode::SubBorrow, "subborrow", Shape::Flag, 3, true, false, IntegerTypeMask },
         { Opcode::SubOverflow, "suboverflow", Shape::Flag, 3, true, false, IntegerTypeMask },
+        { Opcode::FlagsOf, "flagsof", Shape::FlagsOf, 0, true, false, maskOf(Type::Flags) },
+        { Opcode::Condition, "cond", Shape::Condition, 1, true, false, maskOf(Type::I1) },
+        { Opcode::FlagBit, "flagbit", Shape::Condition, 1, true, false, maskOf(Type::I1) },
+        { Opcode::FlagsFrom, "flagsfrom", Shape::FlagsFrom, 1, true, false, maskOf(Type::Flags) },
+        { Opcode::FlagsBits, "flagsbits", Shape::FlagsBits, 1, true, false, maskOf(Type::I32) },
         { Opcode::Load, "load", Shape::Load, 1, true, false, MemoryTypeMask },
         { Opcode::Store, "store", Shape::Store, 2, false, false, MemoryTypeMask },
         { Opcode::AtomicRMW, "atomicrmw", Shape::AtomicRMW, 2, true, false, IntegerTypeMask },

@@ -55,7 +55,7 @@ namespace bjit::magnum
         {
             Operation& operation = block.Operations[at];
             replacement[at] = at;
-            const std::uint32_t operandCount = bil::info(operation.Code).OperandCount;
+            const std::uint32_t operandCount = bil::operandCount(operation);
             for (std::uint32_t i = 0; i < operandCount; i++)
             {
                 operation.Operands[i] = replacement[operation.Operands[i]];

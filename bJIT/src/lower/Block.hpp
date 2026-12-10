@@ -53,7 +53,8 @@ namespace bjit::lower
             RegisterClass::Vector,
             RegisterClass::Vector,
             RegisterClass::Vector,
-            RegisterClass::Float
+            RegisterClass::Float,
+            RegisterClass::Flags
         };
         return ClassTable[static_cast<std::size_t>(type)];
     }
@@ -346,6 +347,10 @@ namespace bjit::lower
         FaultKind Fault = FaultKind::AccessViolation;
         Address Source = 0;
     };
+
+    // Of Truth::Condition: no condition, the general register holds the flags whole, as
+    // Host::MakeFlags makes it.
+    constexpr std::uint8_t WholeFlags = UINT8_MAX;
 
     // A general register that holds what a flags register says by a condition of the
     // host's: 1 where it says so, 0 otherwise, from where the flags register is left.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bil/Flags.hpp"
 #include "bil/Opcode.hpp"
 #include "bil/StateLayout.hpp"
 #include "bil/Type.hpp"
@@ -36,6 +37,17 @@ namespace bjit::bil
         // The guest instruction it was lifted from.
         Address Source = 0;
     };
+
+    // How many operands the operation has: its opcode's, or for a flagsof its kind's.
+    constexpr std::uint32_t operandCount(const Operation& operation) noexcept
+    {
+        if (operation.Code == Opcode::FlagsOf)
+        {
+            const FlagsDefinition& definition = definitionOf(kindOf(operation.Auxiliary));
+            return definition.DataOperands + (definition.TakesFlags ? 1u : 0u);
+        }
+        return info(operation.Code).OperandCount;
+    }
 
     // One block of guest code in bIL: its operations in order, every value defined before it is
     // used, and a terminator last. Builder writes it, and Verifier checks it.

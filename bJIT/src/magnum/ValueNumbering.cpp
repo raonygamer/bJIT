@@ -81,8 +81,7 @@ namespace bjit::magnum
         {
             Operation& operation = block.Operations[at];
             same[at] = at;
-            const bil::OpcodeInfo& info = bil::info(operation.Code);
-            for (std::uint32_t i = 0; i < info.OperandCount; i++)
+            for (std::uint32_t i = 0; i < bil::operandCount(operation); i++)
             {
                 operation.Operands[i] = same[operation.Operands[i]];
             }
@@ -92,12 +91,12 @@ namespace bjit::magnum
                 first.clear();
                 continue;
             }
-            if (!info.HasResult || std::ranges::find(ImpureTable, operation.Code) != std::end(ImpureTable))
+            if (!bil::info(operation.Code).HasResult || std::ranges::find(ImpureTable, operation.Code) != std::end(ImpureTable))
             {
                 continue;
             }
             Key key{ .Code = operation.Code, .DataType = operation.DataType, .Immediate = operation.Immediate, .Auxiliary = operation.Auxiliary };
-            std::copy_n(operation.Operands.begin(), info.OperandCount, key.Operands.begin());
+            std::copy_n(operation.Operands.begin(), bil::operandCount(operation), key.Operands.begin());
             if (std::ranges::find(CommutativeTable, operation.Code) != std::end(CommutativeTable) && key.Operands[0] > key.Operands[1])
             {
                 std::swap(key.Operands[0], key.Operands[1]);

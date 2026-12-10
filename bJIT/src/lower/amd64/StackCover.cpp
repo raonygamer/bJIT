@@ -44,12 +44,11 @@ namespace bjit::lower::amd64
             // computes with such a value.
             bool isValued(const bil::Operation& operation) const
             {
-                const bil::OpcodeInfo& shape = bil::info(operation.Code);
                 if (classOf(operation.DataType) == RegisterClass::Float)
                 {
                     return true;
                 }
-                for (std::uint32_t i = 0; i < shape.OperandCount; i++)
+                for (std::uint32_t i = 0; i < bil::operandCount(operation); i++)
                 {
                     if (classOf(at(operation.Operands[i]).DataType) == RegisterClass::Float)
                     {
@@ -488,7 +487,7 @@ namespace bjit::lower::amd64
             const auto count = static_cast<std::uint32_t>(m_Code.Operations.size());
             for (const bil::Operation& operation : m_Code.Operations)
             {
-                for (std::uint32_t i = 0; i < bil::info(operation.Code).OperandCount; i++)
+                for (std::uint32_t i = 0; i < bil::operandCount(operation); i++)
                 {
                     m_Uses[operation.Operands[i]]++;
                 }

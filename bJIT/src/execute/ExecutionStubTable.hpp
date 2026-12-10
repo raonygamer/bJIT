@@ -44,9 +44,12 @@ namespace bjit
         // In the host's: the stubs load them from the context and store them to it. The
         // direct translators' code.
         Host,
-        // In the context throughout, and the host's flags are no one's at an edge: the
-        // stubs leave both alone. Lowered code.
-        Context
+        // The status flags, CF, PF, AF, ZF, SF and OF, in the host's, the others of EFLAGS
+        // in the context throughout: enter loads them with the host's others clear, and
+        // the stubs that take the guest to host code from a linked or an indirect exit
+        // store them. A dispatched exit and a hook have the code store them itself, and
+        // leave the host's flags no one's. Lowered code.
+        Status
     };
 
     // And where the guest's floating-point stack is, on a host with one of its own.

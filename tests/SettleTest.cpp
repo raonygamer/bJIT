@@ -230,12 +230,18 @@ namespace bjit::tests
                 "  jne L0\n" +
                 std::string(Leaves);
             BJIT_CHECK(settledText(comparing(writes), true, 0, 1, 1) == tested);
-            // Nor does what has its own way with them: a marker, a copy of the flags.
+            // Nor does what has its own way with them: a hook's marker, a copy of the
+            // flags. A plain marker leaves them.
             const auto marks = [](Builder& builder, std::uint32_t, std::uint32_t)
+            {
+                builder.marker({ .Hooked = true });
+            };
+            const auto passes = [](Builder& builder, std::uint32_t, std::uint32_t)
             {
                 builder.marker({});
             };
-            BJIT_CHECK(settledText(comparing(marks), true, 0, 1, 1).find("; 0x00000000\n  test.32 v2, v2\n  jne L0\n") != std::string::npos);
+            BJIT_CHECK(settledText(comparing(passes), true, 1, 0, 0).find("; 0x00000000\n  jne L0 by f1\n") != std::string::npos);
+            BJIT_CHECK(settledText(comparing(marks), true, 0, 1, 1).find("; 0x00000000 hooked\n  test.32 v2, v2\n  jne L0\n") != std::string::npos);
             const auto loads = [](Builder& builder, std::uint32_t, std::uint32_t)
             {
                 builder.copy(hostOperand(amd64::Flags, Access::Write), memoryOperand(hostMemory(amd64::Context, 0x24, 8), Access::Read));
@@ -358,7 +364,7 @@ namespace bjit::tests
                 builder.host(Test, 32, { virtualOperand(value, Access::Read), virtualOperand(value, Access::Read) });
                 block.Instructions.back().FlagsRead = flags;
                 builder.conditional(Jump, NotEqual, 0, { labelOperand(label) });
-            }) == "test names a flags register to read, and reads the flags by no condition");
+            }) == "test names a flags register to read, and reads no flags");
             // Neither is a general register one, nor one an operand.
             BJIT_CHECK(violationWith([](Block&, Builder& builder, std::uint32_t value, std::uint32_t, std::uint32_t label)
             {

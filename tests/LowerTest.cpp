@@ -69,6 +69,20 @@ namespace bjit::tests
             return memoryOperand(hostMemory(amd64::Context, static_cast<std::int32_t>(offset), size), Access::Read);
         }
 
+        // One status flag of the guest's, as an i1.
+        bil::Value flagOf(bil::Builder& b, bil::Flag flag)
+        {
+            return b.flagBit(b.getState(lift::slots::Status), flag);
+        }
+
+        // Replaces one status flag of the guest's with an i1, keeping the others.
+        void setFlag(bil::Builder& b, bil::Flag flag, bil::Value value)
+        {
+            const bil::Value bits = b.emit(bil::Opcode::FlagsBits, bil::Type::I32, { b.getState(lift::slots::Status) });
+            const bil::Value replaced = b.insert(bits, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, value), static_cast<std::uint32_t>(flag), 1);
+            b.setState(lift::slots::Status, b.emit(bil::Opcode::FlagsFrom, bil::Type::Flags, { replaced }));
+        }
+
         // What verify finds wrong with the block that build makes, or nothing.
         std::string violationOf(const std::function<void(Block&, Builder&)>& build)
         {
@@ -271,17 +285,20 @@ namespace bjit::tests
             BJIT_CHECK(verify(code, host));
             BJIT_CHECK(covered->GenericForms == 5);
             BJIT_CHECK(code.Calls.size() == 5 && countOf(code, InstructionKind::Call) == 5);
-            // A register each for the slot read, the constant and the sum.
-            BJIT_CHECK(code.Registers.size() == 3);
+            // The status flags the block is entered with, and their bits, read to be
+            // stored before the first call; a register each for the slot read, the constant
+            // and the sum.
+            BJIT_CHECK(code.Registers.size() == 5);
             // Each call hands its operation to the handler the interpreter prepared for it.
             for (std::size_t i = 0; i < code.Calls.size(); i++)
             {
                 BJIT_CHECK(code.Calls[i].Run == sample.Prepared.Instructions[i].Run && code.Calls[i].Source == sample.Code.Operations[i].Source);
             }
-            // The homes stored at entry; loaded before the watched instruction; and stored
-            // again after it. The flags are none of them: they stay in the context.
+            // The homes stored at entry, after the flags the block is entered with; loaded
+            // before the watched instruction; and stored again after it. The flags are none
+            // of them: Cover keeps the status flags as a flags register.
             const std::size_t homes = carriedHomes(host);
-            BJIT_CHECK(code.Instructions.size() > homes && std::all_of(code.Instructions.begin(), code.Instructions.begin() + static_cast<std::ptrdiff_t>(homes), isStore));
+            BJIT_CHECK(code.Instructions.size() > homes + 1 && code.Instructions.front().Kind == InstructionKind::Host && code.Instructions.front().Code == host.EnterFlags && std::all_of(code.Instructions.begin() + 1, code.Instructions.begin() + 1 + static_cast<std::ptrdiff_t>(homes), isStore));
             BJIT_CHECK(std::ranges::none_of(host.Homes, [](const Home& home)
             {
                 return home.Register.Class == RegisterClass::Flags;
@@ -390,25 +407,27 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Placed));
             BJIT_CHECK(lowered->GenericForms == 5);
-            // Every virtual register in a spill slot of its own.
-            BJIT_CHECK(lowered->SlotCount == 3);
+            // Every virtual register in a spill slot of its own: the three of the sum, and
+            // the status bits stored before the first call, read from the flags the block is
+            // entered with, which still stand there.
+            BJIT_CHECK(lowered->SlotCount == 5);
             BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Stacked));
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement" && lowered->Stages[5].Stage == "stacking");
             // The texts name each instruction's operation after it; a call's registers are
             // their slots once placed. With every operation a call, nothing is moved, and
             // with no x87 value, nothing stacked.
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Text.find("v2 = call v0, v1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Text.find("v4 = call v1, v3    ; %2 = add.i32 %0, %1") != std::string::npos);
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[1].Text == lowered->Stages[0].Text);
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[4].Text.find("s2 = call s0, s1    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[4].Text.find("s4 = call s1, s3    ; %2 = add.i32 %0, %1") != std::string::npos);
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[5].Text == lowered->Stages[4].Text);
             if (logBuilt())
             {
                 const std::vector<std::string> expected = {
-                    "cover 0x00011000: 5 operations, 5 generic, 62 instructions",
-                    "schedule 0x00011000: 62 groups, 0 moved",
-                    "settle 0x00011000: 0 reads kept, 0 tested, 0 values made",
+                    "cover 0x00011000: 5 operations, 5 generic, 67 instructions",
+                    "schedule 0x00011000: 67 groups, 0 moved",
+                    "settle 0x00011000: 1 reads kept, 0 tested, 0 values made",
                     "floatcontrol 0x00011000: 12 control writes",
-                    "placement 0x00011000: 3 registers, 3 slots, 0 copies",
+                    "placement 0x00011000: 5 registers, 5 slots, 4 copies",
                     "stacking 0x00011000: 0 stack instructions"
                 };
                 // The census after Cover's line: an operation the generic form took a line.
@@ -709,8 +728,17 @@ namespace bjit::tests
             }) == Lost);
             BJIT_CHECK(violationAfter([](Builder& builder)
             {
-                builder.marker({});
+                builder.marker({ .Hooked = true });
             }) == Lost);
+            BJIT_CHECK(violationAfter([](Builder& builder)
+            {
+                builder.marker({ .Watched = true });
+            }) == Lost);
+            // A plain marker stores its address at most, which leaves them.
+            BJIT_CHECK(violationAfter([](Builder& builder)
+            {
+                builder.marker({});
+            }).empty());
             BJIT_CHECK(violationAfter([](Builder& builder)
             {
                 builder.copy(hostOperand(amd64::Flags, Access::Write), contextField(offsetof(ThreadContext, EFLAGS), 8));
@@ -813,7 +841,7 @@ namespace bjit::tests
             // The flags it reads are an instruction's.
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t, std::uint32_t label)
             {
-                builder.marker({});
+                builder.marker({ .Hooked = true });
                 builder.conditional(jump, equal, 0, { labelOperand(label) });
             }, leaves) == "je reads flags that no instruction of the host's left");
             BJIT_CHECK(violationWith(jumpsThere, [](Builder&, std::uint32_t, std::uint32_t)
@@ -870,16 +898,40 @@ namespace bjit::tests
             return text;
         }
 
-        std::string linkedExit(Address target)
+        // The guest's status flags, which a linked or an indirect exit leaves in the host's:
+        // the flags register that is them read whole by the exit.
+        std::string leaving(std::uint32_t flags)
         {
-            return homesLoaded() + std::format("  exit linked 0x{:08X}\n", target);
+            return std::format("  leaveflags by f{}\n", flags);
+        }
+
+        // Where the context alone has them: loaded into a flags register by value, their
+        // other bits clear.
+        std::string statusLoaded(std::uint32_t value, std::uint32_t flags)
+        {
+            return std::format("  mov.32 v{0}, [r15+0x24]:4\n  and.32 v{0}, 0x8d5\n  f{1} = writeflags.64 v{0}\n", value, flags);
+        }
+
+        // Where they are a flags register, stored to the context by value: their status bits,
+        // the context's others kept.
+        std::string statusStored(std::uint32_t value, std::uint32_t flags)
+        {
+            return std::format("  readflags.64 v{0} by f{1}\n  and.32 v{0}, 0x8d5\n  and.32 [r15+0x24]:4, -0x8d6\n  or.32 [r15+0x24]:4, v{0}\n", value, flags);
+        }
+
+        // The status flags as the exit leaves them: status, what brings them to the host's
+        // and reads them, after the homes are loaded.
+        std::string linkedExit(Address target, std::string_view status)
+        {
+            return homesLoaded() + std::string(status) + std::format("  exit linked 0x{:08X}\n", target);
         }
 
         // And where it goes to the address its register address holds: copied to the
-        // host's register for it before the homes are loaded.
-        std::string indirectExit(std::uint32_t address)
+        // host's register for it before the homes are loaded, the status flags in a
+        // register before that, loaded where they are not.
+        std::string indirectExit(std::uint32_t address, std::string_view loaded, std::uint32_t flags)
         {
-            return std::format("  copy r14, v{}\n", address) + homesLoaded() + "  exit indirect\n";
+            return std::string(loaded) + std::format("  copy r14, v{}\n", address) + homesLoaded() + leaving(flags) + "  exit indirect\n";
         }
 
         const TestCase s_CoversWithForms("Cover takes the operations amd64 has forms of by them, and the rest by the generic form", []
@@ -895,14 +947,17 @@ namespace bjit::tests
             // Nothing is left to a handler: the jump is a linked exit.
             BJIT_CHECK(covered->GenericForms == 0 && covered->Code.Calls.empty());
             const std::string text = print(covered->Code, amd64::host());
-            constexpr std::string_view expected =
-                "  mov.32 v0, [r15+0x0]:4\n"
-                "  mov.32 v1, 0x4\n"
-                "  copy v2, v0\n"
-                "  add.32 v2, v1\n"
-                "  mov.32 [r15+0x0]:4, v2\n";
+            // f0 is the status flags the block is entered with, which the add leaves, a
+            // LEA: they are stored before the watched instruction, which may see them, and
+            // loaded for the exit after it.
+            const std::string expected = "  mov.32 v1, [r15+0x0]:4\n"
+                                         "  mov.32 v2, 0x4\n"
+                                         "  lea.32 v3, v1, v2\n"
+                                         "  mov.32 [r15+0x0]:4, v3\n" +
+                                         statusStored(4, 0);
+            BJIT_CHECK(text.starts_with("  f0 = enterflags\n"));
             BJIT_CHECK(text.find(expected) != std::string::npos);
-            BJIT_CHECK(text.ends_with(linkedExit(0x12000)));
+            BJIT_CHECK(text.ends_with(linkedExit(0x12000, statusLoaded(6, 5) + leaving(5))));
         });
 
         const TestCase s_Places("Placement gives every virtual register a spill slot, and an instruction's operands the host's temporaries", []
@@ -914,32 +969,37 @@ namespace bjit::tests
             {
                 return;
             }
-            const auto placed = place(covered->Code, amd64::host());
+            // Settled first: the add, a LEA, leaves the status flags the exit reads.
+            const auto settled = settle(covered->Code, amd64::host(), true);
+            BJIT_CHECK(settled);
+            if (!settled)
+            {
+                return;
+            }
+            const auto placed = place(settled->Code, amd64::host());
             BJIT_CHECK(placed);
             if (!placed)
             {
                 return;
             }
             BJIT_CHECK(verify(placed->Code, amd64::host(), BlockStage::Placed));
-            BJIT_CHECK(placed->SlotCount == 3);
-            // Read operands loaded before their instruction and written ones stored after
-            // it; a copy between two slots goes through a temporary.
+            BJIT_CHECK(placed->SlotCount == 4);
+            // Read operands loaded before their instruction, each into a temporary of its
+            // own, and written ones stored after it.
             constexpr std::string_view expected =
                 "  mov.32 r8, [r15+0x0]:4\n"
-                "  copy s0, r8\n"
-                "  mov.32 r8, 0x4\n"
                 "  copy s1, r8\n"
-                "  copy r8, s0\n"
+                "  mov.32 r8, 0x4\n"
                 "  copy s2, r8\n"
-                "  copy r8, s2\n"
                 "  copy r10, s1\n"
-                "  add.32 r8, r10\n"
-                "  copy s2, r8\n"
-                "  copy r8, s2\n"
+                "  copy r11, s2\n"
+                "  lea.32 r8, r10, r11\n"
+                "  copy s3, r8\n"
+                "  copy r8, s3\n"
                 "  mov.32 [r15+0x0]:4, r8\n";
             const std::string text = print(placed->Code, amd64::host());
             // The homes' loads and the linked exit are as Cover left them.
-            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000)));
+            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000, leaving(0))));
             // A host without temporaries places no instruction of its own.
             Host bare = amd64::host();
             bare.Temporaries = {};
@@ -1138,7 +1198,7 @@ namespace bjit::tests
             }
             if (type == bil::Type::I1)
             {
-                b.setState(lift::slots::ZF, value);
+                setFlag(b, bil::Flag::ZF, value);
             }
             b.setState(lift::slots::EDX, type == bil::Type::I32 ? value : b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, value));
             b.setState(lift::slots::MM + 2, b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, value));
@@ -1620,10 +1680,10 @@ namespace bjit::tests
             // The conversions as the lifter makes them, with no width of their own.
             b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { left }));
             b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { left }));
-            b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { left, right }));
-            b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { left, right }));
-            b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { left, right }));
-            b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { left, right }));
+            setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { left, right }));
+            setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { left, right }));
+            setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { left, right }));
+            setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { left, right }));
             b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
             b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }));
             b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }));
@@ -2263,7 +2323,7 @@ namespace bjit::tests
         const TestCase s_BitStateFormsAgree("amd64's forms of guest state read and write i1 slots at their bits", []
         {
             BothWays both;
-            constexpr std::array<std::uint32_t, 11> BitSlotTable = { lift::slots::CF, lift::slots::PF, lift::slots::AF, lift::slots::ZF, lift::slots::SF, lift::slots::DF, lift::slots::OF, lift::slots::C0, lift::slots::C1, lift::slots::C2, lift::slots::C3 };
+            constexpr std::array<std::uint32_t, 5> BitSlotTable = { lift::slots::DF, lift::slots::C0, lift::slots::C1, lift::slots::C2, lift::slots::C3 };
             // Bit 1 is always set; then the arithmetic flags, DF, and some of them.
             constexpr std::array<std::uint32_t, 4> FlagsTable = { 0x202, 0xAD7, 0x602, 0xA43 };
             constexpr std::array<std::uint16_t, 2> StatusTable = { 0, 0x4700 };
@@ -2314,11 +2374,11 @@ namespace bjit::tests
             b.setState(lift::slots::ESI, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.unary(bil::Opcode::Neg, control)));
             b.setState(lift::slots::EDI, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, tags));
             // An i1's, and what the forms make of i1s.
-            const bil::Value carry = b.getState(lift::slots::CF);
+            const bil::Value carry = flagOf(b, bil::Flag::CF);
             const bil::Value one = b.constant(bil::Type::I1, 1);
-            b.setState(lift::slots::ZF, b.unary(bil::Opcode::Not, carry));
-            b.setState(lift::slots::SF, b.binary(bil::Opcode::Xor, carry, one));
-            b.setState(lift::slots::OF, b.binary(bil::Opcode::And, b.binary(bil::Opcode::Or, carry, one), one));
+            setFlag(b, bil::Flag::ZF, b.unary(bil::Opcode::Not, carry));
+            setFlag(b, bil::Flag::SF, b.binary(bil::Opcode::Xor, carry, one));
+            setFlag(b, bil::Flag::OF, b.binary(bil::Opcode::And, b.binary(bil::Opcode::Or, carry, one), one));
             b.jump(0x12000);
             BJIT_CHECK(both.agree(block, start, amd64::forms(), AllFormed));
             ThreadContext carrying = start;
@@ -2344,7 +2404,8 @@ namespace bjit::tests
             const Boundary edge = boundary(host, true, true);
             constexpr std::uint16_t And = amd64::codeOf(amd64::Code::And);
             constexpr std::uint16_t Or = amd64::codeOf(amd64::Code::Or);
-            constexpr std::uint32_t LowFlags = offsetof(ThreadContext, EFLAGS);
+            // The byte of the x87 status word that C0, C1, C2 and C3 are bits of.
+            constexpr std::uint32_t Conditions = offsetof(ThreadContext, FPUStatus) + 1;
             const auto covering = [&](const std::function<void(bil::Builder&)>& build, bool deferred) -> std::optional<Block>
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -2362,29 +2423,29 @@ namespace bjit::tests
                 BJIT_CHECK(covered && verify(covered->Code, host));
                 return covered ? std::optional(std::move(covered->Code)) : std::nullopt;
             };
-            // CF, ZF and SF, all of the flags' low byte: one and and one or on it, and
-            // three of each written bit by bit.
+            // C0, C1 and C2, all of one byte: one and and one or on it, and three of each
+            // written bit by bit.
             const auto three = [](bil::Builder& b)
             {
                 const bil::Value bit = b.constant(bil::Type::I1, 1);
-                b.setState(lift::slots::CF, bit);
-                b.setState(lift::slots::ZF, bit);
-                b.setState(lift::slots::SF, bit);
+                b.setState(lift::slots::C0, bit);
+                b.setState(lift::slots::C1, bit);
+                b.setState(lift::slots::C2, bit);
             };
             const auto together = covering(three, true);
             const auto apart = covering(three, false);
-            BJIT_CHECK(together && writesOf(*together, And, LowFlags) == 1 && writesOf(*together, Or, LowFlags) == 1);
-            BJIT_CHECK(apart && writesOf(*apart, And, LowFlags) == 3 && writesOf(*apart, Or, LowFlags) == 3);
+            BJIT_CHECK(together && writesOf(*together, And, Conditions) == 1 && writesOf(*together, Or, Conditions) == 1);
+            BJIT_CHECK(apart && writesOf(*apart, And, Conditions) == 3 && writesOf(*apart, Or, Conditions) == 3);
             // A read of the byte between two of them has the first written before it,
             // and a bit written twice with nothing between is written once.
             const auto read = covering([](bil::Builder& b)
             {
                 const bil::Value bit = b.constant(bil::Type::I1, 1);
-                b.setState(lift::slots::CF, bit);
-                b.setState(lift::slots::CF, b.constant(bil::Type::I1, 0));
-                b.setState(lift::slots::SF, b.getState(lift::slots::ZF));
+                b.setState(lift::slots::C0, bit);
+                b.setState(lift::slots::C0, b.constant(bil::Type::I1, 0));
+                b.setState(lift::slots::C1, b.getState(lift::slots::C2));
             }, true);
-            BJIT_CHECK(read && writesOf(*read, And, LowFlags) == 2 && writesOf(*read, Or, LowFlags) == 2);
+            BJIT_CHECK(read && writesOf(*read, And, Conditions) == 2 && writesOf(*read, Or, Conditions) == 2);
         });
 
         const TestCase s_StoresAddresses("A lazy boundary stores an instruction's address only where a handler, a hook or a watch may read it", []
@@ -2459,7 +2520,7 @@ namespace bjit::tests
             if (covered)
             {
                 const std::string text = print(covered->Code, host);
-                BJIT_CHECK(text.find("  copy v0, rax\n") != std::string::npos && text.find("  copy rax, v2\n") != std::string::npos);
+                BJIT_CHECK(text.find("  copy v1, rax\n") != std::string::npos && text.find("  copy rax, v3\n") != std::string::npos);
                 BJIT_CHECK(generalCopies(covered->Code) == std::pair(std::size_t{ 0 }, std::size_t{ 0 }));
             }
             // A handler that touches guest state or ends the block finds them in the
@@ -2494,7 +2555,9 @@ namespace bjit::tests
             if (loading)
             {
                 const std::string text = print(loading->Code, host);
-                BJIT_CHECK(text.find("  copy v0, rsi\n  mov.32 v1, guest[v0]:4 faults L0\n  copy rax, v1\n") != std::string::npos);
+                // The load's landing stores the status flags the block is entered with.
+                BJIT_CHECK(text.find("  copy v1, rsi\n  mov.32 v2, guest[v1]:4 faults L0\n  copy rax, v2\n") != std::string::npos && text.find(leaving(0) + "  exit linked 0x00012000\n") != std::string::npos);
+                BJIT_CHECK(text.find("L0:\n" + statusStored(3, 0)) != std::string::npos);
                 BJIT_CHECK(generalCopies(loading->Code) == std::pair(general, std::size_t{ 0 }));
                 // The XMM registers after them, which stay in their homes too.
                 BJIT_CHECK(text.find("  copy [r15+0x1c]:4, rdi\n  copy [r15+0xb0]:16, xmm0\n") != std::string::npos && text.ends_with("  copy [r15+0x120]:16, xmm7\n  exit stopped\n"));
@@ -2510,8 +2573,8 @@ namespace bjit::tests
             {
                 return { static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isStore)), static_cast<std::size_t>(std::ranges::count_if(block.Instructions, isLoad)) };
             };
-            // By forms, nothing: the registers stay where they are, and the flags are in
-            // the context at the block's edges.
+            // By forms, nothing: the registers stay where they are, and the status flags in
+            // the host's flags, as the block is entered with them.
             const Sample sample;
             const auto covered = cover(sample.source(), {}, edge, amd64::forms());
             BJIT_CHECK(covered && verify(covered->Code, host));
@@ -2519,7 +2582,7 @@ namespace bjit::tests
             {
                 const std::string text = print(covered->Code, host);
                 BJIT_CHECK(copies(covered->Code) == std::pair(std::size_t{ 0 }, std::size_t{ 0 }));
-                BJIT_CHECK(!text.contains("rflags") && text.ends_with("  exit linked 0x00012000\n"));
+                BJIT_CHECK(!text.contains(" rflags") && text.ends_with(leaving(0) + "  exit linked 0x00012000\n"));
             }
             // By handlers: the first that touches guest state finds all of it in the
             // context, stored once, and nothing is loaded again, as the block leaves as
@@ -2596,7 +2659,8 @@ namespace bjit::tests
             }
 
             // One that writes the stack's top touches it: stored before anything else of
-            // the block's, lazy as the boundary is, and loaded once, for the linked exit.
+            // the block's but the status flags it is entered with, lazy as the boundary is,
+            // and loaded once, for the linked exit.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);
             b.setSource(0x11000);
@@ -2614,7 +2678,7 @@ namespace bjit::tests
             {
                 const std::vector<Instruction>& instructions = touching->Code.Instructions;
                 BJIT_CHECK(std::ranges::count_if(instructions, movesStack) == 2);
-                BJIT_CHECK(!instructions.empty() && movesStack(instructions.front()) && isStore(instructions.front()));
+                BJIT_CHECK(instructions.size() > 1 && instructions.front().Code == host.EnterFlags && movesStack(instructions[1]) && isStore(instructions[1]));
                 const auto last = std::ranges::find_if(instructions.rbegin(), instructions.rend(), movesStack);
                 BJIT_CHECK(last != instructions.rend() && isLoad(*last));
                 BJIT_CHECK(print(touching->Code, host).contains("  copy x87, [r15"));
@@ -2650,9 +2714,9 @@ namespace bjit::tests
                 const bil::Value top = b.getStateFromTop(Stack, 0);
                 const bil::Value below = b.getStateFromTop(Stack, 1);
                 const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, below });
-                b.setState(lift::slots::CF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
-                b.setState(lift::slots::ZF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
-                b.setState(lift::slots::PF, unordered);
+                setFlag(b, bil::Flag::CF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
+                setFlag(b, bil::Flag::ZF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
+                setFlag(b, bil::Flag::PF, unordered);
                 b.popState(Stack, 1);
             },
                   true, 4 },
@@ -2661,11 +2725,11 @@ namespace bjit::tests
             {
                 const bil::Value top = b.getStateFromTop(Stack, 0);
                 const bil::Value third = b.getStateFromTop(Stack, 2);
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { third, top }));
-                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { third, top }));
-                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { top, third }));
-                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, top }));
-                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { third, top }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { third, top }));
+                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { third, top }));
+                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { top, third }));
+                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, top }));
+                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { third, top }));
             },
                   true, 5 },
                 // A NaN pushed and compared with the top below it, every way.
@@ -2674,12 +2738,12 @@ namespace bjit::tests
                 b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
                 const bil::Value nan = b.getStateFromTop(Stack, 0);
                 const bil::Value below = b.getStateFromTop(Stack, 1);
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, below }));
-                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { below, nan }));
-                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { below, nan }));
-                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, below }));
-                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { below, nan }));
-                b.setState(lift::slots::AF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { below, nan }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, below }));
+                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { below, nan }));
+                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { below, nan }));
+                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, below }));
+                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { below, nan }));
+                setFlag(b, bil::Flag::AF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { below, nan }));
             },
                   true, 7 },
                 // fucompp, then fnstsw: C0, C2 and C3, two pops, and the top read.
@@ -2714,11 +2778,11 @@ namespace bjit::tests
                 const bil::Value control = b.getState(lift::slots::FPUControl);
                 const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
                 const bil::Value wide = b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control });
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), wide }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), wide }));
                 const bil::Value narrow = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode });
-                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), narrow }));
+                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), narrow }));
                 const bil::Value integer = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode });
-                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 0), integer }));
+                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 0), integer }));
                 b.popState(Stack, 1);
             },
                   true, 7 },
@@ -2730,10 +2794,10 @@ namespace bjit::tests
                 const bil::Value nan = b.getStateFromTop(Stack, 0);
                 const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
                 const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control });
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, single }));
-                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { nan, single }));
-                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { nan, single }));
-                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, single }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, single }));
+                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { nan, single }));
+                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { nan, single }));
+                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, single }));
             },
                   true, 9 },
                 // An f32 first and the top second have no comparison in place: the x87
@@ -2742,7 +2806,7 @@ namespace bjit::tests
             {
                 const bil::Value control = b.getState(lift::slots::FPUControl);
                 const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), b.getStateFromTop(Stack, 0) }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), b.getStateFromTop(Stack, 0) }));
             },
                   false, 0 },
                 // fistp m64 as the lifter makes it: the top rounded by RC, then popped.
@@ -2812,7 +2876,7 @@ namespace bjit::tests
                 // Two entries neither of which is the top have no comparison in place.
                 { [](bil::Builder& b)
             {
-                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 2) }));
+                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 2) }));
             },
                   false, 0 },
                 // Nor which entries hold a value.
@@ -3177,13 +3241,12 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(covered->Code, host));
             BJIT_CHECK(covered->GenericForms == 0 && covered->Code.LabelCount == 1);
+            // The load's landing stores the status flags the block is entered with.
             constexpr std::string_view expected =
-                "  mov.32 v1, guest[v0]:4 faults L0\n"
-                "  mov.32 [r15+0x0]:4, v1\n";
-            constexpr std::string_view landed =
-                "L0:\n"
-                "  exit stopped\n";
-            BJIT_CHECK(print(covered->Code, host).ends_with(std::string(expected) + linkedExit(0x12000) + std::string(landed)));
+                "  mov.32 v2, guest[v1]:4 faults L0\n"
+                "  mov.32 [r15+0x0]:4, v2\n";
+            const std::string landed = "L0:\n" + statusStored(3, 0) + "  exit stopped\n";
+            BJIT_CHECK(print(covered->Code, host).ends_with(std::string(expected) + linkedExit(0x12000, leaving(0)) + landed));
             // A block without an access has no landing.
             const Sample sample;
             const auto plain = cover(sample.source(), {}, boundary(host), amd64::forms());
@@ -3200,13 +3263,15 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(lowered->Code, host, BlockStage::Placed));
             const std::string text = print(lowered->Code, host);
-            BJIT_CHECK(text.find("  copy r10, s0\n  mov.32 r8, guest[r10]:4 faults L0\n  copy s1, r8\n") != std::string::npos);
-            BJIT_CHECK(text.find(linkedExit(0x12000) + "L0:\n") != std::string::npos);
+            BJIT_CHECK(text.find("  copy r10, s1\n  mov.32 r8, guest[r10]:4 faults L0\n  copy s2, r8\n") != std::string::npos);
+            BJIT_CHECK(text.find(linkedExit(0x12000, leaving(0)) + "L0:\n") != std::string::npos);
             const std::size_t landing = text.find("L0:\n");
             BJIT_CHECK(landing != std::string::npos && text.ends_with("  exit stopped\n"));
             if (landing != std::string::npos)
             {
-                BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 4);
+                // The label, the status bits of the flags still standing there stored
+                // through a slot, the host's control values, and the exit.
+                BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 12);
             }
         });
 
@@ -3279,22 +3344,30 @@ namespace bjit::tests
             BJIT_CHECK(verify(covered->Code, host));
             BJIT_CHECK(covered->GenericForms == 0 && covered->Code.LabelCount == 1);
             const std::string text = print(covered->Code, host);
-            // The map's address is the process's, between the two.
-            BJIT_CHECK(text.find("  mov.32 guest[v0]:4, v1 faults L0\n  mov.64 v2, 0x") != std::string::npos);
-            constexpr std::string_view expected =
-                "  copy v3, v0\n"
-                "  shr.64 v3, 0xc\n"
-                "  add.64 v3, v2\n"
-                "  mov.8 [v3+0x0]:1, 0x1\n"
-                "  copy v4, v0\n"
-                "  add.64 v4, 0x3\n"
-                "  shr.64 v4, 0xc\n"
-                "  add.64 v4, v2\n"
-                "  mov.8 [v4+0x0]:1, 0x1\n";
-            constexpr std::string_view landed =
-                "L0:\n"
-                "  exit stopped\n";
-            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000) + std::string(landed)));
+            // The map's address is the process's, between the two. The marks' arithmetic
+            // leaves the host's flags, the status flags the store's landing stores and the
+            // exit leaves by: LEA, and SHRX where the processor has it, by a count in a
+            // register.
+            BJIT_CHECK(text.find("  mov.32 guest[v1]:4, v2 faults L0\n  mov.64 v3, 0x") != std::string::npos);
+            const bool shifts = HostFeatures::detect().BMI2;
+            const std::string expected = shifts ? "  mov.32 v4, 0xc\n"
+                                                  "  shrx.64 v5, v1, v4\n"
+                                                  "  lea.64 v5, v5, v3\n"
+                                                  "  mov.8 [v5+0x0]:1, 0x1\n"
+                                                  "  lea.64 v6, v1, 0x3\n"
+                                                  "  shrx.64 v6, v6, v4\n"
+                                                  "  lea.64 v6, v6, v3\n"
+                                                  "  mov.8 [v6+0x0]:1, 0x1\n"
+                                                : "  copy v4, v1\n"
+                                                  "  shr.64 v4, 0xc\n"
+                                                  "  lea.64 v4, v4, v3\n"
+                                                  "  mov.8 [v4+0x0]:1, 0x1\n"
+                                                  "  lea.64 v5, v1, 0x3\n"
+                                                  "  shr.64 v5, 0xc\n"
+                                                  "  lea.64 v5, v5, v3\n"
+                                                  "  mov.8 [v5+0x0]:1, 0x1\n";
+            const std::string landed = "L0:\n" + statusStored(shifts ? 7 : 6, 0) + "  exit stopped\n";
+            BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000, leaving(0)) + landed));
         });
 
         const TestCase s_StoreFormsAgree("amd64's store forms write the guest's memory and mark its pages as the interpreter does, of each integer type", []
@@ -3486,7 +3559,7 @@ namespace bjit::tests
             bil::Builder b(block);
             b.setSource(0x11000);
             b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
-            b.branch(b.getState(lift::slots::ZF), 0x12000, 0x11002);
+            b.branch(flagOf(b, bil::Flag::ZF), 0x12000, 0x11002);
             return block;
         }
 
@@ -3497,7 +3570,7 @@ namespace bjit::tests
             bil::Builder b(block);
             b.setSource(0x11000);
             b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
-            b.exitIf(b.getState(lift::slots::ZF), 0x12000);
+            b.exitIf(flagOf(b, bil::Flag::ZF), 0x12000);
             b.setSource(0x11002);
             b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
             b.jump(0x13000);
@@ -3524,18 +3597,19 @@ namespace bjit::tests
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 return covered ? print(covered->Code, host) : std::string();
             };
-            // The condition's register is the last the block made before the test.
+            // ZF is read where it is, in the status flags the block is entered with: the
+            // jump over the exit is where it is clear, and each exit leaves with them.
             const std::string branching = textOf(branchingBlock());
-            const std::size_t tested = branching.find("  test.32 v");
-            BJIT_CHECK(tested != std::string::npos);
-            if (tested != std::string::npos)
+            const std::size_t jumped = branching.find("  jne L0 by f0\n");
+            BJIT_CHECK(jumped != std::string::npos && !branching.contains("test."));
+            if (jumped != std::string::npos)
             {
-                const std::string_view rest = std::string_view(branching).substr(branching.find('\n', tested) + 1);
-                BJIT_CHECK(rest == "  je L0\n" + linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002));
+                const std::string_view rest = std::string_view(branching).substr(branching.find('\n', jumped) + 1);
+                BJIT_CHECK(rest == linkedExit(0x12000, leaving(0)) + "L0:\n" + linkedExit(0x11002, leaving(0)));
             }
-            const std::string leaving = textOf(leavingBlock());
-            BJIT_CHECK(leaving.find("  je L0\n" + linkedExit(0x12000) + "L0:\n  mov.32 v") != std::string::npos);
-            BJIT_CHECK(leaving.ends_with(linkedExit(0x13000)));
+            const std::string exiting = textOf(leavingBlock());
+            BJIT_CHECK(exiting.find("  jne L0 by f0\n" + linkedExit(0x12000, leaving(0)) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(exiting.ends_with(linkedExit(0x13000, leaving(0))));
         });
 
         const TestCase s_BranchFormsAgree("amd64's branch and exitif forms leave the block where the interpreter does, with what it had done by then", []
@@ -3590,11 +3664,11 @@ namespace bjit::tests
         },
             [](bil::Builder& b, bil::Value condition)
         {
-            b.setState(lift::slots::ZF, condition);
+            setFlag(b, bil::Flag::ZF, condition);
         },
             [](bil::Builder& b, bil::Value)
         {
-            b.setState(lift::slots::EBX, b.binary(bil::Opcode::Add, b.getState(lift::slots::EBX), b.constant(bil::Type::I32, 1)));
+            b.setState(lift::slots::EBX, b.binary(bil::Opcode::Xor, b.getState(lift::slots::EBX), b.constant(bil::Type::I32, 1)));
         }
         };
 
@@ -3666,7 +3740,7 @@ namespace bjit::tests
             const bil::Value left = b.getState(lift::slots::EAX);
             const bil::Value right = b.getState(lift::slots::ECX);
             const bool carried = bil::info(code).Shape == bil::Shape::Flag;
-            const bil::Value condition = carried ? b.flag(code, left, right, b.getState(lift::slots::CF)) : b.compare(code, left, right);
+            const bil::Value condition = carried ? b.flag(code, left, right, flagOf(b, bil::Flag::CF)) : b.compare(code, left, right);
             between(b, condition);
             reads(b, condition);
             return block;
@@ -3683,7 +3757,7 @@ namespace bjit::tests
                 b.setSource(0x11000);
                 const bil::Value four = b.constant(bil::Type::I32, 4);
                 const bil::Value sum = b.binary(bil::Opcode::Add, b.getState(lift::slots::EAX), four);
-                b.setState(lift::slots::ZF, b.compare(bil::Opcode::Equal, sum, b.constant(bil::Type::I32, 7)));
+                setFlag(b, bil::Flag::ZF, b.compare(bil::Opcode::Equal, sum, b.constant(bil::Type::I32, 7)));
                 b.store(sum, b.constant(bil::Type::I32, 9), bil::Ordering::Local);
                 if (shared)
                 {
@@ -3710,15 +3784,17 @@ namespace bjit::tests
                 return text.find(part) != std::string::npos;
             };
             const std::string taken = textOf(blockOf(false), true);
-            BJIT_CHECK(has(taken, "  add.32 v1, 0x4\n") && has(taken, " = cmp.32 v1, 0x7\n") && has(taken, "  mov.32 guest[v1]:4, 0x9 faults L0\n"));
-            BJIT_CHECK(!has(taken, ", 0x4\n  copy") && !has(taken, "mov.32 v0, 0x4"));
+            // f0 is the status flags the block is entered with. The sum's flags are no
+            // one's: a LEA.
+            BJIT_CHECK(has(taken, "  lea.32 v2, v1, 0x4\n") && has(taken, " = cmp.32 v2, 0x7\n") && has(taken, "  mov.32 guest[v2]:4, 0x9 faults L0\n"));
+            BJIT_CHECK(!has(taken, ", 0x4\n  copy") && !has(taken, "mov.32 v1, 0x4"));
             // Without, each constant is loaded first.
             const std::string loaded = textOf(blockOf(false), false);
-            BJIT_CHECK(has(loaded, "  mov.32 v0, 0x4\n") && has(loaded, "  add.32 v2, v0\n") && !has(loaded, "  add.32 v2, 0x4\n"));
+            BJIT_CHECK(has(loaded, "  mov.32 v1, 0x4\n") && has(loaded, "  lea.32 v3, v2, v1\n") && !has(loaded, "  lea.32 v3, v2, 0x4\n"));
             // One that another form reads from a register is loaded, and still taken as
             // an immediate where it may be.
             const std::string shared = textOf(blockOf(true), true);
-            BJIT_CHECK(has(shared, "  mov.32 v0, 0x4\n") && has(shared, "  add.32 v2, 0x4\n"));
+            BJIT_CHECK(has(shared, "  mov.32 v1, 0x4\n") && has(shared, "  lea.32 v3, v2, 0x4\n"));
             // A shift's constant count is the shift's own, with no register either.
             bil::Block shifted{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder shifting(shifted);
@@ -3736,14 +3812,14 @@ namespace bjit::tests
                 bil::Builder b(block);
                 b.setSource(0x11000);
                 const bil::Value eax = b.getState(lift::slots::EAX);
-                const bil::Value in = carried ? b.getState(lift::slots::CF) : b.constant(bil::Type::I1, 0);
-                b.setState(lift::slots::CF, b.flag(bil::Opcode::SubBorrow, eax, b.constant(bil::Type::I32, 5), in));
-                b.setState(lift::slots::OF, b.flag(bil::Opcode::AddOverflow, eax, b.getState(lift::slots::ECX), in));
+                const bil::Value in = carried ? flagOf(b, bil::Flag::CF) : b.constant(bil::Type::I1, 0);
+                setFlag(b, bil::Flag::CF, b.flag(bil::Opcode::SubBorrow, eax, b.constant(bil::Type::I32, 5), in));
+                setFlag(b, bil::Flag::OF, b.flag(bil::Opcode::AddOverflow, eax, b.getState(lift::slots::ECX), in));
                 b.jump(0x12000);
                 return block;
             };
             const std::string none = textOf(carrying(false), true);
-            BJIT_CHECK(has(none, " = cmp.32 v0, 0x5\n") && has(none, " = add.32 ") && !has(none, "bt.32") && !has(none, "sbb.32") && !has(none, "adc.32"));
+            BJIT_CHECK(has(none, " = cmp.32 v1, 0x5\n") && has(none, " = add.32 ") && !has(none, "bt.32") && !has(none, "sbb.32") && !has(none, "adc.32"));
             const std::string in = textOf(carrying(true), true);
             BJIT_CHECK(has(in, "bt.32") && has(in, " = sbb.32 ") && has(in, ", 0x5\n") && has(in, " = adc.32 "));
             const std::string plain = textOf(carrying(false), false);
@@ -3766,14 +3842,13 @@ namespace bjit::tests
                 const bil::Value left = narrowed(b.getState(lift::slots::EAX));
                 const bil::Value right = narrowed(b.getState(lift::slots::ECX));
                 const bil::Value result = b.binary(code, left, right);
-                const bil::Value none = b.constant(bil::Type::I1, 0);
-                if (code == bil::Opcode::Add)
-                {
-                    b.setState(lift::slots::CF, b.flag(bil::Opcode::AddCarry, left, right, none));
-                    b.setState(lift::slots::OF, b.flag(bil::Opcode::AddOverflow, left, right, none));
-                }
-                b.setState(lift::slots::ZF, b.compare(bil::Opcode::Equal, result, b.constant(type, 0)));
-                b.jump(0x12000);
+                b.setState(lift::slots::EAX, type == bil::Type::I32 ? result : b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, result));
+                const bil::Value flags = code == bil::Opcode::Add ? b.flagsOf(bil::FlagsKind::Add, { left, right }) : b.flagsOf(bil::FlagsKind::Logic, { result });
+                b.setState(lift::slots::Status, flags);
+                // Below, overflow and equal, by their Jcc numbers.
+                b.exitIf(b.condition(0x2, flags), 0x13000);
+                b.exitIf(b.condition(0x0, flags), 0x14000);
+                b.branch(b.condition(0x4, flags), 0x12000, 0x11002);
                 return block;
             };
             const Host& host = amd64::host();
@@ -3798,19 +3873,24 @@ namespace bjit::tests
                 }
                 return found;
             };
-            // One add, and each flag a set by its flags.
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            // One add, whose flags each read is by.
             const std::string fused = textOf(blockOf(bil::Opcode::Add, bil::Type::I32), true);
-            BJIT_CHECK(count(fused, "add.32") == 1 && count(fused, "cmp.") == 0);
-            BJIT_CHECK(count(fused, "setb.8") == 1 && count(fused, "seto.8") == 1 && count(fused, "sete.8") == 1);
-            // Without, the add three times and a cmp.
+            BJIT_CHECK(count(fused, "add.32") == 1 && has(fused, "  f4 = add.32 v3, v2\n") && count(fused, " by f4\n") == 7);
+            // Without, the sum once for its value, a LEA, and once for its flags.
             const std::string apart = textOf(blockOf(bil::Opcode::Add, bil::Type::I32), false);
-            BJIT_CHECK(count(apart, "add.") == 3 && count(apart, "cmp.") == 1);
-            // An i8's add is computed in 32 bits, whose flags are not its own: nothing of
-            // it is fused. An and leaves no bit above the type's, and its zero flag is.
+            BJIT_CHECK(count(apart, "add.32") == 1 && has(apart, "  lea.32 v3, v1, v2\n") && has(apart, "  f4 = add.32 v5, v2\n"));
+            // An i8's is computed in its own bits where fused, an add's and an and's.
             const std::string narrow = textOf(blockOf(bil::Opcode::Add, bil::Type::I8), true);
-            BJIT_CHECK(count(narrow, "add.") == 3 && count(narrow, "cmp.") == 1);
+            BJIT_CHECK(count(narrow, "add.") == 1 && has(narrow, "  f6 = add.8 v5, v4\n"));
             const std::string conjunction = textOf(blockOf(bil::Opcode::And, bil::Type::I8), true);
-            BJIT_CHECK(count(conjunction, "and.32") == 1 && count(conjunction, "cmp.") == 0 && count(conjunction, "sete.8") == 1);
+            BJIT_CHECK(count(conjunction, "and.") == 1 && has(conjunction, "  f6 = and.8 v5, v4\n") && !has(conjunction, "test."));
+            // Without, the and in 32 bits and a test of its result in 8.
+            const std::string tested = textOf(blockOf(bil::Opcode::And, bil::Type::I8), false);
+            BJIT_CHECK(has(tested, "  and.32 v5, v4\n") && has(tested, "  f7 = test.8 v5, v5\n"));
         });
 
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
@@ -3840,56 +3920,66 @@ namespace bjit::tests
             };
             constexpr bool Plain = false;
             constexpr bool Demanded = true;
-            const std::string leaves = linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002);
+            // The block leaves the status flags it entered with, which no instruction of
+            // it computes: covered, it leaves by them; settled, they are read where they
+            // are the host's and written back before each exit.
+            const std::string leaves = linkedExit(0x12000, leaving(0)) + "L0:\n" + linkedExit(0x11002, leaving(0));
+            const auto restored = [](std::uint32_t whole)
+            {
+                const std::string status = std::format("  writeflags.64 v{}\n  leaveflags\n", whole);
+                return linkedExit(0x12000, status) + "L0:\n" + linkedExit(0x11002, status);
+            };
             // The branch goes on at its label where the comparison is clear: by the
             // opposite condition, of the comparison's flags.
             const bil::Block branching = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[0]);
             const std::string compared =
-                "  mov.32 v3, 0x0\n"
-                "  f2 = cmp.32 v0, v1\n"
-                "  setl.8 v3\n";
-            BJIT_CHECK(textOf(branching, Plain, std::nullopt, 0, 0).ends_with(compared + "  jnl L0 by f2\n" + leaves));
-            BJIT_CHECK(textOf(branching, Plain, true, 1, 0).ends_with(compared + "  jnl L0 by f2\n" + leaves));
+                "  mov.32 v4, 0x0\n"
+                "  f3 = cmp.32 v1, v2\n"
+                "  setl.8 v4\n";
+            BJIT_CHECK(textOf(branching, Plain, std::nullopt, 0, 0).ends_with(compared + "  jnl L0 by f3\n" + leaves));
+            BJIT_CHECK(textOf(branching, Plain, true, 1, 0, 1).ends_with(compared + "  jnl L0 by f3\n" + restored(5)));
             // With the flags plain, the comparison's value is tested, for where it is clear.
-            BJIT_CHECK(textOf(branching, Plain, false, 0, 1).ends_with(compared + "  test.32 v3, v3\n  je L0\n" + leaves));
+            BJIT_CHECK(textOf(branching, Plain, false, 0, 1, 1).ends_with(compared + "  test.32 v4, v4\n  je L0\n" + restored(5)));
             // A constant moved to a home between leaves the flags; a bit moved to one
             // writes them.
             const bil::Block moving = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[1], ConditionReadTable[0]);
             const bil::Block storing = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[2], ConditionReadTable[0]);
-            BJIT_CHECK(textOf(moving, Plain, true, 1, 0).ends_with("  jnl L0 by f2\n" + leaves));
-            BJIT_CHECK(textOf(storing, Plain, true, 0, 1).ends_with("  test.32 v3, v3\n  je L0\n" + leaves));
+            BJIT_CHECK(textOf(moving, Plain, true, 1, 0, 1).ends_with("  jnl L0 by f3\n" + restored(6)));
+            BJIT_CHECK(textOf(storing, Plain, true, 0, 1, 2).ends_with("  test.32 v4, v4\n  je L0\n" + restored(12)));
             // A complement's read is the same flags' by the opposite condition: the
             // branch on it jumps where the comparison is set. Its own register is set
             // by a read of them.
             const bil::Block complementing = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[0], ConditionReadTable[4]);
-            BJIT_CHECK(textOf(complementing, Plain, std::nullopt, 0, 0).ends_with(compared + "  mov.32 v4, 0x0\n  setnl.8 v4 by f2\n  jl L0 by f2\n" + leaves));
-            BJIT_CHECK(textOf(complementing, Plain, false, 0, 2).ends_with("  test.32 v3, v3\n  sete.8 v4\n  test.32 v3, v3\n  jne L0\n" + leaves));
+            BJIT_CHECK(textOf(complementing, Plain, std::nullopt, 0, 0).ends_with(compared + "  mov.32 v5, 0x0\n  setnl.8 v5 by f3\n  jl L0 by f3\n" + leaves));
+            BJIT_CHECK(textOf(complementing, Plain, false, 0, 2, 1).ends_with("  test.32 v4, v4\n  sete.8 v5\n  test.32 v4, v4\n  jne L0\n" + restored(6)));
             // A select moves by the condition itself.
             const bil::Block selecting = conditionBlock(bil::Opcode::LessEqualUnsigned, ConditionBetweenTable[0], ConditionReadTable[3]);
-            BJIT_CHECK(textOf(selecting, Plain, std::nullopt, 0, 0).find("  cmovbe.32 v6, v4 by f2\n") != std::string::npos);
-            BJIT_CHECK(textOf(selecting, Plain, false, 0, 1).find("  test.32 v3, v3\n  cmovne.32 v6, v4\n") != std::string::npos);
+            BJIT_CHECK(textOf(selecting, Plain, std::nullopt, 0, 0).find("  cmovbe.32 v7, v5 by f3\n") != std::string::npos);
+            BJIT_CHECK(textOf(selecting, Plain, false, 0, 1, 1).find("  test.32 v4, v4\n  cmovne.32 v7, v5\n") != std::string::npos);
 
             // Demanded, a comparison only a branch reads has no register: the flags are
             // all of it.
-            const std::string flagged = "  f2 = cmp.32 v0, v1\n";
+            const std::string flagged = "  f3 = cmp.32 v1, v2\n";
             const std::string covered = textOf(branching, Demanded, std::nullopt, 0, 0);
-            BJIT_CHECK(covered.ends_with(flagged + "  jnl L0 by f2\n" + leaves) && covered.find("set") == std::string::npos && covered.find("truth") == std::string::npos);
-            BJIT_CHECK(textOf(branching, Demanded, true, 1, 0) == covered);
-            BJIT_CHECK(textOf(moving, Demanded, true, 1, 0).ends_with("  jnl L0 by f2\n" + leaves));
+            BJIT_CHECK(covered.ends_with(flagged + "  jnl L0 by f3\n" + leaves) && covered.find("set") == std::string::npos && covered.find("truth") == std::string::npos);
+            const std::string kept = textOf(branching, Demanded, true, 1, 0, 1);
+            BJIT_CHECK(kept.ends_with(flagged + "  jnl L0 by f3\n" + restored(4)) && kept.find("set") == std::string::npos);
+            BJIT_CHECK(textOf(moving, Demanded, true, 1, 0, 1).ends_with("  jnl L0 by f3\n" + restored(5)));
             // Nor has a complement between them.
-            BJIT_CHECK(textOf(complementing, Demanded, true, 1, 0).ends_with(flagged + "  jl L0 by f2\n" + leaves));
+            BJIT_CHECK(textOf(complementing, Demanded, true, 1, 0, 1).ends_with(flagged + "  jl L0 by f3\n" + restored(4)));
             // With the flags plain, Settle makes the value the read wants, where the
             // flags are left.
-            BJIT_CHECK(textOf(branching, Demanded, false, 0, 1, 1).ends_with(flagged + "  mov.32 v3, 0x0\n  setnl.8 v3\n  test.32 v3, v3\n  jne L0\n" + leaves));
+            BJIT_CHECK(textOf(branching, Demanded, false, 0, 1, 2).ends_with(flagged + "  mov.32 v5, 0x0\n  setnl.8 v5\n  test.32 v5, v5\n  jne L0\n" + restored(4)));
             // What reads the value from a register has it made: a bit moved to a home.
-            const std::string stored = textOf(storing, Demanded, true, 0, 1);
-            BJIT_CHECK(stored.find(compared) != std::string::npos && stored.ends_with("  test.32 v3, v3\n  je L0\n" + leaves));
+            const std::string stored = textOf(storing, Demanded, true, 0, 1, 2);
+            BJIT_CHECK(stored.find(compared) != std::string::npos && stored.ends_with("  test.32 v4, v4\n  je L0\n" + restored(12)));
         });
 
         const TestCase s_SchedulesConditions("Schedule has a comparison only a branch reads go right before the branch, past what writes the flags between them", []
         {
             const Host& host = amd64::host();
-            // A sum to EBX between the comparison and the branch: its add writes the flags.
+            // An exclusive or to EBX between the comparison and the branch: its xor writes
+            // the flags.
             const bil::Block block = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[3], ConditionReadTable[0]);
             const auto prepared = bil::Interpreter::prepare(block);
             BJIT_CHECK(bil::verify(block) && prepared);
@@ -3898,7 +3988,7 @@ namespace bjit::tests
                 return;
             }
             const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
-            const std::string leaves = linkedExit(0x12000) + "L0:\n" + linkedExit(0x11002);
+            const std::string leaves = linkedExit(0x12000, leaving(0)) + "L0:\n" + linkedExit(0x11002, leaving(0));
             // What the block is scheduled, and what Settle tells the log of it, lowered
             // with optimizations.
             const auto loweredWith = [&](LoweringOptimizations optimizations) -> std::pair<std::string, std::string>
@@ -3932,18 +4022,18 @@ namespace bjit::tests
                 return plain;
             };
             const auto [scheduled, kept] = loweredWith(PlainBoundary);
-            BJIT_CHECK(text(scheduled).ends_with("  f2 = cmp.32 v0, v1\n  jnl L0 by f2\n" + leaves));
+            BJIT_CHECK(text(scheduled).ends_with("  f3 = cmp.32 v1, v2\n  jnl L0 by f3\n" + leaves));
             if (logBuilt())
             {
-                BJIT_CHECK(kept == "settle 0x00011000: 1 reads kept, 0 tested, 0 values made");
+                BJIT_CHECK(kept == "settle 0x00011000: 1 reads kept, 0 tested, 1 values made");
             }
-            // In bIL's order the add is between them, and the branch reads a value made
+            // In bIL's order the xor is between them, and the branch reads a value made
             // where the comparison is.
             const auto [unscheduled, tested] = loweredWith(PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule));
-            BJIT_CHECK(text(unscheduled).find("  f2 = cmp.32 v0, v1\n  mov.32 v3, ") != std::string::npos && text(unscheduled).ends_with("  jnl L0 by f2\n" + leaves));
+            BJIT_CHECK(text(unscheduled).find("  f3 = cmp.32 v1, v2\n  mov.32 v4, ") != std::string::npos && text(unscheduled).ends_with("  jnl L0 by f3\n" + leaves));
             if (logBuilt())
             {
-                BJIT_CHECK(tested == "settle 0x00011000: 0 reads kept, 1 tested, 1 values made");
+                BJIT_CHECK(tested == "settle 0x00011000: 0 reads kept, 1 tested, 2 values made");
             }
         });
 
@@ -4051,7 +4141,7 @@ namespace bjit::tests
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
             {
                 copies(builder, address);
-                builder.marker({});
+                builder.marker({ .Hooked = true });
             }, ExitCondition::Always) == None);
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
             {
@@ -4083,7 +4173,7 @@ namespace bjit::tests
                 }
                 const std::string text = print(covered->Code, host);
                 const bool computed = block.Operations.back().Code != bil::Opcode::Call;
-                BJIT_CHECK(text.ends_with(computed ? "  mov.32 v0, [r15+0x18]:4\n" + indirectExit(0) : linkedExit(0x12000)));
+                BJIT_CHECK(text.ends_with(computed ? "  mov.32 v1, [r15+0x18]:4\n" + indirectExit(1, "", 0) : linkedExit(0x12000, leaving(0))));
                 // Placed, the address goes from its slot to the register, with no
                 // temporary between.
                 Log log;
@@ -4091,7 +4181,7 @@ namespace bjit::tests
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 if (lowered && computed)
                 {
-                    BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s0\n" + homesLoaded() + "  exit indirect\n"));
+                    BJIT_CHECK(print(lowered->Code, host).ends_with("  copy r14, s1\n" + homesLoaded() + leaving(0) + "  exit indirect\n"));
                 }
                 covers++;
             }
@@ -4135,7 +4225,7 @@ namespace bjit::tests
             b.setSource(0x11000);
             b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 1));
             b.setSource(0x11002);
-            b.faultIf(b.getState(lift::slots::ZF), FaultKind::Arithmetic);
+            b.faultIf(flagOf(b, bil::Flag::ZF), FaultKind::Arithmetic);
             b.setState(lift::slots::EDX, b.constant(bil::Type::I32, 2));
             b.jump(0x12000);
             return block;
@@ -4216,9 +4306,11 @@ namespace bjit::tests
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), false).ends_with(Stopped));
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true).ends_with(controls + std::string(Stopped)));
             const std::string faulting = textOf(faultingBlock(), false);
-            BJIT_CHECK(faulting.find("  je L0\n" + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
-            BJIT_CHECK(faulting.ends_with(linkedExit(0x12000)));
-            BJIT_CHECK(textOf(faultingBlock(), true).find("  je L0\n" + controls + std::string(Faulted) + "L0:\n") != std::string::npos);
+            // The fault reads ZF of the flags the block entered with, and stores them.
+            BJIT_CHECK(faulting.find("  jne L0 by f0\n" + statusStored(2, 0) + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
+            BJIT_CHECK(faulting.ends_with(linkedExit(0x12000, leaving(0))));
+            const std::string lowered = textOf(faultingBlock(), true);
+            BJIT_CHECK(lowered.find("  jne L0 by f0\n") != std::string::npos && lowered.find(controls + std::string(Faulted) + "L0:\n") != std::string::npos);
         });
 
         const TestCase s_StopFormsAgree("amd64's exit, stop and faultif forms leave the block as the interpreter does, the stop the thread's", []
