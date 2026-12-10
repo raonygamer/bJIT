@@ -2,9 +2,9 @@
 
 namespace bjit
 {
-    bool logBuilt() noexcept
+    LogCategories builtLogCategories() noexcept
     {
-        return BJIT_LOGGING != 0;
+        return Log::BuiltCategories;
     }
 
     void Log::set(LogSink sink, LogCategories categories)

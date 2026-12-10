@@ -25,7 +25,7 @@ namespace bjit::tests
 
         const ReencodingTestCase s_LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
         {
-            if (!logBuilt())
+            if ((builtLogCategories() & (LogCategory::Translation | LogCategory::Optimization)) != (LogCategory::Translation | LogCategory::Optimization))
             {
                 return;
             }

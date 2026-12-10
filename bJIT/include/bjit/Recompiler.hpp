@@ -216,7 +216,7 @@ namespace bjit
 
         // Sends the lines of the categories given to sink, from now on; an empty sink or no
         // categories turn the log off, as it starts. May be called while the guest runs.
-        // Builds without the log send nothing; see logBuilt.
+        // Categories not built in send nothing; see builtLogCategories.
         BJIT_API void setLog(LogSink sink, LogCategories categories);
 
         // Profiling

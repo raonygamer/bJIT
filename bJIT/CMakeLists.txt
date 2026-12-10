@@ -2,13 +2,14 @@ cmake_minimum_required(VERSION 3.25)
 project(bJIT VERSION 0.1.0 LANGUAGES C CXX)
 
 option(BJIT_BUILD_SHARED "Also build bJIT as a .so or .dll" ${PROJECT_IS_TOP_LEVEL})
-# Logging costs a check where bJIT translates and links, so release builds leave it out.
+# The categories that come for every block translated, optimized, linked or lowered cost a
+# check there, so release builds leave them out; see FrequentLogCategories.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(BJIT_LOGGING_DEFAULT ON)
 else()
     set(BJIT_LOGGING_DEFAULT OFF)
 endif()
-option(BJIT_LOGGING "Build Recompiler::setLog's lines in" ${BJIT_LOGGING_DEFAULT})
+option(BJIT_LOGGING "Build the log's translation, optimization, linking and lowering categories in" ${BJIT_LOGGING_DEFAULT})
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/HostArchitecture.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")

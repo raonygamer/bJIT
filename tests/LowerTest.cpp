@@ -427,7 +427,7 @@ namespace bjit::tests
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[1].Text == lowered->Stages[0].Text);
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[4].Text.find("s4 = call s1, s3    ; %2 = add.i32 %0, %1") != std::string::npos);
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[5].Text == lowered->Stages[4].Text);
-            if (logBuilt())
+            if ((builtLogCategories() & static_cast<LogCategories>(LogCategory::Lowering)) != 0)
             {
                 const std::vector<std::string> expected = {
                     "cover 0x00011000: 5 operations, 5 generic, 67 instructions",
@@ -4256,7 +4256,7 @@ namespace bjit::tests
             };
             const auto [scheduled, kept] = loweredWith(PlainBoundary);
             BJIT_CHECK(text(scheduled).ends_with("  f3 = cmp.32 v1, v2\n  jnl L0 by f3\n" + leaves));
-            if (logBuilt())
+            if ((builtLogCategories() & static_cast<LogCategories>(LogCategory::Lowering)) != 0)
             {
                 BJIT_CHECK(kept == "settle 0x00011000: 1 reads kept, 0 tested, 1 values made");
             }
@@ -4264,7 +4264,7 @@ namespace bjit::tests
             // where the comparison is.
             const auto [unscheduled, tested] = loweredWith(PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Schedule));
             BJIT_CHECK(text(unscheduled).find("  f3 = cmp.32 v1, v2\n  mov.32 v4, ") != std::string::npos && text(unscheduled).ends_with("  jnl L0 by f3\n" + leaves));
-            if (logBuilt())
+            if ((builtLogCategories() & static_cast<LogCategories>(LogCategory::Lowering)) != 0)
             {
                 BJIT_CHECK(tested == "settle 0x00011000: 0 reads kept, 1 tested, 2 values made");
             }

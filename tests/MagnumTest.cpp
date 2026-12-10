@@ -277,7 +277,7 @@ namespace bjit::tests
             // one computed between them.
             constexpr std::uint64_t sum = std::uint64_t{ iterations } * (iterations + 1) / 2;
             BJIT_CHECK(stop && stop->Registers.EAX == static_cast<std::uint32_t>(sum));
-            if (logBuilt())
+            if ((builtLogCategories() & static_cast<LogCategories>(LogCategory::Optimization)) != 0)
             {
                 const auto has = [&](std::string_view text)
                 {

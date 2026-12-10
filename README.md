@@ -140,7 +140,7 @@ In the background mode, blocks are first translated as they are and count their 
 
 `Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits.
 
-A category that is off costs nothing but a check. Builds without the `BJIT_LOGGING` option, which only debug builds have by default, leave the log out altogether.
+A category that is off costs nothing but a check. Builds without the `BJIT_LOGGING` option, which only debug builds have by default, leave out the categories that come for every block (`FrequentLogCategories`: translations, Magnum's rewrites, linked exits and the lowering's stages) and keep those that come seldom or only in a mode chosen for them: dropped translations, coherence and comparison. `builtLogCategories` says which a build has.
 
 ### With a kernel
 

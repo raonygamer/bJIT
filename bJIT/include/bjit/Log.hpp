@@ -38,9 +38,14 @@ namespace bjit
         return static_cast<LogCategories>(a) | static_cast<LogCategories>(b);
     }
 
-    // Whether this build of bJIT has its log: without the BJIT_LOGGING build option, which
-    // only debug builds have by default, Recompiler::setLog sends nothing.
-    BJIT_API bool logBuilt() noexcept;
+    // The categories that come by the line for every block translated, optimized, linked or
+    // lowered, which only builds with the BJIT_LOGGING build option have: only debug builds
+    // by default. What is left comes seldom, or only in a mode chosen for it.
+    inline constexpr LogCategories FrequentLogCategories = LogCategory::Translation | LogCategory::Optimization | static_cast<LogCategories>(LogCategory::Linking) | static_cast<LogCategories>(LogCategory::Lowering);
+
+    // The categories this build of bJIT has: all but FrequentLogCategories always, those
+    // with BJIT_LOGGING.
+    BJIT_API LogCategories builtLogCategories() noexcept;
 
     // Receives a line at a time, without a line end, on the thread whose work it tells of,
     // which may be any guest thread: it must be thread-safe.
