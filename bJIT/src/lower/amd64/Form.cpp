@@ -1695,6 +1695,136 @@ namespace bjit::lower::amd64
             entry(target, Code::StoreEntryFloat, width, virtualOperand(result, Access::Write), index);
         }
 
+        // The exchange of the top and the other entry the two setstatefromtops name;
+        // the second's is the first's instruction.
+        void expandExchange(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t written = source.Code.Operations[index].Auxiliary;
+            entry(target, Code::ExchangeEntry, written != 0 ? written : entryRead(source, index, 0), index);
+        }
+
+        // What the other value of an entry's arithmetic is: an entry, or what it takes
+        // from memory, an f32 or an f64, or a signed integer.
+        enum class EntryOperand : std::uint8_t
+        {
+            Entry,
+            Float,
+            Integer,
+        };
+
+        constexpr std::size_t EntryOperandCount = 3;
+
+        // The x87's instruction of an entry that computes what a bIL operation does,
+        // by what the other value is, then with the top first or not: the first of
+        // each pair is the entry written as the first operand.
+        struct EntryArithmetic
+        {
+            bil::Opcode Computed;
+            std::array<Code, EntryOperandCount * 2> Codes;
+        };
+
+        constexpr std::array<EntryArithmetic, 4> EntryArithmeticTable = { {
+            { bil::Opcode::FAdd, { Code::AddEntry, Code::AddEntry, Code::AddEntryOfFloat, Code::AddEntryOfFloat, Code::AddEntryOfInteger, Code::AddEntryOfInteger } },
+            { bil::Opcode::FSub, { Code::SubtractEntry, Code::SubtractEntryReversed, Code::SubtractEntryOfFloat, Code::SubtractEntryOfFloatReversed, Code::SubtractEntryOfInteger, Code::SubtractEntryOfIntegerReversed } },
+            { bil::Opcode::FMul, { Code::MultiplyEntry, Code::MultiplyEntry, Code::MultiplyEntryOfFloat, Code::MultiplyEntryOfFloat, Code::MultiplyEntryOfInteger, Code::MultiplyEntryOfInteger } },
+            { bil::Opcode::FDiv, { Code::DivideEntry, Code::DivideEntryReversed, Code::DivideEntryOfFloat, Code::DivideEntryOfFloatReversed, Code::DivideEntryOfInteger, Code::DivideEntryOfIntegerReversed } },
+        } };
+
+        // The x87's instruction that computes on the top what a bIL operation does.
+        struct TopArithmetic
+        {
+            bil::Opcode Computed;
+            Code Instruction;
+        };
+
+        constexpr std::array<TopArithmetic, 4> TopArithmeticTable = { {
+            { bil::Opcode::FNeg, Code::NegateEntry },
+            { bil::Opcode::FAbs, Code::AbsoluteEntry },
+            { bil::Opcode::FSqrt, Code::SquareRootEntry },
+            { bil::Opcode::FRound, Code::RoundEntry },
+        } };
+
+        // The value the setstatefromtop at index writes, which is computed on the entry.
+        const bil::Operation& computedAt(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[0]];
+        }
+
+        // Whether the computation rounds as the guest's control word as it is at
+        // index says: its environment, the last operand, is that word.
+        template <StackRole Role>
+        bool computesOnEntry(const CoverSource& source, std::uint32_t index)
+        {
+            if (!hasRole<Role>(source, index))
+            {
+                return false;
+            }
+            const bil::Operation& computed = computedAt(source, index);
+            return isControlAt(source, source.Target.FloatControl.Register, computed.Operands[2], index);
+        }
+
+        // Whether it computes on the top by the guest's control word as it is at
+        // index: a sign's change and clearing need none, a square root rounds by the
+        // word, and a rounding to an integer by its RC, as roundsFloatByControl's.
+        bool computesOnTop(const CoverSource& source, std::uint32_t index)
+        {
+            constexpr std::uint64_t RoundingBit = 10;
+            constexpr std::uint32_t RoundingBits = 2;
+            if (!hasRole<roleOf(StackIdiom::ComputeTop)>(source, index))
+            {
+                return false;
+            }
+            const bil::Operation& computed = computedAt(source, index);
+            const HostRegister control = source.Target.FloatControl.Register;
+            if (computed.Code == bil::Opcode::FSqrt)
+            {
+                return isControlAt(source, control, computed.Operands[1], index);
+            }
+            if (computed.Code == bil::Opcode::FRound)
+            {
+                const bil::Operation& mode = source.Code.Operations[computed.Operands[1]];
+                return mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, control, mode.Operands[0], index);
+            }
+            return true;
+        }
+
+        void expandComputeTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& computed = computedAt(source, index);
+            const auto found = std::ranges::find(TopArithmeticTable, computed.Code, &TopArithmetic::Computed);
+            if (computed.Code == bil::Opcode::FSqrt || computed.Code == bil::Opcode::FRound)
+            {
+                controlHome(source, target, source.Target.FloatControl.Register, index);
+            }
+            entry(target, found->Instruction, index);
+        }
+
+        // The instruction of the entry written that computes the value with the other
+        // operand as Other is, Reversed where the top is first and not written, or
+        // written and second.
+        template <EntryOperand Other, bool Reversed>
+        void expandComputeEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t written = source.Code.Operations[index].Auxiliary;
+            const bil::Operation& computed = computedAt(source, index);
+            const auto found = std::ranges::find(EntryArithmeticTable, computed.Code, &EntryArithmetic::Computed);
+            const Code code = found->Codes[static_cast<std::size_t>(Other) * 2 + (Reversed ? 1 : 0)];
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            const std::uint32_t other = computed.Operands[Reversed ? 0 : 1];
+            if constexpr (Other == EntryOperand::Entry)
+            {
+                const std::uint32_t read = source.Code.Operations[other].Auxiliary;
+                const std::uint32_t destination = written;
+                const std::uint32_t operand = written == 0 ? read : 0;
+                target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(destination), immediateOperand(operand) }, index);
+            }
+            else
+            {
+                const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, other, 0)));
+                entry(target, code, width, operandOf(source, other, 0, target), index);
+            }
+        }
+
         constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
 
         constexpr Form GetStateFromTopFormTable[] = { TakenForm };
@@ -1705,7 +1835,18 @@ namespace bjit::lower::amd64
             { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true },
             { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true }
         };
-        constexpr Form SetStateFromTopFormTable[] = { { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true } };
+        constexpr Form SetStateFromTopFormTable[] = {
+            { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true },
+            { .Name = "fxch st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Exchange)>, .Expand = &expandExchange, .InPlace = true },
+            { .Name = "fxch'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Exchanged)>, .Expand = &expandTaken, .InPlace = true },
+            { .Name = "fop on top", .Cost = OneInstruction, .Matches = &computesOnTop, .Expand = &expandComputeTop, .InPlace = true },
+            { .Name = "fop st", .Cost = OneInstruction, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeEntry)>, .Expand = &expandComputeEntry<EntryOperand::Entry, false>, .InPlace = true },
+            { .Name = "fopr st", .Cost = OneInstruction, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeEntryReversed)>, .Expand = &expandComputeEntry<EntryOperand::Entry, true>, .InPlace = true },
+            { .Name = "fop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloat)>, .Expand = &expandComputeEntry<EntryOperand::Float, false>, .InPlace = true },
+            { .Name = "fopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloatReversed)>, .Expand = &expandComputeEntry<EntryOperand::Float, true>, .InPlace = true },
+            { .Name = "fiop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeInteger)>, .Expand = &expandComputeEntry<EntryOperand::Integer, false>, .InPlace = true },
+            { .Name = "fiopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeIntegerReversed)>, .Expand = &expandComputeEntry<EntryOperand::Integer, true>, .InPlace = true }
+        };
 
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
@@ -1734,23 +1875,28 @@ namespace bjit::lower::amd64
         };
         constexpr Form FAddFormTable[] = {
             { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> },
-            { "x87 add", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::AddFloat> }
+            { "x87 add", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::AddFloat> },
+            TakenForm
         };
         constexpr Form FSubFormTable[] = {
             { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> },
-            { "x87 sub", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::SubtractFloat> }
+            { "x87 sub", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::SubtractFloat> },
+            TakenForm
         };
         constexpr Form FMulFormTable[] = {
             { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> },
-            { "x87 mul", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::MultiplyFloat> }
+            { "x87 mul", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::MultiplyFloat> },
+            TakenForm
         };
         constexpr Form FDivFormTable[] = {
             { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> },
-            { "x87 div", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::DivideFloat> }
+            { "x87 div", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::DivideFloat> },
+            TakenForm
         };
         constexpr Form FSqrtFormTable[] = {
             { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot<Code::SquareRootSingle> },
-            { "x87 sqrt", ThreeInstructions, &roundsFloat<1>, &expandFloatSquareRoot }
+            { "x87 sqrt", ThreeInstructions, &roundsFloat<1>, &expandFloatSquareRoot },
+            TakenForm
         };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
@@ -1881,15 +2027,15 @@ namespace bjit::lower::amd64
             { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle },
             { "x87 fisttp", ThreeInstructions, &truncatesFloat, &expandTruncateFloat }
         };
-        constexpr Form FNegFormTable[] = { { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> } };
-        constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> } };
+        constexpr Form FNegFormTable[] = { { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> }, TakenForm };
+        constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> }, TakenForm };
         constexpr Form FConvertFormTable[] = {
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { "x87 fstp", ThreeInstructions, &narrowsFloat, &expandNarrowFloat },
             TakenForm,
             { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true }
         };
-        constexpr Form FRoundFormTable[] = { { "x87 rndint", ThreeInstructions, &roundsFloatByControl, &expandRoundFloat } };
+        constexpr Form FRoundFormTable[] = { { "x87 rndint", ThreeInstructions, &roundsFloatByControl, &expandRoundFloat }, TakenForm };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateFormTable[] = {

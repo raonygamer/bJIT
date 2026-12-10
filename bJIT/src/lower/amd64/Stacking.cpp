@@ -333,7 +333,9 @@ namespace bjit::lower::amd64
                 return found != SlotExchangeTable.end() ? &*found : nullptr;
             }
 
-            bool pushFloat(const Instruction& instruction)
+            // A register the instruction reads, stored to the slot first; and one it
+            // writes, loaded from the slot after.
+            bool readFloat(const Instruction& instruction)
             {
                 const Operand& from = instruction.Operands[1];
                 const SlotExchange* const exchange = exchangeOf(instruction.Width);
@@ -347,7 +349,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            bool pushInteger(const Instruction& instruction)
+            bool readInteger(const Instruction& instruction)
             {
                 const Operand& from = instruction.Operands[1];
                 if (!isGeneral(from))
@@ -360,7 +362,7 @@ namespace bjit::lower::amd64
                 return true;
             }
 
-            bool storeFloat(const Instruction& instruction)
+            bool writeFloat(const Instruction& instruction)
             {
                 const Operand& to = instruction.Operands[1];
                 const SlotExchange* const exchange = exchangeOf(instruction.Width);
@@ -379,9 +381,17 @@ namespace bjit::lower::amd64
             static constexpr std::array<Expansion, CodeCount> makeExpansionTable() noexcept
             {
                 std::array<Expansion, CodeCount> table{};
-                table[codeOf(Code::PushEntryFloat)] = &EntryExchange::pushFloat;
-                table[codeOf(Code::PushEntryInteger)] = &EntryExchange::pushInteger;
-                table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::storeFloat;
+                table[codeOf(Code::PushEntryFloat)] = &EntryExchange::readFloat;
+                table[codeOf(Code::PushEntryInteger)] = &EntryExchange::readInteger;
+                table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::writeFloat;
+                for (std::size_t code = codeOf(Code::AddEntryOfFloat); code <= codeOf(Code::DivideEntryOfFloatReversed); code++)
+                {
+                    table[code] = &EntryExchange::readFloat;
+                }
+                for (std::size_t code = codeOf(Code::AddEntryOfInteger); code <= codeOf(Code::DivideEntryOfIntegerReversed); code++)
+                {
+                    table[code] = &EntryExchange::readInteger;
+                }
                 return table;
             }
 

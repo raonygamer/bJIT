@@ -2643,7 +2643,142 @@ namespace bjit::tests
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
             };
-            constexpr std::array<Case, 18> CaseTable = { {
+            constexpr std::array<Case, 33> CaseTable = { {
+                // The top multiplied by an f32 and an f64, and less them, by an integer of
+                // 16 and of 32 bits, and those divided by it: each from memory.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), control }));
+                const bil::Value wide = b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1));
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { wide, control }), b.getStateFromTop(Stack, 0), control }));
+            },
+                  true, 2 },
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+                const bil::Value narrow = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode });
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), narrow, control }));
+                const bil::Value integer = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode });
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FDiv, bil::Type::F80, { integer, b.getStateFromTop(Stack, 0), control }));
+            },
+                  true, 2 },
+                // The top less an entry and an entry less the top, written to the top.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 2), control }));
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.getStateFromTop(Stack, 3), b.getStateFromTop(Stack, 0), control }));
+            },
+                  true, 2 },
+                // An entry divided by the top, the top by an entry, written to the entry.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                b.setStateFromTop(Stack, 2, b.emit(bil::Opcode::FDiv, bil::Type::F80, { b.getStateFromTop(Stack, 2), b.getStateFromTop(Stack, 0), control }));
+                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FDiv, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1), control }));
+            },
+                  true, 2 },
+                // faddp: the sum to the entry below, and the top popped.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 0), control }));
+                b.popState(Stack, 1);
+            },
+                  true, 2 },
+                // The top squared, by one read of it.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FMul, bil::Type::F80, { top, top, b.getState(lift::slots::FPUControl) }));
+            },
+                  true, 1 },
+                // The top's sign changed and cleared, its square root, and rounded.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
+                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FAbs, b.getStateFromTop(Stack, 0)));
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSqrt, bil::Type::F80, { b.getStateFromTop(Stack, 0), control }));
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode }));
+            },
+                  true, 4 },
+                // fxch st1 and st3, as the lifter makes them, and the other way round.
+                { [](bil::Builder& b)
+            {
+                for (const std::uint32_t other : { 1u, 3u })
+                {
+                    const bil::Value top = b.getStateFromTop(Stack, 0);
+                    const bil::Value below = b.getStateFromTop(Stack, other);
+                    b.setStateFromTop(Stack, 0, below);
+                    b.setStateFromTop(Stack, other, top);
+                }
+            },
+                  true, 2 },
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 2);
+                b.setStateFromTop(Stack, 2, top);
+                b.setStateFromTop(Stack, 0, below);
+            },
+                  true, 1 },
+                // fxch st1, then the new top stored as an f32 and popped, as BLACK does.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                b.setStateFromTop(Stack, 0, below);
+                b.setStateFromTop(Stack, 1, top);
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), b.getState(lift::slots::FPUControl) });
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+                b.popState(Stack, 1);
+            },
+                  true, 3 },
+                // An entry written with what two others make has no instruction in place.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 2), b.getStateFromTop(Stack, 0), b.getState(lift::slots::FPUControl) }));
+            },
+                  false, 0 },
+                // Nor one computed on an entry below the top.
+                { [](bil::Builder& b)
+            {
+                b.setStateFromTop(Stack, 1, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 1)));
+            },
+                  false, 0 },
+                // Nor an entry and the top arithmetic of a 64-bit integer, which fiadd
+                // does not take.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+                const bil::Value wide = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode });
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), wide, control }));
+            },
+                  false, 0 },
+                // Nor the top rounded in a control word that is not the guest's there.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.constant(bil::Type::I16, 0x037F);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1), control }));
+            },
+                  false, 0 },
+                // Nor half an exchange: the two entries' values as they were, each
+                // written where something else is between.
+                { [](bil::Builder& b)
+            {
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value below = b.getStateFromTop(Stack, 1);
+                b.setStateFromTop(Stack, 0, below);
+                b.popState(Stack, 1);
+                b.setStateFromTop(Stack, 1, top);
+            },
+                  false, 0 },
                 // An f32 and an f64 pushed as the f80s they are, from the registers that
                 // hold them.
                 { [](bil::Builder& b)
@@ -2771,17 +2906,16 @@ namespace bjit::tests
                 b.setState(lift::slots::FPUTop, b.constant(bil::Type::I32, 3));
             },
                   false, 0 },
-                // A value computed of an entry has no instruction in place yet.
+                // The top negated, in place.
                 { [](bil::Builder& b)
             {
                 b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
             },
-                  false, 0 },
+                  true, 1 },
             } };
             const auto isEntry = [](const Instruction& instruction)
             {
-                constexpr std::array Codes = { amd64::codeOf(amd64::Code::CopyEntry), amd64::codeOf(amd64::Code::StoreEntry), amd64::codeOf(amd64::Code::DropEntry), amd64::codeOf(amd64::Code::PushEntryFloat), amd64::codeOf(amd64::Code::PushEntryInteger), amd64::codeOf(amd64::Code::StoreEntryFloat) };
-                return instruction.Kind == InstructionKind::Host && std::ranges::find(Codes, instruction.Code) != Codes.end();
+                return instruction.Kind == InstructionKind::Host && instruction.Code >= amd64::codeOf(amd64::Code::CopyEntry) && instruction.Code <= amd64::codeOf(amd64::Code::RoundEntry);
             };
             const Log log;
             const Marker marker{ .At = 0x11000, .Next = 0x11000, .Hooked = false, .Watched = false };

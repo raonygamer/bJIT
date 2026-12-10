@@ -43,9 +43,11 @@ or plain decisions with better ones.
   defaults either) has a block compute in the host's stack where the host's
   `CoverStack` has an idiom for each of its stack operations, which so far are a pop,
   a push of an entry and an entry written with the top, and since 5b-4b a push of an
-  f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64;
-  any other block is stored as before, and the log's `stack` lines say what refused
-  it.
+  f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64,
+  and since 5b-4c an entry's arithmetic with the top, of the top with an f32, an f64 or
+  an integer from memory, either way round, the top's sign, square root and rounding,
+  and an exchange of the top with an entry; any other block is stored as before, and
+  the log's `stack` lines say what refused it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -933,7 +935,11 @@ narrower float, goes through memory, as the x87 has it: Stacking has the registe
 to a slot of its own before the instruction, or loaded from it after (`EntryExchange`),
 and the instruction is of the slot. A value a push makes an entry of, an f80 made of a
 narrower float or an integer, or a constant, is taken by the push as an entry read is:
-it is nowhere, and the push's instruction makes it of what it is made of.
+it is nowhere, and the push's instruction makes it of what it is made of. So is what is
+computed on an entry, by the write of it: `set[i] = fop(get[i], get[0])` is
+`fop st(i), st0`, `set[0] = fop(get[0], fconvert(m32))` is `fop dword [slot]`, the
+other way round `fopr`; and an exchange is two writes, the first of which is the root
+of `fxch`, the second's role saying it is done.
 
 The translator lifts a block with its stack operations as they are where the lowering
 may take them in place, asks the lowering whether the block is resident
@@ -1066,7 +1072,7 @@ translator, warm-up included, and the time to Press Start.
 | 5b-3b | the x87 as a part of the boundary: the stubs carry it, blocks store it |
 | 5b-4a | resident blocks compute in place: the host's stack cover, in-place forms, the block lifted again where it is stored; pops, pushes of an entry, an entry written with the top |
 | 5b-4b | in-place pushes of narrower floats, integers and constants, and the top stored narrower, through Stacking's slot: what BLACK's boot asks for first |
-| 5b-4c | in-place arithmetic, signs and exchanges |
+| 5b-4c | in-place arithmetic of entries and of the top with memory, either way round; the top's sign, square root and rounding; exchanges |
 | 5b-4d | in-place integer stores, comparisons and the status word; BLACK's stored blocks to none |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |

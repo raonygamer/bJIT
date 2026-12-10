@@ -229,6 +229,29 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFld,
             x86::Inst::kIdFild,
             x86::Inst::kIdFst,
+            x86::Inst::kIdFxch,
+            x86::Inst::kIdFadd,
+            x86::Inst::kIdFsub,
+            x86::Inst::kIdFsubr,
+            x86::Inst::kIdFmul,
+            x86::Inst::kIdFdiv,
+            x86::Inst::kIdFdivr,
+            x86::Inst::kIdFadd,
+            x86::Inst::kIdFsub,
+            x86::Inst::kIdFsubr,
+            x86::Inst::kIdFmul,
+            x86::Inst::kIdFdiv,
+            x86::Inst::kIdFdivr,
+            x86::Inst::kIdFiadd,
+            x86::Inst::kIdFisub,
+            x86::Inst::kIdFisubr,
+            x86::Inst::kIdFimul,
+            x86::Inst::kIdFidiv,
+            x86::Inst::kIdFidivr,
+            x86::Inst::kIdFchs,
+            x86::Inst::kIdFabs,
+            x86::Inst::kIdFsqrt,
+            x86::Inst::kIdFrndint,
             x86::Inst::kIdNone
         };
 
@@ -238,16 +261,25 @@ namespace bjit::lower::amd64
         constexpr std::array<bool, CodeCount> makeEntryTable() noexcept
         {
             std::array<bool, CodeCount> table{};
-            table[codeOf(Code::CopyEntry)] = true;
-            table[codeOf(Code::StoreEntry)] = true;
-            table[codeOf(Code::DropEntry)] = true;
-            table[codeOf(Code::PushEntryFloat)] = true;
-            table[codeOf(Code::PushEntryInteger)] = true;
-            table[codeOf(Code::StoreEntryFloat)] = true;
+            for (std::size_t code = codeOf(Code::CopyEntry); code <= codeOf(Code::RoundEntry); code++)
+            {
+                table[code] = true;
+            }
             return table;
         }
 
         constexpr auto EntryTable = makeEntryTable();
+
+        // Of those, the ones whose encoding names the top where the instruction names
+        // nothing else: the top popped into itself.
+        constexpr std::array<bool, CodeCount> makeTopNamedTable() noexcept
+        {
+            std::array<bool, CodeCount> table{};
+            table[codeOf(Code::DropEntry)] = true;
+            return table;
+        }
+
+        constexpr auto TopNamedTable = makeTopNamedTable();
 
         // asmjit's instruction for a conditional one of Code's, of each condition: none of
         // the others has one here. Condition is numbered as asmjit's are, amd64's own way.
@@ -906,7 +938,8 @@ namespace bjit::lower::amd64
             // An instruction of the guest's entries: the host's stack as one is what
             // the encoding is of, and names nothing; an immediate is the register of
             // the stack it numbers from the top; memory, which is not the guest's, is
-            // the instruction's bits there; and one that names nothing is of the top.
+            // the instruction's bits there; and one that names nothing names the top
+            // where its encoding does, TopNamedTable.
             Problem entry(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host();
@@ -937,7 +970,7 @@ namespace bjit::lower::amd64
                     }
                     operands[count++] = x86::st(static_cast<std::uint32_t>(operand.Immediate));
                 }
-                if (count == 0)
+                if (count == 0 && TopNamedTable[instruction.Code])
                 {
                     operands[count++] = x86::st(0);
                 }

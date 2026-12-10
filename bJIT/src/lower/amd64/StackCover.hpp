@@ -26,6 +26,25 @@ namespace bjit::lower::amd64
         PushConstant,
         // fconvert of the top's value to an f32 or an f64: the top stored as one.
         NarrowTop,
+        // setstatefromtop of entry k's value to the top, or the top's to entry k, with
+        // the other written next with the first's value: the two exchanged, the
+        // second's role Exchanged.
+        Exchange,
+        Exchanged,
+        // setstatefromtop of the top's value negated, made absolute, its square root or
+        // rounded to an integer: that computed on the top.
+        ComputeTop,
+        // setstatefromtop of an f80's sum, difference, product or quotient of the
+        // entry it writes and the top, where one of the two is the top: with the other
+        // an entry, an f32 or an f64 made an f80, or a signed integer of 16 or 32 bits
+        // made one. Reversed where the top is the first operand of the two and the
+        // entry written is not, or where the top is written and is the second.
+        ComputeEntry,
+        ComputeEntryReversed,
+        ComputeFloat,
+        ComputeFloatReversed,
+        ComputeInteger,
+        ComputeIntegerReversed,
     };
 
     constexpr StackRole roleOf(StackIdiom idiom) noexcept

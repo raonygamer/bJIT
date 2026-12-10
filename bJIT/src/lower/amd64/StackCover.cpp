@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace bjit::lower::amd64
@@ -26,7 +27,8 @@ namespace bjit::lower::amd64
                 m_Markers(markers),
                 m_Stack(stack),
                 m_Uses(code.Operations.size(), 0),
-                m_Taken(code.Operations.size(), 0)
+                m_Taken(code.Operations.size(), 0),
+                m_Roles(code.Operations.size(), NoStackRole)
             {
             }
 
@@ -82,9 +84,16 @@ namespace bjit::lower::amd64
                         return false;
                     }
                 }
+                return isUnseen(read, root);
+            }
+
+            // Whether no instruction a hook or a watch may see starts after the one at
+            // from, up to the one at to's own.
+            bool isUnseen(std::uint32_t from, std::uint32_t to) const
+            {
                 for (const Marker& marker : m_Markers)
                 {
-                    if ((marker.Hooked || marker.Watched) && marker.At > at(read).Source && marker.At <= at(root).Source)
+                    if ((marker.Hooked || marker.Watched) && marker.At > at(from).Source && marker.At <= at(to).Source)
                     {
                         return false;
                     }
@@ -139,13 +148,44 @@ namespace bjit::lower::amd64
                 return operation.Code == bil::Opcode::Const && operation.DataType == bil::Type::F80;
             }
 
+            // The f80 arithmetic of two values the x87 computes on an entry, and of
+            // one it computes on the top.
+            static bool isBinary(const bil::Operation& operation)
+            {
+                constexpr std::array Binary = { bil::Opcode::FAdd, bil::Opcode::FSub, bil::Opcode::FMul, bil::Opcode::FDiv };
+                return operation.DataType == bil::Type::F80 && std::ranges::find(Binary, operation.Code) != Binary.end();
+            }
+
+            static bool isUnary(const bil::Operation& operation)
+            {
+                constexpr std::array Unary = { bil::Opcode::FNeg, bil::Opcode::FAbs, bil::Opcode::FSqrt, bil::Opcode::FRound };
+                return operation.DataType == bil::Type::F80 && std::ranges::find(Unary, operation.Code) != Unary.end();
+            }
+
             // Whether the operation's value is nowhere of its own: an entry where it
-            // is, or one a push makes of what it reads, each taken by the roots that
-            // read it.
+            // is, one a push makes of what it reads, and one computed on an entry,
+            // each taken by the roots that read it.
             bool isTaken(const bil::Operation& operation) const
             {
                 const bool entry = operation.Code == bil::Opcode::GetStateFromTop && namesStack(operation, m_Stack);
-                return entry || widens(operation) || converts(operation) || isConstant(operation);
+                return entry || widens(operation) || converts(operation) || isConstant(operation) || isBinary(operation) || isUnary(operation);
+            }
+
+            // What the x87's arithmetic takes from memory beside an entry: an f32 or
+            // an f64 made an f80, or a signed integer of 16 or 32 bits made one.
+            std::optional<StackIdiom> madeOf(std::uint32_t value, bool reversed) const
+            {
+                constexpr bil::TypeMask Integer = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32);
+                const bil::Operation& made = at(value);
+                if (widens(made))
+                {
+                    return reversed ? StackIdiom::ComputeFloatReversed : StackIdiom::ComputeFloat;
+                }
+                if (converts(made) && bil::isIn(at(made.Operands[0]).DataType, Integer))
+                {
+                    return reversed ? StackIdiom::ComputeIntegerReversed : StackIdiom::ComputeInteger;
+                }
+                return std::nullopt;
             }
 
             // The push that makes an entry of the value, by what the value is.
@@ -190,15 +230,118 @@ namespace bjit::lower::amd64
                 return StackIdiom::NarrowTop;
             }
 
-            std::optional<StackIdiom> store(std::uint32_t index)
+            // An entry written: by an exchange, with the top's value, or with what is
+            // computed on it. An exchange first: its first write may be of the top's.
+            std::optional<StackIdiom> write(std::uint32_t index)
             {
                 const std::uint32_t value = at(index).Operands[0];
-                if (!namesStack(at(index), m_Stack) || entryAt(value, index) != 0u)
+                if (!namesStack(at(index), m_Stack))
                 {
                     return std::nullopt;
                 }
-                take(value);
-                return StackIdiom::StoreTop;
+                if (std::optional<StackIdiom> exchanged = exchange(index))
+                {
+                    return exchanged;
+                }
+                if (entryAt(value, index) == 0u)
+                {
+                    take(value);
+                    return StackIdiom::StoreTop;
+                }
+                return compute(index);
+            }
+
+            // Entry written becomes entry read's value, and the next operation that
+            // writes the stack has entry read become written's, as both were at index:
+            // one of the two is the top.
+            std::optional<StackIdiom> exchange(std::uint32_t index)
+            {
+                const bil::Operation& first = at(index);
+                const std::uint32_t written = first.Auxiliary;
+                const std::optional<std::uint32_t> read = entryAt(first.Operands[0], index);
+                if (!read || *read == written || (*read != 0 && written != 0))
+                {
+                    return std::nullopt;
+                }
+                std::uint32_t next = index + 1;
+                while (next < m_Code.Operations.size() && !writesStack(at(next)))
+                {
+                    next++;
+                }
+                if (next == m_Code.Operations.size() || m_Roles[next] != NoStackRole)
+                {
+                    return std::nullopt;
+                }
+                const bil::Operation& second = at(next);
+                const bool matched = second.Code == bil::Opcode::SetStateFromTop && namesStack(second, m_Stack) && second.Auxiliary == *read;
+                if (!matched || entryAt(second.Operands[0], index) != written || !isUnseen(index, next))
+                {
+                    return std::nullopt;
+                }
+                take(first.Operands[0]);
+                take(second.Operands[0]);
+                m_Roles[next] = roleOf(StackIdiom::Exchanged);
+                return StackIdiom::Exchange;
+            }
+
+            // Entry written becomes what the x87 computes on it, where its operands
+            // are entries as they are at index, the top among them, or what it takes
+            // from memory.
+            std::optional<StackIdiom> compute(std::uint32_t index)
+            {
+                const std::uint32_t written = at(index).Auxiliary;
+                const std::uint32_t value = at(index).Operands[0];
+                const bil::Operation& computed = at(value);
+                if (value >= index)
+                {
+                    return std::nullopt;
+                }
+                if (isUnary(computed))
+                {
+                    if (written != 0 || entryAt(computed.Operands[0], index) != 0u)
+                    {
+                        return std::nullopt;
+                    }
+                    take(computed.Operands[0]);
+                    take(value);
+                    return StackIdiom::ComputeTop;
+                }
+                if (!isBinary(computed))
+                {
+                    return std::nullopt;
+                }
+                const std::uint32_t left = computed.Operands[0];
+                const std::uint32_t right = computed.Operands[1];
+                const std::optional<std::uint32_t> first = entryAt(left, index);
+                const std::optional<std::uint32_t> second = entryAt(right, index);
+                std::optional<StackIdiom> idiom;
+                if (written == 0)
+                {
+                    // The top and the other: an entry, or what is taken from memory.
+                    const bool reversed = first != 0u;
+                    const std::uint32_t other = reversed ? left : right;
+                    const std::optional<std::uint32_t> top = reversed ? second : first;
+                    if (top == 0u)
+                    {
+                        const std::optional<std::uint32_t> entry = reversed ? first : second;
+                        idiom = entry ? std::optional(reversed ? StackIdiom::ComputeEntryReversed : StackIdiom::ComputeEntry) : madeOf(other, reversed);
+                    }
+                }
+                else if (first == written && second == 0u)
+                {
+                    idiom = StackIdiom::ComputeEntry;
+                }
+                else if (first == 0u && second == written)
+                {
+                    idiom = StackIdiom::ComputeEntryReversed;
+                }
+                if (idiom)
+                {
+                    take(left);
+                    take(right);
+                    take(value);
+                }
+                return idiom;
             }
 
             using Root = std::optional<StackIdiom> (StackCovering::*)(std::uint32_t index);
@@ -210,7 +353,7 @@ namespace bjit::lower::amd64
                 std::array<Root, bil::OpcodeCount> table{};
                 table[static_cast<std::size_t>(bil::Opcode::PopState)] = &StackCovering::drop;
                 table[static_cast<std::size_t>(bil::Opcode::PushState)] = &StackCovering::push;
-                table[static_cast<std::size_t>(bil::Opcode::SetStateFromTop)] = &StackCovering::store;
+                table[static_cast<std::size_t>(bil::Opcode::SetStateFromTop)] = &StackCovering::write;
                 table[static_cast<std::size_t>(bil::Opcode::FConvert)] = &StackCovering::narrow;
                 return table;
             }
@@ -222,6 +365,9 @@ namespace bjit::lower::amd64
             // of those an idiom's root reads in place.
             std::vector<std::uint32_t> m_Uses;
             std::vector<std::uint32_t> m_Taken;
+            // The role of each operation so far, and of one a root before it made part
+            // of its idiom.
+            std::vector<StackRole> m_Roles;
         };
 
         std::expected<StackCover, StackRefusal> StackCovering::run()
@@ -235,20 +381,21 @@ namespace bjit::lower::amd64
                     m_Uses[operation.Operands[i]]++;
                 }
             }
-            StackCover cover{ .Of = std::vector<StackRole>(count, NoStackRole) };
             for (std::uint32_t index = 0; index < count; index++)
             {
                 const bil::Operation& operation = at(index);
                 const bool named = namesStack(operation, m_Stack);
-                if (!named && !isValued(operation))
+                // One a root before it made part of its idiom has its role.
+                if ((!named && !isValued(operation)) || m_Roles[index] != NoStackRole)
                 {
                     continue;
                 }
                 // A read of an entry is where it is until the roots that read it run,
-                // and what a push makes an entry of is made by the push.
+                // and what a push makes an entry of, or what is computed on one, is
+                // made by its root.
                 if (isTaken(operation))
                 {
-                    cover.Of[index] = TakenOnStack;
+                    m_Roles[index] = TakenOnStack;
                     continue;
                 }
                 const Root root = RootTable[static_cast<std::size_t>(operation.Code)];
@@ -257,16 +404,16 @@ namespace bjit::lower::amd64
                 {
                     return std::unexpected(StackRefusal{ .Operation = index, .Reason = NoIdiom });
                 }
-                cover.Of[index] = roleOf(*idiom);
+                m_Roles[index] = roleOf(*idiom);
             }
             for (std::uint32_t index = 0; index < count; index++)
             {
-                if (cover.Of[index] == TakenOnStack && m_Taken[index] != m_Uses[index])
+                if (m_Roles[index] == TakenOnStack && m_Taken[index] != m_Uses[index])
                 {
                     return std::unexpected(StackRefusal{ .Operation = index, .Reason = NotTaken });
                 }
             }
-            return cover;
+            return StackCover{ .Of = std::move(m_Roles) };
         }
     }
 

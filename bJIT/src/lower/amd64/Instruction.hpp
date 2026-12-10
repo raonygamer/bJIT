@@ -313,6 +313,39 @@ namespace bjit::lower::amd64
         PushEntryFloat,
         PushEntryInteger,
         StoreEntryFloat,
+        // The top and the entry the immediate operand 1 numbers exchange values.
+        ExchangeEntry,
+        // The entry the immediate operand 1 numbers becomes itself and the one operand 2
+        // numbers added and so on, one of the two the top, rounded as the control word
+        // says; reversed, the second and itself.
+        AddEntry,
+        SubtractEntry,
+        SubtractEntryReversed,
+        MultiplyEntry,
+        DivideEntry,
+        DivideEntryReversed,
+        // The top becomes itself and operand 1 added and so on, rounded so: an f32 or
+        // an f64 of Width bits, an f80 exactly, or a signed integer of 16 or 32; until
+        // Stacking has it in memory, a vector or a general register. Reversed, operand
+        // 1 and itself.
+        AddEntryOfFloat,
+        SubtractEntryOfFloat,
+        SubtractEntryOfFloatReversed,
+        MultiplyEntryOfFloat,
+        DivideEntryOfFloat,
+        DivideEntryOfFloatReversed,
+        AddEntryOfInteger,
+        SubtractEntryOfInteger,
+        SubtractEntryOfIntegerReversed,
+        MultiplyEntryOfInteger,
+        DivideEntryOfInteger,
+        DivideEntryOfIntegerReversed,
+        // The top becomes itself with its sign changed, and cleared; its square root,
+        // rounded as the control word says; and itself rounded to an integer so.
+        NegateEntry,
+        AbsoluteEntry,
+        SquareRootEntry,
+        RoundEntry,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count
