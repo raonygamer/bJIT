@@ -402,6 +402,8 @@ namespace bjit::lower::amd64
         RotateLeftPassing,
         RotateRightPassing,
         BitTestPassing,
+        // BitTestPassing of the bit a register numbers, modulo 32.
+        BitTestPassingBy,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,

@@ -313,6 +313,7 @@ namespace bjit::lower::amd64
             { "rol passing", 2, { RW, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },
             { "ror passing", 2, { RW, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },
             { "bt passing", 2, { R, R }, { 0, 8 }, ReadsAndWrites, { Place, Imm } },
+            { "bt passing", 2, { R, R }, {}, ReadsAndWrites, { Reg, Reg } },
             { "readflags", 1, { W }, { 64 }, Reads, { Reg } },
             { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },
             { "enterflags", 0, {}, {}, Writes, {} },

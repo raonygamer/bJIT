@@ -1264,6 +1264,23 @@ namespace bjit::lower::amd64
             }
         }
 
+        // BT of a bit a register numbers: the flags before, operand 2, read as its own.
+        bool testsBitByRegister(const CoverSource& source, std::uint32_t index)
+        {
+            return computesFlags<bil::FlagsKind::BitTest>(source, index) && flagsWidth(source, index) == HalfWidth && !knownOperand(source, index, 1);
+        }
+
+        void expandBitTestByRegister(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::uint32_t before = target.RegisterOf[source.Code.Operations[index].Operands[2]];
+            target.Out.passing(before, flags, codeOf(Code::BitTestPassingBy), HalfWidth, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+        }
+
         // A count or a bit's number its instruction holds: operand 1, which then has no
         // register, known through a zero extension or not.
         std::uint8_t countImmediates(const CoverSource& source, std::uint32_t index)
@@ -2749,7 +2766,8 @@ namespace bjit::lower::amd64
             { "copy, sar", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::ShiftRightArithmetic>, &expandPassingFlags<Code::ShiftRightArithmeticPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
             { "copy, rol", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateLeft>, &expandPassingFlags<Code::RotateLeftPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
             { "copy, ror", TwoInstructions, &computesFlagsByConstant<bil::FlagsKind::RotateRight>, &expandPassingFlags<Code::RotateRightPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
-            { "bt", OneInstruction, &computesFlagsByConstant<bil::FlagsKind::BitTest>, &expandPassingFlags<Code::BitTestPassing>, NoConditionRead, ConditionLeft::None, &countImmediates }
+            { "bt", OneInstruction, &computesFlagsByConstant<bil::FlagsKind::BitTest>, &expandPassingFlags<Code::BitTestPassing>, NoConditionRead, ConditionLeft::None, &countImmediates },
+            { "bt by a register", OneInstruction, &testsBitByRegister, &expandBitTestByRegister }
         };
         constexpr Form ConditionFormTable[] = { { "setcc", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandCondition, NoConditionRead, ConditionLeft::Own } };
         constexpr Form FlagBitFormTable[] = { { "setcc", TwoInstructions, &readsConditionFlag, &expandFlagBit, NoConditionRead, ConditionLeft::Own } };

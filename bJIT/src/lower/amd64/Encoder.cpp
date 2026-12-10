@@ -278,6 +278,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdRol,
             x86::Inst::kIdRor,
             x86::Inst::kIdBt,
+            x86::Inst::kIdBt,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
