@@ -18,6 +18,14 @@ namespace bjit::lower::amd64
         PushEntry,
         // setstatefromtop of the top's value: the entry becomes it.
         StoreTop,
+        // pushstate of an f32 or an f64 made an f80, of a signed integer of 16, 32 or
+        // 64 bits made one, and of a constant: that pushed, from memory. The value
+        // pushed is taken where the push reads it.
+        PushWidened,
+        PushConverted,
+        PushConstant,
+        // fconvert of the top's value to an f32 or an f64: the top stored as one.
+        NarrowTop,
     };
 
     constexpr StackRole roleOf(StackIdiom idiom) noexcept

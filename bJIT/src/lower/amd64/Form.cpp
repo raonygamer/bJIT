@@ -1480,17 +1480,13 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::TruncateFloat), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
-        // An f80 constant's bits made in a vector register, the significand its low 64
-        // and the sign and exponent the word above them, and the value those: nothing is
-        // computed, so it is the constant bit for bit.
-        void expandConstantFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        // The bits of the f80 constant, an operation of the block's, made in a vector
+        // register for the operation at index: the significand its low 64 and the sign
+        // and exponent the word above them.
+        std::uint32_t floatBits(const CoverSource& source, std::uint32_t constant, std::uint32_t index, CoverTarget& target)
         {
             constexpr std::int64_t TopWord = 4;
-            if (!target.Wanted.Registered[index])
-            {
-                return;
-            }
-            const bil::Operation& operation = source.Code.Operations[index];
+            const bil::Operation& operation = source.Code.Operations[constant];
             const std::uint32_t significand = target.Out.add(bil::Type::I64);
             target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(significand, Access::Write), immediateOperand(static_cast<std::int64_t>(operation.Immediate)) }, index);
             const std::uint32_t bits = target.Out.add(bil::Type::V128);
@@ -1498,6 +1494,18 @@ namespace bjit::lower::amd64
             const std::uint32_t top = target.Out.add(bil::Type::I32);
             target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(top, Access::Write), immediateOperand(static_cast<std::int64_t>(operation.Auxiliary)) }, index);
             target.Out.host(codeOf(Code::InsertWord), HalfWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(top, Access::Read), immediateOperand(TopWord) }, index);
+            return bits;
+        }
+
+        // An f80 constant's value is its bits: nothing is computed, so it is the
+        // constant bit for bit.
+        void expandConstantFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (!target.Wanted.Registered[index])
+            {
+                return;
+            }
+            const std::uint32_t bits = floatBits(source, index, index, target);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Code::FloatOfBits), VectorWidth, { virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read) }, index);
         }
@@ -1648,15 +1656,62 @@ namespace bjit::lower::amd64
             entry(target, Code::StoreEntry, source.Code.Operations[index].Auxiliary, index);
         }
 
-        constexpr Form GetStateFromTopFormTable[] = { { .Name = "entry in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true } };
+        // An instruction of the guest's entries that exchanges a register with the top.
+        void entry(CoverTarget& target, Code code, std::uint8_t width, const Operand& exchanged, std::uint32_t index)
+        {
+            target.Out.host(codeOf(code), width, { hostOperand(FloatStack, Access::ReadWrite), exchanged }, index);
+        }
+
+        // What the value the operation pushes is made of, pushed: an f32 or an f64 as
+        // the f80 it is, by Pushed PushEntryFloat, and a signed integer as the one it
+        // is, by PushEntryInteger. The value itself is nowhere.
+        template <Code Pushed>
+        void expandPushMade(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t made = source.Code.Operations[index].Operands[0];
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, made, 0)));
+            entry(target, Pushed, width, operandOf(source, made, 0, target), index);
+        }
+
+        // The constant the operation pushes, its bits pushed as the f80 they are.
+        void expandPushConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = floatBits(source, source.Code.Operations[index].Operands[0], index, target);
+            entry(target, Code::PushEntryFloat, FloatWidth, virtualOperand(bits, Access::Read), index);
+        }
+
+        // Whether it makes an f32 or an f64 of the top where it is, rounded as the
+        // guest's control word as it is there says: narrowsFloat's, of the entry.
+        bool narrowsTop(const CoverSource& source, std::uint32_t index)
+        {
+            return hasRole<roleOf(StackIdiom::NarrowTop)>(source, index) && narrowsFloat(source, index);
+        }
+
+        void expandNarrowTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.FloatControl.Register, index);
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
+            const std::uint32_t result = define(source, index, target);
+            entry(target, Code::StoreEntryFloat, width, virtualOperand(result, Access::Write), index);
+        }
+
+        constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
+
+        constexpr Form GetStateFromTopFormTable[] = { TakenForm };
         constexpr Form PopStateFormTable[] = { { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true } };
-        constexpr Form PushStateFormTable[] = { { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true } };
+        constexpr Form PushStateFormTable[] = {
+            { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
+            { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true },
+            { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true },
+            { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true }
+        };
         constexpr Form SetStateFromTopFormTable[] = { { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true } };
 
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
             { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector },
-            { "f80 bits", SixInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandConstantFloat }
+            { "f80 bits", SixInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandConstantFloat },
+            TakenForm
         };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
@@ -1819,7 +1874,8 @@ namespace bjit::lower::amd64
         constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
         constexpr Form IntToFloatFormTable[] = {
             { "cvtsi2ss", OneInstruction, &convertsToSingle, &expandConvertToSingle },
-            { "x87 fild", ThreeInstructions, &convertsToFloat, &expandConvertToFloat }
+            { "x87 fild", ThreeInstructions, &convertsToFloat, &expandConvertToFloat },
+            TakenForm
         };
         constexpr Form FloatToIntFormTable[] = {
             { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle },
@@ -1829,7 +1885,9 @@ namespace bjit::lower::amd64
         constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> } };
         constexpr Form FConvertFormTable[] = {
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
-            { "x87 fstp", ThreeInstructions, &narrowsFloat, &expandNarrowFloat }
+            { "x87 fstp", ThreeInstructions, &narrowsFloat, &expandNarrowFloat },
+            TakenForm,
+            { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true }
         };
         constexpr Form FRoundFormTable[] = { { "x87 rndint", ThreeInstructions, &roundsFloatByControl, &expandRoundFloat } };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };

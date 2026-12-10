@@ -42,8 +42,10 @@ or plain decisions with better ones.
   5b-4a `LoweringOptimization::InPlace` (`--with=inplace`, on Resident, not among the
   defaults either) has a block compute in the host's stack where the host's
   `CoverStack` has an idiom for each of its stack operations, which so far are a pop,
-  a push of an entry and an entry written with the top; any other block is stored as
-  before, and the log's `stack` lines say what refused it.
+  a push of an entry and an entry written with the top, and since 5b-4b a push of an
+  f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64;
+  any other block is stored as before, and the log's `stack` lines say what refused
+  it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -928,7 +930,10 @@ where one is.
 
 An instruction that exchanges with a register that is not the stack's, an integer or a
 narrower float, goes through memory, as the x87 has it: Stacking has the register stored
-to its own slot before the instruction, or loaded from it after.
+to a slot of its own before the instruction, or loaded from it after (`EntryExchange`),
+and the instruction is of the slot. A value a push makes an entry of, an f80 made of a
+narrower float or an integer, or a constant, is taken by the push as an entry read is:
+it is nowhere, and the push's instruction makes it of what it is made of.
 
 The translator lifts a block with its stack operations as they are where the lowering
 may take them in place, asks the lowering whether the block is resident
@@ -954,7 +959,8 @@ hold a value is the same either way.
 A bIL float operation names the environment it rounds in, a value. The host's instruction
 rounds by the host's MXCSR, so a form of one takes the operation only where that value is
 the guest's MXCSR as it is there (`isControlAt`): a `getstate` of it, with no `setstate` of
-it, nothing else that writes guest state but a slot's or an array's `setstate`, and no
+it, nothing else that writes guest state but a slot's or an array's `setstate` or a
+stack's own operations, whose top and held bits are other slots, and no
 guest instruction a hook or a watch may see between the two. Any other environment, a
 constant or the register's value from before a write, is the handler's. The form has the
 guest's value in the host's register from there (`controlHome`), by the boundary's own
@@ -1059,9 +1065,9 @@ translator, warm-up included, and the time to Press Start.
 | 5b-3a | the thunks that store the host's x87 to the context and load it |
 | 5b-3b | the x87 as a part of the boundary: the stubs carry it, blocks store it |
 | 5b-4a | resident blocks compute in place: the host's stack cover, in-place forms, the block lifted again where it is stored; pops, pushes of an entry, an entry written with the top |
-| 5b-4b | in-place arithmetic, signs and exchanges |
-| 5b-4c | in-place pushes from memory, integers and constants; stores, integer stores |
-| 5b-4d | in-place comparisons and the status word; BLACK's stored blocks to none |
+| 5b-4b | in-place pushes of narrower floats, integers and constants, and the top stored narrower, through Stacking's slot: what BLACK's boot asks for first |
+| 5b-4c | in-place arithmetic, signs and exchanges |
+| 5b-4d | in-place integer stores, comparisons and the status word; BLACK's stored blocks to none |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

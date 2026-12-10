@@ -110,26 +110,90 @@ namespace bjit::lower::amd64
                 m_Taken[value]++;
             }
 
-            std::optional<StackIdiom> drop(std::uint32_t)
+            std::optional<StackIdiom> drop(std::uint32_t index)
             {
-                return StackIdiom::Drop;
+                return namesStack(at(index), m_Stack) ? std::optional(StackIdiom::Drop) : std::nullopt;
+            }
+
+            bool isFloat(std::uint32_t value) const
+            {
+                return at(value).DataType == bil::Type::F80;
+            }
+
+            // What the x87 makes an f80 of from memory, by the type of the operation's
+            // operand 0.
+            bool widens(const bil::Operation& operation) const
+            {
+                constexpr bil::TypeMask Narrower = bil::maskOf(bil::Type::F32) | bil::maskOf(bil::Type::F64);
+                return operation.Code == bil::Opcode::FConvert && operation.DataType == bil::Type::F80 && bil::isIn(at(operation.Operands[0]).DataType, Narrower);
+            }
+
+            bool converts(const bil::Operation& operation) const
+            {
+                constexpr bil::TypeMask Integer = bil::maskOf(bil::Type::I16) | bil::maskOf(bil::Type::I32) | bil::maskOf(bil::Type::I64);
+                return operation.Code == bil::Opcode::IntToFloat && operation.DataType == bil::Type::F80 && bil::isIn(at(operation.Operands[0]).DataType, Integer);
+            }
+
+            static bool isConstant(const bil::Operation& operation)
+            {
+                return operation.Code == bil::Opcode::Const && operation.DataType == bil::Type::F80;
+            }
+
+            // Whether the operation's value is nowhere of its own: an entry where it
+            // is, or one a push makes of what it reads, each taken by the roots that
+            // read it.
+            bool isTaken(const bil::Operation& operation) const
+            {
+                const bool entry = operation.Code == bil::Opcode::GetStateFromTop && namesStack(operation, m_Stack);
+                return entry || widens(operation) || converts(operation) || isConstant(operation);
+            }
+
+            // The push that makes an entry of the value, by what the value is.
+            std::optional<StackIdiom> pushOf(std::uint32_t value, std::uint32_t root) const
+            {
+                const bil::Operation& pushed = at(value);
+                if (entryAt(value, root))
+                {
+                    return StackIdiom::PushEntry;
+                }
+                if (widens(pushed))
+                {
+                    return StackIdiom::PushWidened;
+                }
+                if (converts(pushed))
+                {
+                    return StackIdiom::PushConverted;
+                }
+                return isConstant(pushed) ? std::optional(StackIdiom::PushConstant) : std::nullopt;
             }
 
             std::optional<StackIdiom> push(std::uint32_t index)
             {
                 const std::uint32_t value = at(index).Operands[0];
-                if (!entryAt(value, index))
+                const std::optional<StackIdiom> idiom = namesStack(at(index), m_Stack) ? pushOf(value, index) : std::nullopt;
+                if (idiom)
+                {
+                    take(value);
+                }
+                return idiom;
+            }
+
+            // An f80 made an f32 or an f64: the top's, read in place.
+            std::optional<StackIdiom> narrow(std::uint32_t index)
+            {
+                const std::uint32_t value = at(index).Operands[0];
+                if (at(index).DataType == bil::Type::F80 || !isFloat(value) || entryAt(value, index) != 0u)
                 {
                     return std::nullopt;
                 }
                 take(value);
-                return StackIdiom::PushEntry;
+                return StackIdiom::NarrowTop;
             }
 
             std::optional<StackIdiom> store(std::uint32_t index)
             {
                 const std::uint32_t value = at(index).Operands[0];
-                if (entryAt(value, index) != 0u)
+                if (!namesStack(at(index), m_Stack) || entryAt(value, index) != 0u)
                 {
                     return std::nullopt;
                 }
@@ -139,14 +203,15 @@ namespace bjit::lower::amd64
 
             using Root = std::optional<StackIdiom> (StackCovering::*)(std::uint32_t index);
 
-            // The idiom an operation that names the stack may be the root of, by its
-            // opcode: none for every other.
+            // The idiom an operation that names the stack or computes with its values
+            // may be the root of, by its opcode: none for every other.
             static constexpr std::array<Root, bil::OpcodeCount> makeRootTable() noexcept
             {
                 std::array<Root, bil::OpcodeCount> table{};
                 table[static_cast<std::size_t>(bil::Opcode::PopState)] = &StackCovering::drop;
                 table[static_cast<std::size_t>(bil::Opcode::PushState)] = &StackCovering::push;
                 table[static_cast<std::size_t>(bil::Opcode::SetStateFromTop)] = &StackCovering::store;
+                table[static_cast<std::size_t>(bil::Opcode::FConvert)] = &StackCovering::narrow;
                 return table;
             }
 
@@ -179,13 +244,14 @@ namespace bjit::lower::amd64
                 {
                     continue;
                 }
-                // A read of an entry is where it is until the roots that read it run.
-                if (named && operation.Code == bil::Opcode::GetStateFromTop)
+                // A read of an entry is where it is until the roots that read it run,
+                // and what a push makes an entry of is made by the push.
+                if (isTaken(operation))
                 {
                     cover.Of[index] = TakenOnStack;
                     continue;
                 }
-                const Root root = named ? RootTable[static_cast<std::size_t>(operation.Code)] : nullptr;
+                const Root root = RootTable[static_cast<std::size_t>(operation.Code)];
                 const std::optional<StackIdiom> idiom = root != nullptr ? (this->*root)(index) : std::nullopt;
                 if (!idiom)
                 {

@@ -279,10 +279,144 @@ namespace bjit::lower::amd64
                 }
             }
         }
+
+        // How a vector register's bits that the stack exchanges go through a slot: of
+        // the instruction's width, the store and the load of those bits, and the bits
+        // they are of. An f80's are its register's whole, and nothing loads them.
+        struct SlotExchange
+        {
+            std::uint8_t Width = 0;
+            Code Store = Code::Count;
+            Code Load = Code::Count;
+            std::uint8_t Moved = 0;
+        };
+
+        constexpr std::uint8_t DoubleWidth = 64;
+        constexpr std::uint8_t VectorWidth = 128;
+
+        constexpr std::array<SlotExchange, 3> SlotExchangeTable = { {
+            { SingleWidth, Code::StoreSingle, Code::LoadSingle, SingleWidth },
+            { DoubleWidth, Code::StoreDouble, Code::LoadDouble, DoubleWidth },
+            { FloatWidth, Code::StoreVector, Code::Count, VectorWidth },
+        } };
+
+        // Has the instructions of the guest's entries that exchange a register with
+        // the stack exchange a slot with it, which the register is stored to before or
+        // loaded from after: the stack exchanges with memory only. One whose operand
+        // is memory already stays.
+        class EntryExchange
+        {
+        public:
+            EntryExchange(Block& block, std::uint32_t& slots) :
+                m_Block(block),
+                m_Out(block),
+                m_Slots(slots)
+            {
+            }
+
+            void run();
+
+        private:
+            // The slot the exchanges go through, the block's last from the first one.
+            std::uint32_t held()
+            {
+                if (m_Held == NoSlot)
+                {
+                    m_Held = m_Slots++;
+                }
+                return m_Held;
+            }
+
+            static const SlotExchange* exchangeOf(std::uint8_t width)
+            {
+                const auto found = std::ranges::find(SlotExchangeTable, width, &SlotExchange::Width);
+                return found != SlotExchangeTable.end() ? &*found : nullptr;
+            }
+
+            bool pushFloat(const Instruction& instruction)
+            {
+                const Operand& from = instruction.Operands[1];
+                const SlotExchange* const exchange = exchangeOf(instruction.Width);
+                if (!isVector(from) || exchange == nullptr)
+                {
+                    return false;
+                }
+                const std::uint32_t slot = held();
+                m_Out.host(codeOf(exchange->Store), exchange->Moved, { slotOperand(slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
+            bool pushInteger(const Instruction& instruction)
+            {
+                const Operand& from = instruction.Operands[1];
+                if (!isGeneral(from))
+                {
+                    return false;
+                }
+                const std::uint32_t slot = held();
+                m_Out.host(codeOf(Code::Mov), instruction.Width, { slotOperand(slot, Access::Write), hostOperand(from.Host, Access::Read) }, instruction.Operation);
+                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
+            bool storeFloat(const Instruction& instruction)
+            {
+                const Operand& to = instruction.Operands[1];
+                const SlotExchange* const exchange = exchangeOf(instruction.Width);
+                if (!isVector(to) || exchange == nullptr || exchange->Load == Code::Count)
+                {
+                    return false;
+                }
+                const std::uint32_t slot = held();
+                m_Out.host(instruction.Code, instruction.Width, { instruction.Operands[0], slotOperand(slot, Access::Write) }, instruction.Operation);
+                m_Out.host(codeOf(exchange->Load), exchange->Moved, { hostOperand(to.Host, Access::Write), slotOperand(slot, Access::Read) }, instruction.Operation);
+                return true;
+            }
+
+            using Expansion = bool (EntryExchange::*)(const Instruction&);
+
+            static constexpr std::array<Expansion, CodeCount> makeExpansionTable() noexcept
+            {
+                std::array<Expansion, CodeCount> table{};
+                table[codeOf(Code::PushEntryFloat)] = &EntryExchange::pushFloat;
+                table[codeOf(Code::PushEntryInteger)] = &EntryExchange::pushInteger;
+                table[codeOf(Code::StoreEntryFloat)] = &EntryExchange::storeFloat;
+                return table;
+            }
+
+            Block& m_Block;
+            Builder m_Out;
+            std::uint32_t& m_Slots;
+            std::uint32_t m_Held = NoSlot;
+        };
+
+        void EntryExchange::run()
+        {
+            static constexpr std::array<Expansion, CodeCount> ExpansionTable = makeExpansionTable();
+            const auto exchanges = [](const Instruction& instruction)
+            {
+                return instruction.Kind == InstructionKind::Host && instruction.Code < CodeCount && ExpansionTable[instruction.Code] != nullptr;
+            };
+            if (std::ranges::none_of(m_Block.Instructions, exchanges))
+            {
+                return;
+            }
+            std::vector<Instruction> instructions = std::exchange(m_Block.Instructions, {});
+            m_Block.Instructions.reserve(instructions.size());
+            for (const Instruction& instruction : instructions)
+            {
+                if (!exchanges(instruction) || !(this->*ExpansionTable[instruction.Code])(instruction))
+                {
+                    m_Block.Instructions.push_back(instruction);
+                }
+            }
+        }
     }
 
     void stack(Block& block, std::uint32_t& slots, bool kept)
     {
+        EntryExchange(block, slots).run();
         if (kept && keepOnStack(block, slots))
         {
             return;

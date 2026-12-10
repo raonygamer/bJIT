@@ -303,6 +303,16 @@ namespace bjit::lower::amd64
         CopyEntry,
         StoreEntry,
         DropEntry,
+        // And those that exchange with the entries what is not one, operand 1: memory,
+        // or a register until Stacking has it exchanged through its slot. A vector
+        // register's low Width bits or memory's are pushed, an f80, or an f32 or an f64
+        // made one, a NaN made quiet; a general register's Width bits or memory's, a
+        // signed integer of 16, 32 or 64, are pushed as the f80 they are; and operand 1
+        // becomes the top as an f32 or an f64 of Width bits, rounded as the control
+        // word's rounding says, the rest of a register zero.
+        PushEntryFloat,
+        PushEntryInteger,
+        StoreEntryFloat,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

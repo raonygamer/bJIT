@@ -226,18 +226,24 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFld,
             x86::Inst::kIdFst,
             x86::Inst::kIdFstp,
+            x86::Inst::kIdFld,
+            x86::Inst::kIdFild,
+            x86::Inst::kIdFst,
             x86::Inst::kIdNone
         };
 
         // Whether an instruction is of the guest's entries: its operand that is the
-        // host's stack as one has no encoding, and an immediate of it numbers a register
-        // of the stack from the top.
+        // host's stack as one has no encoding, an immediate of it numbers a register
+        // of the stack from the top, and memory is what it exchanges with the top.
         constexpr std::array<bool, CodeCount> makeEntryTable() noexcept
         {
             std::array<bool, CodeCount> table{};
             table[codeOf(Code::CopyEntry)] = true;
             table[codeOf(Code::StoreEntry)] = true;
             table[codeOf(Code::DropEntry)] = true;
+            table[codeOf(Code::PushEntryFloat)] = true;
+            table[codeOf(Code::PushEntryInteger)] = true;
+            table[codeOf(Code::StoreEntryFloat)] = true;
             return table;
         }
 
@@ -899,11 +905,15 @@ namespace bjit::lower::amd64
 
             // An instruction of the guest's entries: the host's stack as one is what
             // the encoding is of, and names nothing; an immediate is the register of
-            // the stack it numbers from the top; and one that names no register is of
-            // the top.
+            // the stack it numbers from the top; memory, which is not the guest's, is
+            // the instruction's bits there; and one that names nothing is of the top.
             Problem entry(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host();
+                if (instruction.Landing != NoLabel)
+                {
+                    return std::format("{} names a landing, and is of no memory of the guest's", nameOf(description, instruction));
+                }
                 std::array<asmjit::Operand, MaxOperandCount> operands{};
                 std::uint32_t count = 0;
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
@@ -911,6 +921,14 @@ namespace bjit::lower::amd64
                     const Operand& operand = instruction.Operands[i];
                     if (operand.Kind == OperandKind::Host && operand.Host == FloatStack)
                     {
+                        continue;
+                    }
+                    if (operand.Kind == OperandKind::Slot || (operand.Kind == OperandKind::Memory && !operand.Memory.Guest))
+                    {
+                        if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, instruction.Width, operands[count++]))
+                        {
+                            return std::format("{}'s operand {}: {}", nameOf(description, instruction), i, *problem);
+                        }
                         continue;
                     }
                     if (operand.Kind != OperandKind::Immediate || operand.Immediate < 0 || operand.Immediate >= description.StackDepth)

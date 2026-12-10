@@ -2643,7 +2643,77 @@ namespace bjit::tests
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
             };
-            constexpr std::array<Case, 10> CaseTable = { {
+            constexpr std::array<Case, 18> CaseTable = { {
+                // An f32 and an f64 pushed as the f80s they are, from the registers that
+                // hold them.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                b.pushState(Stack, b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }));
+                b.pushState(Stack, b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control }));
+            },
+                  true, 2 },
+                // One made once and pushed twice is made by each push.
+                { [](bil::Builder& b)
+            {
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                const bil::Value made = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, b.getState(lift::slots::FPUControl) });
+                b.pushState(Stack, made);
+                b.pushState(Stack, made);
+            },
+                  true, 2 },
+                // Signed integers of 32, 64 and 16 bits pushed.
+                { [](bil::Builder& b)
+            {
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
+                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
+                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }));
+                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }));
+            },
+                  true, 3 },
+                // Constants pushed bit for bit: pi, and a signaling NaN.
+                { [](bil::Builder& b)
+            {
+                b.pushState(Stack, b.constant80(0xC90FDAA22168C235, 0x4000));
+                b.pushState(Stack, b.constant80(0x8000000000000001, 0x7FFF));
+            },
+                  true, 2 },
+                // The top stored as an f32 and as an f64, by one read of it, and popped.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { top, control });
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+                b.setState(lift::slots::MM, b.convert(bil::Opcode::Bitcast, bil::Type::I64, b.emit(bil::Opcode::FConvert, bil::Type::F64, { top, control })));
+                b.popState(Stack, 1);
+            },
+                  true, 3 },
+                // An integer pushed, and stored back as an f32: a push, then a read of it.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), control });
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+            },
+                  true, 2 },
+                // An entry below the top stored as an f32 would need it on top.
+                { [](bil::Builder& b)
+            {
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 1), b.getState(lift::slots::FPUControl) });
+                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
+            },
+                  false, 0 },
+                // An entry written with what is no entry has no instruction in place.
+                { [](bil::Builder& b)
+            {
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, b.getState(lift::slots::FPUControl) }));
+            },
+                  false, 0 },
                 { [](bil::Builder& b)
             {
                 b.popState(Stack, 1);
@@ -2710,7 +2780,7 @@ namespace bjit::tests
             } };
             const auto isEntry = [](const Instruction& instruction)
             {
-                constexpr std::array Codes = { amd64::codeOf(amd64::Code::CopyEntry), amd64::codeOf(amd64::Code::StoreEntry), amd64::codeOf(amd64::Code::DropEntry) };
+                constexpr std::array Codes = { amd64::codeOf(amd64::Code::CopyEntry), amd64::codeOf(amd64::Code::StoreEntry), amd64::codeOf(amd64::Code::DropEntry), amd64::codeOf(amd64::Code::PushEntryFloat), amd64::codeOf(amd64::Code::PushEntryInteger), amd64::codeOf(amd64::Code::StoreEntryFloat) };
                 return instruction.Kind == InstructionKind::Host && std::ranges::find(Codes, instruction.Code) != Codes.end();
             };
             const Log log;
@@ -2735,9 +2805,13 @@ namespace bjit::tests
                         const std::vector<Instruction>& instructions = lowering->Code.Instructions;
                         held = held && lowering->Stack == (made.Resident ? StackResidence::Resident : StackResidence::Stored);
                         held = held && static_cast<std::size_t>(std::ranges::count_if(instructions, isEntry)) == made.Entries;
-                        // Resident, the stack is copied nowhere: the block is entered
-                        // and left with it in the host's.
-                        held = held && (!made.Resident || std::ranges::none_of(instructions, movesStack));
+                        // Resident, the stack is copied nowhere but around a handler's
+                        // call: the block is entered and left with it in the host's.
+                        const bool calls = std::ranges::any_of(instructions, [](const Instruction& instruction)
+                        {
+                            return instruction.Kind == InstructionKind::Call;
+                        });
+                        held = held && (!made.Resident || calls || std::ranges::none_of(instructions, movesStack));
                     }
                     // Without the two, and without forms, it is the context's.
                     const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations, log, false);

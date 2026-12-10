@@ -220,13 +220,33 @@ namespace bjit::lower
         {
             return false;
         }
+        // A stack's own operation writes its array, its top and which entries hold a
+        // value: the part where one of those two slots is its.
+        const auto isOwn = [](bil::Opcode code)
+        {
+            constexpr std::array Own = { bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState };
+            return std::ranges::find(Own, code) != Own.end();
+        };
+        const auto movesPart = [&](const bil::Operation& operation)
+        {
+            if (!isOwn(operation.Code))
+            {
+                return false;
+            }
+            const bil::SlotArray* const array = source.Code.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
+            const auto isPart = [&](std::uint32_t slot)
+            {
+                return slot != bil::NoSlot && source.Code.Layout->slot(slot).Home.Offset == control.Offset;
+            };
+            return array == nullptr || isPart(array->Top) || isPart(array->Held);
+        };
         for (std::uint32_t between = value + 1; between < index; between++)
         {
             // A write of the part's bytes is a setstate of its slot: the layout has them
             // in no other, and in no array. Whatever else writes guest state may.
             const bil::Opcode code = operations[between].Code;
             const bool writes = bil::has(bil::effects(code), bil::Effect::WritesState);
-            if (accesses(operations[between], bil::Opcode::SetState) || (writes && code != bil::Opcode::SetState && code != bil::Opcode::SetStateAt))
+            if (accesses(operations[between], bil::Opcode::SetState) || movesPart(operations[between]) || (writes && !isOwn(code) && code != bil::Opcode::SetState && code != bil::Opcode::SetStateAt))
             {
                 return false;
             }
