@@ -2283,6 +2283,125 @@ namespace bjit::lower::amd64
             return bil::isIn(operation.DataType, bil::IntegerTypeMask) && operation.Immediate == 0 && (bits == 8 || bits == 16) && bits < bil::bitWidth(operation.DataType);
         }
 
+        // The insert of the low 8 or 16 bits of a value that puts there the operation at
+        // index on those bits, which it extracts: not, neg, and, or, xor, add or sub,
+        // with a constant or a value of their type. The operation computes the value with
+        // its low bits so, in place, where all that reads it reads only its type's bits:
+        // the insert, a flagsof, an and with a constant, which clears those above, a
+        // store of it, or another insert. NoFold where there is none.
+        std::uint32_t lowInsertOf(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& operation = operations[index];
+            const bool unary = operation.Code == bil::Opcode::Not;
+            const bool binary = operation.Code == bil::Opcode::And || operation.Code == bil::Opcode::Or || operation.Code == bil::Opcode::Xor || operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub;
+            const bool negated = operation.Code == bil::Opcode::Sub && isZero(source, operation.Operands[0]);
+            const bil::Operation& extracted = operations[operation.Operands[negated ? 1 : 0]];
+            const unsigned bits = bil::bitWidth(operation.DataType);
+            if ((!unary && !binary) || (bits != 8 && bits != 16) || extracted.Code != bil::Opcode::Extract || extracted.Immediate != 0 || extracted.Auxiliary != bits || operations[extracted.Operands[0]].DataType != bil::Type::I32)
+            {
+                return Demand::NoFold;
+            }
+            std::uint32_t found = Demand::NoFold;
+            for (std::uint32_t later = index + 1; later < operations.size(); later++)
+            {
+                const bil::Operation& user = operations[later];
+                for (std::uint32_t operand = 0; operand < bil::operandCount(user); operand++)
+                {
+                    if (user.Operands[operand] != index)
+                    {
+                        continue;
+                    }
+                    const bool inserted = user.Code == bil::Opcode::Insert && operand == 1 && user.Immediate == 0 && user.Auxiliary == bits;
+                    if (inserted && found == Demand::NoFold && user.Operands[0] == extracted.Operands[0] && user.DataType == bil::Type::I32)
+                    {
+                        found = later;
+                        continue;
+                    }
+                    const bool flags = user.Code == bil::Opcode::FlagsOf;
+                    const bool masked = user.Code == bil::Opcode::And && operations[user.Operands[1 - operand]].Code == bil::Opcode::Const;
+                    const bool stored = user.Code == bil::Opcode::Store && operand == 1;
+                    if (!flags && !masked && !stored && !inserted)
+                    {
+                        return Demand::NoFold;
+                    }
+                }
+            }
+            return found;
+        }
+
+        bool computesInLow(const CoverSource& source, std::uint32_t index)
+        {
+            return lowInsertOf(source, index) != Demand::NoFold;
+        }
+
+        // Whether the insert is one the operation it puts computes, lowInsertOf's.
+        bool insertsComputed(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& insert = source.Code.Operations[index];
+            return insert.Code == bil::Opcode::Insert && lowInsertOf(source, insert.Operands[1]) == index;
+        }
+
+        // The register of the operation it puts, which holds the value whole.
+        void expandInsertComputed(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            target.RegisterOf[index] = target.RegisterOf[source.Code.Operations[index].Operands[1]];
+        }
+
+        // Operand 1 where the operation reads none of it: a constant its instruction holds,
+        // or the bits extracted, of a register with itself or negated, which are its own.
+        std::uint8_t lowImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bool extracted = operation.Operands[1] == operation.Operands[0] || isZero(source, operation.Operands[0]);
+            return extracted ? SecondImmediate : binaryImmediates(source, index);
+        }
+
+        // The insert's value, in an i32's register: a copy of the value the bits are
+        // extracted from, the operation in its low bits; a register with itself is that
+        // register. The flagsof of the operation the instruction leaves is its flags.
+        void expandInLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bool negated = operation.Code == bil::Opcode::Sub && isZero(source, operation.Operands[0]);
+            const bil::Operation& extracted = source.Code.Operations[operation.Operands[negated ? 1 : 0]];
+            const auto bits = static_cast<std::uint8_t>(bil::bitWidth(operation.DataType));
+            const std::uint32_t result = target.Out.add(bil::Type::I32);
+            target.RegisterOf[index] = result;
+            target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(target.RegisterOf[extracted.Operands[0]], Access::Read), index);
+            const Operand low = virtualOperand(result, Access::ReadWrite);
+            Code instruction = Code::Add;
+            switch (operation.Code)
+            {
+            case bil::Opcode::Not:
+                target.Out.host(codeOf(Code::Not), bits, { low }, index);
+                return;
+            case bil::Opcode::And:
+                instruction = Code::And;
+                break;
+            case bil::Opcode::Or:
+                instruction = Code::Or;
+                break;
+            case bil::Opcode::Xor:
+                instruction = Code::Xor;
+                break;
+            case bil::Opcode::Sub:
+                instruction = negated ? Code::Neg : Code::Sub;
+                break;
+            default:
+                break;
+            }
+            const std::optional<FlagsFusion> fused = target.Fuses ? fusedFlags(source, index, instruction, target) : std::nullopt;
+            const std::uint32_t flags = fused && fused->Instruction == instruction ? fusedRegister(*fused, target) : target.Out.flags();
+            if (negated)
+            {
+                target.Out.leaving(flags, codeOf(Code::Neg), bits, { low }, index);
+                return;
+            }
+            const bool itself = operation.Operands[1] == operation.Operands[0];
+            target.Out.leaving(flags, codeOf(instruction), bits, { low, itself ? virtualOperand(result, Access::Read) : readOf(source, index, 1, bits, target) }, index);
+        }
+
         // A constant part is the mov's immediate, and a part loaded its memory operand.
         void expandInsertLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
@@ -3321,14 +3440,32 @@ namespace bjit::lower::amd64
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
-        constexpr Form InsertFormTable[] = { { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
-        constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
-        constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
+        constexpr Form InsertFormTable[] = { { .Name = "computed in the low bits", .Cost = 0, .Matches = &insertsComputed, .Expand = &expandInsertComputed },
+                                             { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand },
+                                             { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
+        constexpr Form AddFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
+            { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true }
+        };
+        constexpr Form SubFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
+            { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true }
+        };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
-        constexpr Form AndFormTable[] = { { "and", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::And, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
-        constexpr Form OrFormTable[] = { { "or", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Or, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
-        constexpr Form XorFormTable[] = { { "xor", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Xor, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
+        constexpr Form AndFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
+            { "and", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::And, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+        };
+        constexpr Form OrFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
+            { "or", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Or, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+        };
+        constexpr Form XorFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
+            { "xor", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Xor, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates }
+        };
         constexpr Form NotFormTable[] = {
+            { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .Unread = FirstOperand },
             { "not", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandUnary<Code::Not> },
             { "xor 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandNotBit, ConditionRead, ConditionLeft::Operand }
         };
