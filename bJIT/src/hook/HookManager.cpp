@@ -30,10 +30,10 @@ namespace bjit
         }
     }
 
-    HookID HookManager::hookInstruction(Address address, InstructionHook hook)
+    HookID HookManager::hookInstruction(Address address, InstructionHook hook, HostTraits traits)
     {
         const HookID id = nextID(m_Parts);
-        m_Parts.InstructionHooks.add(address, id, std::move(hook));
+        m_Parts.InstructionHooks.add(address, id, std::move(hook), traits);
         retranslate(m_Parts, address, "instruction hooked");
         return id;
     }

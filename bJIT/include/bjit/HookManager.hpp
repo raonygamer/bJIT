@@ -130,8 +130,9 @@ namespace bjit
     {
     public:
         // Runs hook whenever a guest thread reaches the instruction at address, before it
-        // runs. Hooks on one instruction run in the order they were added.
-        BJIT_API HookID hookInstruction(Address address, InstructionHook hook);
+        // runs. Hooks on one instruction run in the order they were added. traits are as
+        // Recompiler::bindFunction's.
+        BJIT_API HookID hookInstruction(Address address, InstructionHook hook, HostTraits traits = {});
 
         // Calls function instead of the guest function at address. The function may run what
         // it replaces with CallFrame::callOriginal: the hook added before it at address, or

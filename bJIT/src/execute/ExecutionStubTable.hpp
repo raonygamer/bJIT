@@ -61,9 +61,9 @@ namespace bjit
         Kept,
         // In the host's at the code's edges, and outside the code where the context's
         // FloatStackHome says, which the stack thunks keep: enter and the call stub load it
-        // where it is in the context, and the hook stub stores it around the hooks. Exit and
-        // the call stub leave it in the host's, for the dispatcher to store, with homeStack,
-        // before anything that may use the host's. Lowered code with
+        // where it is in the context, as the hook stub does after the hooks. Exit and the
+        // hook and call stubs leave it in the host's, for the dispatcher to keep from host
+        // code that may use the host's: see X87Use. Lowered code with
         // LoweringOptimization::Resident.
         Carried
     };
@@ -162,6 +162,27 @@ namespace bjit
             return true;
         }
 
+        // Sets the host's floating-point state aside in image, with the stack left empty and
+        // the control word as it was, for host code that may use it; restoreStack puts it
+        // back. false, and image untouched, on hosts without one.
+        bool setAsideStack(StackImage& image) const
+        {
+            if (m_SetAsideStack == nullptr)
+            {
+                return false;
+            }
+            m_SetAsideStack(&image);
+            return true;
+        }
+
+        void restoreStack(StackImage& image) const
+        {
+            if (m_RestoreStack != nullptr)
+            {
+                m_RestoreStack(&image);
+            }
+        }
+
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -180,6 +201,8 @@ namespace bjit
         EnterFunction m_Enter = nullptr;
         StackFunction m_HomeStack = nullptr;
         SnapshotFunction m_SnapshotStack = nullptr;
+        SnapshotFunction m_SetAsideStack = nullptr;
+        SnapshotFunction m_RestoreStack = nullptr;
         void* m_Exit = nullptr;
         void* m_Miss = nullptr;
         void* m_Hook = nullptr;

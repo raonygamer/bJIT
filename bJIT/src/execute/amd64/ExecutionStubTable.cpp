@@ -43,8 +43,9 @@ namespace bjit
         // at a 16-byte boundary, which lowered blocks make their frames by.
         constexpr std::int32_t s_XMMSaveSize = s_SavedXMMCount * 16 + 8;
         static_assert((8 + std::size(s_CalleeSaved) * 8 + s_XMMSaveSize) % 16 == 0);
-        // FXSAVE's area, which keeps the 16-byte alignment host code runs with.
-        constexpr std::int32_t s_FloatingStateSize = 512;
+        // XMM8-15, which hold lowered code's values where a hook runs, kept around it: a
+        // multiple of 16, which keeps the alignment host code runs with.
+        constexpr std::int32_t s_HookXMMSize = 8 * 16;
         // How far below enter's frame return frames may reach: 16384 of them.
         constexpr std::int32_t ReturnStackBudget = 128 * 1024;
         constexpr std::size_t ESP = 4;
@@ -381,9 +382,10 @@ namespace bjit
         // hook and call: as exit, but host code runs below the return frames, 16-byte
         // aligned, and the guest's state is loaded back after it. Frames past StackLimit
         // are dropped first, down to the sentinel. A hook may run anywhere in the guest's
-        // code, where the x87 stack and XMM8-15, which hold stack values, may be live:
-        // those stay on the host stack. A call runs where the guest calls a function, with
-        // none of them live.
+        // code, where XMM8-15, which hold lowered code's values, may be live: those stay on
+        // the host stack. A call runs where the guest calls a function, with none of them
+        // live. The guest's x87 stack is the dispatcher's to keep from either: see
+        // X87Use.
         Label leave = a.new_label();
         // With EdgeFlags::Status, a call is reached by a linked or an indirect exit, with the
         // status flags in the host's; lowered code stores them before a hook.
@@ -412,14 +414,9 @@ namespace bjit
             {
                 a.cld();
             }
-            // Hooks find the guest's x87 stack in the context, and the host's empty. The
-            // host functions bound to a call may find it in the host's: the dispatcher
-            // stores it before those that may use the host's. Either way, it is loaded
-            // after from where it was left.
-            if (stacked && anywhere)
-            {
-                a.call(store);
-            }
+            // The guest's x87 stack stays where it is: the dispatcher keeps it from the
+            // host code as that declares (X87Use), and it is loaded after from where it
+            // was left.
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -428,9 +425,11 @@ namespace bjit
             a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
             if (anywhere)
             {
-                a.sub(x86::rsp, s_FloatingStateSize);
-                a.fxsave64(x86::ptr(x86::rsp));
-                a.fninit();
+                a.sub(x86::rsp, s_HookXMMSize);
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    a.movups(x86::ptr(x86::rsp, std::int32_t(i * 16)), x86::xmm(8 + i));
+                }
             }
             a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
@@ -439,7 +438,10 @@ namespace bjit
             amd64::callHost(a, x86::rax);
             if (anywhere)
             {
-                a.fxrstor64(x86::ptr(x86::rsp));
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    a.movups(x86::xmm(8 + i), x86::ptr(x86::rsp, std::int32_t(i * 16)));
+                }
             }
             a.test(x86::eax, x86::eax);
             a.jnz(leave);
@@ -513,6 +515,20 @@ namespace bjit
         a.frstor(x86::ptr(amd64::hostArgument(0)));
         a.ret();
 
+        // setAsideStack(StackImage*): FNSAVE leaves the x87 as FNINIT does, and the control
+        // word, the image's first, goes back.
+        Label aside = a.new_label();
+        a.bind(aside);
+        a.fnsave(x86::ptr(amd64::hostArgument(0)));
+        a.fldcw(x86::word_ptr(amd64::hostArgument(0)));
+        a.ret();
+
+        // restoreStack(StackImage*).
+        Label restore = a.new_label();
+        a.bind(restore);
+        a.frstor(x86::ptr(amd64::hostArgument(0)));
+        a.ret();
+
         void* base = nullptr;
         if (errors.Failed)
         {
@@ -534,6 +550,8 @@ namespace bjit
         stubs.m_LoadStack = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(load);
         stubs.m_HomeStack = reinterpret_cast<StackFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(home));
         stubs.m_SnapshotStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(snapshot));
+        stubs.m_SetAsideStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(aside));
+        stubs.m_RestoreStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(restore));
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }

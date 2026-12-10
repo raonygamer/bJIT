@@ -158,6 +158,13 @@ function(bjit_configure_library target)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        # On amd64, bJIT's own code keeps off the x87, which holds the guest's stack
+        # through the handlers lowered code calls and the dispatcher's own code. GCC
+        # computes some float and double functions there, fmod and remainder among them,
+        # unless told not to; the check below finds any other after the build.
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(${target} PRIVATE -mno-fancy-math-387)
+        endif()
     endif()
 endfunction()
 
@@ -186,4 +193,20 @@ if(BJIT_BUILD_SHARED)
         # Keep the static dependencies out of the exported symbol table.
         target_link_options(bJITShared PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:--no-undefined")
     endif()
+endif()
+
+# bjit_check_x87: on amd64, the built library, with what it links statically, has no x87
+# instruction but in functions of long double, which bJIT never computes with. MSVC never
+# emits one for amd64.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND NOT MSVC AND CMAKE_HOST_UNIX AND CMAKE_OBJDUMP)
+    if(BJIT_BUILD_SHARED)
+        set(BJIT_X87_CHECKED bJITShared)
+    else()
+        set(BJIT_X87_CHECKED bJIT)
+    endif()
+    add_custom_command(TARGET ${BJIT_X87_CHECKED} POST_BUILD
+        COMMAND sh "${CMAKE_CURRENT_LIST_DIR}/../tools/check-x87.sh" "${CMAKE_OBJDUMP}" "$<TARGET_FILE:${BJIT_X87_CHECKED}>"
+        COMMENT "Checking that bJIT leaves the x87 alone"
+        VERBATIM
+    )
 endif()

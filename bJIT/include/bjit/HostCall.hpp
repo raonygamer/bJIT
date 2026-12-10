@@ -22,15 +22,30 @@ namespace bjit
         Fastcall
     };
 
-    // What a host function declares it leaves alone, through everything it calls, which
-    // spares its calls keeping it from the function. LeavesX87: the x87's registers, stack
-    // and control and status words, which a call then leaves the guest's in the host's as
-    // translated code has them, where storing and loading them costs more than most
-    // calls. A debug build compares the whole x87 state around every such call, and stops
-    // the thread where it changed.
+    // What host code, a host function or a hook, does with the x87, through everything it
+    // calls: how its calls keep the guest's x87 stack from it, where translated code has
+    // that in the host's. Where one call runs several, as a function's hooks, it is kept
+    // from them as from the one that does most: in this order, the last most.
+    enum class X87Use : std::uint8_t
+    {
+        // None of it: its registers, stack, and control and status words. The guest's
+        // stack stays in the host's through the call, which costs nothing. A debug build
+        // compares the whole x87 state around every such call, and stops the thread where
+        // it changed.
+        Leaves,
+        // Any host code: the host's x87 state is set aside whole around the call, with the
+        // x87 left empty for it, and put back as it was. Code that leaves the x87 alone
+        // pays for this where it does not declare Leaves; code that uses it is safe.
+        Arbitrary,
+        // The guest's x87 state in the thread's context: its stack is stored there before
+        // the call and loaded from there after, so that the call reads and changes it.
+        Guest
+    };
+
+    // What a host function or a hook declares of itself.
     struct HostTraits
     {
-        bool LeavesX87 = false;
+        X87Use X87 = X87Use::Arbitrary;
     };
 
     // The guest's general purpose registers, in i386 encoding order.

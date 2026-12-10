@@ -88,13 +88,16 @@ namespace bjit::lower
                 storeStatus(source, target, index);
             }
             const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
-            // A part that is moved is the host's floating-point stack, which the
-            // convention lets a function change and has it find empty: one that only
-            // computes integers has no code that touches it, and leaves it where it is.
-            const bool floats = effects != 0 || !computesIntegers(source, index);
+            // A part that is moved is the host's floating-point stack, which no handler
+            // touches: bJIT's code is built without the x87 (see its CMakeLists), and the
+            // library functions it calls use none. It is in the context only for one that
+            // names its slots, and stays where it is through the others, a fault in guest
+            // memory among them, which leaves it in the host's as FloatStackHome says.
+            const bil::SlotArray* stack = stackOf(source.Code, host);
+            const bool floats = stack != nullptr && namesStack(operation, *stack);
             const auto leaves = [&](std::size_t part)
             {
-                return effects != 0 || (edge.Moved[part] ? floats : edge.Changed[part]) || (controls && isControl(host.Homes[part].Register));
+                return (edge.Moved[part] ? floats : effects != 0 || edge.Changed[part]) || (controls && isControl(host.Homes[part].Register));
             };
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {

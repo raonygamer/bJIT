@@ -454,17 +454,29 @@ which are not defaults yet. With both: x87 3.78 to 1.08 ns (-71%), release, lowe
 median of three; what they cost is the stack's store and load, about 70 ns, wherever
 host code runs:
 
-- A host function, binding or hook, may declare it leaves the x87 alone
-  (HostTraits::LeavesX87, through everything it calls): a call to it, and a loop of guest
-  code it runs, leave the guest's stack in the host's. A debug build compares the whole
-  x87 state around every such call and stops the thread where it changed. With the
-  benchmark's bindings declared: call host binding +1%, hookFunction +1%, hookReturn +2%
-  (from +598%, +595% and +166% undeclared).
-- Still paid: instruction hooks, whose stub stores the stack so that a hook may call
-  guest code (+77%), and a host's call into guest code that ends its loop (the macro
-  program, a host call a root: +9%).
-- Before they are defaults: bKRNL's exports and bRunner's replaced libraries declare
-  what leaves the x87 alone.
+- Host code, a binding or a hook, declares what it does with the x87 (HostTraits::X87,
+  an X87Use, through everything it calls), and the dispatcher keeps the guest's stack from
+  it accordingly. Leaves: the stack stays in the host's, and a debug build compares the
+  whole x87 state around the call. Arbitrary, the default: the host's x87 state is set
+  aside raw (FNSAVE, FRSTOR) around the call, so that any host code is safe, a mod's
+  among it; a guest call it makes gets the stack back raw, and the host code's own x87
+  state is set aside meanwhile, never converted. Guest: the stack is stored into the
+  context for code that reads it there; directly translated code keeps the condition
+  codes in the host's x87 alone, so the thread stops there instead.
+- Handlers leave the x87 alone, so a generic call stores the stack only where its
+  operation names the stack's slots. Proven at build time: GCC builds bJIT with
+  -mno-fancy-math-387, and tools/check-x87.sh fails the build where the library has an
+  x87 instruction outside a function of long double. It found GCC's FPREM loops for fmod
+  and remainder in the FRem handlers, which compute through Float80 now. A fault in guest
+  memory in a handler leaves the stack where it was: the POSIX fault handler goes back to
+  the recovery point past the signal's return, as the Windows one does, which puts back
+  the x87 the handler interrupted.
+- Short benchmark, release, median of three, resident and in place against before: rep
+  movsd 77.8 to 9.1 ns (-88%), hookInstruction 149.4 to 15.5 ns (-90%), hookReturn
+  42.7 to 43.5 ns (+2%), macro 14.02 to 13.09 ms a pass (-7%). Direct's declared hooks
+  86.6 to 15.3 ns (-82%), as its hook stub no longer saves the x87 itself.
+- Before Resident and InPlace are defaults: bKRNL's exports and bRunner's replaced
+  libraries declare Leaves where they leave the x87 alone, which spares them the raw save.
 
 ## 6. The rest
 

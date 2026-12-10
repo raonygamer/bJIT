@@ -151,9 +151,43 @@ namespace bjit
         // Clears what translated code left pending, for the loop to go on at EIP.
         std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
+
+        // How a host call keeps the guest's x87 stack from its host code, as that declares:
+        // see X87Use. Where the stack is in the host's, it stays there for code that leaves
+        // the x87 alone; it is set aside raw, in Guest, for code that may use the x87, and
+        // put back after; and it is stored into the context for code that reads it there.
+        // A loop nested in the call brings it back into the host's for the guest's code,
+        // and the host code's own x87 state, in Host, aside meanwhile, raw both ways.
+        struct HostX87
+        {
+            X87Use Use = X87Use::Leaves;
+            // The host call that was running before, which only a loop nested in it can be.
+            HostX87* Outer = nullptr;
+            // Whether the guest's stack is in Guest.
+            bool Aside = false;
+            // Whether a nested loop has the host code's own state in Host.
+            bool Nested = false;
+            ExecutionStubTable::StackImage Guest{};
+            ExecutionStubTable::StackImage Host{};
+        };
+
+        // Opens frame for host code that does use with the x87; false, with the thread
+        // stopped, where this mode cannot keep the stack as use asks.
+        bool openHost(HostX87& frame, X87Use use);
+        // Closes it once the host code returned; false where a debug build found the
+        // stack changed by code that declared it leaves the x87 alone.
+        bool closeHost(HostX87& frame);
+        // For a loop nested in the host call outer: the guest's stack back in the host's
+        // where outer set it aside, the host code's own state aside meanwhile; and back
+        // where outer keeps it once the loop ends, or, nested in none, in the context.
+        void resumeStack(HostX87* outer);
+        void returnStack(HostX87* outer);
+        // Whether the guest's x87 stack is in the host's: as FloatStackHome says, and in
+        // the direct translators' code, which has it there throughout, unless set aside.
+        bool stackInHost() const noexcept;
         // Stores the guest's x87 stack into the context where translated code left it in the
-        // host's: before anything but the loop's path back into translated code, which may
-        // use the host's. See FloatStackHome.
+        // host's, or where a host call set it aside: before anything but the loop's path
+        // back into translated code, which may use the host's. See FloatStackHome.
         void homeStack();
         // Debug builds: notes the host's x87 state where control left translated code with
         // the guest's stack in it, and checks that nothing changed it until control goes
@@ -179,9 +213,10 @@ namespace bjit
         std::optional<Address> m_Bypass;
         // The innermost nested loop's escapeESP.
         std::optional<Address> m_EscapeESP;
-        // Whether the host call running is of host functions that all declare they leave
-        // the x87 alone: a loop nested in it leaves the guest's stack where it is.
-        bool m_LeavingX87 = false;
+        // The innermost host call running, which a loop nested in it gives the guest's x87
+        // stack back to as it found it: null in the outermost loop, and in a loop nested in
+        // no host call.
+        HostX87* m_HostX87 = nullptr;
         bil::Interpreter m_Interpreter;
         // Where blocks are checked against a reference.
         std::optional<CoherenceCheck> m_Coherence;

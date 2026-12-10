@@ -19,10 +19,13 @@ namespace bjit
         {
             HookID ID;
             const InstructionHook* Hook;
+            HostTraits Traits;
         };
 
         Address Key;
         std::vector<Entry> Hooks;
+        // What the hooks do with the x87, together: the most any of them does.
+        X87Use X87 = X87Use::Leaves;
     };
 
     // The guest instructions with hooks, which their translations call before running them.
@@ -33,7 +36,7 @@ namespace bjit
     class InstructionHookTable
     {
     public:
-        void add(Address address, HookID id, InstructionHook hook);
+        void add(Address address, HookID id, InstructionHook hook, HostTraits traits);
         // Removes the hook id; returns its address, or nothing where no such hook is set.
         std::optional<Address> remove(HookID id);
 

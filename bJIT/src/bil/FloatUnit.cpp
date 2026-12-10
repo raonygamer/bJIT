@@ -87,12 +87,30 @@ namespace bjit::bil::handlers
             }
         };
 
+        // The remainder of a division, exact in F as in any format, by Float80's: the
+        // library's fmod and remainder compute it on the x87 in places, GCC's inlined as
+        // FPREM loops among them, and bJIT's code keeps off the x87.
+        template <typename F>
+        F remainderOf(F left, F right, bool nearest) noexcept
+        {
+            if constexpr (std::is_same_v<F, float>)
+            {
+                const Float80 result = Float80::remainder(Float80::fromFloat32(std::bit_cast<std::uint32_t>(left)), Float80::fromFloat32(std::bit_cast<std::uint32_t>(right)), nearest);
+                return std::bit_cast<float>(Float80::toFloat32(result));
+            }
+            else
+            {
+                const Float80 result = Float80::remainder(Float80::fromFloat64(std::bit_cast<std::uint64_t>(left)), Float80::fromFloat64(std::bit_cast<std::uint64_t>(right)), nearest);
+                return std::bit_cast<double>(Float80::toFloat64(result));
+            }
+        }
+
         struct FRem
         {
             template <typename F>
             static F apply(F left, F right) noexcept
             {
-                return std::fmod(left, right);
+                return remainderOf(left, right, false);
             }
         };
 
@@ -101,7 +119,7 @@ namespace bjit::bil::handlers
             template <typename F>
             static F apply(F left, F right) noexcept
             {
-                return std::remainder(left, right);
+                return remainderOf(left, right, true);
             }
         };
 

@@ -17,11 +17,14 @@ namespace bjit
 
     // Where the guest's x87 stack is while translated code that carries it in the host's
     // (EdgeStack::Carried) does not run: in the context's FPR, FPUTop and FPUTags, or still
-    // in the host's own, as at that code's edges. The stubs' thunks keep it.
+    // in the host's own, as at that code's edges. The stubs' thunks keep it. Aside: in the
+    // image the dispatcher set the host's state aside in, for host code that may use the
+    // x87, as the stubs never find it.
     enum class StackHome : std::uint8_t
     {
         Context,
-        Host
+        Host,
+        Aside
     };
 
     // The state of one guest thread while it is not running translated code. Translated code

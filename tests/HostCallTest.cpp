@@ -93,7 +93,7 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
             {
                 frame.returns(7);
-            }, CallingConvention::Stdcall, 0, HostTraits{ .LeavesX87 = true }));
+            }, CallingConvention::Stdcall, 0, HostTraits{ .X87 = X87Use::Leaves }));
             const auto stop = run(recompiler);
             if (!stop)
             {
@@ -121,7 +121,7 @@ namespace bjit::tests
             {
                 static_cast<void>(frame.callOriginal());
                 static_cast<void>(frame.callOriginal());
-            }, CallingConvention::Cdecl, 0, HostTraits{ .LeavesX87 = true }));
+            }, CallingConvention::Cdecl, 0, HostTraits{ .X87 = X87Use::Leaves }));
             const auto stop = run(recompiler);
             if (!stop)
             {
@@ -141,11 +141,114 @@ namespace bjit::tests
                 // The stack as it was, but the last instruction's address the x87 keeps.
                 asm volatile("fld1\n\tfstp %%st(0)" ::: "st");
                 frame.returns(7);
-            }, CallingConvention::Stdcall, 0, HostTraits{ .LeavesX87 = true }));
+            }, CallingConvention::Stdcall, 0, HostTraits{ .X87 = X87Use::Leaves }));
+            // Where the guest's stack is in the host's: in directly translated code, and in
+            // lowered code that keeps it there.
             const bool resident = executionMode() == ExecutionMode::Lowered && (loweringOptimizations() & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
+            const bool held = resident || executionMode() == ExecutionMode::Translated;
             // Run outside the checksums: its end is the mode's.
             const auto stop = recompiler.run();
-            BJIT_CHECK(stop.has_value() != resident);
+            BJIT_CHECK(stop.has_value() != held);
+            BJIT_CHECK(!stop || stop->Registers.EBX == 2);
+        });
+#endif
+
+#if defined(__x86_64__)
+        // Fills the x87's whole stack and empties it again: where it did not find it empty,
+        // the stack overflows, and what was in it is lost.
+        void fillX87()
+        {
+            asm volatile(
+                "fld1\n\tfld1\n\tfld1\n\tfld1\n\tfld1\n\tfld1\n\tfld1\n\tfld1\n\t"
+                "fstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\t"
+                "fstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)\n\tfstp %%st(0)"
+                ::: "st", "st(1)", "st(2)", "st(3)", "st(4)", "st(5)", "st(6)", "st(7)");
+        }
+
+        const TestCase s_ArbitraryX87("A host function that declares nothing of the x87 finds it empty, and has the guest's x87 stack kept across its call", []
+        {
+            Recompiler recompiler = loadCode(s_StackAcrossCall);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                fillX87();
+                frame.returns(7);
+            }, CallingConvention::Stdcall, 0));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 2);
+        });
+
+        const TestCase s_ArbitraryX87Hook("An instruction hook that declares nothing of the x87 finds it empty, with the guest's stack live there", []
+        {
+            Recompiler recompiler = loadCode(s_StackAcrossCall);
+            // At faddp, with two values on the guest's stack.
+            static_cast<void>(recompiler.hookManager().hookInstruction(SyntheticXBE::TextAddress + 4, [](InstructionContext&)
+            {
+                fillX87();
+            }));
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                frame.returns(7);
+            }, CallingConvention::Stdcall, 0, HostTraits{ .X87 = X87Use::Leaves }));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 2);
+        });
+
+        const TestCase s_ArbitraryX87Nested("A hook that declares nothing of the x87 runs the guest's function with the guest's stack, and finds its own x87 as it left it", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xD9, 0xE8,                   // fld1
+                0xE8, 0x08, 0x00, 0x00, 0x00, // call the function, 8 bytes on
+                0xDE, 0xC1,                   // faddp st1, st0
+                0x50,                         // push eax
+                0xDB, 0x1C, 0x24,             // fistp [esp]
+                0x5B,                         // pop ebx
+                0xC3,                         // ret
+                0xD9, 0xE8,                   // fld1
+                0xD9, 0xE8,                   // fld1
+                0xDE, 0xC1,                   // faddp st1, st0
+                0xC3,                         // ret
+            };
+            Recompiler recompiler = loadCode(code);
+            static_cast<void>(recompiler.hookManager().hookFunction(SyntheticXBE::TextAddress + 15, [](CallFrame& frame)
+            {
+                // One of its own on the x87 across the guest's call, as host code may keep.
+                double kept = 0;
+                asm volatile("fld1\n\tfadd %%st(0), %%st(0)" ::: "st");
+                static_cast<void>(frame.callOriginal());
+                asm volatile("fstpl %0" : "=m"(kept) :: "st");
+                BJIT_CHECK(kept == 2.0);
+                fillX87();
+            }, CallingConvention::Cdecl, 0));
+            const auto stop = run(recompiler);
+            if (!stop)
+            {
+                return;
+            }
+            // 1 below, and the function's 2.
+            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Registers.EBX == 3);
+        });
+
+        const TestCase s_GuestX87("Host code that reads the guest's x87 state finds its stack in the context, and stops the thread where the mode has none there", []
+        {
+            Recompiler recompiler = loadCode(s_StackAcrossCall);
+            BJIT_CHECK(recompiler.bindKernelExport(1, [](CallFrame& frame)
+            {
+                frame.returns(7);
+            }, CallingConvention::Stdcall, 0, HostTraits{ .X87 = X87Use::Guest }));
+            // Run outside the checksums: its end is the mode's.
+            const auto stop = recompiler.run();
+            BJIT_CHECK(stop.has_value() != (executionMode() == ExecutionMode::Translated));
             BJIT_CHECK(!stop || stop->Registers.EBX == 2);
         });
 #endif

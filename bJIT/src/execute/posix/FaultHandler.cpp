@@ -45,6 +45,15 @@ namespace bjit
         {
             return static_cast<std::uintptr_t>(machine.uc_mcontext.regs[27]);
         }
+
+        // X0, a function's first argument.
+        std::uintptr_t& argumentRegister(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.regs[0]);
+        }
+
+        // Where a function the handler resumes in starts: aligned, as a call leaves it.
+        constexpr std::uintptr_t CallAlignment = 0;
 #else
         constexpr std::uintptr_t SentinelFrame = 8;
 
@@ -63,7 +72,35 @@ namespace bjit
         {
             return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[REG_R15]);
         }
+
+        // RDI, a function's first argument.
+        std::uintptr_t& argumentRegister(ucontext_t& machine)
+        {
+            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RDI]);
+        }
+
+        // Where a function the handler resumes in starts: 8 below a 16-byte boundary, as a
+        // call's return frame leaves it.
+        constexpr std::uintptr_t CallAlignment = 8;
 #endif
+
+        // The stack a function that the handler resumes in is entered with, below at:
+        // past the interrupted code's red zone, with room for what it calls.
+        constexpr std::uintptr_t ResumeFrame = 256;
+
+        std::uintptr_t resumeStack(std::uintptr_t at) noexcept
+        {
+            return ((at - ResumeFrame) & ~std::uintptr_t{ 15 }) - CallAlignment;
+        }
+
+        // Back to where the recovery was armed, from the thread itself, past the signal's
+        // delivery: the signal's return has put back the floating-point state the
+        // interrupted code had, the guest's x87 stack among it where that was in the
+        // host's, which leaving the handler by longjmp would not.
+        [[noreturn]] void jumpBack(FaultRecovery* recovery)
+        {
+            std::longjmp(recovery->Point, 1);
+        }
 
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;
@@ -115,9 +152,9 @@ namespace bjit
                 programCounter(machine) = site->How == FaultSite::Resume::Landing ? site->Landing : reinterpret_cast<std::uintptr_t>(s_ExitStub);
                 return;
             }
-            // The interpreter's access to guest memory: back to where it was armed. The signal
-            // is not blocked in the handler (SA_NODEFER), so leaving it by longjmp leaves the
-            // mask as it was. Not from lowered code, whose own accesses have their landings.
+            // The interpreter's access to guest memory, or that of a handler lowered code
+            // called: back to where it was armed. Not from lowered code, whose own accesses
+            // have their landings.
             FaultRecovery* recovery = FaultRecovery::current();
             const auto faulted = reinterpret_cast<std::uintptr_t>(info->si_addr);
             if (!site && recovery && recovery->Armed && (signal == SIGSEGV || signal == SIGBUS) && faulted - GuestSpace::base() <= UINT32_MAX)
@@ -125,7 +162,10 @@ namespace bjit
                 recovery->Armed = false;
                 recovery->Kind = FaultKind::AccessViolation;
                 recovery->FaultAddress = static_cast<Address>(faulted - GuestSpace::base());
-                std::longjmp(recovery->Point, 1);
+                argumentRegister(machine) = reinterpret_cast<std::uintptr_t>(recovery);
+                stackPointer(machine) = resumeStack(stackPointer(machine));
+                programCounter(machine) = reinterpret_cast<std::uintptr_t>(&jumpBack);
+                return;
             }
             // Not translated code: hand the signal on as if bJIT were not there.
             for (std::size_t i = 0; i < s_Signals.size(); i++)

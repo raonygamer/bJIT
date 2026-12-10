@@ -2651,14 +2651,13 @@ namespace bjit::tests
             {
                 BJIT_CHECK(std::ranges::none_of(through->Code.Instructions, movesStack));
             }
-            // By handlers that touch guest state, it is in the context for each, and in
-            // the host's again after each the block goes on from.
+            // By handlers, which leave the x87 alone, it stays where it is too: those that
+            // touch guest state but not the stack's slots find it in the host's.
             const auto handled = cover(sample.source(), {}, passed, {});
             BJIT_CHECK(handled && verify(handled->Code, host));
             if (handled)
             {
-                const auto first = std::ranges::find_if(handled->Code.Instructions, movesStack);
-                BJIT_CHECK(first != handled->Code.Instructions.end() && isStore(*first));
+                BJIT_CHECK(std::ranges::none_of(handled->Code.Instructions, movesStack));
             }
 
             // One that writes the stack's top touches it: stored before anything else of
