@@ -91,6 +91,9 @@ namespace bjit::lower
         // Whether a guest call is the host's, and its return the host's return,
         // ExitCode::Call, CallIndirect and Return; else each is an exit as a jump's.
         bool Calls = false;
+        // Whether a fault's landing stores the host's flags as it finds them, where the
+        // context's status is stale, LoweringOptimization::Found; else the status there.
+        bool Found = false;
         // The guest's status flags where the next instruction goes, and the offset of
         // their slot's home in the context: NoSlot where the layout has no such slot.
         StatusHeld& Status;
@@ -123,16 +126,19 @@ namespace bjit::lower
     // context from where it is at the access, and the fault the thread's stop. Where the
     // status flags are a register's there, the access needs the host's flags to be it,
     // and the landing stores those it finds.
+    // Found, the landing stores the host's flags as it finds them where the context's are
+    // stale, and has no flags register of its own.
     inline std::uint32_t landingOf(CoverTarget& target)
     {
+        const StatusHeld status = target.Found ? StatusHeld{ .Flags = NoRegister, .Stale = target.Status.Stale } : target.Status;
         for (const Landing& landing : target.Landings)
         {
-            if (landing.Held == target.Held && landing.Status == target.Status)
+            if (landing.Held == target.Held && landing.Status == status)
             {
                 return landing.Label;
             }
         }
-        target.Landings.push_back({ .Held = target.Held, .Status = target.Status, .Label = target.Out.label() });
+        target.Landings.push_back({ .Held = target.Held, .Status = status, .Label = target.Out.label() });
         return target.Landings.back().Label;
     }
 

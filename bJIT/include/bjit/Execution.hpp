@@ -180,11 +180,17 @@ namespace bjit
         // return is to it. Without it, a call is a linked jump, and a return finds its
         // block as any computed address's is found.
         Calls = 1u << 16,
+        // A fault stops its thread with the guest's state as it is found: where the
+        // status flags the context has are stale there, they become the host's flags as
+        // the access found them, so no access needs the guest's own standing, nor the
+        // block to keep those it was entered with for its accesses. Without it, an
+        // access has the status standing in the host's flags, restored where needed.
+        Found = 1u << 17,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

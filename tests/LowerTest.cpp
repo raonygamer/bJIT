@@ -3256,7 +3256,7 @@ namespace bjit::tests
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
-            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
+            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, false);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -3264,6 +3264,17 @@ namespace bjit::tests
             }
             BJIT_CHECK(verify(lowered->Code, host, BlockStage::Placed));
             const std::string text = print(lowered->Code, host);
+            // Found, the landing stores the host's flags as it finds them: it restores
+            // none, and the block keeps none it was entered with.
+            const auto found = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
+            BJIT_CHECK(found && verify(found->Code, host, BlockStage::Placed));
+            if (found)
+            {
+                const std::string foundText = print(found->Code, host);
+                const std::size_t foundLanding = foundText.find("L0:\n");
+                BJIT_CHECK(foundLanding != std::string::npos && foundText.find(" = enterflags\n  readflags.64 r8 by ", foundLanding) != std::string::npos);
+                BJIT_CHECK(text.find(" = enterflags\n", text.find("L0:\n")) == std::string::npos);
+            }
             BJIT_CHECK(text.find("  copy r10, s1\n  mov.32 r8, guest[r10]:4 faults L0\n  copy s2, r8\n") != std::string::npos);
             BJIT_CHECK(text.find(linkedExit(0x12000, leaving(0)) + "L0:\n") != std::string::npos);
             const std::size_t landing = text.find("L0:\n");

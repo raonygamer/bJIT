@@ -518,7 +518,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -566,7 +566,7 @@ namespace bjit::lower
                 status = { .Flags = entered, .Stale = true };
             }
         }
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Status = status, .StatusOffset = statusOffset };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Found = found, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
@@ -648,10 +648,16 @@ namespace bjit::lower
             out.bind(landing.Label);
             // The status flags are the landing's own: where every access that goes there
             // has them standing, the host's flags are them, and Settle restores them
-            // where one has not.
+            // where one has not. Found, the host's flags as the access left them.
             if (landing.Status.Stale)
             {
-                host.StoreStatus(out, statusOffset, landing.Status.Flags, NoOperation);
+                std::uint32_t flags = landing.Status.Flags;
+                if (found)
+                {
+                    flags = out.add(bil::Type::Flags);
+                    out.leaving(flags, host.EnterFlags, 0, {});
+                }
+                host.StoreStatus(out, statusOffset, flags, NoOperation);
             }
             bring(out, host, boundary, landing.Held, boundary.Dispatched);
             out.exit(ExitCode::Stopped, ExitCondition::Always);

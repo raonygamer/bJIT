@@ -292,6 +292,19 @@ linked jump. Where it went otherwise than planned:
   the host keeps SF, ZF, AF and PF from the flags before, which the interpreter takes as
   zero, so it stays with the interpreter until its flags take the ones before. The
   macro program, release, lowered, three runs each: 24.9 to 17.2 ms a pass (-31%).
+- A fault stops its thread with the state as found (bil-proposal.md), so a landing whose
+  status is stale stores the host's flags as the access found them
+  (LoweringOptimization::Found, `--without=found` for the status standing at every
+  access). Magnum already drops status writes before an access that may fault, so the
+  landing had the block's entry flags, which every block with such an access read at
+  entry (LAHF and its sequence) and kept in a slot. Release, lowered, median of three:
+
+  | kernel | without | with | change |
+  |---|---|---|---|
+  | memory random 16 MB | 1.79 | 1.12 | -37% |
+  | hookInstruction loop | 119.6 | 83.9 | -30% |
+  | macro, ms a pass | 17.18 | 16.52 | -4% |
+  | others | | | within ±3% |
 
 ## 2. Calls and returns
 
