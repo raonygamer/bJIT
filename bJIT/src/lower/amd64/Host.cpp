@@ -288,6 +288,8 @@ namespace bjit::lower::amd64
             { "fsqrt entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "frndint entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
             { "fucomi entry", 2, { RW, R }, { 0, 8 }, Writes, { Reg, Imm }, false, { Stack } },
+            { "fcom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
+            { "ficom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
             { "fnstsw entry to", 2, { RW, W }, { 0, 32 }, Leaves, { Reg, Reg }, false, { Stack, General } },
             { "fst entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "fnstsw entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },

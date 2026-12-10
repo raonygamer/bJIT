@@ -412,6 +412,8 @@ namespace bjit::lower::amd64
                 {
                     table[code] = &EntryExchange::readInteger;
                 }
+                table[codeOf(Code::CompareEntryOfFloat)] = &EntryExchange::readFloat;
+                table[codeOf(Code::CompareEntryOfInteger)] = &EntryExchange::readInteger;
                 return table;
             }
 

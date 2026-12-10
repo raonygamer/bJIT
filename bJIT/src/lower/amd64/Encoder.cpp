@@ -253,6 +253,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFsqrt,
             x86::Inst::kIdFrndint,
             x86::Inst::kIdFucomi,
+            x86::Inst::kIdFcom,
+            x86::Inst::kIdFicom,
             x86::Inst::kIdNone,
             x86::Inst::kIdFst,
             x86::Inst::kIdFnstsw,

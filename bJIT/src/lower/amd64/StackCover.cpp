@@ -344,7 +344,8 @@ namespace bjit::lower::amd64
                 return idiom;
             }
 
-            // Two entries compared, one of them the top, as they are at index.
+            // Two entries compared, one of them the top, as they are at index; or the
+            // top, first, and what the x87 takes from memory.
             std::optional<StackIdiom> compare(std::uint32_t index)
             {
                 const bil::Operation& operation = at(index);
@@ -356,6 +357,17 @@ namespace bjit::lower::amd64
                 }
                 const std::optional<std::uint32_t> first = entryAt(left, index);
                 const std::optional<std::uint32_t> second = entryAt(right, index);
+                if (first == 0u && !second)
+                {
+                    const std::optional<StackIdiom> made = madeOf(right, false);
+                    if (!made)
+                    {
+                        return std::nullopt;
+                    }
+                    take(left);
+                    take(right);
+                    return *made == StackIdiom::ComputeFloat ? StackIdiom::CompareFloat : StackIdiom::CompareInteger;
+                }
                 if (!first || !second || (*first != 0 && *second != 0))
                 {
                     return std::nullopt;

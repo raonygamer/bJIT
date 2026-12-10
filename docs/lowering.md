@@ -47,7 +47,8 @@ or plain decisions with better ones.
   and since 5b-4c an entry's arithmetic with the top, of the top with an f32, an f64 or
   an integer from memory, either way round, the top's sign, square root and rounding,
   and an exchange of the top with an entry, and since 5b-4d a comparison of the top with
-  an entry and a read of the stack's top; any other block is stored as before, and the
+  an entry and a read of the stack's top, and since 5b-4e of the top with memory, by
+  `fcom` or `ficom` and the status word's condition bits; any other block is stored as before, and the
   log's `stack` lines say what refused it.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
@@ -939,7 +940,17 @@ holds after, all of it: the f32's or f64's vector register with the rest zero, t
 status word zero-extended. It has no encoding; Stacking makes it an instruction that
 writes only the slot's bits, and a load that writes the whole register. Where its
 register is not one Stacking can exchange, it stays, and the verifier and the encoder
-refuse it: the block fails, rather than leave the rest of a register or slot stale. A value a push makes an entry of, an f80 made of a
+refuse it: the block fails, rather than leave the rest of a register or slot stale.
+
+A comparison of the top with an entry is `fucomi st(j)`, whose flags are `ucomiss`'s. One
+with memory, the top first, is `fcom` or `ficom` of the slot, which leaves the status
+word's C3, C2 and C0, and `fnstsw` reads them: unordered is all three, less C0, equal C3.
+The x87 has no comparison with memory that leaves no exception where a value is a quiet
+NaN; with the invalid operation masked, the result is the same, and a guest that unmasks
+it has the host's instruction raise it, as its own `fcom` does. Each bIL comparison is
+its own instruction: three of them compare three times.
+
+A value a push makes an entry of, an f80 made of a
 narrower float or an integer, or a constant, is taken by the push as an entry read is:
 it is nowhere, and the push's instruction makes it of what it is made of. So is what is
 computed on an entry, by the write of it: `set[i] = fop(get[i], get[0])` is
@@ -1080,7 +1091,8 @@ translator, warm-up included, and the time to Press Start.
 | 5b-4b | in-place pushes of narrower floats, integers and constants, and the top stored narrower, through Stacking's slot: what BLACK's boot asks for first |
 | 5b-4c | in-place arithmetic of entries and of the top with memory, either way round; the top's sign, square root and rounding; exchanges |
 | 5b-4d | in-place comparisons of the top with an entry, by `fucomi`; the stack's top read from the status word |
-| 5b-4e | in-place comparisons with memory, integer stores, BLACK's last stored blocks but the transcendentals |
+| 5b-4e | in-place comparisons of the top with memory, by `fcom` and `ficom` and the status word |
+| 5b-4f | in-place integer stores; BLACK's last stored blocks but the transcendentals |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |

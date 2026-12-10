@@ -49,6 +49,11 @@ namespace bjit::lower::amd64
         // other, with the top the first operand or the second.
         CompareTopFirst,
         CompareTopSecond,
+        // fcmp of the top, the first operand, and what the x87 takes from memory: an
+        // f32 or an f64 made an f80, or a signed integer of 16 or 32 bits made one. The
+        // status word's condition bits of the two.
+        CompareFloat,
+        CompareInteger,
         // getstate of the stack's top: the host's, which is the guest's, read from
         // the status word.
         ReadTop,

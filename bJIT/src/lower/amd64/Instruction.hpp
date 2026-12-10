@@ -350,6 +350,12 @@ namespace bjit::lower::amd64
         // The flags become those of the top against the entry the immediate operand 1
         // numbers, as CompareFloats' are.
         CompareEntry,
+        // The status word's C3, C2 and C0 become those of the top against operand 1, an
+        // f32 or an f64 of Width bits, or a signed integer of 16 or 32, as the stack's
+        // comparisons leave them, C1 clear; until Stacking has it in memory, a vector or
+        // a general register.
+        CompareEntryOfFloat,
+        CompareEntryOfInteger,
         // The general register operand 1 becomes the status word, whose bits 11 to 13
         // are the top, zero-extended to 32 bits. Stacking makes it
         // StoreEntryStatusToMemory and a load: it has no encoding of its own.

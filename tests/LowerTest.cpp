@@ -2643,7 +2643,7 @@ namespace bjit::tests
                 // How many instructions of the guest's entries the block is, resident.
                 std::size_t Entries;
             };
-            constexpr std::array<Case, 39> CaseTable = { {
+            constexpr std::array<Case, 43> CaseTable = { {
                 // fcomip st0, st1 as the lifter makes it: EFLAGS of the two, then a pop.
                 { [](bil::Builder& b)
             {
@@ -2695,6 +2695,56 @@ namespace bjit::tests
                 b.setState(lift::slots::EDX, b.getState(lift::slots::FPUTop));
             },
                   true, 6 },
+                // fcom m32, then fnstsw: C0, C2 and C3 of the top against an f32.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                const bil::Value top = b.getStateFromTop(Stack, 0);
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control });
+                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, single });
+                b.setState(lift::slots::C0, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, single }), unordered));
+                b.setState(lift::slots::C0 + 2, unordered);
+                b.setState(lift::slots::C0 + 3, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, single }), unordered));
+            },
+                  true, 6 },
+                // fcomp m64 as a less or equal, and ficom of an i16 and an i32.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
+                const bil::Value wide = b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control });
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), wide }));
+                const bil::Value narrow = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode });
+                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), narrow }));
+                const bil::Value integer = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode });
+                b.setState(lift::slots::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 0), integer }));
+                b.popState(Stack, 1);
+            },
+                  true, 7 },
+                // A NaN pushed and compared with an f32, every way.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
+                const bil::Value nan = b.getStateFromTop(Stack, 0);
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control });
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, single }));
+                b.setState(lift::slots::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { nan, single }));
+                b.setState(lift::slots::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { nan, single }));
+                b.setState(lift::slots::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, single }));
+            },
+                  true, 9 },
+                // An f32 first and the top second have no comparison in place: the x87
+                // compares the top with memory, not memory with the top.
+                { [](bil::Builder& b)
+            {
+                const bil::Value control = b.getState(lift::slots::FPUControl);
+                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
+                b.setState(lift::slots::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), b.getStateFromTop(Stack, 0) }));
+            },
+                  false, 0 },
                 // Two entries neither of which is the top have no comparison in place.
                 { [](bil::Builder& b)
             {
