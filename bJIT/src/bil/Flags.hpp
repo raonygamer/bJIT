@@ -166,9 +166,19 @@ namespace bjit::bil
         std::uint32_t Undefined = 0;
     };
 
+    // What the flags a definition leaves unspecified are: as the host's instruction leaves
+    // them where it is an amd64, clear elsewhere; or clear on every host, as expansions
+    // leave them (docs/semantics.md section 7). For the whole process, Host as it starts.
+    enum class UnspecifiedFlags : std::uint8_t
+    {
+        Host,
+        Clear
+    };
+
+    void setUnspecifiedFlags(UnspecifiedFlags unspecified) noexcept;
+
     // The flags an operation of kind leaves, of N-bit operands a and b, after previous:
-    // computed by the definitions, unspecified flags as the host leaves them where it is
-    // an amd64, clear elsewhere.
+    // computed by the definitions, unspecified flags as setUnspecifiedFlags chose.
     FlagsValue flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, FlagsValue previous) noexcept;
     std::uint32_t flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept;
 

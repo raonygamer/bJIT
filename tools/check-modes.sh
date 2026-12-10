@@ -10,7 +10,7 @@
 #                                  accesses to guest memory go by; agrees with interpreted too.
 #   generic                        lowered with some of the lowering's optimizations off
 #   plain-conditions               (--without), and coherence: what the lowered modes stand
-#   plain-boundary                 on, which must agree with interpreted as they do. Twelve
+#   plain-boundary                 on, which must agree with interpreted as they do. Thirteen
 #   plain-registers                modes, so that a stage's switches go together: generic is
 #   plain-writes                   without forms; conditions without flags, demand, immediates, fused,
 #                                  schedule and status; boundary without homes, transitions and calls;
@@ -21,6 +21,12 @@
 #                                  resident in lowered + based, plain-boundary and
 #                                  plain-writes, and inplace, which stands on it, in the
 #                                  first and the last of those.
+#   expanded                       lowered with every operation an expansion exists for
+#                                  expanded (--expand-all), and coherence: each expansion
+#                                  against the interpreter's definition, exactly, as the
+#                                  interpreter then leaves the flags a definition does not
+#                                  define clear, as expansions do. Not compared with
+#                                  interpreted, which leaves those as the host does.
 #
 # The directly translated modes are not compared with interpreted: they leave the flags the
 # i386 leaves undefined as the host's instructions do, where bIL defines them.
@@ -56,8 +62,9 @@ declare -A modes=(
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --with=resident --coherence"
     [plain-registers]="--lowered --without=registers --without=stack --without=addresses --without=indexed --without=absolute --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --with=resident --with=inplace --coherence"
+    [expanded]="--lowered --expand-all --coherence"
 )
-order=(default based magnum interpreted lowered coherence lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)
+order=(default based magnum interpreted lowered coherence lowered-based generic plain-conditions plain-boundary plain-registers plain-writes expanded)
 status=0
 
 sums() {

@@ -554,20 +554,30 @@ the definition it expands (bil/Flags.cpp, the interpreter's handlers):
 - Copies and fills, the x87's transcendentals and barriers stay whole everywhere: the
   handler is their form.
 
-An expansion leaves its own values where the definition leaves a value unspecified.
+An expansion leaves the flags its definition leaves unspecified clear: see below.
 
 ### Unspecified values, first
 
-The interpreter takes the unspecified flags from the host's instruction, and coherence
-compares every slot: an expansion that leaves other unspecified values differs. Rather
-than replaying the lowered code's values into the interpreter, which would have the
-lowered block run first and its stores undone, the interpreter keeps each flags value's
-defined bits beside it, from the definitions' Defined, and coherence compares the status
-slot under them. A read of an unspecified flag (a Condition or FlagBit of a bit not
-defined) is reported as its own kind of difference, with the operation that left it,
-as section 1 says. The gate's checksums across modes take the registers whole, EFLAGS
-among them: a mode that expands compares them under the same defined bits, which the
-stop then carries.
+The interpreter takes the unspecified flags from the host's instruction on amd64, and
+leaves them clear elsewhere; coherence compares every slot and every store. An expansion
+leaves the flags its definition does not define clear, as the interpreter does on every
+host but amd64; with `LoweringExpansion::All`, the interpreter leaves them clear on amd64
+too (`bil::setUnspecifiedFlags`), so coherence compares each expansion with its
+definition exactly. That costs an expansion little: the shifts' and rotates' CF and OF
+are masked by their counts, and the other kinds' unspecified flags are clear already.
+
+Exactness is what lets coherence see through PUSHF and LAHF: the flags become integer
+bits there, stored to memory or a register, where a mask beside a flags value cannot
+follow without tracking it through every integer operation. Masks were the first plan,
+and the interpreter keeps them still: each flags value's undefined bits beside it, from
+the definitions' Defined, the status slot compared under them, and a read of an
+unspecified flag (a Condition or FlagBit of a bit not defined) logged as its own kind of
+report, with the operation that left it, as section 1 says. A host whose instructions
+leave unspecified flags otherwise than clear, as amd64's, compares under them.
+
+The gate's checksums across modes take EFLAGS whole: the expanded mode is not compared
+with the interpreted one, which leaves those flags as the host does, but checked block by
+block by coherence.
 
 ### Tested on amd64 before aarch64
 
@@ -601,8 +611,14 @@ have before a host needs it.
   whole. `lower::expand` (lower/Expansion.cpp) copies a block with each operation its
   table expands, or with `LoweringExpansion::All` (`setLoweringExpansion`, the tests'
   `--expand-all`) each that has an expansion, rewritten by it; the translator prepares
-  the copy again and lowers it, and the interpreter's block stays as Magnum left it. No
-  expansion exists yet, so no block is copied.
+  the copy again and lowers it, and the interpreter's block stays as Magnum left it.
+- Step 3 is done for flagsof, every kind at every width: lower/Expansion.cpp writes each
+  from bil/Flags.cpp's definition in integer operations, AddCarry and SubBorrow, Extract
+  and PopCount, and selects the flags before where a count of zero keeps them. A unit
+  test runs each kind's flagsof and its expansion in the interpreter over edge and random
+  operands, the unspecified flags clear, and they agree exactly. The gate's thirteenth
+  mode, expanded, lowers the suite with `--expand-all` under coherence; bRunner takes
+  `--lowering-expand-all`.
 
 ### Done when
 

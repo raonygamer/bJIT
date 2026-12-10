@@ -3,6 +3,7 @@
 #include "SyntheticXBE.hpp"
 
 #include "bil/Builder.hpp"
+#include "bil/Flags.hpp"
 #include "bil/Interpreter.hpp"
 #include "bil/Printer.hpp"
 #include "bil/Verifier.hpp"
@@ -14,6 +15,7 @@
 #include "lower/Boundary.hpp"
 #include "lower/Builder.hpp"
 #include "lower/Cover.hpp"
+#include "lower/Expansion.hpp"
 #include "lower/FloatControl.hpp"
 #include "lower/Liveness.hpp"
 #include "lower/Lowering.hpp"
@@ -44,6 +46,8 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <print>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -4594,6 +4598,75 @@ namespace bjit::tests
             const bil::BlockExit fault{ .Kind = bil::ExitKind::Stop, .Target = 0x12000, .Next = 0, .Reason = StopReason::Fault, .Fault = FaultKind::Arithmetic, .Source = 0x11003 };
             leaveAsRecorded(&context, &fault);
             BJIT_CHECK(context.EIP == 0x11003 && context.Stop == StopReason::Fault && context.Fault == FaultKind::Arithmetic && context.FaultAddress == 0);
+        });
+
+        const TestCase s_FlagsExpand("Each flags kind's expansion leaves the flags its definition defines, and the others clear, at every width", []
+        {
+            // As the interpreter has them where the lowering expands every operation.
+            bil::setUnspecifiedFlags(bil::UnspecifiedFlags::Clear);
+            namespace slots = lift::slots;
+            std::mt19937 random(0xF1A6);
+            constexpr std::array<bil::Type, 3> Widths = { bil::Type::I8, bil::Type::I16, bil::Type::I32 };
+            constexpr std::array<std::uint32_t, 8> Edges = { 0, 1, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFFFFFF };
+            const auto operand = [&]
+            {
+                return (random() & 3) == 0 ? Edges[random() % Edges.size()] : static_cast<std::uint32_t>(random());
+            };
+            for (std::size_t kindNumber = 0; kindNumber < bil::FlagsKindCount; kindNumber++)
+            {
+                const auto kind = static_cast<bil::FlagsKind>(kindNumber);
+                const bil::FlagsDefinition& definition = bil::definitionOf(kind);
+                for (const bil::Type width : Widths)
+                {
+                    bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+                    bil::Builder b(block);
+                    b.setSource(0x1000);
+                    const auto data = [&](std::uint32_t slot)
+                    {
+                        const bil::Value value = b.getState(slot);
+                        return width == bil::Type::I32 ? value : b.convert(bil::Opcode::Truncate, width, value);
+                    };
+                    const bil::Value a = data(slots::EAX);
+                    const bil::Value count = data(slots::ECX);
+                    const bil::Value before = b.getState(slots::Status);
+                    const bil::Value flags = definition.DataOperands > 1 ? (definition.TakesFlags ? b.flagsOf(kind, { a, count }, before) : b.flagsOf(kind, { a, count })) : (definition.TakesFlags ? b.flagsOf(kind, { a }, before) : b.flagsOf(kind, { a }));
+                    b.setState(slots::Status, flags);
+                    b.jump(0x2000);
+                    const std::optional<bil::Block> expanded = expand(block, amd64::host(), LoweringExpansion::All);
+                    BJIT_CHECK(expanded);
+                    if (!expanded)
+                    {
+                        continue;
+                    }
+                    auto reference = bil::Interpreter::prepare(block);
+                    auto expansion = bil::Interpreter::prepare(*expanded);
+                    BJIT_CHECK(reference && expansion);
+                    if (!reference || !expansion)
+                    {
+                        std::println(stderr, "{}", expansion ? std::string() : expansion.error().Message);
+                        continue;
+                    }
+                    bil::Interpreter interpreter;
+                    int reported = 0;
+                    for (int run = 0; run < 2000; run++)
+                    {
+                        ThreadContext defined{};
+                        defined.GPR[0] = operand();
+                        defined.GPR[1] = kindNumber >= static_cast<std::size_t>(bil::FlagsKind::ShiftLeft) && kindNumber <= static_cast<std::size_t>(bil::FlagsKind::RotateRight) ? static_cast<std::uint32_t>(random() % 40) : operand();
+                        defined.EFLAGS = 0x2 | (static_cast<std::uint32_t>(random()) & bil::StatusMask);
+                        ThreadContext computed = defined;
+                        interpreter.run(*reference, &defined);
+                        interpreter.run(*expansion, &computed);
+                        const std::uint32_t differing = (defined.EFLAGS ^ computed.EFLAGS) & bil::StatusMask;
+                        BJIT_CHECK(differing == 0);
+                        if (differing != 0 && reported++ < 3)
+                        {
+                            std::println(stderr, "flagsof.{}.{} a {:#x} b {:#x}: defined {:#x} expanded {:#x}, differing {:#x}", definition.Name, bil::typeName(width), computed.GPR[0], computed.GPR[1], defined.EFLAGS, computed.EFLAGS, differing);
+                        }
+                    }
+                }
+            }
+            bil::setUnspecifiedFlags(bil::UnspecifiedFlags::Host);
         });
     }
 }

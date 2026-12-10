@@ -1,11 +1,14 @@
 #include "bil/Flags.hpp"
 
+#include <atomic>
 #include <bit>
 
 namespace bjit::bil
 {
     namespace
     {
+        std::atomic<UnspecifiedFlags> s_Unspecified = UnspecifiedFlags::Host;
+
         std::uint64_t maskOfWidth(unsigned width) noexcept
         {
             return width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
@@ -221,12 +224,17 @@ namespace bjit::bil
         {
             undefined = StatusMask;
         }
-        if (computed.Defined == StatusMask)
+        if (computed.Defined == StatusMask || s_Unspecified.load(std::memory_order_relaxed) == UnspecifiedFlags::Clear)
         {
-            return { computed.Flags, undefined };
+            return { computed.Flags & computed.Defined, undefined };
         }
         const std::uint32_t unspecified = hostFlags(kind, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), previous.Flags) & ~computed.Defined;
         return { (computed.Flags & computed.Defined) | unspecified, undefined };
+    }
+
+    void setUnspecifiedFlags(UnspecifiedFlags unspecified) noexcept
+    {
+        s_Unspecified.store(unspecified, std::memory_order_relaxed);
     }
 
     std::uint32_t flagsOf(FlagsKind kind, Type width, std::uint64_t a, std::uint64_t b, std::uint32_t previous) noexcept

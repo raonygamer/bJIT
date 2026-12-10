@@ -1,5 +1,6 @@
 #include <bjit/Recompiler.hpp>
 
+#include "bil/Flags.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/Dispatcher.hpp"
 #include "execute/ExecutionStubTable.hpp"
@@ -132,6 +133,10 @@ namespace bjit
     void setLoweringExpansion(LoweringExpansion expansion) noexcept
     {
         s_LoweringExpansion.store(expansion, std::memory_order_relaxed);
+        // Expansions leave the flags a definition does not define clear, and on amd64 the
+        // instructions they replace leave them otherwise: the interpreter's, which
+        // coherence compares with, leave them as the expansions do.
+        bil::setUnspecifiedFlags(expansion == LoweringExpansion::All ? bil::UnspecifiedFlags::Clear : bil::UnspecifiedFlags::Host);
     }
 
     LoweringExpansion loweringExpansion() noexcept
