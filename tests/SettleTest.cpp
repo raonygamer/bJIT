@@ -66,7 +66,7 @@ namespace bjit::tests
         // and has kept, tested and made as many; else what is wrong with it.
         std::string settledText(Block block, bool kept, std::uint32_t keeps, std::uint32_t tests, std::uint32_t makes)
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             if (const auto covered = verify(block, host); !covered)
             {
                 return "covered: " + covered.error().Reason;
@@ -178,7 +178,7 @@ namespace bjit::tests
                 "  exit linked 0x00013000\n";
             BJIT_CHECK(settledText(twice, false, 0, 2, 1) == tested);
             // Kept, both read the flags: a jump leaves them.
-            BJIT_CHECK(settledText(twice, true, 2, 0, 0) == print(twice, amd64::host()));
+            BJIT_CHECK(settledText(twice, true, 2, 0, 0) == print(twice, amd64::host(false)));
             // A read of the opposite condition tests the same value, where it is clear.
             twice.Instructions[3].FlagCondition = Equal;
             const std::string eitherWay =
@@ -310,7 +310,7 @@ namespace bjit::tests
             Block block;
             Builder builder(block);
             build(block, builder);
-            const auto verified = verify(block, amd64::host(), stage);
+            const auto verified = verify(block, amd64::host(false), stage);
             return verified ? std::string() : verified.error().Reason;
         }
 
@@ -320,7 +320,7 @@ namespace bjit::tests
             {
                 builder.host(Add, 32, { virtualOperand(value, Access::ReadWrite), immediateOperand(1) });
             };
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             // Covered, a read names what it means; settled, what the flags are.
             BJIT_CHECK(verify(comparing(written), host));
             const auto unsettled = verify(comparing(written), host, BlockStage::Settled);

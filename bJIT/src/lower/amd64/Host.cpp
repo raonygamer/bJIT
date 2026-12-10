@@ -28,7 +28,7 @@ namespace bjit::lower::amd64
         // in the host's only where Boundary says so (EdgeStack::Carried): its registers
         // in the context, with their top and which of them hold a value, FPUTop and
         // FPUTags, which the copies move with them.
-        constexpr std::array<Home, GuestRegisterCount + 8 + 3> makeHomes() noexcept
+        constexpr std::array<Home, GuestRegisterCount + 8 + 3> makeHomes(bool based) noexcept
         {
             static_assert(sizeof(ThreadContext::FPR) == 128);
             std::array<Home, GuestRegisterCount + 8 + 3> homes{};
@@ -37,8 +37,8 @@ namespace bjit::lower::amd64
             {
                 const HostRegister reg = i == ESP ? StackPointer : HostRegister{ RegisterClass::General, static_cast<std::uint8_t>(i) };
                 // ESP's holds it as a pointer, with the guest's base where addressing is
-                // based.
-                homes[count++] = { reg, static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 4, i != ESP };
+                // based: whole without one.
+                homes[count++] = { reg, static_cast<std::uint32_t>(offsetof(ThreadContext, GPR) + i * 4), 4, i != ESP || !based };
             }
             for (std::size_t i = 0; i < 8; i++)
             {
@@ -50,7 +50,8 @@ namespace bjit::lower::amd64
             return homes;
         }
 
-        constexpr auto HomeTable = makeHomes();
+        constexpr auto HomeTable = makeHomes(false);
+        constexpr auto BasedHomeTable = makeHomes(true);
 
         constexpr std::array<std::string_view, 16> GeneralNameTable = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
         constexpr std::array<std::string_view, 16> VectorNameTable = { "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15" };
@@ -444,37 +445,43 @@ namespace bjit::lower::amd64
         constexpr std::array<HostRegister, MaxOperandCount> GeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 10 }, { RegisterClass::General, 11 }, { RegisterClass::General, 13 } } };
         constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 8 }, { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 } } };
 
-        constexpr Host Description{
-            .Name = "amd64",
-            .Instructions = InstructionTable,
-            .Conditions = ConditionNameTable,
-            .MakeValue = &makeValue,
-            .TestValue = &testValue,
-            .ValueSet = conditionOf(Condition::NotEqual),
-            .MakeFlags = &makeFlags,
-            .RestoreFlags = &restoreFlags,
-            .LoadStatus = &loadStatus,
-            .StoreStatus = &storeStatus,
-            .EnterFlags = codeOf(Code::EnterFlags),
-            .LeaveFlags = codeOf(Code::LeaveFlags),
-            .WriteBits = &writeBits,
-            .Opposite = &opposite,
-            .Stack = &stack,
-            .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
-            .CoverStack = &coverStack,
-            .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
-            .Context = Context,
-            .ExitTarget = ExitTarget,
-            .Homes = HomeTable,
-            .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
-            .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
-            .Clobbered = &clobbered,
-            .RegisterName = &registerName
-        };
+        constexpr Host describe(std::span<const Home> homes) noexcept
+        {
+            return {
+                .Name = "amd64",
+                .Instructions = InstructionTable,
+                .Conditions = ConditionNameTable,
+                .MakeValue = &makeValue,
+                .TestValue = &testValue,
+                .ValueSet = conditionOf(Condition::NotEqual),
+                .MakeFlags = &makeFlags,
+                .RestoreFlags = &restoreFlags,
+                .LoadStatus = &loadStatus,
+                .StoreStatus = &storeStatus,
+                .EnterFlags = codeOf(Code::EnterFlags),
+                .LeaveFlags = codeOf(Code::LeaveFlags),
+                .WriteBits = &writeBits,
+                .Opposite = &opposite,
+                .Stack = &stack,
+                .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
+                .CoverStack = &coverStack,
+                .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
+                .Context = Context,
+                .ExitTarget = ExitTarget,
+                .Homes = homes,
+                .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
+                .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
+                .Clobbered = &clobbered,
+                .RegisterName = &registerName
+            };
+        }
+
+        constexpr Host Description = describe(HomeTable);
+        constexpr Host BasedDescription = describe(BasedHomeTable);
     }
 
-    const Host& host() noexcept
+    const Host& host(bool based) noexcept
     {
-        return Description;
+        return based ? BasedDescription : Description;
     }
 }

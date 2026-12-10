@@ -94,7 +94,7 @@ namespace bjit::tests
             Block block;
             Builder builder(block);
             build(block, builder);
-            const auto verified = verify(block, amd64::host());
+            const auto verified = verify(block, amd64::host(false));
             return verified ? std::string() : verified.error().Reason;
         }
 
@@ -124,7 +124,7 @@ namespace bjit::tests
 
             CoverSource source() const
             {
-                return { .Code = Code, .Prepared = Prepared, .Target = amd64::host() };
+                return { .Code = Code, .Prepared = Prepared, .Target = amd64::host(false) };
             }
         };
 
@@ -179,7 +179,7 @@ namespace bjit::tests
             builder.call(Handled, sum, operands, NoOperation);
             builder.call(Handled, std::nullopt, std::array{ sum }, NoOperation);
             builder.exit(ExitCode::Recorded, ExitCondition::Always);
-            BJIT_CHECK(verify(block, amd64::host()));
+            BJIT_CHECK(verify(block, amd64::host(false)));
             constexpr std::string_view expected =
                 "; 0x00011000 hooked\n"
                 "  copy [r15+0x0]:4, rax\n"
@@ -188,7 +188,7 @@ namespace bjit::tests
                 "  v1 = call v0, v0\n"
                 "  call v1\n"
                 "  exit recorded\n";
-            BJIT_CHECK(print(block, amd64::host()) == expected);
+            BJIT_CHECK(print(block, amd64::host(false)) == expected);
         });
 
         const TestCase s_PrintsLandings("A lowered block prints the guest's memory, the landing of what accesses it, and its labels", []
@@ -204,7 +204,7 @@ namespace bjit::tests
             builder.exit(ExitCode::Recorded, ExitCondition::Always);
             builder.bind(landing);
             builder.exit(ExitCode::Stopped, ExitCondition::Always);
-            BJIT_CHECK(verify(block, amd64::host()));
+            BJIT_CHECK(verify(block, amd64::host(false)));
             constexpr std::string_view expected =
                 "  v0 = call\n"
                 "  mov.32 v1, guest[v0]:4 faults L0\n"
@@ -212,7 +212,7 @@ namespace bjit::tests
                 "  exit recorded\n"
                 "L0:\n"
                 "  exit stopped\n";
-            BJIT_CHECK(print(block, amd64::host()) == expected);
+            BJIT_CHECK(print(block, amd64::host(false)) == expected);
         });
 
         const TestCase s_Verifies("The lowering's verifier names what a block breaks", []
@@ -281,7 +281,7 @@ namespace bjit::tests
         const TestCase s_Covers("Cover takes every operation by the generic form, in bIL's order, between the boundary's copies", []
         {
             const Sample sample;
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto covered = cover(sample.source(), sample.Markers, boundary(host), {});
             BJIT_CHECK(covered);
             if (!covered)
@@ -349,26 +349,26 @@ namespace bjit::tests
             forms[static_cast<std::size_t>(bil::Opcode::Const)] = std::span(&Constant, 1);
             // A form is asked only of its opcode's operations.
             forms[static_cast<std::size_t>(bil::Opcode::Add)] = std::span(&Constant, 1);
-            const auto covered = cover(sample.source(), sample.Markers, boundary(amd64::host()), forms);
+            const auto covered = cover(sample.source(), sample.Markers, boundary(amd64::host(false)), forms);
             BJIT_CHECK(covered);
             if (!covered)
             {
                 return;
             }
-            BJIT_CHECK(verify(covered->Code, amd64::host()));
+            BJIT_CHECK(verify(covered->Code, amd64::host(false)));
             BJIT_CHECK(covered->GenericForms == 4);
             BJIT_CHECK(std::ranges::count(covered->Code.Calls, &handle, &GenericCall::Run) == 1);
             // A block whose operations were not all prepared is not covered.
             bil::PreparedBlock fewer = sample.Prepared;
             fewer.Instructions.pop_back();
-            const auto failed = cover({ .Code = sample.Code, .Prepared = fewer, .Target = amd64::host() }, sample.Markers, boundary(amd64::host()), {});
+            const auto failed = cover({ .Code = sample.Code, .Prepared = fewer, .Target = amd64::host(false) }, sample.Markers, boundary(amd64::host(false)), {});
             BJIT_CHECK(!failed && failed.error().Stage == "cover");
         });
 
         const TestCase s_WritesControls("FloatControl loads the host's control values before each call and the last exit", []
         {
             const Sample sample;
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             auto covered = cover(sample.source(), sample.Markers, boundary(host), {});
             BJIT_CHECK(covered);
             if (!covered)
@@ -412,13 +412,13 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Placed));
+            BJIT_CHECK(verify(lowered->Code, amd64::host(false), BlockStage::Placed));
             BJIT_CHECK(lowered->GenericForms == 5);
             // Every virtual register in a spill slot of its own: the three of the sum, and
             // the status bits stored before the first call, read from the flags the block is
             // entered with, which still stand there.
             BJIT_CHECK(lowered->SlotCount == 5);
-            BJIT_CHECK(verify(lowered->Code, amd64::host(), BlockStage::Stacked));
+            BJIT_CHECK(verify(lowered->Code, amd64::host(false), BlockStage::Stacked));
             BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement" && lowered->Stages[5].Stage == "stacking");
             // The texts name each instruction's operation after it; a call's registers are
             // their slots once placed. With every operation a call, nothing is moved, and
@@ -576,8 +576,8 @@ namespace bjit::tests
             const std::uint32_t value = builder.add(bil::Type::I32);
             builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) });
             ended(builder);
-            BJIT_CHECK(verify(block, amd64::host()));
-            const auto placed = verify(block, amd64::host(), BlockStage::Placed);
+            BJIT_CHECK(verify(block, amd64::host(false)));
+            const auto placed = verify(block, amd64::host(false), BlockStage::Placed);
             BJIT_CHECK(!placed && placed.error().Reason == "v0 has no place");
         });
 
@@ -780,7 +780,7 @@ namespace bjit::tests
             {
                 builder.conditional(set, condition, 8, { virtualOperand(value, Access::ReadWrite) });
             }
-            BJIT_CHECK(print(named, amd64::host()) == "  seto.8 v0\n  setno.8 v0\n  setb.8 v0\n  setnb.8 v0\n  sete.8 v0\n  setne.8 v0\n  setbe.8 v0\n  seta.8 v0\n  sets.8 v0\n  setns.8 v0\n  setp.8 v0\n  setnp.8 v0\n  setl.8 v0\n  setnl.8 v0\n  setle.8 v0\n  setg.8 v0\n");
+            BJIT_CHECK(print(named, amd64::host(false)) == "  seto.8 v0\n  setno.8 v0\n  setb.8 v0\n  setnb.8 v0\n  sete.8 v0\n  setne.8 v0\n  setbe.8 v0\n  seta.8 v0\n  sets.8 v0\n  setns.8 v0\n  setp.8 v0\n  setnp.8 v0\n  setl.8 v0\n  setnl.8 v0\n  setle.8 v0\n  setg.8 v0\n");
         });
 
         const TestCase s_VerifiesJumps("The lowering's verifier holds an instruction that jumps to a label after it, of its own kind", []
@@ -874,7 +874,7 @@ namespace bjit::tests
             jumpsThere(builder, value, label);
             builder.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
             leaves(builder, value, label);
-            BJIT_CHECK(verify(block, amd64::host()));
+            BJIT_CHECK(verify(block, amd64::host(false)));
             constexpr std::string_view expected =
                 "  mov.32 v0, 0x0\n"
                 "  test.32 v0, v0\n"
@@ -882,14 +882,14 @@ namespace bjit::tests
                 "  exit linked 0x00012000\n"
                 "L0:\n"
                 "  exit linked 0x00012000\n";
-            BJIT_CHECK(print(block, amd64::host()) == expected);
+            BJIT_CHECK(print(block, amd64::host(false)) == expected);
         });
 
         // How a block ends where it jumps to target: the homes loaded from the context, in
         // the reverse of their order, the flags last, then the linked exit.
         std::string homesLoaded()
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             std::string text;
             for (std::size_t i = host.Homes.size(); i-- > 0;)
             {
@@ -942,16 +942,16 @@ namespace bjit::tests
         const TestCase s_CoversWithForms("Cover takes the operations amd64 has forms of by them, and the rest by the generic form", []
         {
             const Sample sample;
-            const auto covered = cover(sample.source(), sample.Markers, boundary(amd64::host()), amd64::forms());
+            const auto covered = cover(sample.source(), sample.Markers, boundary(amd64::host(false)), amd64::forms());
             BJIT_CHECK(covered);
             if (!covered)
             {
                 return;
             }
-            BJIT_CHECK(verify(covered->Code, amd64::host()));
+            BJIT_CHECK(verify(covered->Code, amd64::host(false)));
             // Nothing is left to a handler: the jump is a linked exit.
             BJIT_CHECK(covered->GenericForms == 0 && covered->Code.Calls.empty());
-            const std::string text = print(covered->Code, amd64::host());
+            const std::string text = print(covered->Code, amd64::host(false));
             // f0 is the status flags the block is entered with, which the add leaves, a
             // LEA: they are stored before the watched instruction, which may see them, and
             // loaded for the exit after it.
@@ -968,26 +968,26 @@ namespace bjit::tests
         const TestCase s_Places("Placement gives every virtual register a spill slot, and an instruction's operands the host's temporaries", []
         {
             const Sample sample;
-            const auto covered = cover(sample.source(), {}, boundary(amd64::host()), amd64::forms());
+            const auto covered = cover(sample.source(), {}, boundary(amd64::host(false)), amd64::forms());
             BJIT_CHECK(covered);
             if (!covered)
             {
                 return;
             }
             // Settled first: the add, a LEA, leaves the status flags the exit reads.
-            const auto settled = settle(covered->Code, amd64::host(), true);
+            const auto settled = settle(covered->Code, amd64::host(false), true);
             BJIT_CHECK(settled);
             if (!settled)
             {
                 return;
             }
-            const auto placed = place(settled->Code, amd64::host());
+            const auto placed = place(settled->Code, amd64::host(false));
             BJIT_CHECK(placed);
             if (!placed)
             {
                 return;
             }
-            BJIT_CHECK(verify(placed->Code, amd64::host(), BlockStage::Placed));
+            BJIT_CHECK(verify(placed->Code, amd64::host(false), BlockStage::Placed));
             BJIT_CHECK(placed->SlotCount == 4);
             // Read operands loaded before their instruction, each into a temporary of its
             // own, and written ones stored after it.
@@ -1002,11 +1002,11 @@ namespace bjit::tests
                 "  copy s3, r8\n"
                 "  copy r8, s3\n"
                 "  mov.32 [r15+0x0]:4, r8\n";
-            const std::string text = print(placed->Code, amd64::host());
+            const std::string text = print(placed->Code, amd64::host(false));
             // The homes' loads and the linked exit are as Cover left them.
             BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000, leaving(0))));
             // A host without temporaries places no instruction of its own.
-            Host bare = amd64::host();
+            Host bare = amd64::host(false);
             bare.Temporaries = {};
             const auto failed = place(covered->Code, bare);
             BJIT_CHECK(!failed && failed.error().Stage == "placement");
@@ -1022,13 +1022,13 @@ namespace bjit::tests
             builder.host(mov, 64, { memoryOperand(virtualMemory(address, 8, 8), Access::Write), virtualOperand(address, Access::Read) });
             builder.call(Handled, std::nullopt, {}, NoOperation);
             builder.exit(ExitCode::Recorded, ExitCondition::Always);
-            const auto through = place(addressed, amd64::host());
+            const auto through = place(addressed, amd64::host(false));
             BJIT_CHECK(through);
             if (!through)
             {
                 return;
             }
-            BJIT_CHECK(verify(through->Code, amd64::host(), BlockStage::Placed));
+            BJIT_CHECK(verify(through->Code, amd64::host(false), BlockStage::Placed));
             constexpr std::string_view addressedExpected =
                 "  mov.64 r8, r15\n"
                 "  copy s0, r8\n"
@@ -1039,12 +1039,12 @@ namespace bjit::tests
                 "  mov.64 [r8+0x8]:8, r8\n"
                 "  call\n"
                 "  exit recorded\n";
-            BJIT_CHECK(print(through->Code, amd64::host()) == addressedExpected);
+            BJIT_CHECK(print(through->Code, amd64::host(false)) == addressedExpected);
         });
 
         const TestCase s_Stacks("Stacking pushes the x87 values an instruction reads from their slots, in their order, and pops the one it writes into its own", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             Block block;
             Builder builder(block);
             const std::uint32_t left = builder.add(bil::Type::F80);
@@ -1111,7 +1111,7 @@ namespace bjit::tests
         const TestCase s_StacksKept("Stacking keeps an x87 value on the stack from the instruction that makes it to those that read it, and has it in its slot where a hook may run or a call reads it", []
         {
             using amd64::Code;
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             // The difference of two values, its square, and across a marker the square's
             // root, which a call reads.
             const auto stackedWith = [&](bool hooked) -> std::optional<std::vector<Code>>
@@ -1423,7 +1423,7 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // A lane that is not the lowest is brought there; the lowest is the register.
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](const bil::Block& block) -> std::string
             {
                 const auto prepared = bil::Interpreter::prepare(block);
@@ -1892,7 +1892,7 @@ namespace bjit::tests
                 }
             }
             BJIT_CHECK(failures == 0);
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const bil::Block product = blockOf(bil::Opcode::VFMul);
             const auto prepared = bil::Interpreter::prepare(product);
             BJIT_CHECK(prepared.has_value());
@@ -2206,7 +2206,7 @@ namespace bjit::tests
             }
             // An i32's is the one instruction; an i8's has its count cut to three bits,
             // and where its sign is kept, the value sign-extended before.
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](bil::Opcode code, bil::Type type) -> std::string
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -2405,7 +2405,7 @@ namespace bjit::tests
 
         const TestCase s_DefersBits("Cover writes the bits of one byte of the context at once where nothing between may see them, and before what reads the byte", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const Boundary edge = boundary(host, true, true);
             constexpr std::uint16_t And = amd64::codeOf(amd64::Code::And);
             constexpr std::uint16_t Or = amd64::codeOf(amd64::Code::Or);
@@ -2455,7 +2455,7 @@ namespace bjit::tests
 
         const TestCase s_StoresAddresses("A lazy boundary stores an instruction's address only where a handler, a hook or a watch may read it", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const Sample sample;
             const auto stored = [](const Block& block)
             {
@@ -2505,7 +2505,7 @@ namespace bjit::tests
 
         const TestCase s_KeepsHomes("A resident boundary keeps the general registers in their homes within a block: their slots' forms copy the registers, and a call and the landing have them in the context", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const Boundary edge = boundary(host, true);
             const std::size_t general = static_cast<std::size_t>(std::ranges::count(host.Homes, RegisterClass::General, [](const Home& home)
             {
@@ -2571,7 +2571,7 @@ namespace bjit::tests
 
         const TestCase s_BringsLazily("A lazy boundary brings a part of guest state between its home and the context only where something needs it there", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const Boundary edge = boundary(host, true, true);
             // The copies between a home and the context: stores and loads.
             const auto copies = [](const Block& block) -> std::pair<std::size_t, std::size_t>
@@ -2630,7 +2630,7 @@ namespace bjit::tests
 
         const TestCase s_CarriesStack("The x87 stack is in the host's at a block's edges where the stubs carry it: passed through a block that leaves it alone, and stored within one that touches it", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto part = static_cast<std::size_t>(std::ranges::find_if_not(host.Homes, isCarried) - host.Homes.begin());
             BJIT_CHECK(part < host.Homes.size());
             if (part >= host.Homes.size())
@@ -2691,7 +2691,7 @@ namespace bjit::tests
 
         const TestCase s_ComputesInPlace("A block whose operations of the x87 stack each have an instruction of the host's in place computes on the guest's stack in the host's, and any other stores it", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             BothWays both;
             ThreadContext start = startingState();
             // The four entries from the top hold a value, in registers 5, 6, 7 and 0: a
@@ -3235,7 +3235,7 @@ namespace bjit::tests
             {
                 return;
             }
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
             const auto covered = cover(source, {}, boundary(host), amd64::forms());
             BJIT_CHECK(covered);
@@ -3292,7 +3292,7 @@ namespace bjit::tests
 
         const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages; only an unmarked store folds its address", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](std::uint32_t facts, bool marks, bool addresses = false)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -3399,7 +3399,7 @@ namespace bjit::tests
                 b.jump(0x12000);
                 const auto prepared = bil::Interpreter::prepare(folding);
                 BJIT_CHECK(prepared);
-                const Host& host = amd64::host();
+                const Host& host = amd64::host(false);
                 const auto textOf = [&](bool indexes)
                 {
                     if (!prepared)
@@ -3422,7 +3422,7 @@ namespace bjit::tests
             };
             BJIT_CHECK(formed(both, start, constantLoad(Buffer + 4)));
             {
-                const Host& host = amd64::host();
+                const Host& host = amd64::host(false);
                 const auto textOf = [&](std::uint32_t address, bool absolute)
                 {
                     bil::Block constant{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -3470,7 +3470,7 @@ namespace bjit::tests
             {
                 return;
             }
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms());
             BJIT_CHECK(covered);
             if (!covered)
@@ -3715,7 +3715,7 @@ namespace bjit::tests
 
         const TestCase s_CoversBranches("A branch's form and an exitif's jump over a linked exit where the condition is clear", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](const bil::Block& block) -> std::string
             {
                 const auto prepared = bil::Interpreter::prepare(block);
@@ -3902,7 +3902,7 @@ namespace bjit::tests
                 b.jump(0x12000);
                 return block;
             };
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](const bil::Block& block, bool immediates) -> std::string
             {
                 const auto prepared = bil::Interpreter::prepare(block);
@@ -4048,13 +4048,13 @@ namespace bjit::tests
             BJIT_CHECK(prepared);
             if (prepared)
             {
-                const auto covered = cover({ .Code = rotated, .Prepared = *prepared, .Target = amd64::host() }, {}, boundary(amd64::host()), amd64::forms(), true, false, true, true);
+                const auto covered = cover({ .Code = rotated, .Prepared = *prepared, .Target = amd64::host(false) }, {}, boundary(amd64::host(false)), amd64::forms(), true, false, true, true);
                 BJIT_CHECK(covered);
                 if (!covered)
                 {
                     return;
                 }
-                const std::string text = print(covered->Code, amd64::host());
+                const std::string text = print(covered->Code, amd64::host(false));
                 BJIT_CHECK(text.find("rol passing.32") != std::string::npos && text.find("  rol.32") == std::string::npos);
             }
         });
@@ -4084,7 +4084,7 @@ namespace bjit::tests
                 b.branch(b.condition(0x4, flags), 0x12000, 0x11002);
                 return block;
             };
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const auto textOf = [&](const bil::Block& block, bool fused) -> std::string
             {
                 const auto prepared = bil::Interpreter::prepare(block);
@@ -4128,7 +4128,7 @@ namespace bjit::tests
 
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const Boundary edge = boundary(host);
             // What the block is covered, demanded or plain, and settled kept or plain, with
             // as many reads kept and tested and values made.
@@ -4210,7 +4210,7 @@ namespace bjit::tests
 
         const TestCase s_SchedulesConditions("Schedule has a comparison only a branch reads go right before the branch, past what writes the flags between them", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             // An exclusive or to EBX between the comparison and the branch: its xor writes
             // the flags.
             const bil::Block block = conditionBlock(bil::Opcode::LessSigned, ConditionBetweenTable[3], ConditionReadTable[0]);
@@ -4339,7 +4339,7 @@ namespace bjit::tests
 
         const TestCase s_CoversComputedExits("An indirect branch's form, an indirect call's and a return's copy the address to the host's register for it, then leave by the table, or by the host's call and return; a call's is a linked exit, or the host's call", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             const std::uint16_t mov = amd64::codeOf(amd64::Code::Mov);
             // The exit finds its address where a copy left it, and nothing but copies after.
             const auto violationWith = [&](const std::function<void(Builder&, std::uint32_t)>& before, ExitCondition condition)
@@ -4486,7 +4486,7 @@ namespace bjit::tests
 
         const TestCase s_CoversStops("An exit's form leaves through the dispatcher for its target, and a stop's and a faultif's with the stop the thread's", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             // The exits are always taken, and a stop's record is the block's.
             BJIT_CHECK(violationOf([](Block&, Builder& builder)
             {
@@ -4633,7 +4633,7 @@ namespace bjit::tests
                     const bil::Value flags = definition.DataOperands > 1 ? (definition.TakesFlags ? b.flagsOf(kind, { a, count }, before) : b.flagsOf(kind, { a, count })) : (definition.TakesFlags ? b.flagsOf(kind, { a }, before) : b.flagsOf(kind, { a }));
                     b.setState(slots::Status, flags);
                     b.jump(0x2000);
-                    const std::optional<bil::Block> expanded = expand(block, amd64::host(), LoweringExpansion::All);
+                    const std::optional<bil::Block> expanded = expand(block, amd64::host(false), LoweringExpansion::All);
                     BJIT_CHECK(expanded);
                     if (!expanded)
                     {

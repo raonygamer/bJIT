@@ -35,7 +35,7 @@ namespace bjit::tests
             Block block;
             Builder builder(block);
             build(builder);
-            const Dependence dependence = lower::dependence(block, amd64::host());
+            const Dependence dependence = lower::dependence(block, amd64::host(false));
             std::string text;
             for (std::uint32_t group = 0; group < dependence.groupCount(); group++)
             {

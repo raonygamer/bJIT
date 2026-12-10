@@ -32,12 +32,12 @@ namespace bjit::tests
             Block block;
             Builder builder(block);
             build(builder);
-            return liveness(block, amd64::host());
+            return liveness(block, amd64::host(false));
         }
 
         const TestCase s_Homes("amd64's homes are where the liveness tests take them to be", []
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(false);
             BJIT_CHECK(host.Homes.size() <= Liveness::MaskBits);
             BJIT_CHECK(host.Homes[First].Register == FirstRegister && host.Clobbered(FirstRegister));
             BJIT_CHECK(host.Homes[Kept].Register == KeptRegister && !host.Clobbered(KeptRegister));

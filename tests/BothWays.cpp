@@ -145,7 +145,7 @@ namespace bjit::tests
         const Edge& edge = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0 ? *m_Carried : *m_Kept;
         const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
-        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, false);
+        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, false);
         if (!lowering)
         {
             return std::format("{}: {}", lowering.error().Stage, lowering.error().Reason);

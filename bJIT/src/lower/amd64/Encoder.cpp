@@ -1219,7 +1219,7 @@ namespace bjit::lower::amd64
             // where its encoding does, TopNamedTable.
             Problem entry(const Instruction& instruction)
             {
-                const lower::Host& description = amd64::host();
+                const lower::Host& description = amd64::host(m_Environment.Based);
                 if (instruction.Landing != NoLabel)
                 {
                     return std::format("{} names a landing, and is of no memory of the guest's", nameOf(description, instruction));
@@ -1275,7 +1275,7 @@ namespace bjit::lower::amd64
                 const Operand& operand = instruction.Operands[0];
                 if (instruction.OperandCount != 1 || operand.Kind != OperandKind::Host || operand.Host.Class != RegisterClass::General)
                 {
-                    return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(), instruction));
+                    return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(m_Environment.Based), instruction));
                 }
                 const x86::Gp reg = x86::gpq(operand.Host.Number);
                 if (m_Environment.StatusBytes)
@@ -1349,7 +1349,7 @@ namespace bjit::lower::amd64
 
             Problem host(const Instruction& instruction)
             {
-                const lower::Host& description = amd64::host();
+                const lower::Host& description = amd64::host(m_Environment.Based);
                 if (instruction.Code >= description.Instructions.size() || instruction.OperandCount > MaxOperandCount)
                 {
                     return std::format("instruction {} is not amd64's", instruction.Code);

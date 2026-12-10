@@ -194,7 +194,7 @@ namespace bjit::lower::amd64
             // Room for what an instruction pushes: the stack emptied where it has none.
             void room(std::uint32_t operation)
             {
-                if (m_Stack.size() + MostPushed > host().StackDepth)
+                if (m_Stack.size() + MostPushed > host(false).StackDepth)
                 {
                     flush(m_Index, operation);
                 }

@@ -2045,7 +2045,7 @@ namespace bjit
             return std::unexpected(std::move(lifted.error()));
         }
         mark(lifted->InstructionCount);
-        if (kept && magnum::hasStackOperations(lifted->Code) && !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), m_Optimizations, m_Log))
+        if (kept && magnum::hasStackOperations(lifted->Code) && !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), m_Optimizations, m_Log))
         {
             lifted = liftBlock(entry, decoded, false, magnum::StackOperations::Expanded);
             if (!lifted)
@@ -2065,7 +2065,7 @@ namespace bjit
         };
         // The lowering's own copy, where it expands operations: prepared again, for the
         // generic forms of what its expansions made. The interpreter's stays as it was.
-        const std::optional<bil::Block> expanded = lower::expand(lifted->Code, lower::amd64::host(), m_Expansion);
+        const std::optional<bil::Block> expanded = lower::expand(lifted->Code, lower::amd64::host(m_Based), m_Expansion);
         std::optional<bil::PreparedBlock> reprepared;
         if (expanded)
         {
@@ -2078,7 +2078,7 @@ namespace bjit
         }
         const bil::Block& lowered = expanded ? *expanded : lifted->Code;
         const bil::PreparedBlock& loweredPrepared = reprepared ? *reprepared : lifted->Prepared;
-        auto lowering = lower::lower({ .Code = lowered, .Prepared = loweredPrepared, .Target = lower::amd64::host() }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+        auto lowering = lower::lower({ .Code = lowered, .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
         if (!lowering)
         {
             return failed(lowering.error());

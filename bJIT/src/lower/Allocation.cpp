@@ -403,11 +403,12 @@ namespace bjit::lower
                 });
             }
 
-            // The home the register's value ends in, where the instruction may write the
-            // register there: the last to read it is a copy to a home that may be a
-            // virtual register, Liveness has the home free from the instruction to that
-            // copy, the instruction does not name the home, and no other virtual register
-            // still read is the home.
+            // The home the register's value goes to, where the instruction may write the
+            // register there: the first copy of it after the instruction is to a home
+            // that may be a virtual register, Liveness has the home free from the
+            // instruction to that copy, the instruction does not name the home, and no
+            // other virtual register still read is the home. Read after the copy, it is
+            // read from the home, or where vacate moves it before the home is written.
             std::optional<HostRegister> target(std::uint32_t reg) const
             {
                 const std::uint32_t last = m_Liveness.LastRead[reg];
@@ -415,8 +416,21 @@ namespace bjit::lower
                 {
                     return std::nullopt;
                 }
-                const Instruction& end = m_From.Instructions[last];
-                if (end.Kind != InstructionKind::Copy || end.Operands[0].Kind != OperandKind::Host || end.Operands[1].Kind != OperandKind::Virtual || end.Operands[1].Virtual != reg)
+                std::uint32_t copied = m_Index + 1;
+                for (; copied <= last; copied++)
+                {
+                    const Instruction& read = m_From.Instructions[copied];
+                    if (read.Kind == InstructionKind::Copy && read.Operands[1].Kind == OperandKind::Virtual && read.Operands[1].Virtual == reg)
+                    {
+                        break;
+                    }
+                }
+                if (copied > last)
+                {
+                    return std::nullopt;
+                }
+                const Instruction& end = m_From.Instructions[copied];
+                if (end.Operands[0].Kind != OperandKind::Host)
                 {
                     return std::nullopt;
                 }
@@ -426,7 +440,7 @@ namespace bjit::lower
                     return std::nullopt;
                 }
                 const auto index = static_cast<std::size_t>(std::ranges::find(m_Host.Homes, home, &Home::Register) - m_Host.Homes.begin());
-                if (!m_Liveness.homeFree(index, m_Index, last - 1))
+                if (!m_Liveness.homeFree(index, m_Index, copied - 1))
                 {
                     return std::nullopt;
                 }

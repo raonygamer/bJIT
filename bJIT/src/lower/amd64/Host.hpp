@@ -25,5 +25,8 @@ namespace bjit::lower::amd64
     // there: copied to the context and from it by the stubs' thunks.
     constexpr HostRegister FloatStack{ RegisterClass::FloatStack, 0 };
 
-    const Host& host() noexcept;
+    // The host, as it is with based guest addressing or without: ESP's home holds a
+    // pointer with the guest's base in it, and is read and written by copies only, where
+    // addressing is based.
+    const Host& host(bool based) noexcept;
 }

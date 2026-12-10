@@ -47,9 +47,9 @@ namespace bjit::tests
             std::uint32_t SlotCount = 0;
         };
 
-        Allocated allocated(const std::function<void(Builder&)>& build, bool targeted = true, bool kept = true)
+        Allocated allocated(const std::function<void(Builder&)>& build, bool targeted = true, bool kept = true, bool based = false)
         {
-            const Host& host = amd64::host();
+            const Host& host = amd64::host(based);
             Block block;
             Builder builder(block);
             build(builder);
@@ -116,7 +116,7 @@ namespace bjit::tests
                                      "  exit dispatched 0x00012000\n");
         });
 
-        const TestCase s_ReadsHomes("Allocation has a value copied from a home be the home until the home is written, and ESP's home, which is no value, copied", []
+        const TestCase s_ReadsHomes("Allocation has a value copied from a home be the home until the home is written, and ESP's home copied where it holds a pointer", []
         {
             // Read in the home, and written back to it: no copy of the old value.
             const Allocated read = allocated([](Builder& b)
@@ -172,16 +172,20 @@ namespace bjit::tests
                                        "  copy [r15+0x10]:4, r8\n"
                                        "  exit linked 0x00012000\n");
 
-            const Allocated pointer = allocated([](Builder& b)
+            // With based addressing, ESP's home holds a pointer, which the copy makes the
+            // value; without, the value itself.
+            const auto pointer = [](Builder& b)
             {
                 const std::uint32_t value = b.add(bil::Type::I32);
                 b.copy(virtualOperand(value, Access::Write), hostOperand(amd64::StackPointer, Access::Read));
                 b.copy(field(0x10), virtualOperand(value, Access::Read));
                 b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
-            });
-            BJIT_CHECK(pointer.Text == "  copy r8, r9\n"
-                                       "  copy [r15+0x10]:4, r8\n"
-                                       "  exit dispatched 0x00012000\n");
+            };
+            BJIT_CHECK(allocated(pointer, true, true, true).Text == "  copy r8, r9\n"
+                                                                    "  copy [r15+0x10]:4, r8\n"
+                                                                    "  exit dispatched 0x00012000\n");
+            BJIT_CHECK(allocated(pointer).Text == "  copy [r15+0x10]:4, r9\n"
+                                                  "  exit dispatched 0x00012000\n");
         });
 
         const TestCase s_WritesHomes("Allocation writes a value in the home it ends in where the home is free until then, and in a temporary where it is not or that is switched off", []

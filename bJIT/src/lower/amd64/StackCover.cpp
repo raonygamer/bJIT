@@ -530,7 +530,7 @@ namespace bjit::lower::amd64
 
     std::expected<StackCover, StackRefusal> coverStack(const bil::Block& code, std::span<const Marker> markers)
     {
-        const bil::SlotArray* const stack = stackOf(code, host());
+        const bil::SlotArray* const stack = stackOf(code, host(false));
         if (stack == nullptr)
         {
             return std::unexpected(StackRefusal{ .Operation = NoOperation, .Reason = NoStack });
