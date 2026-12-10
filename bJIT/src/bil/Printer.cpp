@@ -186,6 +186,11 @@ namespace bjit::bil
             typed(operation.DataType);
             std::format_to(out, " {}, {}, {}{}", operand(0), operand(1), orderingName(orderingOf(operation.Auxiliary)), (operation.Auxiliary & ThroughStackPointer) != 0 ? ", stack" : "");
             break;
+        case Shape::CopyMemory:
+        case Shape::FillMemory:
+            typed(operation.DataType);
+            std::format_to(out, " {}, {}, {}, {}", operand(0), operand(1), operand(2), orderingName(orderingOf(operation.Auxiliary)));
+            break;
         case Shape::AtomicRMW:
             typed(operation.DataType);
             std::format_to(out, " {} {}, {}", atomicOperationName(static_cast<AtomicOperation>(operation.Immediate)), operand(0), operand(1));

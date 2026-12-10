@@ -71,6 +71,9 @@ namespace bjit::bil
         void store(Value address, Value value, Ordering ordering, std::uint32_t facts = 0);
         Value atomic(AtomicOperation operation, Value address, Value value);
         Value compareExchange(Value address, Value expected, Value desired);
+        // Elements of type, as many as the i64 count, signed for their direction.
+        void copyMemory(Type type, Value destination, Value source, Value count, Ordering ordering);
+        void fillMemory(Value destination, Value value, Value count, Ordering ordering);
 
         void barrier();
         void faultIf(Value condition, FaultKind kind);

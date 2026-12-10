@@ -289,6 +289,21 @@ namespace bjit::bil
                     return expectType(operand(1), operation.DataType, "the value");
                 }
                 return std::nullopt;
+            case Shape::CopyMemory:
+            case Shape::FillMemory:
+                if (operation.Auxiliary > static_cast<std::uint32_t>(Ordering::Device))
+                {
+                    return std::format("ordering {} is unknown", operation.Auxiliary);
+                }
+                if (auto problem = expectType(operand(0), Type::I32, "the destination"))
+                {
+                    return problem;
+                }
+                if (auto problem = info(operation.Code).Shape == Shape::CopyMemory ? expectType(operand(1), Type::I32, "the source") : expectType(operand(1), operation.DataType, "the value"))
+                {
+                    return problem;
+                }
+                return expectType(operand(2), Type::I64, "the count");
             case Shape::AtomicRMW:
                 if (operation.Immediate >= static_cast<std::uint64_t>(AtomicOperation::Count))
                 {

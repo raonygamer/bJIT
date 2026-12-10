@@ -1,9 +1,12 @@
 #include "lift/i386/GuestLayout.hpp"
 #include "lift/i386/Lifter.hpp"
 
-// MOVS, STOS, LODS, CMPS and SCAS. A repeated one is one element per pass: its block skips
-// it where ECX is zero, moves one element, and goes on at itself while ECX and, for CMPS and
-// SCAS, ZF say to repeat.
+#include <bit>
+
+// MOVS, STOS, LODS, CMPS and SCAS. A repeated MOVS or STOS is one copy or fill of ECX
+// elements, after which ESI and EDI have moved past them and ECX is zero. Any other repeated
+// one is one element per pass: its block skips it where ECX is zero, moves one element, and
+// goes on at itself while ECX and, for CMPS and SCAS, ZF say to repeat.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -15,10 +18,6 @@ namespace bjit::lift
         const ZydisMnemonic mnemonic = instruction().mnemonic;
         const std::uint32_t width = instruction().operand_width;
         const auto repeat = instruction().attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE);
-        if (repeat != 0)
-        {
-            b().exitIf(b().compare(Opcode::Equal, b().getState(slots::ECX), constant(32, 0)), next());
-        }
         // ESI's segment may be overridden; EDI's is ES, flat.
         Value sourceBase = constant(32, 0);
         for (std::uint8_t i = 0; i < instruction().operand_count; i++)
@@ -28,6 +27,35 @@ namespace bjit::lift
             {
                 sourceBase = b().getState(slots::KPCR);
             }
+        }
+        const bool moves = mnemonic == ZYDIS_MNEMONIC_MOVSB || mnemonic == ZYDIS_MNEMONIC_MOVSW || mnemonic == ZYDIS_MNEMONIC_MOVSD;
+        const bool fills = mnemonic == ZYDIS_MNEMONIC_STOSB || mnemonic == ZYDIS_MNEMONIC_STOSW || mnemonic == ZYDIS_MNEMONIC_STOSD;
+        if (repeat != 0 && (moves || fills))
+        {
+            // The count downward where DF is set; truncated, it is what ESI and EDI move by
+            // in elements.
+            const Value wide = b().convert(Opcode::ZeroExtend, Type::I64, b().getState(slots::ECX));
+            const Value count = b().select(b().getState(slots::DF), b().unary(Opcode::Neg, wide), wide);
+            if (moves)
+            {
+                b().copyMemory(typeOfWidth(width), b().getState(slots::EDI), b().binary(Opcode::Add, b().getState(slots::ESI), sourceBase), count, bil::Ordering::Shared);
+            }
+            else
+            {
+                b().fillMemory(b().getState(slots::EDI), readPart(slots::EAX, width), count, bil::Ordering::Shared);
+            }
+            const Value moved = b().binary(Opcode::ShiftLeft, b().convert(Opcode::Truncate, Type::I32, count), constant(32, std::countr_zero(width / 8)));
+            if (moves)
+            {
+                b().setState(slots::ESI, b().binary(Opcode::Add, b().getState(slots::ESI), moved));
+            }
+            b().setState(slots::EDI, b().binary(Opcode::Add, b().getState(slots::EDI), moved));
+            b().setState(slots::ECX, constant(32, 0));
+            return Outcome::Continue;
+        }
+        if (repeat != 0)
+        {
+            b().exitIf(b().compare(Opcode::Equal, b().getState(slots::ECX), constant(32, 0)), next());
         }
         const Value step = b().select(b().getState(slots::DF), constant(32, -static_cast<std::int64_t>(width / 8)), constant(32, width / 8));
         const auto advance = [&](std::uint32_t slot)

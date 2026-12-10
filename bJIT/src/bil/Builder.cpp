@@ -170,6 +170,16 @@ namespace bjit::bil
         return append({ .Code = Opcode::CmpXchg, .DataType = m_Block.typeOf(desired), .Operands = { address.Index, expected.Index, desired.Index } });
     }
 
+    void Builder::copyMemory(Type type, Value destination, Value source, Value count, Ordering ordering)
+    {
+        append({ .Code = Opcode::CopyMemory, .DataType = type, .Operands = { destination.Index, source.Index, count.Index }, .Auxiliary = static_cast<std::uint32_t>(ordering) });
+    }
+
+    void Builder::fillMemory(Value destination, Value value, Value count, Ordering ordering)
+    {
+        append({ .Code = Opcode::FillMemory, .DataType = m_Block.typeOf(value), .Operands = { destination.Index, value.Index, count.Index }, .Auxiliary = static_cast<std::uint32_t>(ordering) });
+    }
+
     void Builder::barrier()
     {
         append({ .Code = Opcode::Barrier });

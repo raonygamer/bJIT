@@ -95,6 +95,8 @@ namespace bjit::magnum
             }
             case Opcode::AtomicRMW:
             case Opcode::CmpXchg:
+            case Opcode::CopyMemory:
+            case Opcode::FillMemory:
             case Opcode::Fence:
             case Opcode::Barrier:
             case Opcode::Call:

@@ -729,6 +729,33 @@ namespace bjit::tests
                 a.mov(x86::ebx, x86::esi);
                 a.mov(x86::edx, x86::edi);
             }, { { 0, Buffer - 1, 0, Buffer }, 0, 0, 0x33221111 });
+            // Over itself, each element reads those written before it.
+            expect("rep movsb over itself", { 0, 0, 3, 0 }, 0x44332211, [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, Buffer + 1);
+                a.rep().movsb();
+                a.mov(x86::ebx, x86::esi);
+                a.mov(x86::edx, x86::edi);
+            }, { { 0, Buffer + 3, 0, Buffer + 4 }, 0, 0, 0x11111111 });
+            expect("std; rep movsw over itself", { 0, 0, 2, 0 }, 0x44332211, [](A& a)
+            {
+                a.std();
+                a.mov(x86::esi, Buffer + 2);
+                a.mov(x86::edi, Buffer + 1);
+                a.rep().movsw();
+                a.cld();
+                a.mov(x86::ebx, x86::esi);
+                a.mov(x86::edx, x86::edi);
+            }, { { 0, Buffer - 2, 0, Buffer - 3 }, 0, 0, 0x44443333 });
+            expect("std; rep stosw", { 0x5566, 0, 2, 0 }, 0x44332211, [](A& a)
+            {
+                a.std();
+                a.mov(x86::edi, Buffer + 2);
+                a.rep().stosw();
+                a.cld();
+                a.mov(x86::edx, x86::edi);
+            }, { { 0x5566, 0, 0, Buffer - 2 }, 0, 0, 0x55665566 });
             expect("lodsd and stosw", { 0, 0, 0, 0 }, 0x11223344, [](A& a)
             {
                 a.mov(x86::esi, Buffer);

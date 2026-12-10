@@ -60,8 +60,11 @@ thrown away.
 An operation that may fault names, for each part of the state it changes, what that part
 is when it faults:
 
-- **progress**: what its completed steps did. REP MOVS: ESI, EDI and ECX by the
-  iterations done, and memory written up to the fault; it restarts from there.
+- **progress**: what its completed steps did. A REP CMPS or SCAS pass: ESI, EDI and ECX
+  by the iterations done; it restarts from there.
+- **written**: memory written up to the fault, the registers as they were before the
+  whole operation. REP MOVS and STOS, one copy or fill (step 6): a fault stops the
+  thread, and nothing restarts it.
 - **entry**: as it was before the whole operation. REPE and REPNE CMPS and SCAS: EFLAGS,
   while ESI, EDI and ECX keep their progress. Without a fault they leave the last
   comparison's flags, and an ECX of zero leaves them as they were.
@@ -470,6 +473,16 @@ string operations whole, on step 0's fault outcomes, lowered to the host's `rep`
 the i386's integer rules in their definitions (masked counts, the wide multiply's two
 halves, DIV's #DE, BSF's unspecified destination, SHLD and SHRD); locked operations
 whole, never a load and a store.
+
+### Where it stands
+
+- REP MOVS and STOS are one `copymemory` or `fillmemory` of ECX elements, counted
+  negative where DF is set, after which ESI, EDI and ECX are set from the count: the
+  instruction no longer ends its block. Each element reads what the ones before it
+  wrote, as the i386's do over themselves; the handler copies whole runs with memmove
+  where none does, and marks their pages once. They lower to the generic form for now.
+  REP CMPS, SCAS and LODS stay one element a pass.
+- rep movsd 256 B, lowered: 115 to 9.0 ns (-92%), direct 10.9.
 
 ## 7. Expansion
 

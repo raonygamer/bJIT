@@ -544,6 +544,173 @@ namespace bjit::bil
             }
         };
 
+        // A run of accesses is ordered as one access of its ordering: as a store before it,
+        // and as a load after it.
+        void orderBefore(Ordering order) noexcept
+        {
+            if (order == Ordering::Shared)
+            {
+                std::atomic_thread_fence(std::memory_order_release);
+            }
+            else if (order == Ordering::Device)
+            {
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+            }
+        }
+
+        void orderAfter(Ordering order) noexcept
+        {
+            if (order == Ordering::Shared)
+            {
+                std::atomic_thread_fence(std::memory_order_acquire);
+            }
+            else if (order == Ordering::Device)
+            {
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+            }
+        }
+
+        // The elements of a CopyMemory or FillMemory: their count, signed for their
+        // direction, and their bytes from the lowest, where they lie in one run below 4 GB.
+        template <typename U>
+        struct ElementRun
+        {
+            std::uint64_t Count = 0;
+            std::uint32_t Step = 0;
+            std::uint64_t Low = 0;
+            bool Whole = false;
+
+            ElementRun(Address first, std::int64_t count) noexcept
+                :
+                Count(count < 0 ? 0 - static_cast<std::uint64_t>(count) : static_cast<std::uint64_t>(count)),
+                Step(count < 0 ? 0 - static_cast<std::uint32_t>(sizeof(U)) : static_cast<std::uint32_t>(sizeof(U)))
+            {
+                const std::uint64_t below = count < 0 ? (Count - 1) * sizeof(U) : 0;
+                Whole = Count <= (std::uint64_t{ 1 } << 32) && below <= first && first - below + Count * sizeof(U) <= (std::uint64_t{ 1 } << 32);
+                Low = first - below;
+            }
+
+            std::uint64_t bytes() const noexcept
+            {
+                return Count * sizeof(U);
+            }
+        };
+
+        // Notes a run's pages written, which may be all 4 GB of them.
+        void noteRun(std::uint64_t low, std::uint64_t bytes) noexcept
+        {
+            if (bytes <= std::numeric_limits<std::uint32_t>::max())
+            {
+                GuestWrites::note(static_cast<Address>(low), static_cast<std::uint32_t>(bytes));
+                return;
+            }
+            const auto half = static_cast<std::uint32_t>(bytes / 2);
+            GuestWrites::note(static_cast<Address>(low), half);
+            GuestWrites::note(static_cast<Address>(low + half), static_cast<std::uint32_t>(bytes - half));
+        }
+
+        // Element by element, where elements overlap those written before them or the run
+        // wraps, and where a journal notes each.
+        struct MemoryCopy
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const auto order = orderingOf(instruction->Auxiliary);
+                Address destination = get<Address>(frame, instruction->Operands[0]);
+                Address source = get<Address>(frame, instruction->Operands[1]);
+                const auto count = static_cast<std::int64_t>(frame.Values[instruction->Operands[2]].Low);
+                const ElementRun<U> to(destination, count);
+                const ElementRun<U> from(source, count);
+                if (to.Count == 0)
+                {
+                    return instruction + 1;
+                }
+                orderBefore(order);
+                // An element reads what an earlier one wrote where the destination is ahead
+                // of the source in the copy's direction, by less than the run.
+                const std::uint32_t ahead = count < 0 ? source - destination : destination - source;
+                const bool rereads = ahead != 0 && ahead < to.bytes();
+                if (frame.Journal == nullptr && to.Whole && from.Whole && !rereads)
+                {
+                    std::memmove(toPointer<void>(static_cast<Address>(to.Low)), toPointer<const void>(static_cast<Address>(from.Low)), to.bytes());
+                    noteRun(to.Low, to.bytes());
+                }
+                else
+                {
+                    for (std::uint64_t i = 0; i < to.Count; i++)
+                    {
+                        if (frame.Journal)
+                        {
+                            frame.Journal->noteLoad(source, sizeof(U));
+                            frame.Journal->noteStore(destination, sizeof(U));
+                        }
+                        bjit::store<U>(destination, bjit::load<U>(source));
+                        if (frame.Journal)
+                        {
+                            frame.Journal->stored();
+                        }
+                        destination += to.Step;
+                        source += to.Step;
+                    }
+                }
+                orderAfter(order);
+                return instruction + 1;
+            }
+        };
+
+        struct MemoryFill
+        {
+            template <typename U>
+            static const Instruction* run(const Instruction* instruction, Frame& frame) noexcept
+            {
+                const auto order = orderingOf(instruction->Auxiliary);
+                Address destination = get<Address>(frame, instruction->Operands[0]);
+                const U value = get<U>(frame, instruction->Operands[1]);
+                const auto count = static_cast<std::int64_t>(frame.Values[instruction->Operands[2]].Low);
+                const ElementRun<U> to(destination, count);
+                if (to.Count == 0)
+                {
+                    return instruction + 1;
+                }
+                orderBefore(order);
+                if (frame.Journal == nullptr && to.Whole)
+                {
+                    auto* const first = toPointer<std::byte>(static_cast<Address>(to.Low));
+                    if constexpr (sizeof(U) == 1)
+                    {
+                        std::memset(first, static_cast<int>(value), to.bytes());
+                    }
+                    else
+                    {
+                        for (std::uint64_t i = 0; i < to.Count; i++)
+                        {
+                            std::memcpy(first + i * sizeof(U), &value, sizeof(U));
+                        }
+                    }
+                    noteRun(to.Low, to.bytes());
+                }
+                else
+                {
+                    for (std::uint64_t i = 0; i < to.Count; i++)
+                    {
+                        if (frame.Journal)
+                        {
+                            frame.Journal->noteStore(destination, sizeof(U));
+                        }
+                        bjit::store<U>(destination, value);
+                        if (frame.Journal)
+                        {
+                            frame.Journal->stored();
+                        }
+                        destination += to.Step;
+                    }
+                }
+                orderAfter(order);
+                return instruction + 1;
+            }
+        };
+
         // Serializes the locked accesses that straddle their type's alignment, which host
         // atomics cannot make. They are indivisible to each other, not to translated code;
         // guests do not lock unaligned memory.
@@ -1201,6 +1368,8 @@ namespace bjit::bil
             // Loads, stores and atomics are chosen from their own tables, by ordering and
             // operation too.
             table[at(Opcode::CmpXchg)] = integerRow<CompareExchange>();
+            table[at(Opcode::CopyMemory)] = integerRow<MemoryCopy>();
+            table[at(Opcode::FillMemory)] = integerRow<MemoryFill>();
             table[at(Opcode::Barrier)] = every(&barrier);
             table[at(Opcode::FaultIf)] = every(&faultIf);
             table[at(Opcode::ExitIf)] = every(&exitIf);

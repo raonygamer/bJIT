@@ -113,6 +113,17 @@ namespace bjit::bil
         // Stores operand 2 at operand 0 if the value there is operand 1, indivisibly; its
         // value is the one memory held.
         CmpXchg,
+        // Copies elements of the type from the guest address operand 1 to operand 0, as
+        // many as the i64 operand 2 counts: upward from both where it is positive, element
+        // by element at addresses that wrap at 4 GB, and downward where it is negative.
+        // Each element is read after the elements before it were written, which shows
+        // where the two overlap. Auxiliary is its Ordering, which orders the accesses
+        // around it but not among themselves.
+        CopyMemory,
+        // Stores operand 1 at the guest address operand 0 and the elements after it, as
+        // many as the i64 operand 2 counts, upward or downward as CopyMemory's count.
+        // Auxiliary is its Ordering.
+        FillMemory,
         // Floats held as their bits: f32 and f64 as IEEE's binary32 and binary64, f80 as the
         // x87's extended format. Where a result is rounded, an operand after the floats is
         // the environment it rounds in: for an f80, as operand or result, the x87's control
@@ -393,6 +404,9 @@ namespace bjit::bil
         Store,
         AtomicRMW,
         CmpXchg,
+        // Two addresses or an address and a value, and an i64 count; no result.
+        CopyMemory,
+        FillMemory,
         // No operands, no result.
         Plain,
         // An i1 operand, no result.
@@ -510,6 +524,8 @@ namespace bjit::bil
         { Opcode::Store, "store", Shape::Store, 2, false, false, MemoryTypeMask },
         { Opcode::AtomicRMW, "atomicrmw", Shape::AtomicRMW, 2, true, false, IntegerTypeMask },
         { Opcode::CmpXchg, "cmpxchg", Shape::CmpXchg, 3, true, false, IntegerTypeMask },
+        { Opcode::CopyMemory, "copymemory", Shape::CopyMemory, 3, false, false, IntegerTypeMask },
+        { Opcode::FillMemory, "fillmemory", Shape::FillMemory, 3, false, false, IntegerTypeMask },
         { Opcode::FAdd, "fadd", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
         { Opcode::FSub, "fsub", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
         { Opcode::FMul, "fmul", Shape::RoundedBinary, 3, true, false, FloatTypeMask },
@@ -676,6 +692,8 @@ namespace bjit::bil
         at(Shape::Store) = effectsOf({ Effect::AccessesMemory });
         at(Shape::AtomicRMW) = effectsOf({ Effect::AccessesMemory });
         at(Shape::CmpXchg) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::CopyMemory) = effectsOf({ Effect::AccessesMemory });
+        at(Shape::FillMemory) = effectsOf({ Effect::AccessesMemory });
         at(Shape::Conditional) = effectsOf({ Effect::Leaves });
         return table;
     }();
