@@ -487,6 +487,15 @@ whole, never a load and a store.
   low 8 or 16 bits now lowers to a mov of that width into its register (MovMerge), and
   one taken from there to a movzx: one instruction for seven, and one for three. The
   macro program: 13.69 to 13.61 ms a pass (-0.6%).
+- The integer rules were already in their definitions: masked counts, the wide
+  multiply's halves, DIV's #DE as a faultif before anything changes, BSF, SHLD and
+  SHRD; locked operations are whole atomicrmw and cmpxchg.
+- What a lowered boot to Press Start still covers with the generic form: 431 of
+  353486 operations. copymemory and fillmemory 223, the i64 divisions and remainders
+  of DIV and IDIV 90, flagsof 69 (shifts by a register count, multiplies, bit scans),
+  the x87's transcendentals 18, barriers 22. Their host forms take operands in fixed
+  registers (RSI, RDI and RCX; RAX and RDX; CL), which allocation does not place yet:
+  with the heavier lowering work of section 7.
 
 ## 7. Expansion
 
