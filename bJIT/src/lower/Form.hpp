@@ -191,7 +191,9 @@ namespace bjit::lower
     // operation that has a role on the host's stack, CoverSource::Stack, which only such
     // a form takes, and which it takes by that role. And whether it folds the address
     // its operand 0 is into its access, Demand::Addresses: always, or, of a store, where
-    // the store leaves no write marks, which read the address in a register.
+    // the store leaves no write marks, which read the address in a register. And the operands it does not read, a bit each: an
+    // environment the host's own control register holds where the form matches, or a
+    // rounding mode an exact conversion has no use for.
     struct Form
     {
         std::string_view Name;
@@ -204,6 +206,7 @@ namespace bjit::lower
         bool InPlace = false;
         bool FoldsAddress = false;
         bool FoldsUnmarkedAddress = false;
+        std::uint8_t Unread = 0;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

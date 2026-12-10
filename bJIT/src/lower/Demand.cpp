@@ -1,6 +1,7 @@
 #include "lower/Demand.hpp"
 
 #include "lower/Form.hpp"
+#include "lower/StackCover.hpp"
 
 #include <array>
 #include <cstddef>
@@ -126,6 +127,57 @@ namespace bjit::lower
         }
     }
 
+    namespace
+    {
+        // Folds the operations whose values nothing reads, from the last: those that
+        // only compute, reading guest state at most, where no form reads them, an
+        // access's folded address reading what it folds to. An operation in place on
+        // the host's stack keeps its role, and reads every operand.
+        void foldUnread(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::size_t count = source.Code.Operations.size();
+            std::vector<bool> read(count, false);
+            for (std::size_t index = count; index-- > 0;)
+            {
+                const bil::Operation& operation = source.Code.Operations[index];
+                const Form& form = *chosen[index];
+                const bil::Effects effects = static_cast<bil::Effects>(bil::effects(operation.Code) & ~static_cast<bil::Effects>(bil::Effect::ReadsState));
+                const bool kept = form.InPlace || (source.Stack != nullptr && source.Stack->Of[index] != NoStackRole);
+                if (demanded.Folded[index])
+                {
+                    continue;
+                }
+                if (!read[index] && !kept && effects == 0 && bil::info(operation.Code).HasResult)
+                {
+                    demanded.Folded[index] = true;
+                    continue;
+                }
+                const Demand::Address& address = demanded.Addresses[index];
+                const std::uint32_t operands = bil::operandCount(operation);
+                for (std::uint32_t operand = 0; operand < operands; operand++)
+                {
+                    if (!kept && (form.Unread & (1u << operand)) != 0)
+                    {
+                        continue;
+                    }
+                    if (operand == 0 && (address.Absolute || address.Register != Demand::NoFold))
+                    {
+                        if (address.Register != Demand::NoFold)
+                        {
+                            read[address.Register] = true;
+                        }
+                        if (address.Added != Demand::NoFold)
+                        {
+                            read[address.Added] = true;
+                        }
+                        continue;
+                    }
+                    read[operation.Operands[operand]] = true;
+                }
+            }
+        }
+    }
+
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
@@ -149,6 +201,10 @@ namespace bjit::lower
                     demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], indexed, absolute, demanded.Folded);
                 }
             }
+        }
+        if (!plain)
+        {
+            foldUnread(source, chosen, demanded);
         }
         // In bIL's order, an operand's before its user's. A folded operation reads
         // nothing; the access that folds it reads the register its address is of.
@@ -177,6 +233,10 @@ namespace bjit::lower
                     {
                         demanded.Registered[demanded.Addresses[index].Added] = true;
                     }
+                }
+                if (!plain && (form.Unread & (1u << operand)) != 0 && !form.InPlace)
+                {
+                    continue;
                 }
                 const bool read = (form.ConditionsRead & (1u << operand)) != 0;
                 if ((immediate & (1u << operand)) != 0)

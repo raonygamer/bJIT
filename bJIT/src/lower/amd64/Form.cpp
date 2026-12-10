@@ -2526,37 +2526,37 @@ namespace bjit::lower::amd64
             { "pinsrw", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandInsertWord }
         };
         constexpr Form FAddFormTable[] = {
-            { "addss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::AddSingle> },
-            { "x87 add", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::AddFloat> },
+            { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4 },
+            { .Name = "x87 add", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::AddFloat>, .Unread = 4 },
             TakenForm
         };
         constexpr Form FSubFormTable[] = {
-            { "subss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::SubtractSingle> },
-            { "x87 sub", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::SubtractFloat> },
+            { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4 },
+            { .Name = "x87 sub", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::SubtractFloat>, .Unread = 4 },
             TakenForm
         };
         constexpr Form FMulFormTable[] = {
-            { "mulss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::MultiplySingle> },
-            { "x87 mul", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::MultiplyFloat> },
+            { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4 },
+            { .Name = "x87 mul", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::MultiplyFloat>, .Unread = 4 },
             TakenForm
         };
         constexpr Form FDivFormTable[] = {
-            { "divss", TwoInstructions, &roundsSingle<2>, &expandRoundedBinary<Code::DivideSingle> },
-            { "x87 div", FourInstructions, &roundsFloat<2>, &expandFloatBinary<Code::DivideFloat> },
+            { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4 },
+            { .Name = "x87 div", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::DivideFloat>, .Unread = 4 },
             TakenForm
         };
         constexpr Form FSqrtFormTable[] = {
-            { "sqrtss", OneInstruction, &roundsSingle<1>, &expandSquareRoot<Code::SquareRootSingle> },
-            { "x87 sqrt", ThreeInstructions, &roundsFloat<1>, &expandFloatSquareRoot },
+            { .Name = "sqrtss", .Cost = OneInstruction, .Matches = &roundsSingle<1>, .Expand = &expandSquareRoot<Code::SquareRootSingle>, .Unread = 2 },
+            { .Name = "x87 sqrt", .Cost = ThreeInstructions, .Matches = &roundsFloat<1>, .Expand = &expandFloatSquareRoot, .Unread = 2 },
             TakenForm
         };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
-        constexpr Form VFAddFormTable[] = { { "addps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::AddSingleLanes> } };
-        constexpr Form VFSubFormTable[] = { { "subps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::SubtractSingleLanes> } };
-        constexpr Form VFMulFormTable[] = { { "mulps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::MultiplySingleLanes> } };
-        constexpr Form VFDivFormTable[] = { { "divps", TwoInstructions, &roundsSingleLanes<2>, &expandRoundedBinary<Code::DivideSingleLanes> } };
-        constexpr Form VFSqrtFormTable[] = { { "sqrtps", OneInstruction, &roundsSingleLanes<1>, &expandSquareRoot<Code::SquareRootSingleLanes> } };
+        constexpr Form VFAddFormTable[] = { { .Name = "addps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::AddSingleLanes>, .Unread = 4 } };
+        constexpr Form VFSubFormTable[] = { { .Name = "subps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::SubtractSingleLanes>, .Unread = 4 } };
+        constexpr Form VFMulFormTable[] = { { .Name = "mulps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::MultiplySingleLanes>, .Unread = 4 } };
+        constexpr Form VFDivFormTable[] = { { .Name = "divps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::DivideSingleLanes>, .Unread = 4 } };
+        constexpr Form VFSqrtFormTable[] = { { .Name = "sqrtps", .Cost = OneInstruction, .Matches = &roundsSingleLanes<1>, .Expand = &expandSquareRoot<Code::SquareRootSingleLanes>, .Unread = 2 } };
         // Integer lanes by SSE2's instructions, which MMX's operations lift to: only the
         // lanes amd64 has an instruction for before SSE4.1, the handler's otherwise.
         constexpr bil::LaneFormat ByteLanes = bil::LaneFormat::I8x16;
@@ -2641,10 +2641,10 @@ namespace bjit::lower::amd64
             { "movq, psraw", ThreeInstructions, &takesLanes<WordLanes>, &expandShiftLanes<Code::ShiftWordsRightArithmetic> },
             { "movq, psrad", ThreeInstructions, &takesLanes<DoublewordLanes>, &expandShiftLanes<Code::ShiftDoublewordsRightArithmetic> }
         };
-        constexpr Form VIntToFloatFormTable[] = { { "cvtdq2ps", OneInstruction, &convertsLanesByControl, &expandConvertLanes<Code::ConvertDoublewordsToSingles> } };
+        constexpr Form VIntToFloatFormTable[] = { { .Name = "cvtdq2ps", .Cost = OneInstruction, .Matches = &convertsLanesByControl, .Expand = &expandConvertLanes<Code::ConvertDoublewordsToSingles>, .Unread = 2 } };
         constexpr Form VFloatToIntFormTable[] = {
-            { "cvttps2dq", OneInstruction, &truncatesLanes, &expandTruncateLanes },
-            { "cvtps2dq", OneInstruction, &convertsLanesByControl, &expandConvertLanes<Code::ConvertSinglesToDoublewords> }
+            { .Name = "cvttps2dq", .Cost = OneInstruction, .Matches = &truncatesLanes, .Expand = &expandTruncateLanes, .Unread = 2 },
+            { .Name = "cvtps2dq", .Cost = OneInstruction, .Matches = &convertsLanesByControl, .Expand = &expandConvertLanes<Code::ConvertSinglesToDoublewords>, .Unread = 2 }
         };
         constexpr Form VFCmpFormTable[] = { { "cmpps", TwoInstructions, &takesSingleLane, &expandCompareSingleLanes } };
         constexpr Form VShuffleFormTable[] = {
@@ -2671,8 +2671,8 @@ namespace bjit::lower::amd64
         constexpr Form VXorFormTable[] = { { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> } };
         constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
         constexpr Form IntToFloatFormTable[] = {
-            { "cvtsi2ss", OneInstruction, &convertsToSingle, &expandConvertToSingle },
-            { "x87 fild", ThreeInstructions, &convertsToFloat, &expandConvertToFloat },
+            { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToSingle, .Expand = &expandConvertToSingle, .Unread = 2 },
+            { .Name = "x87 fild", .Cost = ThreeInstructions, .Matches = &convertsToFloat, .Expand = &expandConvertToFloat, .Unread = 2 },
             TakenForm
         };
         constexpr Form FloatToIntFormTable[] = {
@@ -2686,11 +2686,11 @@ namespace bjit::lower::amd64
         constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> }, TakenForm };
         constexpr Form FConvertFormTable[] = {
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
-            { "x87 fstp", ThreeInstructions, &narrowsFloat, &expandNarrowFloat },
+            { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
             TakenForm,
             { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true }
         };
-        constexpr Form FRoundFormTable[] = { { "x87 rndint", ThreeInstructions, &roundsFloatByControl, &expandRoundFloat }, TakenForm };
+        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenForm };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateFormTable[] = {
