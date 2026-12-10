@@ -169,11 +169,16 @@ namespace bjit
         // host's stack in place, and stores nothing. Without it, every block that
         // touches the stack stores it. Not among the defaults yet, as Resident.
         InPlace = 1u << 14,
+        // The guest's status flags moved from the host's flags to a register and back
+        // by LAHF and SAHF, with SETO and an addition for the overflow flag, where the
+        // flags must be kept whole: a fraction of PUSHFQ's and POPFQ's time. Without
+        // it, by PUSHFQ and POPFQ.
+        Status = 1u << 15,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

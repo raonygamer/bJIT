@@ -151,7 +151,7 @@ namespace bjit::tests
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
         asmjit::x86::Assembler assembler(&holder);
-        const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0 });
+        const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 });
         if (!encoding)
         {
             return std::format("{}: {}", encoding.error().Stage, encoding.error().Reason);

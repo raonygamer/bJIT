@@ -273,6 +273,19 @@ linked jump. Where it went otherwise than planned:
   layout, 4.6 a build before with the same hot path but for its restores) and the macro
   program 23.9 to 31.9 ms a pass (+33%). Candidates: REP whole (step 6), a cheaper restore
   (SAHF needs AH, which is EAX's home), fewer forms that clobber.
+- The flags whole now move by LAHF, SETO and SAHF, RAX kept on the host's stack
+  (LoweringOptimization::Status, `--without=status` for PUSHFQ and POPFQ). Release,
+  lowered, three runs each, ns an iteration:
+
+  | kernel | without | with | change |
+  |---|---|---|---|
+  | rep movsd 256 B | 314.7 | 127.9 | -59% |
+  | macro, ms a pass | 30.6 | 29.0 | -5% |
+  | call indirect | 7.30 | 7.53 | +3% (noise) |
+  | others | | | within ±2% |
+
+  rep movsd stays twice its cost before the flags step (64), and the macro program 21%
+  over its 23.9: REP whole, step 6, is what is left of it.
 
 ## 2. Calls and returns
 

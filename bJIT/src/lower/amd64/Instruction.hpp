@@ -390,9 +390,10 @@ namespace bjit::lower::amd64
         // Operand 0 becomes operand 1 shifted left by the immediate operand 2, 1 to 3
         // bits, the flags left as they were: LEA of a scaled index.
         ScaleAddress,
-        // The general register operand 0, all 64 bits, becomes the host's flags whole;
-        // and they become it, as POPFQ takes them. Of PUSHFQ and POPFQ, through the
-        // host's stack, below the frame.
+        // The general register operand 0, all 64 bits, becomes the host's flags whole,
+        // their status bits where PUSHFQ has them; and the status flags become its. Of
+        // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,
+        // through the host's stack, below the frame.
         ReadFlags,
         WriteFlags,
         // No code: where the block is entered, the flags become those it is entered with;

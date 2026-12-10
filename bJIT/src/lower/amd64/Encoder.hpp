@@ -32,6 +32,9 @@ namespace bjit::lower::amd64
         void* StoreStack = nullptr;
         void* LoadStack = nullptr;
         bool Based = false;
+        // Whether the flags whole move to a register and back by LAHF and SAHF, see
+        // LoweringOptimization::Status; by PUSHFQ and POPFQ otherwise.
+        bool StatusBytes = false;
     };
 
     // What the encoder tells of the code it wrote. Offsets are from where the code starts.

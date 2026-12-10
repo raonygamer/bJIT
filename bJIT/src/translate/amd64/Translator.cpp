@@ -2081,7 +2081,7 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
         }
-        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based });
+        auto encoding = lower::amd64::encode(assembler, *lowering, { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 });
         if (!encoding)
         {
             return failed(encoding.error());

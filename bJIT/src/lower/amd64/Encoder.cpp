@@ -1032,6 +1032,11 @@ namespace bjit::lower::amd64
                     return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(), instruction));
                 }
                 const x86::Gp reg = x86::gpq(operand.Host.Number);
+                if (m_Environment.StatusBytes)
+                {
+                    code == Code::ReadFlags ? readStatus(reg) : writeStatus(reg);
+                    return std::nullopt;
+                }
                 if (code == Code::ReadFlags)
                 {
                     m_Assembler.pushfq();
@@ -1043,6 +1048,57 @@ namespace bjit::lower::amd64
                     m_Assembler.popfq();
                 }
                 return std::nullopt;
+            }
+
+            // The status flags into the register as PUSHFQ has them, the others clear but
+            // bit 1, which is always set: LAHF's five in the low byte, and the overflow
+            // flag, SETO's, shifted to bit 11. In RAX, kept on the host's stack below the
+            // frame where it is not the register; nothing here changes the flags.
+            void readStatus(const x86::Gp& reg)
+            {
+                const bool own = reg.id() == x86::rax.id();
+                if (!own)
+                {
+                    m_Assembler.push(x86::rax);
+                }
+                m_Assembler.seto(x86::al);
+                m_Assembler.movzx(x86::eax, x86::al);
+                m_Assembler.lea(x86::eax, x86::ptr(0, x86::rax, 3));
+                m_Assembler.lahf();
+                m_Assembler.xchg(x86::al, x86::ah);
+                m_Assembler.movzx(reg.r32(), x86::ax);
+                if (!own)
+                {
+                    m_Assembler.pop(x86::rax);
+                }
+            }
+
+            // The flags made the status bits of the register, as PUSHFQ has them: the
+            // overflow flag by an addition that overflows where bit 11 is set, then SAHF,
+            // which leaves it, the others from the low byte. In RAX, kept on the host's
+            // stack below the frame, where the register is read from where it is RAX.
+            void writeStatus(const x86::Gp& reg)
+            {
+                const bool own = reg.id() == x86::rax.id();
+                m_Assembler.push(x86::rax);
+                if (!own)
+                {
+                    m_Assembler.mov(x86::eax, reg.r32());
+                }
+                m_Assembler.shr(x86::eax, 11);
+                m_Assembler.and_(x86::eax, 1);
+                m_Assembler.add(x86::al, 0x7F);
+                if (own)
+                {
+                    m_Assembler.mov(x86::eax, x86::dword_ptr(x86::rsp));
+                }
+                else
+                {
+                    m_Assembler.mov(x86::eax, reg.r32());
+                }
+                m_Assembler.xchg(x86::al, x86::ah);
+                m_Assembler.sahf();
+                m_Assembler.pop(x86::rax);
             }
 
             Problem host(const Instruction& instruction)
