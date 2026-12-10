@@ -3285,10 +3285,10 @@ namespace bjit::tests
             }
         });
 
-        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where stores so are unmarked, and every other store marks its pages", []
+        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages", []
         {
             const Host& host = amd64::host();
-            const auto textOf = [&](std::uint32_t facts, bool unmarked)
+            const auto textOf = [&](std::uint32_t facts, bool marks)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
                 bil::Builder b(block);
@@ -3301,17 +3301,17 @@ namespace bjit::tests
                 {
                     return std::string();
                 }
-                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, false, unmarked);
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, false, marks);
                 BJIT_CHECK(covered);
                 return covered ? print(covered->Code, host) : std::string();
             };
-            const auto marks = [](const std::string& text)
+            const auto marked = [](const std::string& text)
             {
                 return text.find("mov.8 [") != std::string::npos;
             };
-            BJIT_CHECK(!marks(textOf(bil::ThroughStackPointer, true)));
-            BJIT_CHECK(marks(textOf(bil::ThroughStackPointer, false)));
-            BJIT_CHECK(marks(textOf(0, true)));
+            BJIT_CHECK(!marked(textOf(bil::ThroughStackPointer, true)));
+            BJIT_CHECK(marked(textOf(bil::ThroughStackPointer, false)));
+            BJIT_CHECK(marked(textOf(0, true)));
         });
 
         const TestCase s_LoadFormsAgree("amd64's load forms read the guest's memory as the interpreter does, of each integer type", []

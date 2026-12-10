@@ -94,9 +94,13 @@ namespace bjit::lower
         // Whether a fault's landing stores the host's flags as it finds them, where the
         // context's status is stale, LoweringOptimization::Found; else the status there.
         bool Found = false;
-        // Whether stores through the guest's stack pointer leave no write marks,
-        // LoweringOptimization::Unmarked.
-        bool Unmarked = false;
+        // Whether write marks are as the direct translator makes them,
+        // LoweringOptimization::Marks: none for stores through the guest's stack pointer,
+        // and what makes them, a host's registers, made once in the block, at its first
+        // marked store, in MarkRegisters. Cover emits the block's way in one line, so the
+        // first's registers stand at every later store.
+        bool Marks = false;
+        std::array<std::uint32_t, 2> MarkRegisters = { NoRegister, NoRegister };
         // The guest's status flags where the next instruction goes, and the offset of
         // their slot's home in the context: NoSlot where the layout has no such slot.
         StatusHeld& Status;

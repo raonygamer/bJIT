@@ -388,9 +388,14 @@ a pass; others within ±1.5%.
 A store carries its first fact: `bil::ThroughStackPointer`, where the lifter's operand
 is based on ESP (a push's too), above the ordering in its Auxiliary. The stack is not
 tracked, as the direct translator has it, so such a store leaves no write marks
-(LoweringOptimization::Unmarked, `--without=unmarked` for marks on every store). Release,
+(LoweringOptimization::Marks, `--without=marks` for marks on every store). Release,
 lowered, median of three: x87 5.44 to 4.34 (-20%), call indirect 1.84 to 1.63 (-12%), the
 macro program 15.18 to 14.37 ms a pass (-5%); others within ±3%.
+
+The same switch loads the mark map's address and the page shift once in a block, at its
+first marked store, where each store loaded both (CoverTarget::MarkRegisters; the block's
+forms are one line, so the first's registers stand at every later store). Release, macro
+program, median of three: 14.54 to 14.39 ms a pass (-1%, within noise).
 
 ## 4. SSE
 

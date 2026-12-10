@@ -550,17 +550,28 @@ namespace bjit::lower::amd64
         }
 
         // The marks of the pages a store of size bytes at the guest address in the register
-        // wrote: those of its first byte and its last.
-        void markStore(Builder& out, std::uint32_t address, unsigned size, std::uint32_t index)
+        // wrote: those of its first byte and its last. The map's address, and the page
+        // shift where SHRX takes it, loaded for the store, or the block's from its first
+        // marked store where the marks are the direct translator's.
+        void markStore(CoverTarget& target, std::uint32_t address, unsigned size, std::uint32_t index)
         {
             static const bool Shifts = HostFeatures::detect().BMI2;
-            const std::uint32_t map = out.add(bil::Type::I64);
-            out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
-            std::uint32_t count = NoRegister;
-            if (Shifts)
+            Builder& out = target.Out;
+            std::uint32_t map = target.Marks ? target.MarkRegisters[0] : NoRegister;
+            std::uint32_t count = target.Marks ? target.MarkRegisters[1] : NoRegister;
+            if (map == NoRegister)
             {
-                count = out.add(bil::Type::I64);
-                out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(count, Access::Write), immediateOperand(GuestWrites::PageShift) }, index);
+                map = out.add(bil::Type::I64);
+                out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(map, Access::Write), immediateOperand(static_cast<std::int64_t>(WriteWatch::marks())) }, index);
+                if (Shifts)
+                {
+                    count = out.add(bil::Type::I64);
+                    out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(count, Access::Write), immediateOperand(GuestWrites::PageShift) }, index);
+                }
+                if (target.Marks)
+                {
+                    target.MarkRegisters = { map, count };
+                }
             }
             markPage(out, address, map, count, 0, index);
             if (size > 1)
@@ -571,10 +582,10 @@ namespace bjit::lower::amd64
 
         // Whether a store marks the pages it writes: all but those through the guest's
         // stack pointer, which is not tracked, as the direct translator has it, where
-        // the block's forms leave those unmarked.
+        // the block's marks are its.
         bool marks(const bil::Operation& store, const CoverTarget& target)
         {
-            return !target.Unmarked || (store.Auxiliary & bil::ThroughStackPointer) == 0;
+            return !target.Marks || (store.Auxiliary & bil::ThroughStackPointer) == 0;
         }
 
         // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
@@ -590,7 +601,7 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(size)), Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target.Out, address, size, index);
+                markStore(target, address, size, index);
             }
         }
 
@@ -626,7 +637,7 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(width / 8)), Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
             if (marks(operation, target))
             {
-                markStore(target.Out, address, width / 8, index);
+                markStore(target, address, width / 8, index);
             }
         }
 
