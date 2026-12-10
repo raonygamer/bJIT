@@ -417,7 +417,7 @@ namespace bjit::lift
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_COMISS:
         case ZYDIS_MNEMONIC_UCOMISS:
-            compareFlags(lane0(readXMM(first.reg.value)), floatOperand(second));
+            setFlagsOf(bil::FlagsKind::FloatCompare, { lane0(readXMM(first.reg.value)), floatOperand(second) });
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_CVTSI2SS:
             setLane0(b().emit(Opcode::IntToFloat, Type::F32, { readOperand(1, 32), vectorRoundingMode() }));

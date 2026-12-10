@@ -237,7 +237,8 @@ namespace bjit::bil
                 }
                 const FlagsDefinition& definition = definitionOf(kindOf(operation.Auxiliary));
                 const Type data = widthOf(operation.Auxiliary);
-                if (!isIn(data, IntegerTypeMask) || bitWidth(data) > 32)
+                const bool compared = kindOf(operation.Auxiliary) == FlagsKind::FloatCompare;
+                if (compared ? data != Type::F32 && data != Type::F64 : !isIn(data, IntegerTypeMask) || bitWidth(data) > 32)
                 {
                     return std::format("flags of {} are not the i386's", typeName(data));
                 }

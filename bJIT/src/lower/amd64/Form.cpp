@@ -1337,6 +1337,31 @@ namespace bjit::lower::amd64
             }
         }
 
+        // Whether it is the flags of two f32s compared.
+        bool comparesSingleFlags(const CoverSource& source, std::uint32_t index)
+        {
+            return computesFlags<bil::FlagsKind::FloatCompare>(source, index) && bil::widthOf(source.Code.Operations[index].Auxiliary) == bil::Type::F32;
+        }
+
+        // ucomiss of the operands, which leaves the flags COMISS and UCOMISS do; of the
+        // load of operand 1 where Demand folds it in.
+        void expandSingleCompareFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::uint32_t load = target.Wanted.Loads[index];
+            if (load != Demand::NoFold)
+            {
+                const Memory memory = accessedMemory(source, load, 4, target);
+                target.Out.leaving(flags, codeOf(Code::CompareSingles), HalfWidth, { operandOf(source, index, 0, target), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
+            target.Out.leaving(flags, codeOf(Code::CompareSingles), VectorWidth, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+        }
+
         void expandTestFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             if (const std::uint32_t flags = flagsDefined(source, index, target); flags != NoRegister)
@@ -3136,6 +3161,7 @@ namespace bjit::lower::amd64
         constexpr Form FlagsOfFormTable[] = {
             { "cmp", OneInstruction, &computesFlags<bil::FlagsKind::Sub>, &expandCompareFlags, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "test", OneInstruction, &computesFlags<bil::FlagsKind::Logic>, &expandTestFlags },
+            { .Name = "ucomiss", .Cost = OneInstruction, .Matches = &comparesSingleFlags, .Expand = &expandSingleCompareFlags, .FoldsLoad = SecondOperand },
             { "copy, add", TwoInstructions, &computesFlags<bil::FlagsKind::Add>, &expandComputedFlags<Code::Add, 2, false>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, adc", TwoInstructions, &computesFlags<bil::FlagsKind::AddWithCarry>, &expandComputedFlags<Code::AddCarry, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, sbb", TwoInstructions, &computesFlags<bil::FlagsKind::SubWithBorrow>, &expandComputedFlags<Code::SubBorrow, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },

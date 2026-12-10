@@ -209,6 +209,18 @@ namespace bjit::bil
                 return { bitIf(a == 0, Flag::ZF), bitOf(Flag::ZF) };
             case FlagsKind::BitTest:
                 return { bitIf(((a >> (b % width)) & 1) != 0, Flag::CF) | (previous & bitOf(Flag::ZF)), bitOf(Flag::CF) | bitOf(Flag::ZF), bitOf(Flag::ZF) };
+            case FlagsKind::FloatCompare: {
+                const auto compared = [](auto left, auto right)
+                {
+                    const bool unordered = left != left || right != right;
+                    return bitIf(unordered || left == right, Flag::ZF) | bitIf(unordered, Flag::PF) | bitIf(unordered || left < right, Flag::CF);
+                };
+                if (width == 32)
+                {
+                    return { compared(std::bit_cast<float>(static_cast<std::uint32_t>(a)), std::bit_cast<float>(static_cast<std::uint32_t>(b))) };
+                }
+                return { compared(std::bit_cast<double>(a), std::bit_cast<double>(b)) };
+            }
             default:
                 return {};
             }

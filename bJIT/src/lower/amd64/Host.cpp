@@ -142,7 +142,7 @@ namespace bjit::lower::amd64
             { "sqrtss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "minss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "maxss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
-            { "ucomiss", 2, { R, R }, {}, Writes, { Reg, Reg }, false, { Vector, Vector } },
+            { "ucomiss", 2, { R, R }, {}, Writes, { Reg, Place }, false, { Vector, Vector } },
             { "cvtsi2ss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
             { "cvttss2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
             { "movss", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },

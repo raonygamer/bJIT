@@ -199,6 +199,12 @@ namespace bjit::lower
                 const Value tested = bitOf(b, b.binary(Opcode::ShiftRight, a, operands[1]), 0);
                 return flagsFrom(b, b.binary(Opcode::Or, tested, kept(b, before, bil::bitOf(Flag::ZF))));
             }
+            case FlagsKind::FloatCompare: {
+                const Value unordered = b.compare(Opcode::FCmpUnordered, a, operands[1]);
+                const Value zero = b.binary(Opcode::Or, b.compare(Opcode::FCmpEqual, a, operands[1]), unordered);
+                const Value carry = b.binary(Opcode::Or, b.compare(Opcode::FCmpLess, a, operands[1]), unordered);
+                return flagsFrom(b, either(b, { widened(b, carry), placed(b, widened(b, unordered), Flag::PF), placed(b, widened(b, zero), Flag::ZF) }));
+            }
             default:
                 return {};
             }

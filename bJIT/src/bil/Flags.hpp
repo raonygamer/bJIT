@@ -82,6 +82,9 @@ namespace bjit::bil
         // BT of a at bit b, b modulo N: CF that bit; ZF preserved; OF, SF, AF and PF
         // unspecified.
         BitTest,
+        // COMISS and UCOMISS of floats a and b, f32 or f64: ZF, PF and CF 111 unordered,
+        // 100 equal, 001 a less, 000 a greater; OF, SF and AF clear.
+        FloatCompare,
         Count
     };
 
@@ -135,6 +138,7 @@ namespace bjit::bil
         { FlagsKind::MultiplySigned, "muls", 2, false, false, { definition::C, definition::U, definition::U, definition::U, definition::U, definition::C } },
         { FlagsKind::BitScan, "bitscan", 1, false, false, { definition::U, definition::U, definition::U, definition::C, definition::U, definition::U } },
         { FlagsKind::BitTest, "bt", 2, true, false, { definition::C, definition::U, definition::U, definition::P, definition::U, definition::U } },
+        { FlagsKind::FloatCompare, "fcmp", 2, false, false, { definition::C, definition::C, definition::C, definition::C, definition::C, definition::C } },
     } };
 
     constexpr const FlagsDefinition& definitionOf(FlagsKind kind) noexcept
