@@ -11,6 +11,7 @@
 
 #include <bjit/Recompiler.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -1411,16 +1413,21 @@ namespace bjit::lower::amd64
 
             // An instruction of the guest's entries: the host's stack as one is what
             // the encoding is of, and names nothing; an immediate is the register of
-            // the stack it numbers from the top; memory, which is not the guest's, is
-            // the instruction's bits there; and one that names nothing names the top
-            // where its encoding does, TopNamedTable.
+            // the stack it numbers from the top; memory is the instruction's bits there,
+            // and the guest's names the landing a fault there goes to; and one that names
+            // nothing names the top where its encoding does, TopNamedTable.
             Problem entry(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host(m_Environment.Based);
-                if (instruction.Landing != NoLabel)
+                const bool guest = std::ranges::any_of(std::span(instruction.Operands.data(), instruction.OperandCount), [](const Operand& operand)
                 {
-                    return std::format("{} names a landing, and is of no memory of the guest's", nameOf(description, instruction));
+                    return operand.Kind == OperandKind::Memory && operand.Memory.Guest;
+                });
+                if ((instruction.Landing != NoLabel) != guest)
+                {
+                    return std::format("{} names a landing where it is of no memory of the guest's, or none where it is", nameOf(description, instruction));
                 }
+                const std::uint32_t start = offset();
                 std::array<asmjit::Operand, MaxOperandCount> operands{};
                 std::uint32_t count = 0;
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
@@ -1430,7 +1437,7 @@ namespace bjit::lower::amd64
                     {
                         continue;
                     }
-                    if (operand.Kind == OperandKind::Slot || (operand.Kind == OperandKind::Memory && !operand.Memory.Guest))
+                    if (operand.Kind == OperandKind::Slot || operand.Kind == OperandKind::Memory)
                     {
                         if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, instruction.Width, operands[count++]))
                         {
@@ -1451,6 +1458,10 @@ namespace bjit::lower::amd64
                 if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), count) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
+                }
+                if (guest)
+                {
+                    return landed(instruction, start);
                 }
                 return std::nullopt;
             }
@@ -1711,18 +1722,24 @@ namespace bjit::lower::amd64
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
                 }
-                // One that may fault: its code, and the landing it names, whose offset is
-                // known once the block is encoded.
                 if (instruction.Landing != NoLabel)
                 {
-                    if (instruction.Landing >= m_Labels.size())
-                    {
-                        return std::format("{}'s landing L{} is not in the block", nameOf(description, instruction), instruction.Landing);
-                    }
-                    m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
-                    m_Landings.push_back(instruction.Landing);
-                    m_Named[instruction.Landing] = true;
+                    return landed(instruction, start);
                 }
+                return std::nullopt;
+            }
+
+            // Of one that may fault, encoded from start: its code, and the landing it
+            // names, whose offset is known once the block is encoded.
+            Problem landed(const Instruction& instruction, std::uint32_t start)
+            {
+                if (instruction.Landing >= m_Labels.size())
+                {
+                    return std::format("{}'s landing L{} is not in the block", nameOf(amd64::host(m_Environment.Based), instruction), instruction.Landing);
+                }
+                m_Out.Accesses.push_back({ .Start = start, .End = offset(), .Landing = 0 });
+                m_Landings.push_back(instruction.Landing);
+                m_Named[instruction.Landing] = true;
                 return std::nullopt;
             }
 

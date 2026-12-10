@@ -28,6 +28,7 @@ namespace bjit::lower::amd64
         constexpr std::uint32_t FiveInstructions = 5;
         constexpr std::uint32_t SixInstructions = 6;
         constexpr std::uint32_t SevenInstructions = 7;
+        constexpr std::uint32_t TwelveInstructions = 12;
         constexpr std::uint32_t ThirteenInstructions = 13;
 
         // The widths amd64 computes in: a write of the narrower clears the register's other
@@ -2859,12 +2860,19 @@ namespace bjit::lower::amd64
 
         // What the value the operation pushes is made of, pushed: an f32 or an f64 as
         // the f80 it is, by Pushed PushEntryFloat, and a signed integer as the one it
-        // is, by PushEntryInteger. The value itself is nowhere.
+        // is, by PushEntryInteger, from the guest's memory where Demand folds the load
+        // it is. The value itself is nowhere.
         template <Code Pushed>
         void expandPushMade(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const std::uint32_t made = source.Code.Operations[index].Operands[0];
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, made, 0)));
+            if (const std::uint32_t load = target.Wanted.Loads[made]; load != Demand::NoFold)
+            {
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(width / 8), target);
+                target.Out.host(codeOf(Pushed), width, { hostOperand(FloatStack, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
             entry(target, Pushed, width, operandOf(source, made, 0, target), index);
         }
 
@@ -2882,12 +2890,45 @@ namespace bjit::lower::amd64
             return hasRole<roleOf(StackIdiom::NarrowTop)>(source, index) && narrowsFloat(source, index);
         }
 
+        // A store that takes it stores the top itself, see expandStoreNarrowed.
         void expandNarrowTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.FloatControl.Register, index);
+            if (target.Wanted.Stores[index] != Demand::NoFold)
+            {
+                return;
+            }
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
             const std::uint32_t result = define(source, index, target);
             entry(target, Code::StoreEntryFloat, width, virtualOperand(result, Access::Write), index);
+        }
+
+        // Whether it stores to the guest's memory an f32 or an f64 that narrows the top.
+        template <bil::Type Type>
+        bool storesTop(const CoverSource& source, std::uint32_t index)
+        {
+            return accessesGuest<Type>(source, index) && narrowsTop(source, source.Code.Operations[index].Operands[1]);
+        }
+
+        // fst to the guest's memory where Demand has the store take the narrowing, under
+        // the control word the narrowing's place has the host's hold; else Instruction
+        // of the narrowed value's register.
+        template <Code Instruction>
+        void expandStoreNarrowed(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            if (target.Wanted.Stores[operation.Operands[1]] != index)
+            {
+                expandStoreVector<Instruction>(source, index, target);
+                return;
+            }
+            const unsigned width = bil::bitWidth(operation.DataType);
+            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
+            target.Out.host(codeOf(Code::StoreEntryFloatToMemory), static_cast<std::uint8_t>(width), { hostOperand(FloatStack, Access::ReadWrite), memoryOperand(memory, Access::Write) }, index, landingOf(target));
+            if (marks(operation, target))
+            {
+                markAfter(source, target, index, width / 8);
+            }
         }
 
         // The exchange of the top and the other entry the two setstatefromtops name;
@@ -3251,8 +3292,8 @@ namespace bjit::lower::amd64
         };
         constexpr Form PushStateFormTable[] = {
             { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
-            { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true },
-            { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true },
+            { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true, .FoldsMadeLoad = true },
+            { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true, .FoldsMadeLoad = true },
             { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true },
             { .Name = "fptan'd, fsincos'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Pushed)>, .Expand = &expandTaken, .InPlace = true }
         };
@@ -3472,7 +3513,7 @@ namespace bjit::lower::amd64
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
             TakenUnderControl<1>,
-            { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true }
+            { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true, .Unread = 2 }
         };
         constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenUnderControl<1> };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
@@ -3534,6 +3575,8 @@ namespace bjit::lower::amd64
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
         };
         constexpr Form StoreFormTable[] = {
+            { .Name = "fst to guest, marks", .Cost = TwelveInstructions, .Matches = &storesTop<bil::Type::F32>, .Expand = &expandStoreNarrowed<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsTop = true },
+            { .Name = "fst to guest, marks", .Cost = TwelveInstructions, .Matches = &storesTop<bil::Type::F64>, .Expand = &expandStoreNarrowed<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsTop = true },
             { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsLowBits = SecondOperand },
             { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true },

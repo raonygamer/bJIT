@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -529,6 +530,40 @@ namespace bjit::lower
             }
         }
 
+        // Whether no operation between the two has an effect but a read of guest state,
+        // such as the environment's, which orders nothing against a load.
+        bool aloneBetween(const std::vector<bil::Operation>& operations, std::uint32_t first, std::uint32_t last)
+        {
+            return std::ranges::none_of(operations.begin() + first + 1, operations.begin() + last, [](const bil::Operation& between)
+            {
+                const bil::Effects effects = bil::effects(between.Code);
+                return effects != 0 && effects != bil::effectsOf({ bil::Effect::ReadsState });
+            });
+        }
+
+        // Of Form::FoldsMadeLoad: the load the push's value, in place on the host's stack,
+        // is made of, at that value's operation.
+        void foldMadeLoad(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t index, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const std::uint32_t made = operations[index].Operands[0];
+            if (bil::operandCount(operations[made]) == 0 || uses[made] != 1 || !chosen[made]->InPlace)
+            {
+                return;
+            }
+            const std::uint32_t load = operations[made].Operands[0];
+            const bil::Operation& loaded = operations[load];
+            if (loaded.Code != bil::Opcode::Load || !chosen[load]->FoldsAddress || uses[load] != 1 || loaded.Source != operations[index].Source || demanded.Folded[load])
+            {
+                return;
+            }
+            if (aloneBetween(operations, load, index))
+            {
+                demanded.Loads[made] = load;
+                demanded.Folded[load] = true;
+            }
+        }
+
         // Demand::Loads: each load a form takes as its memory operand.
         void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
         {
@@ -545,19 +580,43 @@ namespace bjit::lower
                     {
                         continue;
                     }
-                    // A read of guest state between, such as the environment's, orders
-                    // nothing against the load.
-                    const bool alone = std::ranges::none_of(operations.begin() + load + 1, operations.begin() + index, [](const bil::Operation& between)
-                    {
-                        const bil::Effects effects = bil::effects(between.Code);
-                        return effects != 0 && effects != bil::effectsOf({ bil::Effect::ReadsState });
-                    });
-                    if (alone)
+                    if (aloneBetween(operations, load, index))
                     {
                         demanded.Loads[index] = load;
                         demanded.Folded[load] = true;
                         break;
                     }
+                }
+                if (chosen[index]->FoldsMadeLoad)
+                {
+                    foldMadeLoad(source, chosen, uses, index, demanded);
+                }
+            }
+        }
+
+        // Demand::Stores: each narrowing of the x87 top a store takes.
+        void foldTops(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& operation = operations[index];
+                if (!chosen[index]->FoldsTop)
+                {
+                    continue;
+                }
+                const std::uint32_t narrowed = operation.Operands[1];
+                if (uses[narrowed] != 1 || operations[narrowed].Source != operation.Source || !chosen[narrowed]->InPlace)
+                {
+                    continue;
+                }
+                const bool alone = aloneBetween(operations, narrowed, index) && std::ranges::none_of(std::views::iota(narrowed + 1, index), [&](std::uint32_t between)
+                {
+                    return ofStack(source, between);
+                });
+                if (alone)
+                {
+                    demanded.Stores[narrowed] = index;
                 }
             }
         }
@@ -593,7 +652,7 @@ namespace bjit::lower
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Stores = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -623,6 +682,7 @@ namespace bjit::lower
                 }
             }
             foldLoads(source, chosen, uses, demanded);
+            foldTops(source, chosen, uses, demanded);
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];
@@ -672,7 +732,7 @@ namespace bjit::lower
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
                 std::uint32_t value = operation.Operands[operand];
-                if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
+                if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index] || demanded.Stores[value] == index)
                 {
                     continue;
                 }
