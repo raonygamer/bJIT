@@ -514,7 +514,81 @@ whole, never a load and a store.
 
 ## 7. Expansion
 
-The expand pass and the legality tables, once aarch64's lowering is resumed.
+The expand pass and the legality tables. Designed here; built in the steps below, the
+last of them with aarch64's lowering.
+
+### What it is
+
+An operation a host cannot execute whole, by any form of its own, is rewritten into
+simpler bIL before its block is covered: only for that host, only where its legality
+table says so. Nothing else decomposes: the lifter writes each guest operation whole,
+and Magnum's passes keep it so.
+
+### Where it runs
+
+In the lowering, on its own copy of the block, after Magnum and after the interpreter's
+block is prepared. The interpreter and coherence keep the block as Magnum left it, so a
+coherence check compares each expansion with the definition it expands, never with
+itself. The copy is prepared again for the generic forms of what its expansions made.
+
+### The legality table
+
+Each Host has one: for an operation, by its opcode, type and, for flagsof, kind, whether
+the host takes it **whole** (by a form, or by the handler's call) or **expands** it.
+An operation the table expands that has no expansion stays whole: legality never fails a
+block, it only chooses. amd64's table is all whole: every operation has a form there, or
+is the handler's on purpose (section 6's census).
+
+### Expansions
+
+Host-neutral, in `lower/Expansion.cpp`, one function for each family, each written from
+the definition it expands (bil/Flags.cpp, the interpreter's handlers):
+
+- **flagsof**, by kind: the flags a host has no register for, from integer operations;
+  on aarch64, NZCV from the operation where it has an S form, AF and PF in general
+  registers where something reads them (FlagBit, Condition, FlagsBits). The lifter's
+  flag computations before section 1 are where they start.
+- **f80**: on aarch64, as decided for its direct translator, f64 with the precision
+  control's 24 and 53 bits rounded in integer operations.
+- **Vector operations** NEON has no instruction for.
+- Copies and fills, the x87's transcendentals and barriers stay whole everywhere: the
+  handler is their form.
+
+An expansion leaves its own values where the definition leaves a value unspecified.
+
+### Unspecified values, first
+
+The interpreter takes the unspecified flags from the host's instruction, and coherence
+compares every slot: an expansion that leaves other unspecified values differs. Rather
+than replaying the lowered code's values into the interpreter, which would have the
+lowered block run first and its stores undone, the interpreter keeps each flags value's
+defined bits beside it, from the definitions' Defined, and coherence compares the status
+slot under them. A read of an unspecified flag (a Condition or FlagBit of a bit not
+defined) is reported as its own kind of difference, with the operation that left it,
+as section 1 says. The unit tests' comparisons across modes mask the flags they do not
+define already.
+
+### Tested on amd64 before aarch64
+
+A setting, not an optimization: `Expansion::All` has the lowering expand every
+operation an expansion exists for, on amd64 too, legal or not. A gate mode runs the
+tests so, lowered and coherence-checked, so every expansion is checked on the host we
+have before a host needs it.
+
+### Steps
+
+1. The interpreter's defined bits of each flags value; coherence under them, and its
+   report of a read of an unspecified flag.
+2. `Host::Legality`, the lowering's copy, its preparation again, and `Expansion::All`;
+   amd64's table all whole, nothing expanded by default.
+3. The flags kinds' expansions, each through the gate's expanded mode.
+4. aarch64's table and forms, with its lowering.
+
+### Done when
+
+Every expansion passes the expanded gate mode and a coherence-checked boot with
+`Expansion::All`; amd64's default code is unchanged; aarch64 lowers BLACK through its
+table.
 
 ## Order
 
