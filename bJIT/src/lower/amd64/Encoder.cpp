@@ -428,6 +428,7 @@ namespace bjit::lower::amd64
                         }
                     }
                     m_Before = index == 0 ? nullptr : &block.Instructions[index - 1];
+                    m_Index = index;
                     if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
                     {
                         return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: {}", index, *problem) };
@@ -1068,8 +1069,6 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // The guest's state is in the context, and so is the address it goes on at
-            // from here: the stubs' leave drops the frame.
             // A fault's landing by the stubs' exit: where it is all of its landing, no code,
             // the access's landing the stub itself; else a jump to it.
             Problem exitFaulted(const Instruction& instruction)
@@ -1092,6 +1091,8 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
+            // The guest's state is in the context, and so is the address it goes on at
+            // from here: the stubs' leave drops the frame.
             Problem exitDispatched(const Instruction& instruction)
             {
                 if (instruction.Condition != ExitCondition::Always)
@@ -1548,6 +1549,10 @@ namespace bjit::lower::amd64
                     }
                     count = 2;
                 }
+                if (reachesShort(instruction))
+                {
+                    m_Assembler.short_();
+                }
                 if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {
                     return std::format("{} has no encoding with its operands", nameOf(description, instruction));
@@ -1565,6 +1570,45 @@ namespace bjit::lower::amd64
                     m_Named[instruction.Landing] = true;
                 }
                 return std::nullopt;
+            }
+
+            // Whether the instruction, one that goes to a label bound after it, reaches it by
+            // a displacement of 8 bits: what is encoded in between, at most as many bytes as
+            // each kind of instruction there may take, is short enough.
+            bool reachesShort(const Instruction& instruction) const
+            {
+                // The most bytes of each kind of instruction, in InstructionKind's order, an
+                // exit's by its code below: a marker's with a hook's or a watch's code, a
+                // host instruction's with the flags moved whole.
+                static constexpr std::array<std::uint32_t, InstructionKindCount> MostBytesTable = { 16, 48, 96, 0, 24, 0 };
+                // An exit's, in ExitCode's order, with its frame dropped, and where it is
+                // linked, the code that leaves for the dispatcher until it is.
+                static constexpr std::array<std::uint32_t, ExitCodeCount> MostExitBytesTable = { 16, 16, 56, 48, 32, 64, 160, 160, 32, 16 };
+                constexpr std::uint32_t Reach = 127;
+                const auto named = std::ranges::find_if(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, [](const Operand& operand)
+                {
+                    return operand.Kind == OperandKind::Label;
+                });
+                if (named == instruction.Operands.begin() + instruction.OperandCount || named->Label >= m_Labels.size() || m_Assembler.code()->is_label_bound(m_Labels[named->Label]))
+                {
+                    return false;
+                }
+                const std::vector<Instruction>& instructions = m_Lowering.Code.Instructions;
+                std::uint32_t bytes = 0;
+                for (std::size_t index = m_Index + 1; index < instructions.size(); index++)
+                {
+                    const Instruction& next = instructions[index];
+                    if (next.Kind == InstructionKind::Label && next.Detail == named->Label)
+                    {
+                        return true;
+                    }
+                    bytes += next.Kind == InstructionKind::Exit ? MostExitBytesTable[static_cast<std::size_t>(next.Exit)] : MostBytesTable[static_cast<std::size_t>(next.Kind)];
+                    if (bytes > Reach)
+                    {
+                        return false;
+                    }
+                }
+                return false;
             }
 
             // In InstructionKind's order.
@@ -1585,8 +1629,9 @@ namespace bjit::lower::amd64
             // Of each label, where it is a landing that is the stubs' exit alone: the
             // access's Landing for it, ExitLanding or ExitStatusLanding; else zero.
             std::vector<std::uint32_t> m_Exits;
-            // The instruction before the one being encoded, if any.
+            // The instruction before the one being encoded, if any, and that one's index.
             const Instruction* m_Before = nullptr;
+            std::size_t m_Index = 0;
             // Whether the instruction being encoded is the block's last.
             bool m_Last = false;
             // Whether an exit as recorded was encoded.

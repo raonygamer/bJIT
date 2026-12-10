@@ -109,7 +109,7 @@ namespace bjit::lower::amd64
             { "not", 1, { RW }, {}, Leaves, { Place } },
             { "neg", 1, { RW }, {}, Writes, { Place } },
             { "cmp", 2, { R, R }, {}, Writes, { Place } },
-            { "test", 2, { R, R }, {}, Writes, { Place, Reg } },
+            { "test", 2, { R, R }, {}, Writes, { Place, Reg | Imm } },
             // Of a register: what the rest of it holds stays, so it is read too.
             { "set", 1, { RW }, { 8 }, Reads, { Reg }, true },
             { "cmov", 2, { RW, R }, {}, Reads, { Reg, Place }, true },

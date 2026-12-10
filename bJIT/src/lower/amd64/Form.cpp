@@ -806,6 +806,24 @@ namespace bjit::lower::amd64
         // Whether LEA computes Instruction of the operands in width's bits: an add of two
         // registers, or an add or a sub of a register and an immediate its displacement
         // holds, negated for a sub.
+        // Whether an operation after the one at index other than except reads its value.
+        bool readElsewhere(const CoverSource& source, std::uint32_t index, std::uint32_t except)
+        {
+            for (std::uint32_t later = index + 1; later < source.Code.Operations.size(); later++)
+            {
+                const bil::Operation& user = source.Code.Operations[later];
+                const std::uint32_t operands = bil::operandCount(user);
+                for (std::uint32_t operand = 0; later != except && operand < operands; operand++)
+                {
+                    if (user.Operands[operand] == index)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         template <Code Instruction>
         bool addsAddress(const Operand& first, const Operand& second, std::uint8_t width)
         {
@@ -836,7 +854,11 @@ namespace bjit::lower::amd64
         {
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
-            const Operand first = operandOf(source, index, 0, target);
+            // Where Demand folded the constants under operand 0, the value they are added to,
+            // and their sum: LEA's base and displacement.
+            const Demand::Address& folded = target.Wanted.Addresses[index];
+            const bool offset = folded.Register != Demand::NoFold;
+            const Operand first = offset ? virtualOperand(target.RegisterOf[folded.Register], Access::Read) : operandOf(source, index, 0, target);
             const std::optional<FlagsFusion> fused = target.Fuses ? fusedFlags(source, index, Instruction, target) : std::nullopt;
             const auto width = static_cast<std::uint8_t>(fused ? bil::bitWidth(type) : computedWidth(type));
             const Operand second = Holds ? readOf(source, index, 1, width, target) : operandOf(source, index, 1, target);
@@ -858,7 +880,7 @@ namespace bjit::lower::amd64
             if (!fused && conditionCount == 0 && addsAddress<Instruction>(first, second, width))
             {
                 const bool immediate = second.Kind == OperandKind::Immediate;
-                const std::int64_t added = Instruction == Code::Sub ? -second.Immediate : second.Immediate;
+                const std::int64_t added = (Instruction == Code::Sub ? -second.Immediate : second.Immediate) + (offset ? folded.Displacement : 0);
                 const Operand addend = immediate ? immediateOperand(width == FullWidth ? added : static_cast<std::int32_t>(static_cast<std::uint32_t>(added))) : second;
                 target.Out.host(codeOf(immediate ? Code::AddAddressImmediate : Code::AddAddress), width, { virtualOperand(result, Access::Write), first, addend }, index);
                 if (Carries)
@@ -867,7 +889,17 @@ namespace bjit::lower::amd64
                 }
                 return;
             }
-            target.Out.copy(virtualOperand(result, Access::Write), first, index);
+            // An and whose value only the flags of it are read of: test, which writes no
+            // register.
+            const bool tests = Instruction == Code::And && fused && !stepped && !offset && !readElsewhere(source, index, fused->Later);
+            if (offset && folded.Displacement != 0)
+            {
+                target.Out.host(codeOf(Code::AddAddressImmediate), HalfWidth, { virtualOperand(result, Access::Write), first, immediateOperand(folded.Displacement) }, index);
+            }
+            else if (!tests)
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), first, index);
+            }
             std::uint32_t flags = fused ? fusedRegister(*fused, target) : NoRegister;
             if (flags == NoRegister && conditionCount != 0)
             {
@@ -877,6 +909,10 @@ namespace bjit::lower::amd64
             {
                 const std::uint32_t before = target.RegisterOf[source.Code.Operations[fused->Later].Operands[1]];
                 target.Out.passing(before, flags, codeOf(fused->Instruction), width, { virtualOperand(result, Access::ReadWrite) }, index);
+            }
+            else if (tests)
+            {
+                target.Out.leaving(flags, codeOf(Code::Test), width, { first, second }, index);
             }
             else if (flags != NoRegister)
             {
@@ -3004,8 +3040,8 @@ namespace bjit::lower::amd64
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
-        constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
-        constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
+        constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
+        constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates, false, false, false, 0, false, true } };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
         constexpr Form AndFormTable[] = { { "and", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::And, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
         constexpr Form OrFormTable[] = { { "or", TwoInstructions, &computes<bil::BitTypeMask>, &expandBinary<Code::Or, false, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };

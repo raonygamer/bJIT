@@ -14,16 +14,50 @@ namespace bjit::lower
     {
         // The address the value is, as an access folds it: the constants added to it, an
         // addition of two values under them, and a left shift of 1 to 3 bits of one of
-        // those, or under the constants where nothing is added, each of 32 bits and used
-        // only there, its operations marked folded. None where nothing folds, or where the address is a
-        // constant, which needs a register.
-        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded)
+        // those, or under the constants where nothing is added, each of 32 bits, its
+        // operations marked folded where they are used only there. An addition of a
+        // constant that others use too is folded through, and stays: what is under it is
+        // then marked folded by none, as it reads that. With scales, a left shift folds.
+        // None where nothing folds, or where the address is a constant, which needs a
+        // register.
+        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded, bool scales = true)
         {
-            const auto foldable = [&](std::uint32_t at)
+            const auto computes = [&](std::uint32_t at)
             {
                 const bil::Operation& operation = code.Operations[at];
-                const bool computes = operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub || operation.Code == bil::Opcode::ShiftLeft;
-                return computes && operation.DataType == bil::Type::I32 && uses[at] == 1 && chosen[at] != &GenericForm;
+                const bool folds = operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub || operation.Code == bil::Opcode::ShiftLeft;
+                return folds && operation.DataType == bil::Type::I32 && chosen[at] != &GenericForm;
+            };
+            // Whether every user of the value at is one that folds it: an access, by its
+            // address, or an addition or a subtraction of a constant of 32 bits. Folded
+            // through, such a value has no user left.
+            const auto foldsOnly = [&](std::uint32_t at)
+            {
+                for (std::size_t index = at + 1; index < code.Operations.size(); index++)
+                {
+                    const bil::Operation& user = code.Operations[index];
+                    const std::uint32_t operands = bil::operandCount(user);
+                    for (std::uint32_t operand = 0; operand < operands; operand++)
+                    {
+                        if (user.Operands[operand] != at)
+                        {
+                            continue;
+                        }
+                        const bool addressed = (user.Code == bil::Opcode::Load || user.Code == bil::Opcode::Store) && operand == 0;
+                        const bool offset = (user.Code == bil::Opcode::Add || user.Code == bil::Opcode::Sub) && operand == 0 && user.DataType == bil::Type::I32 && code.Operations[user.Operands[1]].Code == bil::Opcode::Const;
+                        if (!addressed && !offset)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            // Whether what is folded through so far is used only by what folds it.
+            bool alone = true;
+            const auto foldable = [&](std::uint32_t at)
+            {
+                return alone && computes(at) && uses[at] == 1;
             };
             const auto constantOf = [&](std::uint32_t at) -> std::optional<std::uint32_t>
             {
@@ -34,8 +68,11 @@ namespace bjit::lower
             std::uint8_t scale = 0;
             std::array<std::uint32_t, 8> interior{};
             std::size_t interiors = 0;
+            std::size_t links = 0;
             std::uint32_t at = value;
-            while (interiors < interior.size() && foldable(at))
+            // Through an addition others use only where those fold it too, so that it goes:
+            // else the address is its value, which stays.
+            while (interiors < interior.size() && links < interior.size() * 2 && computes(at) && (uses[at] == 1 || foldsOnly(at)))
             {
                 const bil::Operation& operation = code.Operations[at];
                 const std::optional<std::uint32_t> right = constantOf(operation.Operands[1]);
@@ -59,12 +96,18 @@ namespace bjit::lower
                 {
                     break;
                 }
-                interior[interiors++] = static_cast<std::uint32_t>(&operation - code.Operations.data());
+                const auto through = static_cast<std::uint32_t>(&operation - code.Operations.data());
+                alone = alone && uses[through] == 1;
+                if (alone)
+                {
+                    interior[interiors++] = through;
+                }
+                links++;
             }
             // The bits a left shift of 1 to 3 bits at the operation shifts by, folded.
             const auto shiftOf = [&](std::uint32_t shifted) -> std::uint8_t
             {
-                if (interiors >= interior.size() || !foldable(shifted))
+                if (!scales || interiors >= interior.size() || !foldable(shifted))
                 {
                     return 0;
                 }
@@ -115,7 +158,9 @@ namespace bjit::lower
                 }
                 return { .Displacement = static_cast<std::int32_t>(address), .Absolute = true };
             }
-            if (interiors == 0 || constantOf(at))
+            // Folded through an addition others use, it reads what is under it, which
+            // another access may fold where that addition is its only user: not then.
+            if ((interiors == 0 && links == 0) || constantOf(at) || (!alone && computes(at) && uses[at] == 1))
             {
                 return {};
             }
@@ -206,9 +251,14 @@ namespace bjit::lower
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];
-                if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(source.Code.Operations[index], marks)))
+                const bil::Operation& operation = source.Code.Operations[index];
+                if (form.FoldsAddress || (form.FoldsUnmarkedAddress && !leavesMarks(operation, marks)))
                 {
-                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, source.Code.Operations[index].Operands[0], indexed, absolute, demanded.Folded);
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], indexed, absolute, demanded.Folded);
+                }
+                else if (form.FoldsOffset && operation.DataType == bil::Type::I32 && source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const)
+                {
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], false, false, demanded.Folded, false);
                 }
             }
         }

@@ -211,6 +211,10 @@ namespace bjit::lower
         // transcendentals are, where the interpreter's handler gives one of its own: the
         // block it is in differs from the interpreter's there, and Covered::Vendor says so.
         bool Vendor = false;
+        // Whether, of an addition or a subtraction of a constant of 32 bits, it takes the
+        // constants added to its operand 0 with its own, Demand::Addresses, as LEA's
+        // displacement: the additions under it folded through.
+        bool FoldsOffset = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack
