@@ -483,6 +483,10 @@ whole, never a load and a store.
   where none does, and marks their pages once. They lower to the generic form for now.
   REP CMPS, SCAS and LODS stay one element a pass.
 - rep movsd 256 B, lowered: 115 to 9.0 ns (-92%), direct 10.9.
+- Partial registers were already inserts that keep the other bits. A part at a value's
+  low 8 or 16 bits now lowers to a mov of that width into its register (MovMerge), and
+  one taken from there to a movzx: one instruction for seven, and one for three. The
+  macro program: 13.69 to 13.61 ms a pass (-0.6%).
 
 ## 7. Expansion
 

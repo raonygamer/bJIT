@@ -1818,6 +1818,40 @@ namespace bjit::lower::amd64
             shift(target.Out, Code::ShiftRight, width, result, width - bits, index);
         }
 
+        // Whether it takes a value's low 8 or 16 bits, or an i64's low 32.
+        bool extractsLow(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned bits = operation.Auxiliary;
+            const bil::Type from = operandType(source, index, 0);
+            return bil::isIn(from, bil::IntegerTypeMask) && operation.Immediate == 0 && (bits == 8 || bits == 16 || (bits == 32 && from == bil::Type::I64));
+        }
+
+        // movzx of the bits, or a mov of the low 32, which clears the rest.
+        void expandExtractLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto bits = static_cast<std::uint8_t>(source.Code.Operations[index].Auxiliary);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(bits == HalfWidth ? Code::Mov : Code::MovZeroExtend), bits, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // Whether it replaces a value's low 8 or 16 bits, which a mov of that width writes
+        // alone.
+        bool insertsLow(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const unsigned bits = operation.Auxiliary;
+            return bil::isIn(operation.DataType, bil::IntegerTypeMask) && operation.Immediate == 0 && (bits == 8 || bits == 16) && bits < bil::bitWidth(operation.DataType);
+        }
+
+        void expandInsertLow(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const auto bits = static_cast<std::uint8_t>(source.Code.Operations[index].Auxiliary);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+        }
+
         // The value with the field's bits cleared, and the part's low bits, alone at the
         // field's place in a register of their own, ored in. The mask that clears is an
         // immediate where and takes it: 32 bits, sign-extended.
@@ -2743,8 +2777,8 @@ namespace bjit::lower::amd64
             { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true },
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true }
         };
-        constexpr Form ExtractFormTable[] = { { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
-        constexpr Form InsertFormTable[] = { { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
+        constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
+        constexpr Form InsertFormTable[] = { { "mov of the low bits", TwoInstructions, &insertsLow, &expandInsertLow }, { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = { { "add", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Add, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
         constexpr Form SubFormTable[] = { { "sub", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Sub, true, true>, NoConditionRead, ConditionLeft::None, &binaryImmediates } };
         // Of values zero-extended, and of i1s, these leave no bit above the type's.

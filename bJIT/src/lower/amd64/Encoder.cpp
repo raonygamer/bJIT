@@ -66,6 +66,7 @@ namespace bjit::lower::amd64
         constexpr std::array<InstId, CodeCount> InstructionTable = {
             x86::Inst::kIdMov,
             x86::Inst::kIdMovzx,
+            x86::Inst::kIdMov,
             x86::Inst::kIdAdd,
             x86::Inst::kIdSub,
             x86::Inst::kIdAnd,

@@ -15,6 +15,8 @@ namespace bjit::lower::amd64
         Mov,
         // Operand 0, as 32 bits, becomes operand 1's Width bits, 8 or 16, zero-extended.
         MovZeroExtend,
+        // Operand 0's low Width bits, 8 or 16, become operand 1's; its other bits stay.
+        MovMerge,
         // Operand 0 becomes itself and operand 1, added and so on.
         Add,
         Sub,
