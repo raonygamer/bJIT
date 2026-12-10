@@ -153,11 +153,15 @@ namespace bjit
         // instruction that computed the value it is of. Without it, each is computed by
         // instructions of its own.
         Fused = 1u << 11,
+        // An x87 value kept on the host's x87 stack from the instruction that makes it to
+        // those that read it. Without it, every value is loaded from the frame and stored
+        // to it around each instruction.
+        Stack = 1u << 12,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFF;
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.

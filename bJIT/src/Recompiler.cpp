@@ -97,7 +97,7 @@ namespace bjit
         std::atomic<LoweringOptimizations> s_LoweringOptimizations = AllLoweringOptimizations;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 12> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused" };
+        constexpr std::array<std::string_view, 13> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept

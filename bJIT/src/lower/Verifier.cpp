@@ -621,8 +621,10 @@ namespace bjit::lower
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "it names a flags register, and is no instruction of the host's" });
             }
             Problem problem = checkOperands(block, instruction, placed, progress.Written);
-            // Only the host's instructions and copies are between two of its x87 stack's.
-            if (!problem && progress.Depth != 0 && instruction.Kind != InstructionKind::Host && instruction.Kind != InstructionKind::Copy)
+            // Only the host's instructions and copies are between two of its x87 stack's,
+            // and markers nothing may run at.
+            const bool passed = instruction.Kind == InstructionKind::Marker && instruction.Detail < block.Markers.size() && !block.Markers[instruction.Detail].Hooked && !block.Markers[instruction.Detail].Watched;
+            if (!problem && progress.Depth != 0 && instruction.Kind != InstructionKind::Host && instruction.Kind != InstructionKind::Copy && !passed)
             {
                 problem = std::format("{} values are on the x87 stack where the block may be left, or code that is not its own runs", progress.Depth);
             }

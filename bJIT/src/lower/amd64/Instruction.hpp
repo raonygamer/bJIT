@@ -291,6 +291,10 @@ namespace bjit::lower::amd64
         // popped; and the top is popped, and is nothing's.
         CompareStack,
         DropStack,
+        // The register the immediate operand 0 numbers from the top, 0 the top itself,
+        // is pushed, a copy of it; and that register becomes the top, which is popped.
+        CopyStack,
+        ReplaceStack,
         // Goes on at the label operand 0 where the flags say the instruction's condition.
         JumpIf,
         Count

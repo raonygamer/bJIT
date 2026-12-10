@@ -128,7 +128,7 @@ namespace bjit::lower
         if (source.Target.Stack != nullptr)
         {
             const std::size_t placing = lowering.Code.Instructions.size();
-            source.Target.Stack(lowering.Code, lowering.SlotCount);
+            source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Stack));
             if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, staged, lowering.Stages))
             {
                 return std::unexpected(std::move(*failure));

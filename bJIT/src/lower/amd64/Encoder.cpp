@@ -221,6 +221,8 @@ namespace bjit::lower::amd64
             x86::Inst::kIdFisttp,
             x86::Inst::kIdFucomip,
             x86::Inst::kIdFstp,
+            x86::Inst::kIdFld,
+            x86::Inst::kIdFstp,
             x86::Inst::kIdNone
         };
 
@@ -891,6 +893,16 @@ namespace bjit::lower::amd64
                 if (instruction.Code == codeOf(Code::DropStack) && count == 0)
                 {
                     operands[count++] = x86::st(0);
+                }
+                // And the register an immediate numbers from the top.
+                if (instruction.Code == codeOf(Code::CopyStack) || instruction.Code == codeOf(Code::ReplaceStack))
+                {
+                    const std::int64_t number = instruction.Operands[0].Immediate;
+                    if (count != 1 || instruction.Operands[0].Kind != OperandKind::Immediate || number < 0 || number >= description.StackDepth)
+                    {
+                        return std::format("{} numbers no register of the x87 stack", nameOf(description, instruction));
+                    }
+                    operands[0] = x86::st(static_cast<std::uint32_t>(number));
                 }
                 if (m_Assembler.emit_op_array(encoded, operands.data(), count) != asmjit::Error::kOk)
                 {

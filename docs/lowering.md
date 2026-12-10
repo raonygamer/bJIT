@@ -18,7 +18,9 @@ does, slot for slot: the gate below passes, and from here each step replaces gen
 or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Stacking,
-  Verifier, the amd64 Encoder. Stacking has its plain version, see "x87 values" below.
+  Verifier, the amd64 Encoder. Stacking has its plain version, and since 5a-5 the one
+  that keeps values on the stack, see "x87 values" below; `LoweringOptimization::Stack`
+  switches the latter off (`--without=stack`).
   Demand and Dependence have their first parts, below. Liveness is what Placement
   allocates by.
 - f80 sums, differences, products, quotients and square roots are the host's x87's since
@@ -766,6 +768,25 @@ stack never holds more than it has, and it is empty at a marker, a call, an exit
 and whatever names a label or a landing. Once stacked, no instruction of x87 values is
 left; the encoder has none.
 
+Kept (`amd64/StackKeeping.cpp`, `LoweringOptimization::Stack`), a value stays on the stack
+from the instruction that makes it to those that read it: it is on the stack or in its
+slot, never both. Stacking follows what each register of the stack holds through the
+block. An instruction takes a value that is on the stack in place, where it is where the
+instruction pops it and nothing reads it after, and as a copy of its register (`fld st(i)`)
+otherwise; one in its slot is pushed from there. What the instruction makes stays on top.
+After each instruction, a register whose value nothing reads again is dropped: the top
+popped, one below it replaced by the top (`fstp st(i)`). The stack is emptied, the values
+still read popped into their slots, before whatever the verifier has it empty at, before
+an instruction that reads such a value in its slot, and where an instruction would push
+past its eighth register. A marker nothing may run at, one neither hooked nor watched,
+needs no empty stack, so a value crosses the guest's instructions.
+
+Whether a value is read again is whether an instruction after this one in the block
+names its slot to read: more than is so where a slot holds another value later, which
+only stores one that needed none. That is the order things run in only where every jump
+goes forward, so a block with a label before an instruction that names it has the plain
+version.
+
 What is not a value's goes through memory, as the x87 has it. An integer becomes an f80 by
 `fild` from the value's own slot, where Stacking first stores it; an f80 truncates by
 `fisttp` (SSE3) into a slot of Stacking's own, the block's last, which the register is then
@@ -890,6 +911,7 @@ translator, warm-up included, and the time to Press Start.
 | 5a-2 | an f80's sign, rounding, comparisons and integer conversions; the x87 registers at a computed index; Stacking's own slot |
 | 5a-3 | an f80 from and to an f32 and an f64; an f64's loads and stores |
 | 5a-4 | an f80 constant, its bits stored to its slot |
+| 5a-5 | Stacking's kept version: values on the stack from what makes them to what reads them, within a block |
 | 5a | the other x87 forms, values kept on the stack, FloatControl for the control word, within a block |
 | 5b | x87 values resident across edges |
 | 6 | BLACK's generic forms to zero, speed |

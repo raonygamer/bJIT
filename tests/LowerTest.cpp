@@ -1000,7 +1000,7 @@ namespace bjit::tests
                 const auto unstacked = verify(*placed, host, BlockStage::Stacked);
                 BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
                 std::uint32_t slots = 3;
-                host.Stack(*placed, slots);
+                host.Stack(*placed, slots, false);
                 // No slot of Stacking's own: the stack exchanges no integer here.
                 BJIT_CHECK(slots == 3);
                 BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
@@ -1024,6 +1024,61 @@ namespace bjit::tests
             stacked.Instructions.insert(stacked.Instructions.begin() + 2, 7, push);
             const auto filled = verify(stacked, host, BlockStage::Stacked);
             BJIT_CHECK(!filled && filled.error().Instruction == 10);
+        });
+
+        const TestCase s_StacksKept("Stacking keeps an x87 value on the stack from the instruction that makes it to those that read it, and has it in its slot where a hook may run or a call reads it", []
+        {
+            using amd64::Code;
+            const Host& host = amd64::host();
+            // The difference of two values, its square, and across a marker the square's
+            // root, which a call reads.
+            const auto stackedWith = [&](bool hooked) -> std::optional<std::vector<Code>>
+            {
+                Block block;
+                Builder builder(block);
+                const std::uint32_t left = builder.add(bil::Type::F80);
+                const std::uint32_t right = builder.add(bil::Type::F80);
+                const std::uint32_t made = builder.add(bil::Type::F80);
+                const std::uint32_t squared = builder.add(bil::Type::F80);
+                const std::uint32_t root = builder.add(bil::Type::F80);
+                builder.call(Handled, left, {}, NoOperation);
+                builder.call(Handled, right, {}, NoOperation);
+                builder.host(amd64::codeOf(Code::SubtractFloat), 80, { virtualOperand(made, Access::Write), virtualOperand(left, Access::Read), virtualOperand(right, Access::Read) });
+                builder.host(amd64::codeOf(Code::MultiplyFloat), 80, { virtualOperand(squared, Access::Write), virtualOperand(made, Access::Read), virtualOperand(made, Access::Read) });
+                builder.marker({ .At = 0x11002, .Next = 0x11004, .Hooked = hooked, .Watched = false, .Stored = false });
+                builder.host(amd64::codeOf(Code::SquareRootFloat), 80, { virtualOperand(root, Access::Write), virtualOperand(squared, Access::Read) });
+                const std::array<std::uint32_t, 1> read = { root };
+                builder.call(Handled, std::nullopt, read, NoOperation);
+                builder.exit(ExitCode::Recorded, ExitCondition::Always);
+                auto placed = place(block, host);
+                if (!placed)
+                {
+                    return std::nullopt;
+                }
+                std::uint32_t slots = 5;
+                host.Stack(placed->Code, slots, true);
+                if (slots != 5 || !verify(placed->Code, host, BlockStage::Stacked))
+                {
+                    return std::nullopt;
+                }
+                std::vector<Code> codes;
+                for (const Instruction& instruction : placed->Code.Instructions)
+                {
+                    if (instruction.Kind == InstructionKind::Host)
+                    {
+                        codes.push_back(static_cast<Code>(instruction.Code));
+                    }
+                }
+                return codes;
+            };
+            // The difference is squared as two copies of its register, which the square
+            // then takes; the root is made where the square is, and stored for the call.
+            const std::vector<Code> through = { Code::PushFloat, Code::PushFloat, Code::SubtractStack, Code::CopyStack, Code::CopyStack, Code::MultiplyStack, Code::ReplaceStack, Code::SquareRootStack, Code::PopFloat };
+            // With a hook at the marker, the square is in its slot there, and pushed
+            // from it after.
+            const std::vector<Code> emptied = { Code::PushFloat, Code::PushFloat, Code::SubtractStack, Code::CopyStack, Code::CopyStack, Code::MultiplyStack, Code::ReplaceStack, Code::PopFloat, Code::PushFloat, Code::SquareRootStack, Code::PopFloat };
+            BJIT_CHECK(stackedWith(false) == through);
+            BJIT_CHECK(stackedWith(true) == emptied);
         });
 
         // A state for BothWays, with what the stubs need of it as a thread's has it.

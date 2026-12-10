@@ -2,6 +2,7 @@
 
 #include "lower/Builder.hpp"
 #include "lower/amd64/Instruction.hpp"
+#include "lower/amd64/StackKeeping.hpp"
 
 #include <algorithm>
 #include <array>
@@ -280,8 +281,12 @@ namespace bjit::lower::amd64
         }
     }
 
-    void stack(Block& block, std::uint32_t& slots)
+    void stack(Block& block, std::uint32_t& slots, bool kept)
     {
+        if (kept && keepOnStack(block, slots))
+        {
+            return;
+        }
         PlainStacking(block, slots).run();
     }
 }

@@ -247,6 +247,8 @@ namespace bjit::lower::amd64
             { "fisttp", 1, { W }, {}, Leaves, { Mem }, false, {}, 1, 0 },
             { "fucomip", 0, {}, {}, Writes, {}, false, {}, 2, 1 },
             { "fstp st0", 0, {}, {}, Leaves, {}, false, {}, 1, 0 },
+            { "fld st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 0, 1 },
+            { "fstp st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 1, 0 },
             { "j", 1, { R }, {}, Reads, { Target }, true },
         } };
 

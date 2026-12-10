@@ -128,11 +128,13 @@ namespace bjit::lower
         std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
         // How the instructions of x87 values become the host's, in a placed block, where
         // each value is a spill slot: every such instruction of the block's is replaced
-        // by those of the host's x87 stack, which is empty before each and after. The
-        // block has slots spill slots, and one more after for each this adds, which hold
-        // nothing between two instructions. None where the host has no instruction of
-        // x87 values.
-        void (*Stack)(Block& block, std::uint32_t& slots) = nullptr;
+        // by those of the host's x87 stack. Plain, the stack is empty before each and
+        // after; kept, a value stays on it from the instruction that makes it to those
+        // that read it, and is in its slot only where something reads it there or the
+        // stack must be empty. The block has slots spill slots, and one more after for
+        // each this adds, which hold nothing between two instructions. None where the
+        // host has no instruction of x87 values.
+        void (*Stack)(Block& block, std::uint32_t& slots, bool kept) = nullptr;
         // How many registers the host's x87 stack has.
         std::uint8_t StackDepth = 0;
         // For each register class, the registers an instruction's operands are in while it
