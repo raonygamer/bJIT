@@ -3,14 +3,14 @@
 #
 #   default, based, magnum         translated directly; must agree with each other.
 #   interpreted                    bIL, the reference for the modes below.
-#   lowered, lowered + coherence   lowered from bIL; must agree with interpreted exactly,
-#                                  undefined flags included, and coherence fails a test whose
-#                                  blocks differ from the interpreter's.
+#   lowered                        lowered from bIL; must agree with interpreted exactly,
+#                                  undefined flags included.
 #   lowered + based                lowered with based guest addressing, which the code's own
 #                                  accesses to guest memory go by; agrees with interpreted too.
 #   generic                        lowered with some of the lowering's optimizations off
-#   plain-conditions               (--without), and coherence: what the lowered modes stand
-#   plain-boundary                 on, which must agree with interpreted as they do. Thirteen
+#   plain-conditions               (--without), and coherence, which fails a test whose blocks
+#   plain-boundary                 differ from the interpreter's: what the lowered modes stand
+#                                  on, which must agree with interpreted as they do. Twelve
 #   plain-registers                modes, so that a stage's switches go together: generic is
 #   plain-writes                   without forms; conditions without flags, demand, immediates, fused,
 #                                  schedule and status; boundary without homes, transitions and calls;
@@ -55,7 +55,6 @@ declare -A modes=(
     [magnum]="--magnum"
     [interpreted]="--interpreted"
     [lowered]="--lowered"
-    [coherence]="--lowered --coherence"
     [lowered-based]="--lowered --based --with=resident --with=inplace"
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
@@ -64,7 +63,7 @@ declare -A modes=(
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --with=resident --with=inplace --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )
-order=(default based magnum interpreted lowered coherence lowered-based generic plain-conditions plain-boundary plain-registers plain-writes expanded)
+order=(default based magnum interpreted lowered expanded lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)
 status=0
 
 sums() {
@@ -132,7 +131,6 @@ compare() {
 compare based default
 compare magnum default
 compare lowered interpreted
-compare coherence interpreted
 compare lowered-based interpreted
 compare generic interpreted
 compare plain-conditions interpreted

@@ -616,8 +616,9 @@ have before a host needs it.
   from bil/Flags.cpp's definition in integer operations, AddCarry and SubBorrow, Extract
   and PopCount, and selects the flags before where a count of zero keeps them. A unit
   test runs each kind's flagsof and its expansion in the interpreter over edge and random
-  operands, the unspecified flags clear, and they agree exactly. The gate's thirteenth
-  mode, expanded, lowers the suite with `--expand-all` under coherence; bRunner takes
+  operands, the unspecified flags clear, and they agree exactly. The gate's expanded
+  mode, in place of its coherence mode, lowers the suite with `--expand-all` under
+  coherence; bRunner takes
   `--lowering-expand-all`.
 
 ### Done when
