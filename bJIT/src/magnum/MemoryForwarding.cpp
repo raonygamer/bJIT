@@ -73,7 +73,7 @@ namespace bjit::magnum
                 {
                     replacement[at] = found->Value;
                 }
-                else if (size != 0 && static_cast<bil::Ordering>(operation.Auxiliary) == bil::Ordering::Local)
+                else if (size != 0 && bil::orderingOf(operation.Auxiliary) == bil::Ordering::Local)
                 {
                     // Another thread may change shared memory between two loads of it.
                     known.push_back({ .Where = where, .Size = size, .DataType = operation.DataType, .Value = at });

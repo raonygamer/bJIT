@@ -445,7 +445,7 @@ namespace bjit::lift
             {
                 value = b().emit(Opcode::FRound, Type::F80, { value, roundingMode() });
             }
-            b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first));
+            b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first), facts(first));
             if (popAfter)
             {
                 popStack(1);
@@ -594,7 +594,7 @@ namespace bjit::lift
             write(place(first), statusWord());
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNSTCW:
-            b().store(address(first), b().getState(slots::FPUControl), ordering(first));
+            b().store(address(first), b().getState(slots::FPUControl), ordering(first), facts(first));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLDCW:
             b().setState(slots::FPUControl, controlWord(b().load(Type::I16, address(first), ordering(first))));

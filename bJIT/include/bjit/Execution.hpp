@@ -191,11 +191,14 @@ namespace bjit
         // the guest's: one instruction. Not with based guest addressing, whose base is
         // the address's 64-bit part. Without it, the address is computed first.
         Addresses = 1u << 18,
+        // Stores through the guest's stack pointer leave no write marks: the stack is not
+        // tracked, as the direct translator has it. Without it, every store marks.
+        Unmarked = 1u << 19,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);

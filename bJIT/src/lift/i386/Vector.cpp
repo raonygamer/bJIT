@@ -248,7 +248,7 @@ namespace bjit::lift
             }
             else
             {
-                b().store(address(first), xmm ? readXMM(second.reg.value) : readMM(second.reg.value), ordering(first));
+                b().store(address(first), xmm ? readXMM(second.reg.value) : readMM(second.reg.value), ordering(first), facts(first));
             }
         };
         // MOVLPS and MOVHPS: the low or high quadword, from or to memory.
@@ -261,7 +261,7 @@ namespace bjit::lift
             }
             else
             {
-                b().store(address(first), b().vector(Opcode::ExtractLane, LaneFormat::I64x2, { readXMM(second.reg.value) }, half), ordering(first));
+                b().store(address(first), b().vector(Opcode::ExtractLane, LaneFormat::I64x2, { readXMM(second.reg.value) }, half), ordering(first), facts(first));
             }
         };
 
@@ -274,7 +274,7 @@ namespace bjit::lift
             b().setState(slots::MXCSR, b().load(Type::I32, address(first), ordering(first)));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_STMXCSR:
-            b().store(address(first), b().getState(slots::MXCSR), ordering(first));
+            b().store(address(first), b().getState(slots::MXCSR), ordering(first), facts(first));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MOVSS:
             // A load zeroes the rest of the register.
@@ -288,7 +288,7 @@ namespace bjit::lift
             }
             else
             {
-                b().store(address(first), lane0(readXMM(second.reg.value)), ordering(first));
+                b().store(address(first), lane0(readXMM(second.reg.value)), ordering(first), facts(first));
             }
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_MOVAPS:

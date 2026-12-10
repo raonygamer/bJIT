@@ -180,11 +180,11 @@ namespace bjit::bil
             break;
         case Shape::Load:
             typed(operation.DataType);
-            std::format_to(out, " {}, {}", operand(0), orderingName(static_cast<Ordering>(operation.Auxiliary)));
+            std::format_to(out, " {}, {}", operand(0), orderingName(orderingOf(operation.Auxiliary)));
             break;
         case Shape::Store:
             typed(operation.DataType);
-            std::format_to(out, " {}, {}, {}", operand(0), operand(1), orderingName(static_cast<Ordering>(operation.Auxiliary)));
+            std::format_to(out, " {}, {}, {}{}", operand(0), operand(1), orderingName(orderingOf(operation.Auxiliary)), (operation.Auxiliary & ThroughStackPointer) != 0 ? ", stack" : "");
             break;
         case Shape::AtomicRMW:
             typed(operation.DataType);

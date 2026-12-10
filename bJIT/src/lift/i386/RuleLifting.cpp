@@ -335,7 +335,7 @@ namespace bjit::lift
                 m_Valid = false;
                 return;
             }
-            b().store(m_Lifter.address(memory), unwrap(value), Lifter::ordering(memory));
+            b().store(m_Lifter.address(memory), unwrap(value), Lifter::ordering(memory), Lifter::facts(memory));
         }
 
         void jumpTo(Address address) override

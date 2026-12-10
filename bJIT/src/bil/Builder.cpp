@@ -155,9 +155,9 @@ namespace bjit::bil
         return append({ .Code = Opcode::Load, .DataType = type, .Operands = { address.Index }, .Auxiliary = static_cast<std::uint32_t>(ordering) });
     }
 
-    void Builder::store(Value address, Value value, Ordering ordering)
+    void Builder::store(Value address, Value value, Ordering ordering, std::uint32_t facts)
     {
-        append({ .Code = Opcode::Store, .DataType = m_Block.typeOf(value), .Operands = { address.Index, value.Index }, .Auxiliary = static_cast<std::uint32_t>(ordering) });
+        append({ .Code = Opcode::Store, .DataType = m_Block.typeOf(value), .Operands = { address.Index, value.Index }, .Auxiliary = static_cast<std::uint32_t>(ordering) | facts });
     }
 
     Value Builder::atomic(AtomicOperation operation, Value address, Value value)

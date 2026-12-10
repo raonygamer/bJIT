@@ -154,6 +154,9 @@ namespace bjit::lift
         // A memory operand's guest address: flat, or past the KPCR where FS-relative.
         bil::Value address(const ZydisDecodedOperand& operand);
         static bil::Ordering ordering(const ZydisDecodedOperand& operand);
+        // What a store knows of the memory operand's address: bil::ThroughStackPointer
+        // where its base is ESP, not FS-relative, as the direct translator's marks take it.
+        static std::uint32_t facts(const ZydisDecodedOperand& operand);
         Place place(const ZydisDecodedOperand& operand);
         // A register, memory or immediate operand's value in width bits, its own where
         // width is zero; an immediate is sign-extended or cut to it.

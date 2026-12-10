@@ -94,6 +94,9 @@ namespace bjit::lower
         // Whether a fault's landing stores the host's flags as it finds them, where the
         // context's status is stale, LoweringOptimization::Found; else the status there.
         bool Found = false;
+        // Whether stores through the guest's stack pointer leave no write marks,
+        // LoweringOptimization::Unmarked.
+        bool Unmarked = false;
         // The guest's status flags where the next instruction goes, and the offset of
         // their slot's home in the context: NoSlot where the layout has no such slot.
         StatusHeld& Status;

@@ -480,6 +480,11 @@ namespace bjit::lift
         return *sum;
     }
 
+    std::uint32_t Lifter::facts(const ZydisDecodedOperand& operand)
+    {
+        return operand.mem.base == ZYDIS_REGISTER_ESP && operand.mem.segment != ZYDIS_REGISTER_FS ? bil::ThroughStackPointer : 0u;
+    }
+
     bil::Ordering Lifter::ordering(const ZydisDecodedOperand& operand)
     {
         // The guest's own stack and frames, which other threads do not share.
@@ -519,7 +524,7 @@ namespace bjit::lift
             writeRegister(operand.reg.value, value);
             return;
         }
-        b().store(*place.Address, value, ordering(operand));
+        b().store(*place.Address, value, ordering(operand), facts(operand));
     }
 
     Value Lifter::readOperand(std::uint32_t index, std::uint32_t width)
@@ -535,7 +540,7 @@ namespace bjit::lift
     void Lifter::push(Value value)
     {
         const Value top = b().binary(Opcode::Sub, b().getState(slots::ESP), constant(32, widthOf(value) / 8));
-        b().store(top, value, bil::Ordering::Local);
+        b().store(top, value, bil::Ordering::Local, bil::ThroughStackPointer);
         b().setState(slots::ESP, top);
     }
 

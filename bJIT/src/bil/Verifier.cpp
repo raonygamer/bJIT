@@ -276,7 +276,7 @@ namespace bjit::bil
                 return expectType(operand(2), operation.DataType, "operand 2");
             case Shape::Load:
             case Shape::Store:
-                if (operation.Auxiliary > static_cast<std::uint32_t>(Ordering::Device))
+                if ((operation.Auxiliary & OrderingMask) > static_cast<std::uint32_t>(Ordering::Device) || (operation.Auxiliary & ~(OrderingMask | MemoryFactMask)) != 0)
                 {
                     return std::format("ordering {} is unknown", operation.Auxiliary);
                 }

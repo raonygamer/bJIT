@@ -1320,12 +1320,12 @@ namespace bjit::bil
 
         Handler load(const Block&, const Operation& operation, Instruction&)
         {
-            return LoadTable[operation.Auxiliary][at(operation.DataType)];
+            return LoadTable[operation.Auxiliary & OrderingMask][at(operation.DataType)];
         }
 
         Handler store(const Block&, const Operation& operation, Instruction&)
         {
-            return StoreTable[operation.Auxiliary][at(operation.DataType)];
+            return StoreTable[operation.Auxiliary & OrderingMask][at(operation.DataType)];
         }
 
         Handler atomic(const Block&, const Operation& operation, Instruction&)

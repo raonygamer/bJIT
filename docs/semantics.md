@@ -385,6 +385,13 @@ Release, lowered, median of three: memory random 1.10 to 0.99 (-10%), memory seq
 0.38 to 0.36 (-6%), call indirect 1.91 to 1.83 (-4%); the macro program 16.47 to 16.45 ms
 a pass; others within ±1.5%.
 
+A store carries its first fact: `bil::ThroughStackPointer`, where the lifter's operand
+is based on ESP (a push's too), above the ordering in its Auxiliary. The stack is not
+tracked, as the direct translator has it, so such a store leaves no write marks
+(LoweringOptimization::Unmarked, `--without=unmarked` for marks on every store). Release,
+lowered, median of three: x87 5.44 to 4.34 (-20%), call indirect 1.84 to 1.63 (-12%), the
+macro program 15.18 to 14.37 ms a pass (-5%); others within ±3%.
+
 ## 4. SSE
 
 Scalar operations name the lanes they keep (`fadd.f32 lane 0`, lanes 1 to 3 kept), one

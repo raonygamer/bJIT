@@ -492,7 +492,7 @@ namespace bjit::lower::amd64
         bool accessesGuestInteger(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            return bil::isIn(operation.DataType, bil::IntegerTypeMask) && static_cast<bil::Ordering>(operation.Auxiliary) != bil::Ordering::Device;
+            return bil::isIn(operation.DataType, bil::IntegerTypeMask) && bil::orderingOf(operation.Auxiliary) != bil::Ordering::Device;
         }
 
         // The guest's memory a load reads, at the address operand 0 is, folded where
@@ -569,6 +569,14 @@ namespace bjit::lower::amd64
             }
         }
 
+        // Whether a store marks the pages it writes: all but those through the guest's
+        // stack pointer, which is not tracked, as the direct translator has it, where
+        // the block's forms leave those unmarked.
+        bool marks(const bil::Operation& store, const CoverTarget& target)
+        {
+            return !target.Unmarked || (store.Auxiliary & bil::ThroughStackPointer) == 0;
+        }
+
         // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
         // written, those of its first byte and its last, as the host's store makes them:
         // after the store, so that whoever sees a mark sees what was written. A fault
@@ -580,7 +588,10 @@ namespace bjit::lower::amd64
             const unsigned size = width / 8;
             const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(size)), Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
-            markStore(target.Out, address, size, index);
+            if (marks(operation, target))
+            {
+                markStore(target.Out, address, size, index);
+            }
         }
 
         // Whether the operation is an access of Type to the guest's memory, but a
@@ -589,7 +600,7 @@ namespace bjit::lower::amd64
         bool accessesGuest(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            return operation.DataType == Type && static_cast<bil::Ordering>(operation.Auxiliary) != bil::Ordering::Device;
+            return operation.DataType == Type && bil::orderingOf(operation.Auxiliary) != bil::Ordering::Device;
         }
 
         // Instruction from the guest's memory at operand 0, to a vector register: an
@@ -613,7 +624,10 @@ namespace bjit::lower::amd64
             const unsigned width = bil::bitWidth(operation.DataType);
             const std::uint32_t address = target.RegisterOf[operation.Operands[0]];
             target.Out.host(codeOf(Instruction), static_cast<std::uint8_t>(width), { memoryOperand(guestMemory(address, static_cast<std::uint8_t>(width / 8)), Access::Write), operandOf(source, index, 1, target) }, index, landingOf(target));
-            markStore(target.Out, address, width / 8, index);
+            if (marks(operation, target))
+            {
+                markStore(target.Out, address, width / 8, index);
+            }
         }
 
         // A store's value, a constant the mov holds.

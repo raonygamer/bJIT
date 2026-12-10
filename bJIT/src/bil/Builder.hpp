@@ -67,7 +67,8 @@ namespace bjit::bil
         Value select(Value condition, Value whenSet, Value otherwise);
 
         Value load(Type type, Value address, Ordering ordering);
-        void store(Value address, Value value, Ordering ordering);
+        // Facts, bits of MemoryFactMask, of the address.
+        void store(Value address, Value value, Ordering ordering, std::uint32_t facts = 0);
         Value atomic(AtomicOperation operation, Value address, Value value);
         Value compareExchange(Value address, Value expected, Value desired);
 

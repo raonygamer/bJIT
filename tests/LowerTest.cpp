@@ -3285,6 +3285,35 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where stores so are unmarked, and every other store marks its pages", []
+        {
+            const Host& host = amd64::host();
+            const auto textOf = [&](std::uint32_t facts, bool unmarked)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                b.store(b.binary(bil::Opcode::Add, b.getState(lift::slots::ESP), b.constant(bil::Type::I32, 8)), b.getState(lift::slots::EAX), bil::Ordering::Local, facts);
+                b.jump(0x12000);
+                BJIT_CHECK(bil::verify(block));
+                const auto prepared = bil::Interpreter::prepare(block);
+                if (!prepared)
+                {
+                    return std::string();
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, false, unmarked);
+                BJIT_CHECK(covered);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto marks = [](const std::string& text)
+            {
+                return text.find("mov.8 [") != std::string::npos;
+            };
+            BJIT_CHECK(!marks(textOf(bil::ThroughStackPointer, true)));
+            BJIT_CHECK(marks(textOf(bil::ThroughStackPointer, false)));
+            BJIT_CHECK(marks(textOf(0, true)));
+        });
+
         const TestCase s_LoadFormsAgree("amd64's load forms read the guest's memory as the interpreter does, of each integer type", []
         {
             Recompiler recompiler;

@@ -518,7 +518,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool unmarked)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -566,7 +566,7 @@ namespace bjit::lower
                 status = { .Flags = entered, .Stale = true };
             }
         }
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Found = found, .Status = status, .StatusOffset = statusOffset };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Found = found, .Unmarked = unmarked, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.

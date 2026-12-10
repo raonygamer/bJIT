@@ -157,7 +157,7 @@ namespace bjit::lift
         for (std::uint32_t i = 0; i < 8; i++)
         {
             const Value at = b().binary(Opcode::Sub, top, constant(32, (i + 1) * 4));
-            b().store(at, i == slots::ESP ? top : b().getState(i), bil::Ordering::Local);
+            b().store(at, i == slots::ESP ? top : b().getState(i), bil::Ordering::Local, bil::ThroughStackPointer);
         }
         b().setState(slots::ESP, b().binary(Opcode::Sub, top, constant(32, 32)));
         return Outcome::Continue;

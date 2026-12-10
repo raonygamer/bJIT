@@ -287,6 +287,19 @@ namespace bjit::bil
         Device
     };
 
+    // A load's or a store's Auxiliary: its Ordering in the low byte, and above it facts its
+    // lifter knows of the address, which execution policies may rely on, as they state,
+    // and semantics never do.
+    inline constexpr std::uint32_t OrderingMask = 0xFF;
+    // The address is the guest's stack pointer's, plus a displacement.
+    inline constexpr std::uint32_t ThroughStackPointer = 1u << 8;
+    inline constexpr std::uint32_t MemoryFactMask = ThroughStackPointer;
+
+    constexpr Ordering orderingOf(std::uint32_t auxiliary) noexcept
+    {
+        return static_cast<Ordering>(auxiliary & OrderingMask);
+    }
+
     // How a v128's 128 bits divide into lanes.
     enum class LaneFormat : std::uint8_t
     {
