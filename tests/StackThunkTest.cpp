@@ -75,7 +75,7 @@ namespace bjit::tests
                 a.fld1();
                 break;
             case Between::AddAndPop:
-                a.faddp(x86::st1, x86::st0);
+                a.faddp(x86::st1);
                 break;
             }
             a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.storeStackAddress()));
