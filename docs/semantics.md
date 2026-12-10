@@ -421,6 +421,22 @@ operand they already have, without extracting its bits where the host instructio
 MXCSR itself. MIN, MAX and the comparisons keep their operand order: never commuted, by
 Magnum or by an expansion. RCP and RSQRT are the vendor's estimates.
 
+### Where it stands
+
+The scalar operations stay extractlane, the f32 operation and insertlane: Magnum reads
+a lane where it was inserted, and an insertion over one of the same lane replaces it
+(`extractLane`, `insertLane` in Simplification), so a chain of scalar operations reads
+its values directly and writes the register once, `mulss` and `addss` on the lane with
+no copies of the vector between.
+
+The environment is not extracted where the host's instruction reads MXCSR itself: a
+form names the operands it does not read (Form::Unread), the environment of the
+rounded forms, SSE's and the x87's, and the rounding of the exact conversions, and
+Demand folds what nothing reads, from the last (`foldUnread`; with the demand switch,
+not in the plain version), so no `stmxcsr` and no extraction of RC. Release, lowered,
+median of three: sse scalar 4.48 to 1.72 ns (-62%, the direct translator's 1.70), x87
+4.34 to 3.78 (-13%); others within ±2%.
+
 ## 5. x87
 
 The explicit stack operations (push, pop, entries from the top, tags), precision and

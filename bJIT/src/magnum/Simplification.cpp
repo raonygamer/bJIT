@@ -314,6 +314,42 @@ namespace bjit::magnum
             return low.Operands[0];
         }
 
+        // extractlane(insertlane(v, x, j), k), the lanes of one format: x where j is k, else
+        // the lane of v, operand 0 rewritten to it, through every such insertion.
+        std::uint32_t extractLane(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            while (true)
+            {
+                const Operation& inserted = block.Operations[operation.Operands[0]];
+                if (inserted.Code != Opcode::InsertLane || inserted.Auxiliary != operation.Auxiliary)
+                {
+                    return Unchanged;
+                }
+                if (inserted.Immediate == operation.Immediate)
+                {
+                    return inserted.Operands[1];
+                }
+                operation.Operands[0] = inserted.Operands[0];
+            }
+        }
+
+        // insertlane(insertlane(v, a, k), b, k), the lanes of one format: insertlane(v, b,
+        // k), operand 0 rewritten, as a scalar operation's lane is written over again.
+        std::uint32_t insertLane(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            while (true)
+            {
+                const Operation& inserted = block.Operations[operation.Operands[0]];
+                if (inserted.Code != Opcode::InsertLane || inserted.Auxiliary != operation.Auxiliary || inserted.Immediate != operation.Immediate)
+                {
+                    return Unchanged;
+                }
+                operation.Operands[0] = inserted.Operands[0];
+            }
+        }
+
         // trunc(x) of an operation whose low bits are its operands' own, each an
         // extension of a value of the truncation's type: that operation of the type, the
         // truncation rewritten in place. An addition, subtraction, product or logic of any
@@ -396,6 +432,8 @@ namespace bjit::magnum
             { Opcode::SignExtend, extend, true },
             { Opcode::And, mask, false },
             { Opcode::UnpackF80, unpack, true },
+            { Opcode::ExtractLane, extractLane, true },
+            { Opcode::InsertLane, insertLane, true },
         };
 
         Rule ruleOf(Opcode code, bool described)

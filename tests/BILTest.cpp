@@ -5,6 +5,7 @@
 #include "bil/Interpreter.hpp"
 #include "bil/Printer.hpp"
 #include "bil/Verifier.hpp"
+#include "lift/i386/GuestLayout.hpp"
 
 #include "magnum/BlockPass.hpp"
 
@@ -483,6 +484,44 @@ namespace bjit::tests
             BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRightArithmetic, Opcode::ZeroExtend, Opcode::ZeroExtend, 9)));
             BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftLeft, Opcode::ZeroExtend, Opcode::ZeroExtend, 32)));
             BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRight, Opcode::ZeroExtend, Opcode::ZeroExtend, std::nullopt)));
+        });
+
+        const TestCase s_SimplifiesLanes("Magnum reads a lane where it was inserted, and an insertion over one of the same lane replaces it", []
+        {
+            namespace slots = lift::slots;
+            Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+            Builder b(block);
+            b.setSource(0x1000);
+            const Value vector = b.getState(slots::XMM);
+            const Value first = b.vector(Opcode::InsertLane, LaneFormat::I32x4, { vector, b.getState(slots::EAX) }, 0);
+            const Value lane = b.getState(slots::EBX);
+            const Value second = b.vector(Opcode::InsertLane, LaneFormat::I32x4, { first, lane }, 0);
+            const Value same = b.vector(Opcode::ExtractLane, LaneFormat::I32x4, { second }, 0);
+            const Value other = b.vector(Opcode::ExtractLane, LaneFormat::I32x4, { second }, 1);
+            const Value word = b.vector(Opcode::ExtractLane, LaneFormat::I16x8, { second }, 0);
+            b.setState(slots::ECX, same);
+            b.setState(slots::EDX, other);
+            b.setState(slots::ESI, b.convert(Opcode::ZeroExtend, Type::I32, word));
+            b.setState(slots::XMM + 1, second);
+            b.jump(0x2000);
+            BJIT_CHECK(verify(block));
+            magnum::simplify(block);
+            BJIT_CHECK(verify(block));
+            const auto stored = [&](std::uint32_t slot)
+            {
+                const auto found = std::ranges::find_if(block.Operations, [&](const Operation& operation)
+                {
+                    return operation.Code == Opcode::SetState && operation.Immediate == slot;
+                });
+                BJIT_CHECK(found != block.Operations.end());
+                return found == block.Operations.end() ? 0u : found->Operands[0];
+            };
+            // The lane inserted; another lane of the vector inserted into; a lane of
+            // another format, of the insertion still; the last insertion, of the vector.
+            BJIT_CHECK(stored(slots::ECX) == lane.Index);
+            BJIT_CHECK(block.Operations[stored(slots::EDX)].Operands[0] == vector.Index);
+            BJIT_CHECK(block.Operations[block.Operations[stored(slots::ESI)].Operands[0]].Operands[0] == second.Index);
+            BJIT_CHECK(block.Operations[stored(slots::XMM + 1)].Operands[0] == vector.Index);
         });
 
         const TestCase s_StackExpands("bIL's stack operations do what the state operations they expand to do, optimized or not", []
