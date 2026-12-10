@@ -68,9 +68,17 @@ namespace bjit::lower
             const Boundary& edge = target.Edge;
             const bil::Effects effects = bil::effects(operation.Code);
             const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
+            // A part that is moved is the host's floating-point stack, which the
+            // convention lets a function change and has it find empty: one that only
+            // computes integers has no code that touches it, and leaves it where it is.
+            const bool floats = effects != 0 || !computesIntegers(source, index);
+            const auto leaves = [&](std::size_t part)
+            {
+                return effects != 0 || (edge.Moved[part] ? floats : edge.Changed[part]) || (controls && isControl(host.Homes[part].Register));
+            };
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {
-                if (effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register)))
+                if (leaves(part))
                 {
                     bring(target.Out, host, edge, target.Held, part, Location::Slot, index);
                 }
@@ -88,7 +96,7 @@ namespace bjit::lower
             // and all of it where the handler touches guest state.
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {
-                if (effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register)))
+                if (leaves(part))
                 {
                     target.Held.Home[part] = false;
                 }

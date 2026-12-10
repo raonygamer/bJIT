@@ -21,6 +21,9 @@ namespace bjit::lower::amd64
     constexpr HostRegister Flags{ RegisterClass::Flags, 0 };
     constexpr HostRegister VectorControl{ RegisterClass::VectorControl, 0 };
     constexpr HostRegister FloatControl{ RegisterClass::FloatControl, 0 };
+    // The x87 stack as one, which the guest's is kept in between blocks that keep it
+    // there: copied to the context and from it by the stubs' thunks.
+    constexpr HostRegister FloatStack{ RegisterClass::FloatStack, 0 };
 
     const Host& host() noexcept;
 }

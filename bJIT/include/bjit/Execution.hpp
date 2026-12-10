@@ -157,11 +157,21 @@ namespace bjit
         // those that read it. Without it, every value is loaded from the frame and stored
         // to it around each instruction.
         Stack = 1u << 12,
+        // The guest's x87 stack kept in the host's between blocks: its top the host's,
+        // its registers the host's of the same numbers. The stubs carry it between the
+        // context and the host, and a block that touches it stores it to the context
+        // first and loads it where it goes on to another. Without it, the stack is in
+        // the context at every edge, and the host's is empty there. Not among the
+        // defaults yet: until blocks compute in place on it, it costs what it saves.
+        Resident = 1u << 13,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFF;
+
+    // The ones chosen as the process starts.
+    inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident);
 
     // The name an optimization is chosen by, its own in lower case; and the one of that
     // name, or zero where there is none.
@@ -169,7 +179,7 @@ namespace bjit
     BJIT_API LoweringOptimizations loweringOptimizationNamed(std::string_view name) noexcept;
 
     // Chooses the optimizations, for the whole process: a Recompiler takes them when its
-    // guest first runs. All of them, as it starts.
+    // guest first runs. DefaultLoweringOptimizations, as it starts.
     BJIT_API void setLoweringOptimizations(LoweringOptimizations optimizations) noexcept;
     BJIT_API LoweringOptimizations loweringOptimizations() noexcept;
 

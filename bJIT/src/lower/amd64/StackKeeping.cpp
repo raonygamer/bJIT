@@ -449,14 +449,14 @@ namespace bjit::lower::amd64
             }
 
             // Whether the stack is empty where the instruction is: one that is not the
-            // block's own code, or after which the block may go on elsewhere, and a
-            // marker a hook or a watch may run at.
+            // block's own code, or after which the block may go on elsewhere, a marker a
+            // hook or a watch may run at, and a copy of the stack itself, the guest's.
             bool needsEmpty(const Instruction& instruction) const
             {
                 switch (instruction.Kind)
                 {
                 case InstructionKind::Copy:
-                    return false;
+                    return movesStack(instruction);
                 case InstructionKind::Host:
                     return namesLabel(instruction);
                 case InstructionKind::Marker:

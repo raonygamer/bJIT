@@ -22,10 +22,14 @@ namespace bjit::lower::amd64
         // registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and the
         // guest's MXCSR and x87 control word in the host's. EFLAGS has no home: a lowered
         // block's edges have it in the context (EdgeFlags::Context), and the host's flags
-        // are its instructions' own.
-        constexpr std::array<Home, GuestRegisterCount + 8 + 2> makeHomes() noexcept
+        // are its instructions' own. Last, the guest's x87 stack, which the stubs carry
+        // in the host's only where Boundary says so (EdgeStack::Carried): its registers
+        // in the context, with their top and which of them hold a value, FPUTop and
+        // FPUTags, which the copies move with them.
+        constexpr std::array<Home, GuestRegisterCount + 8 + 3> makeHomes() noexcept
         {
-            std::array<Home, GuestRegisterCount + 8 + 2> homes{};
+            static_assert(sizeof(ThreadContext::FPR) == 128);
+            std::array<Home, GuestRegisterCount + 8 + 3> homes{};
             std::size_t count = 0;
             for (std::size_t i = 0; i < GuestRegisterCount; i++)
             {
@@ -40,6 +44,7 @@ namespace bjit::lower::amd64
             }
             homes[count++] = { VectorControl, offsetof(ThreadContext, MXCSR), 4, true };
             homes[count++] = { FloatControl, offsetof(ThreadContext, FPUControl), 2, true };
+            homes[count++] = { FloatStack, offsetof(ThreadContext, FPR), 128, false };
             return homes;
         }
 
@@ -51,6 +56,7 @@ namespace bjit::lower::amd64
         constexpr std::array<std::string_view, 1> FlagsNameTable = { "rflags" };
         constexpr std::array<std::string_view, 1> VectorControlNameTable = { "mxcsr" };
         constexpr std::array<std::string_view, 1> FloatControlNameTable = { "fcw" };
+        constexpr std::array<std::string_view, 1> FloatStackNameTable = { "x87" };
 
         // In RegisterClass's order.
         constexpr std::array<std::span<const std::string_view>, RegisterClassCount> NameTable = {
@@ -59,7 +65,8 @@ namespace bjit::lower::amd64
             std::span<const std::string_view>(FloatNameTable),
             std::span<const std::string_view>(FlagsNameTable),
             std::span<const std::string_view>(VectorControlNameTable),
-            std::span<const std::string_view>(FloatControlNameTable)
+            std::span<const std::string_view>(FloatControlNameTable),
+            std::span<const std::string_view>(FloatStackNameTable)
         };
 
         std::string_view registerName(HostRegister reg)
@@ -309,10 +316,11 @@ namespace bjit::lower::amd64
         }
 
         // The convention's general and XMM registers; the flags and the x87 registers,
-        // which no convention keeps; and not the control registers, which every one does.
+        // which no convention keeps, one by one or as the stack they are; and not the
+        // control registers, which every one does.
         bool clobbered(HostRegister reg)
         {
-            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false };
+            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false, true };
             if (reg.Class != RegisterClass::General && reg.Class != RegisterClass::Vector)
             {
                 return AlwaysTable[static_cast<std::size_t>(reg.Class)];
@@ -339,7 +347,7 @@ namespace bjit::lower::amd64
             .Opposite = &opposite,
             .Stack = &stack,
             .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
-            .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {} },
+            .Temporaries = { std::span<const HostRegister>(GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
             .Context = Context,
             .ExitTarget = ExitTarget,
             .Homes = HomeTable,

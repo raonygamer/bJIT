@@ -94,10 +94,10 @@ namespace bjit
         std::atomic<CoherenceReference> s_CoherenceReference = CoherenceReference::None;
         std::mutex s_CoherenceCaptureMutex;
         std::filesystem::path s_CoherenceCapture;
-        std::atomic<LoweringOptimizations> s_LoweringOptimizations = AllLoweringOptimizations;
+        std::atomic<LoweringOptimizations> s_LoweringOptimizations = DefaultLoweringOptimizations;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 13> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack" };
+        constexpr std::array<std::string_view, 14> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
@@ -232,7 +232,11 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Context : EdgeFlags::Host);
+        // Lowered code has the guest's flags in the context at its edges, and its x87
+        // stack in the host's where the lowering keeps it there.
+        const LoweringOptimizations optimizations = loweringOptimizations();
+        const bool resident = mode == ExecutionMode::Lowered && (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Context : EdgeFlags::Host, resident ? EdgeStack::Carried : EdgeStack::Kept);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -245,7 +249,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based(), loweringOptimizations());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations);
         if (Cache.describing())
         {
             describeCode();

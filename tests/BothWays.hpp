@@ -39,8 +39,8 @@ namespace bjit::tests
         // what observe is told. A block that cannot be run both ways differs, and so does
         // one that leaves another count of its operations to the generic form than
         // generic, where that is given. The block is lowered with forms and every other
-        // optimization of the lowering, then with forms alone, and must leave the same
-        // each time.
+        // optimization of the lowering, then with those the process starts with, then
+        // with forms alone, and must leave the same each time.
         std::optional<std::string> difference(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic = std::nullopt);
 
         // Whether it leaves the same, with generic of its operations left to the generic
@@ -58,10 +58,21 @@ namespace bjit::tests
         // The difference of the block lowered with optimizations from the reference.
         std::optional<std::string> differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations);
 
+        // The stubs a block is entered through, and the table of indirect entries as
+        // BlockLinker has it with no block in it, which leads to their miss code.
+        struct Edge
+        {
+            ExecutionStubTable Stubs;
+            std::vector<std::uint64_t> Table;
+        };
+
+        std::optional<Edge> makeEdge(EdgeStack stack);
+
         asmjit::JitRuntime m_Runtime;
-        std::optional<ExecutionStubTable> m_Stubs;
-        // The table of indirect entries, as BlockLinker has it with no block in it.
-        std::vector<std::uint64_t> m_Table;
+        // The stubs of blocks that have the guest's x87 stack in the context at their
+        // edges, and of those the stubs carry it for: LoweringOptimization::Resident.
+        std::optional<Edge> m_Kept;
+        std::optional<Edge> m_Carried;
         bil::Interpreter m_Interpreter;
         Log m_Log;
         std::function<std::vector<std::byte>()> m_Left;

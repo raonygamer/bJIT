@@ -109,9 +109,22 @@ namespace bjit::tests
             }
         };
 
-        // Every optimization but Homes: what the texts here expect of a block's edges is
-        // the plain boundary's copies.
-        constexpr LoweringOptimizations PlainBoundary = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
+        // Whether the stubs carry the home's part in its register, as the boundary the
+        // tests here cover by has it: every home's but the x87 stack's, which is in the
+        // context at every edge without LoweringOptimization::Resident.
+        bool isCarried(const Home& home)
+        {
+            return home.Register.Class != RegisterClass::FloatStack;
+        }
+
+        std::size_t carriedHomes(const Host& host)
+        {
+            return static_cast<std::size_t>(std::ranges::count_if(host.Homes, isCarried));
+        }
+
+        // Every optimization the process starts with but Homes: what the texts here
+        // expect of a block's edges is the plain boundary's copies.
+        constexpr LoweringOptimizations PlainBoundary = DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
         // And without Registers too: what the texts expect of a placed block is the plain
         // placement's slots. AllocationTest has what Allocation leaves.
         constexpr LoweringOptimizations PlainPlaced = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
@@ -267,7 +280,7 @@ namespace bjit::tests
             }
             // The homes stored at entry; loaded before the watched instruction; and stored
             // again after it. The flags are none of them: they stay in the context.
-            const std::size_t homes = host.Homes.size();
+            const std::size_t homes = carriedHomes(host);
             BJIT_CHECK(code.Instructions.size() > homes && std::all_of(code.Instructions.begin(), code.Instructions.begin() + static_cast<std::ptrdiff_t>(homes), isStore));
             BJIT_CHECK(std::ranges::none_of(host.Homes, [](const Home& home)
             {
@@ -848,6 +861,10 @@ namespace bjit::tests
             for (std::size_t i = host.Homes.size(); i-- > 0;)
             {
                 const Home& home = host.Homes[i];
+                if (!isCarried(home))
+                {
+                    continue;
+                }
                 text += std::format("  copy {}, [r15{:+#x}]:{}\n", host.RegisterName(home.Register), static_cast<std::int32_t>(home.Offset), home.Size);
             }
             return text;
@@ -2514,7 +2531,7 @@ namespace bjit::tests
             if (generic)
             {
                 Block code = generic->Code;
-                BJIT_CHECK(copies(code) == std::pair(host.Homes.size(), std::size_t{ 0 }));
+                BJIT_CHECK(copies(code) == std::pair(carriedHomes(host), std::size_t{ 0 }));
                 BJIT_CHECK(std::ranges::count(code.Calls, true, &GenericCall::HostControls) == 3);
                 const std::size_t before = code.Instructions.size();
                 writeControls(code, host);
@@ -2538,8 +2555,69 @@ namespace bjit::tests
             BJIT_CHECK(loading && verify(loading->Code, host));
             if (loading)
             {
-                BJIT_CHECK(copies(loading->Code) == std::pair(host.Homes.size(), std::size_t{ 0 }));
+                BJIT_CHECK(copies(loading->Code) == std::pair(carriedHomes(host), std::size_t{ 0 }));
                 BJIT_CHECK(print(loading->Code, host).ends_with("  copy [r15+0x30]:2, fcw\n  exit stopped\n"));
+            }
+        });
+
+        const TestCase s_CarriesStack("The x87 stack is in the host's at a block's edges where the stubs carry it: passed through a block that leaves it alone, and stored within one that touches it", []
+        {
+            const Host& host = amd64::host();
+            const auto part = static_cast<std::size_t>(std::ranges::find_if_not(host.Homes, isCarried) - host.Homes.begin());
+            BJIT_CHECK(part < host.Homes.size());
+            if (part >= host.Homes.size())
+            {
+                return;
+            }
+            const Boundary context = boundary(host, true, true);
+            BJIT_CHECK(context.Entry[part] == Location::Slot && context.Seen[part] == Location::Slot && context.Linked[part] == Location::Slot && context.Within[part] == Location::Slot && !context.Moved[part]);
+            const Boundary passed = boundary(host, true, true, StackResidence::Passed);
+            BJIT_CHECK(passed.Entry[part] == Location::Home && passed.Seen[part] == Location::Home && passed.Linked[part] == Location::Home && passed.Within[part] == Location::Home && passed.Dispatched[part] == Location::Slot && passed.Moved[part]);
+            const Boundary stored = boundary(host, true, true, StackResidence::Stored);
+            BJIT_CHECK(stored.Entry[part] == Location::Home && stored.Linked[part] == Location::Home && stored.Within[part] == Location::Slot && stored.Moved[part]);
+
+            // A block of integers leaves the stack where it is: nothing copies it.
+            const Sample sample;
+            BJIT_CHECK(!touchesStack(sample.Code, host));
+            const auto through = cover(sample.source(), {}, passed, amd64::forms());
+            BJIT_CHECK(through && verify(through->Code, host));
+            if (through)
+            {
+                BJIT_CHECK(std::ranges::none_of(through->Code.Instructions, movesStack));
+            }
+            // By handlers that touch guest state, it is in the context for each, and in
+            // the host's again after each the block goes on from.
+            const auto handled = cover(sample.source(), {}, passed, {});
+            BJIT_CHECK(handled && verify(handled->Code, host));
+            if (handled)
+            {
+                const auto first = std::ranges::find_if(handled->Code.Instructions, movesStack);
+                BJIT_CHECK(first != handled->Code.Instructions.end() && isStore(*first));
+            }
+
+            // One that writes the stack's top touches it: stored before anything else of
+            // the block's, lazy as the boundary is, and loaded once, for the linked exit.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            b.setState(lift::slots::FPUTop, b.constant(bil::Type::I32, 3));
+            b.jump(0x12000);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared && touchesStack(block, host));
+            if (!prepared)
+            {
+                return;
+            }
+            const auto touching = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, stored, amd64::forms());
+            BJIT_CHECK(touching && verify(touching->Code, host));
+            if (touching)
+            {
+                const std::vector<Instruction>& instructions = touching->Code.Instructions;
+                BJIT_CHECK(std::ranges::count_if(instructions, movesStack) == 2);
+                BJIT_CHECK(!instructions.empty() && movesStack(instructions.front()) && isStore(instructions.front()));
+                const auto last = std::ranges::find_if(instructions.rbegin(), instructions.rend(), movesStack);
+                BJIT_CHECK(last != instructions.rend() && isLoad(*last));
+                BJIT_CHECK(print(touching->Code, host).contains("  copy x87, [r15"));
             }
         });
 
@@ -2745,8 +2823,9 @@ namespace bjit::tests
             }
             BJIT_CHECK(failures == 0);
             // Each way stored, and marked: what agreed was not nothing. The interpreter's,
-            // and the lowered block's with every optimization and with forms alone.
-            BJIT_CHECK(changed == cases * 3 && marked == cases * 3);
+            // and the lowered block's with every optimization, with those the process
+            // starts with, and with forms alone.
+            BJIT_CHECK(changed == cases * 4 && marked == cases * 4);
             // A device's order is its handler's.
             bil::Block device{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(device);

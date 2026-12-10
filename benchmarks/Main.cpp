@@ -272,7 +272,8 @@ namespace bjit::benchmarks
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
 // --based for based guest addressing, --lowered for every block lowered from bIL,
-// --without=NAME for that one of the lowering's optimizations off,
+// --without=NAME for that one of the lowering's optimizations off, --with=NAME for one on
+// that does not start so,
 // --magnum or --magnum-background for the optimizer, --coherence to check lowered blocks
 // against the interpreter and log where they differ, --dump-translation FOLDER to write each
 // translation's guest code, bIL and host code there.
@@ -307,6 +308,17 @@ int main(int argc, char** argv)
                 return 1;
             }
             bjit::setLoweringOptimizations(bjit::loweringOptimizations() & ~named);
+            continue;
+        }
+        if (argument.starts_with("--with="))
+        {
+            const bjit::LoweringOptimizations named = bjit::loweringOptimizationNamed(argument.substr(7));
+            if (named == 0)
+            {
+                std::println(stderr, "the lowering has no optimization {}", argument.substr(7));
+                return 1;
+            }
+            bjit::setLoweringOptimizations(bjit::loweringOptimizations() | named);
             continue;
         }
         if (argument == "--coherence")

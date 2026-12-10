@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,6 +80,12 @@ namespace bjit::bil
         const SlotArray* arrayAt(std::uint32_t first) const noexcept;
         // The array slot is one of, if any.
         const SlotArray* arrayOf(std::uint32_t slot) const noexcept;
+
+        // Every array, in the order they were added.
+        std::span<const SlotArray> arrays() const noexcept
+        {
+            return m_Arrays;
+        }
 
     private:
         std::vector<Slot> m_Slots;

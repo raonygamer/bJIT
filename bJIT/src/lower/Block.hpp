@@ -33,6 +33,9 @@ namespace bjit::lower
         VectorControl,
         // The x87 control word.
         FloatControl,
+        // The host's x87 stack as one: all its registers, which are empty and which is
+        // the top. A part of guest state where the guest's stack is kept in it.
+        FloatStack,
         Count
     };
 
@@ -294,6 +297,17 @@ namespace bjit::lower
         // none, it reads them as the instruction before it left them.
         std::uint32_t FlagsRead = NoRegister;
     };
+
+    // Whether the instruction is a copy of the host's floating-point stack as one, to the
+    // context or from it: the stack holds none of the block's values there.
+    constexpr bool movesStack(const Instruction& instruction) noexcept
+    {
+        const auto isStack = [](const Operand& operand)
+        {
+            return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack;
+        };
+        return instruction.Kind == InstructionKind::Copy && (isStack(instruction.Operands[0]) || isStack(instruction.Operands[1]));
+    }
 
     // A guest instruction in the block: At, the one after it at Next. A hooked one goes to
     // the hook stub there, and a watched one has a patch point; see Translator.

@@ -57,7 +57,11 @@ namespace bjit::lower
     std::expected<Lowering, Failure> lower(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
     {
         const Address start = source.Code.Start;
-        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions));
+        // Where the stubs carry the guest's stack in the host's, a block that touches it
+        // has it stored to the context first: its operations are of the context's.
+        const StackResidence stack = !has(optimizations, LoweringOptimization::Resident) ? StackResidence::Context : touchesStack(source.Code, source.Target) ? StackResidence::Stored
+                                                                                                                                                              : StackResidence::Passed;
+        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack);
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused));
         if (!covered)
         {

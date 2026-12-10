@@ -76,15 +76,21 @@ namespace bjit::tests
         }
     }
 
-    BothWays::BothWays()
+    std::optional<BothWays::Edge> BothWays::makeEdge(EdgeStack stack)
     {
-        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Context);
+        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Context, stack);
         BJIT_CHECK(stubs);
-        if (stubs)
+        if (!stubs)
         {
-            m_Stubs.emplace(*stubs);
-            m_Table.assign(BlockLinker::IndirectEntries, reinterpret_cast<std::uint64_t>(m_Stubs->missAddress()));
+            return std::nullopt;
         }
+        return Edge{ .Stubs = *stubs, .Table = std::vector<std::uint64_t>(BlockLinker::IndirectEntries, reinterpret_cast<std::uint64_t>(stubs->missAddress())) };
+    }
+
+    BothWays::BothWays() :
+        m_Kept(makeEdge(EdgeStack::Kept)),
+        m_Carried(makeEdge(EdgeStack::Carried))
+    {
     }
 
     void BothWays::observe(std::function<std::vector<std::byte>()> left)
@@ -94,7 +100,7 @@ namespace bjit::tests
 
     std::optional<std::string> BothWays::difference(const bil::Block& code, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic)
     {
-        if (!m_Stubs)
+        if (!m_Kept || !m_Carried)
         {
             return "no execution stubs";
         }
@@ -107,12 +113,16 @@ namespace bjit::tests
         const bil::BlockExit exit = m_Interpreter.run(*prepared, &reference.State);
         leaveAsRecorded(&reference.State, &exit);
         reference.Left = m_Left ? m_Left() : std::vector<std::byte>();
-        // With every optimization, and with none but forms, which the caller chooses by
-        // the table: what the others stand on. Each of them off on its own is a mode of
-        // the whole suite's.
+        // With every optimization, with those the process starts with, and with none but
+        // forms, which the caller chooses by the table: what the others stand on. Each
+        // of them off on its own is a mode of the whole suite's.
         if (std::optional<std::string> all = differenceFrom(reference, code, *prepared, start, forms, generic, AllLoweringOptimizations))
         {
-            return all;
+            return "with every optimization: " + *all;
+        }
+        if (std::optional<std::string> usual = differenceFrom(reference, code, *prepared, start, forms, generic, DefaultLoweringOptimizations))
+        {
+            return usual;
         }
         constexpr auto Plain = static_cast<LoweringOptimizations>(LoweringOptimization::Forms);
         if (std::optional<std::string> plain = differenceFrom(reference, code, *prepared, start, forms, generic, Plain))
@@ -126,6 +136,8 @@ namespace bjit::tests
     {
         const ThreadContext& interpreted = reference.State;
         const std::vector<std::byte>& interpretedLeft = reference.Left;
+        const Edge& edge = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0 ? *m_Carried : *m_Kept;
+        const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
         const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host() }, std::span(&marker, 1), forms, optimizations, m_Log, false);
         if (!lowering)
@@ -139,7 +151,7 @@ namespace bjit::tests
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
         asmjit::x86::Assembler assembler(&holder);
-        const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = m_Stubs->leaveAddress(), .ExitStub = m_Stubs->exitAddress(), .HookStub = m_Stubs->hookAddress(), .Based = GuestSpace::base() != 0 });
+        const auto encoding = amd64::encode(assembler, *lowering, { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0 });
         if (!encoding)
         {
             return std::format("{}: {}", encoding.error().Stage, encoding.error().Reason);
@@ -153,9 +165,9 @@ namespace bjit::tests
         lowered.Target = reinterpret_cast<std::uint64_t>(host);
         // No block is in the table: an exit to a computed address leaves by the stubs'
         // miss code, with the address the guest goes on at.
-        lowered.IndirectTable = reinterpret_cast<std::uint64_t>(m_Table.data());
-        lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(m_Stubs->missAddress());
-        m_Stubs->enter(lowered);
+        lowered.IndirectTable = reinterpret_cast<std::uint64_t>(edge.Table.data());
+        lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(stubs.missAddress());
+        stubs.enter(lowered);
         m_Runtime._release(host);
         const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
 

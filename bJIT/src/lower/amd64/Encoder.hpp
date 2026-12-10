@@ -27,6 +27,10 @@ namespace bjit::lower::amd64
         void* ExitStub = nullptr;
         // Where a hooked instruction goes first, as the direct translator's does.
         void* HookStub = nullptr;
+        // What a copy of the x87 stack to the context and from it calls: the stubs'
+        // thunks, which keep every register and the flags.
+        void* StoreStack = nullptr;
+        void* LoadStack = nullptr;
         bool Based = false;
     };
 

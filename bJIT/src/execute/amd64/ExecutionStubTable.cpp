@@ -222,10 +222,12 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags, EdgeStack stack)
     {
-        // Whether the stubs carry the guest's flags between the context and the host's.
+        // Whether the stubs carry the guest's flags between the context and the host's,
+        // and its x87 stack.
         const bool carried = flags == EdgeFlags::Host;
+        const bool stacked = stack == EdgeStack::Carried;
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -234,6 +236,8 @@ namespace bjit
         Label exit = a.new_label();
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
+        Label store = a.new_label();
+        Label load = a.new_label();
 
         // enter(ThreadContext*)
         for (const x86::Gp& reg : s_CalleeSaved)
@@ -256,6 +260,11 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+        // The host's convention has its x87 stack empty here.
+        if (stacked)
+        {
+            a.call(load);
+        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -285,6 +294,10 @@ namespace bjit
             a.mov(field(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
             // The host ABIs require the direction flag clear.
             a.cld();
+        }
+        if (stacked)
+        {
+            a.call(store);
         }
         for (std::uint32_t i = 0; i < 8; i++)
         {
@@ -347,6 +360,12 @@ namespace bjit
             {
                 a.cld();
             }
+            // The host's code finds the guest's x87 stack in the context, and the host's
+            // empty; what it leaves in the context is the guest's after.
+            if (stacked)
+            {
+                a.call(store);
+            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -372,6 +391,10 @@ namespace bjit
             a.jnz(leave);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
+            if (stacked)
+            {
+                a.call(load);
+            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -411,10 +434,8 @@ namespace bjit
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 
-        Label store = a.new_label();
         a.bind(store);
         storeStack(a);
-        Label load = a.new_label();
         a.bind(load);
         loadStack(a);
 

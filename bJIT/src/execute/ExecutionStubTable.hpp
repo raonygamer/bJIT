@@ -49,6 +49,19 @@ namespace bjit
         Context
     };
 
+    // And where the guest's floating-point stack is, on a host with one of its own.
+    enum class EdgeStack : std::uint8_t
+    {
+        // Where the code keeps it, the same at every edge: the stubs leave the host's
+        // alone. The direct translators' code, which has it in the host's throughout, and
+        // lowered code that has it in the context.
+        Kept,
+        // In the host's at the code's edges, and in the context outside it: enter loads
+        // it, exit stores it, and the hook and call stubs do both around the host's code.
+        // Lowered code with LoweringOptimization::Resident.
+        Carried
+    };
+
     class ExecutionStubTable
     {
     public:
@@ -59,7 +72,7 @@ namespace bjit
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
         // guestBase is GuestSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags = EdgeFlags::Host);
+        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags = EdgeFlags::Host, EdgeStack stack = EdgeStack::Kept);
 
         void enter(ThreadContext& context) const
         {

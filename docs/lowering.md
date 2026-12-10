@@ -35,7 +35,10 @@ or plain decisions with better ones.
 - bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below, and since
   5b-2 the lifter's x87 instructions are those. `magnum::optimize` expands them first,
   so the lowering sees what it did before. Since 5b-3a the stubs have the two thunks
-  that residency converts with; nothing calls them yet.
+  that residency converts with, and since 5b-3b `LoweringOptimization::Resident`
+  (`--with=resident`, not among the defaults yet) has the guest's x87 stack in the
+  host's at a block's edges: the stubs carry it, a block that does not touch it passes
+  it through, and one that does stores it first and loads it where it goes on.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -845,7 +848,11 @@ FRSTOR's registers, and MMX.
 
 #### Residency, as designed (5b-3 on)
 
-Not built yet; each paragraph is a step or a decision of one.
+Each paragraph is a step or a decision of one. Built so far: the contract, the stubs
+that carry it, the thunks, and the blocks that pass the stack through or store it (5b-3).
+Resident blocks are 5b-4. `LoweringOptimization::Resident` (`--with=resident`) switches
+all of it on, and is not among the defaults until resident blocks make it faster than
+the stack in the context at every edge, which is what stays under it.
 
 **The contract.** At every edge of a lowered block the host's x87 holds the guest's: its
 top is the guest's, physical register for physical register, and a register is tagged
@@ -857,9 +864,15 @@ the host's x87 from the context, `exit` stores it and leaves the host's stack em
 the hook and call stubs do both around the host code they run. Between lowered blocks,
 by linked exits, the indirect table and return frames, nothing converts. The stubs'
 `leave`, which a block goes to with all of guest state in the context, converts nothing:
-the x87 is a part of the Boundary, a home of a register class of its own, in the context
-where the block leaves through the dispatcher and around every call of a handler, which
-the host's convention lets use the x87 and enter with its stack empty.
+the x87 is a part of the Boundary, a home of a register class of its own
+(`RegisterClass::FloatStack`), in the context where the block leaves through the
+dispatcher and around a call of a handler, which the host's convention lets use the x87
+and enter with its stack empty. A handler that touches no guest state and computes
+integers from integers has no code of the x87's, and is called with the part where it
+is. The part is moved, not copied (`Boundary::Moved`): it is in one place only, and
+brought to where the block has it as soon as it is elsewhere, lazy or not, since nothing
+reads it by its bytes in the host's. A copy of it is where Stacking has the host's stack
+empty of the block's own values, and the verifier holds it to that.
 
 **Two thunks convert.** One stores the host's x87 to the context and leaves the stack
 empty, one loads it; a block calls them where Boundary brings the part, and the stubs
@@ -871,14 +884,15 @@ masks either way, which every amd64 host has. They are `ExecutionStubTable`'s
 `storeStackAddress` and `loadStackAddress`, null on a host without an x87.
 
 **A block is resident or stored, whole.** A block that touches no x87 state and has no
-f80 passes the host's x87 through untouched. One that does is first lowered resident: its
+f80 passes the host's x87 through untouched (`touchesStack`, `StackResidence::Passed`).
+One that does is first lowered resident: its
 stack operations stay, and Stacking keeps the guest's entries where they are. Where that
 cannot be done (below), the block is lowered again stored: its stack operations expanded,
 the host's x87 stored to the context by a thunk before the block's first instruction of
 x87 and loaded by one before every way out, and in between what the lowering did before
 5b, on an empty host stack. Stored is the foundation, always correct and two thunks
-slower; `LoweringOptimization::Resident` off leaves every block that uses x87 stored. A
-count of stored blocks drives them to none, as the generic forms' did.
+slower than the stack in the context throughout; until 5b-4 every block that uses x87 is
+stored. A count of stored blocks drives them to none, as the generic forms' did.
 
 **Resident, Stacking allocates the stack.** It follows what each register of the host's
 stack holds: an entry of the guest's, a value of the block's, both, or nothing. The
