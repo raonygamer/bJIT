@@ -48,6 +48,18 @@ set(BJIT_SOURCES
 )
 # What translated code is: amd64 or aarch64, as the host's processor runs it.
 list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_ARCHITECTURE}/ExecutionStubTable.cpp src/translate/${BJIT_HOST_ARCHITECTURE}/Translator.cpp)
+if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
+    list(APPEND BJIT_SOURCES
+        src/translate/amd64/BlockBuilder.cpp
+        src/translate/amd64/ControlFlow.cpp
+        src/translate/amd64/Encoding.cpp
+        src/translate/amd64/Reencoding.cpp
+        src/translate/amd64/RuleEmitter.cpp
+        src/translate/amd64/Stack.cpp
+        src/translate/amd64/StackForwarding.cpp
+        src/translate/amd64/WriteMarks.cpp
+    )
+endif()
 if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
     list(APPEND BJIT_SOURCES src/translate/aarch64/BlockBuilder.cpp src/translate/aarch64/BlockBuilderVector.cpp src/translate/aarch64/BlockBuilderX87.cpp)
 endif()
