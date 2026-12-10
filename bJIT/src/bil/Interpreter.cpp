@@ -896,8 +896,11 @@ namespace bjit::bil
             table[at(Type::F32)] = Access<4>::run;
             table[at(Type::F64)] = Access<8>::run;
             table[at(Type::V128)] = Access<16>::run;
-            // An f80's home is 16 bytes, as FXSAVE's registers are.
-            table[at(Type::F80)] = Access<16>::run;
+            // An f80 is the first 10 bytes of its home, which is 16 as FXSAVE's registers
+            // are: the 6 after are no part of it, and stay what they were. Nor is what a
+            // cell holds above an f80's 80 bits, which host code that computes one leaves
+            // as it was.
+            table[at(Type::F80)] = Access<10>::run;
             return table;
         }
 

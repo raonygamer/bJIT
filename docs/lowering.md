@@ -748,7 +748,9 @@ values (`addf80`, …), which forms expand to as they do to any other: operand 0
 operands 1 and 2 added. The host has no register to keep one in between instructions, so
 both placements leave an x87 value in its spill slot, and the instruction's operand is the
 slot: a cell holds an f80 in its first 10 bytes, as `fld` and `fstp` read and write one,
-and as a handler leaves it.
+and as a handler leaves it. What the cell holds above them is nothing's value: `fstp`
+leaves it as it was, so the handlers that read an f80 read its 80 bits, and those that
+bring one to its home in guest state or from it copy its 10 bytes and no more.
 
 Stacking, the host's own stage (`Host::Stack`, `amd64/Stacking.cpp`), then makes each such
 instruction the x87 stack's: plain, it pushes the values read from their slots, in the
