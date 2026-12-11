@@ -208,6 +208,19 @@ namespace bjit::tests
                 a.popfd();
                 a.test(x86::eax, x86::eax);
             }, { { 0, 0, 0, 0 }, 0x44, AllFlags | 0x10, 0 });
+            // On memory, each of a width, by a register and by an immediate, their flags
+            // left to the ADD after: the memory updated in place.
+            expect("dec, add, or, xor, sub, and on memory; add", { 1, 0xF000, 0x22, 0xF }, 0x10, [](A& a)
+            {
+                a.mov(x86::esi, Buffer - 0x10);
+                a.dec(x86::dword_ptr(x86::esi, 0x10));
+                a.add(x86::byte_ptr(Buffer + 1), x86::cl);
+                a.or_(x86::word_ptr(Buffer + 2), 0x8001);
+                a.xor_(x86::dword_ptr(Buffer), x86::ebx);
+                a.sub(x86::dword_ptr(x86::esi, 0x10), x86::edx);
+                a.and_(x86::byte_ptr(Buffer + 3), 0x0F);
+                a.add(x86::eax, x86::ecx);
+            }, { { 0x23, 0xF000, 0x22, 0xF }, 0, AllFlags, 0x0001D200 });
             expect("stc; or ax, cx", { 0x8000, 0, 0x0001, 0 }, 0, [](A& a)
             {
                 a.stc();

@@ -15,7 +15,8 @@
 #   plain-writes                   without forms; conditions without flags, demand, immediates, fused,
 #                                  schedule and status; boundary without homes, transitions, calls,
 #                                  found, landings and exitflags; registers without registers,
-#                                  frames, popped, addresses, indexed and absolute; writes
+#                                  frames, popped, addresses, indexed, absolute and
+#                                  updates; writes
 #                                  without writes, targets, kept, marks, borrowed, remade and
 #                                  narrowed. Which
 #                                  switch of a mode that differs it is, a run with one --without
@@ -58,7 +59,7 @@ declare -A modes=(
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --coherence"
-    [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --coherence"
+    [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --without=narrowed --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )

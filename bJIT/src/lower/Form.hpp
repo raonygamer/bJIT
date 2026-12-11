@@ -242,6 +242,10 @@ namespace bjit::lower
         // own type of: one that extracts a value's low bits may be that value,
         // Demand::Narrowed.
         std::uint8_t FoldsLowBits = 0;
+        // Whether, of a store, it takes as its instruction the addition, the subtraction
+        // or the logical operation of a load from the same address that it stores,
+        // Demand::Updates.
+        bool FoldsUpdate = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

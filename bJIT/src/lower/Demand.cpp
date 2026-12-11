@@ -502,6 +502,22 @@ namespace bjit::lower
             }
         }
 
+        // Whether a store's update reads its operation's other operand as an immediate:
+        // where the operation's own form would.
+        bool updatedImmediate(const CoverSource& source, std::span<const Form* const> chosen, bool immediates, const Demand::Update& update)
+        {
+            const Form& form = *chosen[update.Operation];
+            return immediates && form.ImmediatesRead != nullptr && (form.ImmediatesRead(source, update.Operation) & (1u << update.Other)) != 0;
+        }
+
+        // The value a store's update reads as its operation's other operand: the one whose
+        // low bits that operand extracts, where the operation's form reads it so.
+        std::uint32_t updatedValue(const CoverSource& source, const Demand& demanded, const Demand::Update& update)
+        {
+            const std::uint32_t narrowed = demanded.Narrowed[update.Operation][update.Other];
+            return narrowed != Demand::NoFold ? narrowed : source.Code.Operations[update.Operation].Operands[update.Other];
+        }
+
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
         // access's folded address reading what it folds to, an operand its form takes
@@ -566,6 +582,11 @@ namespace bjit::lower
                     }
                     read[operation.Operands[operand]] = true;
                 }
+                // An update it takes reads its operation's other operand here.
+                if (const Demand::Update& update = demanded.Updates[index]; update.Operation != Demand::NoFold && !updatedImmediate(source, chosen, immediates, update))
+                {
+                    read[updatedValue(source, demanded, update)] = true;
+                }
                 // A load it takes reads its address here.
                 const std::uint32_t load = demanded.Loads[index];
                 if (load != Demand::NoFold)
@@ -605,7 +626,8 @@ namespace bjit::lower
             for (std::uint32_t index = 0; index < operations.size(); index++)
             {
                 const bil::Operation& operation = operations[index];
-                const std::uint8_t folds = chosen[index]->FoldsLoad;
+                // None into an update's operation, which has no instruction of its own.
+                const std::uint8_t folds = demanded.Folded[index] ? std::uint8_t{ 0 } : chosen[index]->FoldsLoad;
                 for (std::uint32_t operand = 0; folds != 0 && operand < bil::operandCount(operation); operand++)
                 {
                     const std::uint32_t load = operation.Operands[operand];
@@ -650,12 +672,60 @@ namespace bjit::lower
                 }
             }
         }
+
+        // Whether the operation is one an instruction on memory computes: an addition, a
+        // subtraction of its operand 1 from the load, or a logical operation.
+        bool updatesMemory(bil::Opcode code)
+        {
+            return code == bil::Opcode::Add || code == bil::Opcode::Sub || code == bil::Opcode::And || code == bil::Opcode::Or || code == bil::Opcode::Xor;
+        }
+
+        // Demand::Updates: each store whose form takes one, of an operation updates() has,
+        // of 8, 16 or 32 bits, on a load of the store's address, all three of one guest
+        // instruction and of one type, the load's form one that folds its address, the
+        // load and the operation read by nothing else, and nothing between the load and
+        // the store with an effect: the instruction faults where the load would, before it
+        // writes.
+        void foldUpdates(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& store = operations[index];
+                if (!chosen[index]->FoldsUpdate || store.Code != bil::Opcode::Store || bil::orderingOf(store.Auxiliary) == bil::Ordering::Device)
+                {
+                    continue;
+                }
+                const bool sized = store.DataType == bil::Type::I8 || store.DataType == bil::Type::I16 || store.DataType == bil::Type::I32;
+                const std::uint32_t computed = store.Operands[1];
+                const bil::Operation& operation = operations[computed];
+                if (!sized || !updatesMemory(operation.Code) || operation.DataType != store.DataType || operation.Source != store.Source || uses[computed] != 1 || demanded.Folded[computed])
+                {
+                    continue;
+                }
+                const std::uint32_t sides = operation.Code == bil::Opcode::Sub ? 1 : 2;
+                for (std::uint32_t side = 0; side < sides; side++)
+                {
+                    const std::uint32_t load = operation.Operands[side];
+                    const bil::Operation& loaded = operations[load];
+                    const bool same = loaded.Code == bil::Opcode::Load && loaded.Operands[0] == store.Operands[0] && loaded.DataType == store.DataType && loaded.Source == store.Source;
+                    if (!same || bil::orderingOf(loaded.Auxiliary) == bil::Ordering::Device || !chosen[load]->FoldsAddress || uses[load] != 1 || demanded.Folded[load] || !aloneBetween(operations, load, index))
+                    {
+                        continue;
+                    }
+                    demanded.Updates[index] = { .Operation = computed, .Other = static_cast<std::uint8_t>(1 - side) };
+                    demanded.Folded[load] = true;
+                    demanded.Folded[computed] = true;
+                    break;
+                }
+            }
+        }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }), .Updates = std::vector<Demand::Update>(count) };
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -679,11 +749,22 @@ namespace bjit::lower
                     uses[marked.Base]++;
                 }
             }
+            // Before the loads others take: an update's load is its store's.
+            if (updates)
+            {
+                foldUpdates(source, chosen, uses, demanded);
+            }
             foldLoads(source, chosen, uses, demanded);
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];
                 const bil::Operation& operation = source.Code.Operations[index];
+                // Folded by now but for a load: an update's operation, which has no
+                // instruction, and so no address of its own, nor folds its operands'.
+                if (demanded.Folded[index] && operation.Code != bil::Opcode::Load)
+                {
+                    continue;
+                }
                 if (form.FoldsAddress || (form.FoldsUnmarkedAddress && (!leavesMarks(operation, marks) || demanded.Marks[index].Mark != Demand::Marked::Kind::Own)))
                 {
                     demanded.Addresses[index] = foldAddress(source.Code, chosen, readers, operation.Operands[0], indexed, absolute, demanded.Folded);
@@ -726,11 +807,21 @@ namespace bjit::lower
             }
             const std::uint32_t operands = bil::operandCount(operation);
             const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
+            const Demand::Update& update = demanded.Updates[index];
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
                 std::uint32_t value = operation.Operands[operand];
                 if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
+                    continue;
+                }
+                // An update's value is its operation's, which reads its other operand here.
+                if (operand == 1 && update.Operation != Demand::NoFold)
+                {
+                    if (!updatedImmediate(source, chosen, immediates, update))
+                    {
+                        demanded.Registered[updatedValue(source, demanded, update)] = true;
+                    }
                     continue;
                 }
                 if (operand < 2 && demanded.Narrowed[index][operand] != Demand::NoFold)

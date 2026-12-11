@@ -250,11 +250,17 @@ namespace bjit
         // alone, which the host encodes shorter, as the direct translator does: the
         // rest is zero either way. Without it, a copy is of the register whole.
         Narrowed = 1u << 25,
+        // Of Addresses: a store of an addition, a subtraction or a logical operation of
+        // a load from the same address, all three of one guest instruction, which
+        // nothing else reads, an instruction on the memory itself, as the guest's
+        // DEC [EBP+0x10] is. Without it, the load, the operation and the store are each
+        // their own.
+        Updates = 1u << 26,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

@@ -818,17 +818,46 @@ namespace bjit::lower::amd64
             return leavesMarks(store, target.Marks);
         }
 
+        // The instruction on memory of an update's operation, Demand::Updates.
+        Code updateCode(bil::Opcode code)
+        {
+            switch (code)
+            {
+            case bil::Opcode::Add:
+                return Code::Add;
+            case bil::Opcode::Sub:
+                return Code::Sub;
+            case bil::Opcode::And:
+                return Code::And;
+            case bil::Opcode::Or:
+                return Code::Or;
+            default:
+                return Code::Xor;
+            }
+        }
+
         // mov of operand 1 to the guest's memory at operand 0, then the marks of the pages
         // written, those of its first byte and its last, as the host's store makes them:
         // after the store, so that whoever sees a mark sees what was written. A fault
-        // leaves by the block's landing, with nothing marked.
+        // leaves by the block's landing, with nothing marked. Where Demand folds an update
+        // in, its operation's instruction on that memory in place of the mov, which reads
+        // it first, and so faults where the load would.
         void expandStore(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Operation& operation = source.Code.Operations[index];
             const unsigned width = bil::bitWidth(operation.DataType);
             const unsigned size = width / 8;
             const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(size), target);
-            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
+            const Demand::Update update = index < target.Wanted.Updates.size() ? target.Wanted.Updates[index] : Demand::Update{};
+            if (update.Operation != Demand::NoFold)
+            {
+                const Code instruction = updateCode(source.Code.Operations[update.Operation].Code);
+                target.Out.host(codeOf(instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::ReadWrite), readOf(source, update.Operation, update.Other, width, target) }, index, landingOf(target));
+            }
+            else
+            {
+                target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
+            }
             if (marks(operation, target))
             {
                 markAfter(source, target, index, size);
@@ -3328,7 +3357,7 @@ namespace bjit::lower::amd64
             { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, true }
         };
         constexpr Form StoreFormTable[] = {
-            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsLowBits = SecondOperand },
+            { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsLowBits = SecondOperand, .FoldsUpdate = true },
             { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movups to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::V128>, .Expand = &expandStoreVector<Code::StoreVector>, .FoldsUnmarkedAddress = true, .SharesMarks = true }

@@ -288,6 +288,27 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
+        const TestCase s_UpdateFault("An instruction on memory that faults stops at it, its flags unread", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xBB, 0x01, 0x00, 0x00, 0x00,       // mov ebx, 1
+                0xFF, 0x0D, 0x04, 0x00, 0x00, 0x80, // dec dword [0x80000004]
+                0x31, 0xC0,                         // xor eax, eax
+                0xC3,                               // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::Fault);
+            BJIT_CHECK(stop->Fault == FaultKind::AccessViolation);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 5);
+            BJIT_CHECK(stop->Registers.EBX == 1);
+            BJIT_CHECK(stop->Instruction.starts_with("dec"));
+            BJIT_CHECK(stop->FaultAddress == 0x80000004);
+        });
+
         const TestCase s_Unsupported("Unsupported instructions stop before they run", []
         {
             constexpr std::uint8_t code[] = {

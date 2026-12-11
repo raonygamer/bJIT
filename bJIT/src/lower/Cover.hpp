@@ -42,6 +42,8 @@ namespace bjit::lower
     // each has instructions of its own, the plain version. With calls, a guest call is the
     // host's and its return the host's, CoverTarget::Calls; else each exits as a jump.
     // With shared, a fault's landing where guest state is at the access as at a linked
-    // exit is an exit by the stubs', ExitCode::Faulted; else each stores it itself.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false);
+    // exit is an exit by the stubs', ExitCode::Faulted; else each stores it itself. With
+    // updates, a store of an operation on a load from its address is that operation's
+    // instruction on the memory, Demand::Updates; else each is its own.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false);
 }

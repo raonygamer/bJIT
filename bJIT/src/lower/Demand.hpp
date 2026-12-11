@@ -86,6 +86,20 @@ namespace bjit::lower
         // i32 or an i64 the extraction takes from bit 0 as many bits as its own type has.
         // NoFold of the others.
         std::vector<std::array<std::uint32_t, 2>> Narrowed;
+
+        // Of a store whose form takes an update, Form::FoldsUpdate: the addition, the
+        // subtraction or the logical operation whose value it stores, of a load from the
+        // same address, and which of that operation's operands is the other than the load.
+        // Its instruction is on the memory itself; the load and the operation are folded.
+        // Operation is NoFold where there is none.
+        struct Update
+        {
+            std::uint32_t Operation = UINT32_MAX;
+            std::uint8_t Other = 0;
+        };
+
+        // For each operation: the update its form takes, where it takes one.
+        std::vector<Update> Updates;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
@@ -103,6 +117,8 @@ namespace bjit::lower
     // Form::SharesMarks, gathered as the markers' plan has them where they carry one.
     // With indexed, an addition of two values is
     // folded; else none is, the plain version. With absolute, a constant address below
-    // 2 GB is the access's alone; else it is a register's, the plain version.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false);
+    // 2 GB is the access's alone; else it is a register's, the plain version. With
+    // updates, as well as addresses, a store whose form takes an update takes one,
+    // Demand::Updates; else none does, the plain version.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false);
 }
