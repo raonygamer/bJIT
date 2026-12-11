@@ -117,12 +117,16 @@ namespace bjit::lower
 
         // For each division whose form divides, Form::Divides: the remainder after it of
         // the same operands, and the fault after both where the quotient does not fit in
-        // the divisor's width, which the host's division raises itself. The form gives the
-        // remainder its value; both are folded. NoFold where there is none.
+        // the divisor's width, which the host's division raises itself; and the
+        // truncations of the quotient and the remainder to that width. The form gives the
+        // remainder and the truncations their values; all are folded. NoFold where there
+        // is none.
         struct Division
         {
             std::uint32_t Remainder = UINT32_MAX;
             std::uint32_t Check = UINT32_MAX;
+            std::uint32_t QuotientLow = UINT32_MAX;
+            std::uint32_t RemainderLow = UINT32_MAX;
         };
 
         std::vector<Division> Divided;

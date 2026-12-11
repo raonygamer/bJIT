@@ -33,13 +33,14 @@ namespace bjit::lower
             return operation.Operands[0];
         }
 
-        // Whether condition is the quotient's low bits extended, compared not equal to it.
-        bool checksQuotient(const bil::Block& code, std::uint32_t condition, std::uint32_t quotient, Opcode extension, bil::Type narrow)
+        // Where condition is the quotient's low bits extended, compared not equal to it,
+        // the truncation of those bits; NoNarrow where it is not.
+        std::uint32_t checksQuotient(const bil::Block& code, std::uint32_t condition, std::uint32_t quotient, Opcode extension, bil::Type narrow)
         {
             const Operation& compared = code.Operations[condition];
             if (compared.Code != Opcode::NotEqual)
             {
-                return false;
+                return NoNarrow;
             }
             const bil::Type type = code.Operations[quotient].DataType;
             for (std::uint32_t side = 0; side < 2; side++)
@@ -56,10 +57,10 @@ namespace bjit::lower
                 const Operation& truncation = code.Operations[low];
                 if (truncation.Code == Opcode::Truncate && truncation.Operands[0] == quotient)
                 {
-                    return true;
+                    return low;
                 }
             }
-            return false;
+            return NoNarrow;
         }
     }
 
@@ -93,7 +94,7 @@ namespace bjit::lower
         {
             return {};
         }
-        NarrowDivision found{ .Found = true, .Signed = divisionSigned, .Width = width, .High = 0, .Low = 0, .Divisor = 0, .Quotient = NoNarrow, .Remainder = NoNarrow, .Check = NoNarrow };
+        NarrowDivision found{ .Found = true, .Signed = divisionSigned, .Width = width, .High = 0, .Low = 0, .Divisor = 0, .Quotient = NoNarrow, .Remainder = NoNarrow, .Check = NoNarrow, .QuotientLow = NoNarrow, .RemainderLow = NoNarrow };
         bool halves = false;
         for (std::uint32_t side = 0; side < 2 && !halves; side++)
         {
@@ -168,10 +169,14 @@ namespace bjit::lower
                 found.Remainder = at;
                 continue;
             }
-            if (after.Code == Opcode::FaultIf && after.Immediate == static_cast<std::uint64_t>(FaultKind::Arithmetic) && checksQuotient(code, after.Operands[0], found.Quotient, extension, narrow))
+            if (after.Code == Opcode::FaultIf && after.Immediate == static_cast<std::uint64_t>(FaultKind::Arithmetic))
             {
-                found.Check = at;
-                break;
+                found.QuotientLow = checksQuotient(code, after.Operands[0], found.Quotient, extension, narrow);
+                if (found.QuotientLow != NoNarrow)
+                {
+                    found.Check = at;
+                    break;
+                }
             }
             const bil::Effects effects = bil::effects(after.Code);
             if ((effects & ~static_cast<bil::Effects>(bil::Effect::ReadsState)) != 0)
@@ -182,6 +187,14 @@ namespace bjit::lower
         if (found.Check == NoNarrow || (isRemainder(operation.Code) && found.Remainder != index))
         {
             return {};
+        }
+        for (std::uint32_t at = found.Remainder == NoNarrow ? static_cast<std::uint32_t>(operations.size()) : found.Remainder + 1; at < operations.size(); at++)
+        {
+            if (operations[at].Code == Opcode::Truncate && operations[at].DataType == narrow && operations[at].Operands[0] == found.Remainder)
+            {
+                found.RemainderLow = at;
+                break;
+            }
         }
         return found;
     }

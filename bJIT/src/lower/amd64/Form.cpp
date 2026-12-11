@@ -1896,9 +1896,10 @@ namespace bjit::lower::amd64
         }
 
         // RAX and RDX, which div and idiv divide in: the guest's EAX's and EDX's homes,
-        // whose values allocation moves elsewhere before the division writes them. Moved
-        // in and out by host movs, which allocation sees write and read the registers: a
-        // copy into a home would be the guest's value, and one out of it an alias.
+        // whose values allocation moves elsewhere before the division writes them. The
+        // general form moves in and out by host movs, which allocation sees write and read
+        // the registers; the narrow one copies, a value already there staying, a result
+        // an alias of the register until something writes it.
         constexpr HostRegister QuotientRegister{ RegisterClass::General, 0 };
         constexpr HostRegister RemainderRegister{ RegisterClass::General, 2 };
 
@@ -2041,45 +2042,55 @@ namespace bjit::lower::amd64
             return 3;
         }
 
-        // div or idiv of the divisor's width, of the dividend's halves in RDX and RAX:
-        // where the guest's DIV or IDIV faults, at a zero divisor or a quotient past that
-        // width, the host's does, the fault the access landings take. The quotient or the
-        // remainder, extended to the operation's type; with Demand::Divided, the other
-        // too, the remainder's to its operation, and the check of the quotient is the
-        // fault's own.
+        // div or idiv of the divisor's width, of the dividend's halves copied into RDX and
+        // RAX: where the guest's DIV or IDIV faults, at a zero divisor or a quotient past
+        // that width, the host's does, the fault the access landings take. The quotient or
+        // the remainder, extended to the operation's type, where a register reads it; with
+        // Demand::Divided, the remainder's too, and the truncations of the two to the
+        // width, which are the registers' own: a division of 32 bits clears the bits above,
+        // one of 16 leaves them. The check of the quotient is the fault's own.
         template <bool Signed, bool Remainder>
         void expandNarrowDivision(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const NarrowDivision division = narrowDivisionOf(source.Code, index);
             const auto width = static_cast<std::uint8_t>(division.Width);
             freeHomes(source, target, { QuotientRegister, RemainderRegister }, index);
-            // Moved whole: a narrower write would keep the registers' other bits, which a
-            // division of 16 bits does not read.
-            const std::uint8_t moved = std::max(width, HalfWidth);
-            target.Out.host(codeOf(Code::Mov), moved, { hostOperand(QuotientRegister, Access::Write), virtualOperand(target.RegisterOf[division.Low], Access::Read) }, index);
-            target.Out.host(codeOf(Code::Mov), moved, { hostOperand(RemainderRegister, Access::Write), virtualOperand(target.RegisterOf[division.High], Access::Read) }, index);
+            // Copied whole: a division of 16 bits reads only the low bits.
+            target.Out.copy(hostOperand(QuotientRegister, Access::Write), virtualOperand(target.RegisterOf[division.Low], Access::Read), index);
+            target.Out.copy(hostOperand(RemainderRegister, Access::Write), virtualOperand(target.RegisterOf[division.High], Access::Read), index);
             target.Out.host(codeOf(Signed ? Code::DivideSigned : Code::DivideUnsigned), width, { hostOperand(RemainderRegister, Access::ReadWrite), hostOperand(QuotientRegister, Access::ReadWrite), virtualOperand(target.RegisterOf[division.Divisor], Access::Read) }, index, landingOf(target));
-            // The value in the register, of width bits, extended to the operation's type.
+            // The value in the register, of width bits, as the operation's: a copy where
+            // the register holds it so, else an extension.
             const auto give = [&](std::uint32_t operation, HostRegister from)
             {
+                const bool narrow = source.Code.Operations[operation].DataType != source.Code.Operations[index].DataType;
+                if (!narrow && !target.Wanted.Registered[operation])
+                {
+                    return;
+                }
                 const std::uint32_t result = define(source, operation, target);
-                Code extension = Code::Mov;
-                if (Signed)
+                Code extension = Code::MovZeroExtend;
+                if (width == HalfWidth && (narrow || !Signed))
+                {
+                    target.Out.copy(virtualOperand(result, Access::Write), hostOperand(from, Access::Read), index);
+                    return;
+                }
+                if (Signed && !narrow)
                 {
                     extension = width == HalfWidth ? Code::MovSignExtendHalf : Code::MovSignExtend;
-                }
-                else if (width < HalfWidth)
-                {
-                    extension = Code::MovZeroExtend;
                 }
                 target.Out.host(codeOf(extension), width, { virtualOperand(result, Access::Write), hostOperand(from, Access::Read) }, index);
             };
             give(index, Remainder ? RemainderRegister : QuotientRegister);
             if constexpr (!Remainder)
             {
-                if (const std::uint32_t remainder = target.Wanted.Divided[index].Remainder; remainder != Demand::NoFold)
+                const Demand::Division& folded = target.Wanted.Divided[index];
+                for (const auto& [operation, from] : { std::pair{ folded.Remainder, RemainderRegister }, std::pair{ folded.QuotientLow, QuotientRegister }, std::pair{ folded.RemainderLow, RemainderRegister } })
                 {
-                    give(remainder, RemainderRegister);
+                    if (operation != Demand::NoFold)
+                    {
+                        give(operation, from);
+                    }
                 }
             }
             settle(target.Out, source.Target, target.Edge, target.Held, index);

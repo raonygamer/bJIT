@@ -591,8 +591,9 @@ namespace bjit::lower
         }
 
         // Of each division whose form divides, Form::Divides, the remainder of the same
-        // operands and the check of its quotient, Demand::Divided: each folded, the
-        // remainder given its value by the form, the check the host division's own fault.
+        // operands, the check of its quotient and the truncations of the two,
+        // Demand::Divided: each folded, the remainder and the truncations given their
+        // values by the form, the check the host division's own fault.
         void foldDivided(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
         {
             const std::span<const bil::Operation> operations = source.Code.Operations;
@@ -607,12 +608,14 @@ namespace bjit::lower
                 {
                     continue;
                 }
-                demanded.Divided[index] = { .Remainder = division.Remainder, .Check = division.Check };
-                if (division.Remainder != NoNarrow)
+                demanded.Divided[index] = { .Remainder = division.Remainder, .Check = division.Check, .QuotientLow = division.QuotientLow, .RemainderLow = division.RemainderLow };
+                for (const std::uint32_t folded : { division.Remainder, division.Check, division.QuotientLow, division.RemainderLow })
                 {
-                    demanded.Folded[division.Remainder] = true;
+                    if (folded != NoNarrow)
+                    {
+                        demanded.Folded[folded] = true;
+                    }
                 }
-                demanded.Folded[division.Check] = true;
             }
         }
 

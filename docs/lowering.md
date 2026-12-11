@@ -783,7 +783,14 @@ halves and the divisor, or a constant divisor that is such an extension, in plac
 operands (`through`). With `divided` (Demand::Divided), the remainder takes RDX's value
 from the same division and the check is folded, its fault the division's; EAX and EDX,
 which the instruction overwrites, stay unstored before it as REP MOVS's registers do.
-Without it, the remainder divides again and the check is computed, as right.
+The truncations of the quotient and the remainder to w bits, which the guest's EAX and EDX
+take, fold too: they are RAX's and RDX's own, which a division of 32 bits leaves with the
+bits above clear, so the form copies them out, and one of 16 bits zero-extends them. The
+halves go in by copies as well, so a value already in RAX or RDX stays, and a result is an
+alias of the register until something writes it: `mov eax, [esp+0x14]; xor edx, edx; div
+edi` lowers to the load, the xor and the `div`, as direct's. The operation's own value,
+twice the width, is extended only where a register reads it. Without it, the remainder
+divides again and the check is computed, as right.
 
 ## Host calls and hooks
 
