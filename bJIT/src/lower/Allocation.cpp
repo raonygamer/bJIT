@@ -694,30 +694,65 @@ namespace bjit::lower
             // a home is to it.
             std::optional<HostRegister> borrowable(std::uint32_t reg) const
             {
-                const std::uint32_t last = m_Liveness.LastRead[reg];
-                if (!m_Borrowed || last == NeverRead || last <= m_Index || m_NextCall[m_Index] <= last)
+                std::uint32_t last = m_Liveness.LastRead[reg];
+                if (!m_Borrowed || last == NeverRead || last <= m_Index)
                 {
                     return std::nullopt;
                 }
+                // Its last read a copy to a virtual register, copyBetween hands that one
+                // the home: the span runs on to where the last of such a chain is read.
+                // One that ends in a home holds it from its copy on: for that home the span
+                // stops there.
+                constexpr std::size_t MaxChain = 4;
+                std::array<std::uint32_t, MaxChain> chain{ reg };
+                std::array<std::uint32_t, MaxChain> lasts{ last };
+                std::size_t chained = 1;
+                while (chained < chain.size())
+                {
+                    const Instruction& read = m_From.Instructions[last];
+                    if (read.Kind != InstructionKind::Copy || read.Operands[0].Kind != OperandKind::Virtual || read.Operands[1].Kind != OperandKind::Virtual || read.Operands[1].Virtual != chain[chained - 1])
+                    {
+                        break;
+                    }
+                    const std::uint32_t to = read.Operands[0].Virtual;
+                    const std::uint32_t toLast = m_Liveness.LastRead[to];
+                    if (classOf(to) != classOf(reg) || toLast == NeverRead || toLast <= last)
+                    {
+                        break;
+                    }
+                    chain[chained] = to;
+                    lasts[chained++] = toLast;
+                    last = toLast;
+                }
                 for (std::size_t index = 0; index < m_Host.Homes.size(); index++)
                 {
-                    const HostRegister home = m_Host.Homes[index].Register;
-                    if (!isAlias(home, classOf(reg)) || !m_Liveness.homeFree(index, m_Index, last - 1) || std::ranges::any_of(m_Aliases, [&](std::uint32_t other)
+                    std::size_t held = 1;
+                    while (held < chained && m_EndsIn[chain[held]] != index)
                     {
-                        return other != reg && m_Places[other].Register == home;
+                        held++;
+                    }
+                    const std::uint32_t reach = lasts[held - 1];
+                    const auto ofChain = [&](std::uint32_t other)
+                    {
+                        return std::ranges::find(chain.begin(), chain.begin() + static_cast<std::ptrdiff_t>(held), other) != chain.begin() + static_cast<std::ptrdiff_t>(held);
+                    };
+                    const HostRegister home = m_Host.Homes[index].Register;
+                    if (m_NextCall[m_Index] <= reach || !isAlias(home, classOf(reg)) || !m_Liveness.homeFree(index, m_Index, reach - 1) || std::ranges::any_of(m_Aliases, [&](std::uint32_t other)
+                    {
+                        return !ofChain(other) && m_Places[other].Register == home;
                     }))
                     {
                         continue;
                     }
                     bool named = false;
-                    for (std::uint32_t at = m_Index; at <= last && !named; at++)
+                    for (std::uint32_t at = m_Index; at <= reach && !named; at++)
                     {
                         const Instruction& instruction = m_From.Instructions[at];
                         for (std::uint32_t i = 0; i < instruction.OperandCount && !named; i++)
                         {
                             const Operand& operand = instruction.Operands[i];
                             named = operand.Kind == OperandKind::Host && operand.Host == home;
-                            named = named || (at < last && operand.Kind == OperandKind::Virtual && operand.Virtual != reg && writes(operand.Access) && m_EndsIn[operand.Virtual] == index);
+                            named = named || (at < reach && operand.Kind == OperandKind::Virtual && !ofChain(operand.Virtual) && writes(operand.Access) && m_EndsIn[operand.Virtual] == index);
                             if (operand.Kind == OperandKind::Memory)
                             {
                                 forEachAddressing(operand.Memory, [&](const AddressRegister& address)
