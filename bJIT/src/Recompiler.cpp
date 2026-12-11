@@ -101,7 +101,7 @@ namespace bjit
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 28> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals", "landings", "borrowed", "exitflags" };
+        constexpr std::array<std::string_view, 29> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals", "landings", "borrowed", "exitflags", "remade" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept

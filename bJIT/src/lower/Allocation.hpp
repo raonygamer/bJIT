@@ -45,7 +45,12 @@ namespace bjit::lower
     // it is last read, nothing else names the home in between, and no virtual register
     // written in between ends in it: LoweringOptimization::Borrowed.
     //
+    // With remade, a virtual register written once, by a host instruction that makes it
+    // of an immediate alone and leaves the flags, is made again by that instruction where
+    // it is read from nowhere else, rather than stored and loaded; it is stored only for
+    // a call to take: LoweringOptimization::Remade.
+    //
     // A spill slot is a virtual register's own, and the frame has slots only for those
     // that are ever stored. The instructions added are copies, which leave the flags.
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true, bool borrowed = true);
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true, bool borrowed = true, bool remade = true);
 }

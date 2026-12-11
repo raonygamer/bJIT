@@ -304,7 +304,7 @@ namespace bjit
     Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const
     {
         Throughput::Stages stages(TranslationStage::Lift);
-        LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0 };
+        LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0, .Decided = {} };
         bil::Block& block = lifted.Code;
         lift::Lifter lifter(block);
         if (decoded.empty())

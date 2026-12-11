@@ -16,7 +16,7 @@
 #                                  schedule and status; boundary without homes, transitions, calls,
 #                                  found, resident, inplace, landings and exitflags; registers without registers, stack,
 #                                  inplace, frames, popped and
-#                                  transcendentals; writes without writes, targets and kept. Which
+#                                  transcendentals; writes without writes, targets, kept, marks, borrowed and remade. Which
 #                                  switch of a mode that differs it is, a run with one --without
 #                                  tells.
 #   expanded                       lowered with every operation an expansion exists for
@@ -58,7 +58,7 @@ declare -A modes=(
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=resident --without=inplace --without=landings --without=exitflags --coherence"
     [plain-registers]="--lowered --without=registers --without=stack --without=inplace --without=frames --without=popped --without=transcendentals --without=addresses --without=indexed --without=absolute --coherence"
-    [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --coherence"
+    [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )
 order=(default based magnum interpreted lowered expanded lowered-based generic plain-conditions plain-boundary plain-registers plain-writes)

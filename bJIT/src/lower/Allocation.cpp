@@ -24,6 +24,9 @@ namespace bjit::lower
         // Of Allocation's home numbers: none.
         constexpr std::uint32_t NoHome = UINT32_MAX;
 
+        // Of Allocation's makers: none.
+        constexpr std::uint32_t NoMaker = UINT32_MAX;
+
         // Which register of the host's a virtual register is in, if any.
         enum class Holder : std::uint8_t
         {
@@ -49,7 +52,7 @@ namespace bjit::lower
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, bool remade, Block& to) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
@@ -60,8 +63,14 @@ namespace bjit::lower
                 m_Out(to),
                 m_Places(from.Registers.size()),
                 m_NextCall(from.Instructions.size() + 1, UINT32_MAX),
-                m_EndsIn(from.Registers.size(), NoHome)
+                m_EndsIn(from.Registers.size(), NoHome),
+                m_MadeBy(from.Registers.size(), NoMaker),
+                m_Slotted(from.Registers.size(), false)
             {
+                if (remade)
+                {
+                    findMakers();
+                }
                 for (std::size_t index = from.Instructions.size(); index-- > 0;)
                 {
                     m_NextCall[index] = from.Instructions[index].Kind == InstructionKind::Call ? static_cast<std::uint32_t>(index) : m_NextCall[index + 1];
@@ -198,17 +207,82 @@ namespace bjit::lower
                 return m_Occupants[held][at];
             }
 
+            // Each virtual register written once, by a host instruction that makes it of an
+            // immediate alone and leaves the flags: that instruction's number.
+            void findMakers()
+            {
+                std::vector<std::uint8_t> written(m_From.Registers.size(), 0);
+                for (std::uint32_t index = 0; index < m_From.Instructions.size(); index++)
+                {
+                    const Instruction& instruction = m_From.Instructions[index];
+                    for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                    {
+                        const Operand& operand = instruction.Operands[i];
+                        if (operand.Kind == OperandKind::Virtual && writes(operand.Access))
+                        {
+                            written[operand.Virtual] = static_cast<std::uint8_t>(std::min(written[operand.Virtual] + 1, 2));
+                            m_MadeBy[operand.Virtual] = makes(instruction) ? index : NoMaker;
+                        }
+                    }
+                }
+                for (std::uint32_t reg = 0; reg < written.size(); reg++)
+                {
+                    if (written[reg] != 1)
+                    {
+                        m_MadeBy[reg] = NoMaker;
+                    }
+                }
+            }
+
+            bool makes(const Instruction& instruction) const
+            {
+                if (instruction.Kind != InstructionKind::Host || instruction.Code >= m_Host.Instructions.size() || instruction.OperandCount != 2 || instruction.Landing != NoLabel)
+                {
+                    return false;
+                }
+                const HostInstruction& known = m_Host.Instructions[instruction.Code];
+                const Operand& to = instruction.Operands[0];
+                return known.Flags == FlagEffect::Leaves && !known.Conditional && to.Kind == OperandKind::Virtual && !reads(to.Access) && instruction.Operands[1].Kind == OperandKind::Immediate;
+            }
+
+            bool isMade(std::uint32_t reg) const noexcept
+            {
+                return m_MadeBy[reg] != NoMaker;
+            }
+
+            // The register's value into to, a register of the host's: from its slot, or made
+            // again where it is made so and its slot does not hold it.
+            void reload(const Operand& to, std::uint32_t reg)
+            {
+                if (!isMade(reg) || m_Slotted[reg])
+                {
+                    m_Out.copy(to, slot(reg, Access::Read), m_Operation);
+                    return;
+                }
+                Instruction made = m_From.Instructions[m_MadeBy[reg]];
+                made.Operands[0] = to;
+                made.Operation = m_Operation;
+                m_To.Instructions.push_back(made);
+            }
+
             // The slot holds the register's value from here, where a register of the
-            // host's does.
-            void store(std::uint32_t reg)
+            // host's does; or one made again need not, but for a call, slotted.
+            void store(std::uint32_t reg, bool slotted = false)
             {
                 Place& place = m_Places[reg];
-                if (place.Stored || place.In == Holder::None)
+                const bool held = place.Stored && (!slotted || !isMade(reg) || m_Slotted[reg]);
+                if (held || place.In == Holder::None)
                 {
+                    return;
+                }
+                if (isMade(reg) && !slotted)
+                {
+                    place.Stored = true;
                     return;
                 }
                 m_Out.copy(slot(reg, Access::Write), hostOperand(place.Register, Access::Read), m_Operation);
                 place.Stored = true;
+                m_Slotted[reg] = true;
             }
 
             // The register is in no register of the host's from here.
@@ -279,7 +353,8 @@ namespace bjit::lower
             }
 
             // A temporary for the register, which is in none: a free one, or that of a
-            // register the instruction does not name, by choice one that costs no store,
+            // register the instruction does not name, by choice one that costs no store, as
+            // one made again does not,
             // and of those that do, the one read again last.
             bool take(std::uint32_t reg)
             {
@@ -299,7 +374,7 @@ namespace bjit::lower
                     {
                         continue;
                     }
-                    const bool costless = !needed(other) || m_Places[other].Stored;
+                    const bool costless = !needed(other) || m_Places[other].Stored || isMade(other);
                     const std::uint64_t cost = costless ? 0 : std::uint64_t{ UINT32_MAX } - m_Liveness.LastRead[other] + 1;
                     if (cost < least)
                     {
@@ -683,7 +758,7 @@ namespace bjit::lower
                 {
                     return std::format("v{} is read, and is nowhere", reg);
                 }
-                m_Out.copy(hostOperand(home, Access::Write), slot(reg, Access::Read), m_Operation);
+                reload(hostOperand(home, Access::Write), reg);
                 return std::nullopt;
             }
 
@@ -811,7 +886,7 @@ namespace bjit::lower
                 {
                     return std::format("v{} is read, and is nowhere", reg);
                 }
-                m_Out.copy(hostOperand(place.Register, Access::Write), slot(reg, Access::Read), m_Operation);
+                reload(hostOperand(place.Register, Access::Write), reg);
                 return std::nullopt;
             }
 
@@ -871,10 +946,12 @@ namespace bjit::lower
                 {
                     release(reg);
                 });
-                // Whichever way the label was reached, what is live at it was stored.
+                // Whichever way the label was reached, what is live at it was stored; one made
+                // again maybe not in its slot by every way.
                 for (std::uint32_t reg = 0; reg < m_Places.size(); reg++)
                 {
                     m_Places[reg].Stored = m_Liveness.liveAt(label, reg);
+                    m_Slotted[reg] = false;
                 }
                 return unchanged(instruction);
             }
@@ -909,7 +986,12 @@ namespace bjit::lower
                 {
                     return problem;
                 }
-                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), source.In == Holder::None ? slot(from, Access::Read) : hostOperand(source.Register, Access::Read), m_Operation);
+                if (source.In == Holder::None)
+                {
+                    reload(hostOperand(m_Places[to].Register, Access::Write), from);
+                    return std::nullopt;
+                }
+                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), hostOperand(source.Register, Access::Read), m_Operation);
                 return std::nullopt;
             }
 
@@ -951,7 +1033,7 @@ namespace bjit::lower
                     {
                         return std::format("v{} is read, and is nowhere", from);
                     }
-                    m_Out.copy(to, slot(from, Access::Read), m_Operation);
+                    reload(to, from);
                     return std::nullopt;
                 }
                 if (Problem problem = load(from))
@@ -1008,7 +1090,15 @@ namespace bjit::lower
                     {
                         return std::format("v{} is read, and is nowhere", reg);
                     }
-                    store(reg);
+                    // The call takes it from its slot: one made again is made there first.
+                    if (isMade(reg) && !m_Slotted[reg] && m_Places[reg].In == Holder::None)
+                    {
+                        if (Problem problem = own(reg, true))
+                        {
+                            return problem;
+                        }
+                    }
+                    store(reg, true);
                 }
                 each([&](std::uint32_t reg)
                 {
@@ -1120,6 +1210,10 @@ namespace bjit::lower
             // By a virtual register's number: the home its first copy to one is to, by the
             // home's number, or NoHome.
             std::vector<std::uint32_t> m_EndsIn;
+            // By a virtual register's number: the instruction that makes it again, of those
+            // findMakers finds, or NoMaker; and whether its slot holds it, once stored.
+            std::vector<std::uint32_t> m_MadeBy;
+            std::vector<bool> m_Slotted;
             // For each register class, the virtual register in each of its temporaries.
             std::array<std::vector<std::uint32_t>, RegisterClassCount> m_Occupants;
             // The virtual registers that are homes.
@@ -1135,11 +1229,11 @@ namespace bjit::lower
         };
     }
 
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed)
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, bool remade)
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, targeted, kept, borrowed, placed.Code);
+        Allocation allocation(block, host, liveness, targeted, kept, borrowed, remade, placed.Code);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));

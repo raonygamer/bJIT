@@ -264,11 +264,15 @@ namespace bjit
         // keeps none. Each such block is invalidated with the code it was decided by.
         // Without it, every way out keeps the flags the block left.
         ExitFlags = 1u << 27,
+        // A spilled value that one instruction made of a constant alone made again where
+        // it is read, rather than stored and loaded: the constant is no slot's. Without
+        // it, every spilled value is stored.
+        Remade = 1u << 28,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;
