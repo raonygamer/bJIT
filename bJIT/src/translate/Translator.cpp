@@ -316,6 +316,23 @@ namespace bjit
         lifted.Decided = std::move(decided);
     }
 
+    void Translator::unspecifyEntryFlags(bil::Block& block)
+    {
+        // Two operations before the others, which read each other by their indices.
+        std::vector<bil::Operation>& operations = block.Operations;
+        constexpr std::uint32_t Added = 2;
+        for (bil::Operation& operation : operations)
+        {
+            const std::uint32_t count = bil::operandCount(operation);
+            for (std::uint32_t i = 0; i < count; i++)
+            {
+                operation.Operands[i] += Added;
+            }
+        }
+        const Address source = operations.empty() ? block.Start : operations.front().Source;
+        operations.insert(operations.begin(), { { .Code = bil::Opcode::Unspecified, .DataType = bil::Type::Flags, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = source }, { .Code = bil::Opcode::SetState, .DataType = bil::Type::Flags, .Operands = { 0 }, .Immediate = lift::slots::Status, .Auxiliary = 0, .Source = source } });
+    }
+
     Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<X87State> shape) const
     {
         Throughput::Stages stages(TranslationStage::Lift);
@@ -380,6 +397,11 @@ namespace bjit
                     assumedSlots.push_back(slot);
                 }
             }
+        }
+        if (!assumedSlots.empty() && (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Found)) != 0 && flagsWrittenFrom(entry))
+        {
+            unspecifyEntryFlags(block);
+            lifted.EntryFlagsUnspecified = true;
         }
         magnum::optimize(block, stack);
         if (!assumedSlots.empty())

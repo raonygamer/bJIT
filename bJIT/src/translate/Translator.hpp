@@ -237,6 +237,11 @@ namespace bjit
             std::vector<std::pair<Address, Address>> Decided;
             // What the block assumes the context holds where it is entered.
             std::vector<EntryAssumption> Assumed;
+            // Whether its status flags are unspecified where it is entered: it assumes
+            // something, and its own instructions write every one before they read one,
+            // with LoweringOptimization::Found. Its check of what it assumes may then
+            // change them.
+            bool EntryFlagsUnspecified = false;
         };
 
         // Decodes the block at entry into decoded and lifts it, the rules' bIL in place of
@@ -250,8 +255,12 @@ namespace bjit
         // LoweringOptimization::ExitFlags, its status flags are unspecified at its end where
         // every way it leaves by goes on at code that writes them before it reads them.
         // Where shape is given, the block's reads of the stack's top and tags where it is
-        // entered are of that shape, as magnum::assumeEntryState makes them.
+        // entered are of that shape, as magnum::assumeEntryState makes them, and its status
+        // flags unspecified there where LiftedBlock::EntryFlagsUnspecified says so.
         Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<X87State> shape = std::nullopt) const;
+
+        // The block's status flags unspecified where it is entered, first of all.
+        static void unspecifyEntryFlags(bil::Block& block);
 
         // Before lifted's terminator, its status flags unspecified, where every way it
         // leaves by goes on at code that writes them before it reads them; and that code

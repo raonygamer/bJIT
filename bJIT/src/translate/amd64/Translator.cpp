@@ -1946,14 +1946,15 @@ namespace bjit
 
         // The check of what a translation assumes the context holds where it is entered,
         // one or two values, at its start: falls through where it holds them, and goes to
-        // mismatch where not, RCX and the flags as they were, as the indirect entry
-        // leaves them where they matter: LEA takes off what is assumed from the value, or
-        // of two, from the first added to eight times the second, the first being less
-        // than eight, in RCX, borrowed meanwhile in R13, with R14, which is zero only
-        // where they are as assumed; and JRCXZ takes it. The flags stay whether they are
-        // live or not, as a block that faults before it writes them leaves them as it
-        // found them. A problem where it cannot check what is assumed.
-        std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, const Label& mismatch)
+        // mismatch where not, RCX as it was. Where the block's flags are unspecified as
+        // it is entered (LiftedBlock::EntryFlagsUnspecified), each value compared by CMP,
+        // and JNE to mismatch: what leaves before the block writes them, a fault too,
+        // leaves those the check left. Where they are not, the flags as they were too: LEA takes off what is assumed from the value, or of
+        // two, from the first added to eight times the second, the first being less than
+        // eight, in RCX, borrowed meanwhile in R13, with R14, which is zero only where
+        // they are as assumed; and JRCXZ takes it. A problem where it cannot check what
+        // is assumed.
+        std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, const Label& mismatch, bool flagsKept)
         {
             const auto field = [](const EntryAssumption& assumption)
             {
@@ -1963,6 +1964,34 @@ namespace bjit
             {
                 assumption.Size < 4 ? assembler.movzx(to, field(assumption)) : assembler.mov(to, field(assumption));
             };
+
+            if (!flagsKept)
+            {
+                if (assumed.empty())
+                {
+                    return "no assumptions to check";
+                }
+                Label differs = assembler.new_label();
+                Label held = assembler.new_label();
+                for (std::size_t i = 0; i < assumed.size(); i++)
+                {
+                    if (assumed[i].Size != 1 && assumed[i].Size != 2 && assumed[i].Size != 4)
+                    {
+                        return std::format("an assumption of {} bytes, which the check does not take", assumed[i].Size);
+                    }
+                    assembler.cmp(field(assumed[i]), imm(static_cast<std::int64_t>(static_cast<std::int32_t>(assumed[i].Value))));
+                    if (i + 1 == assumed.size())
+                    {
+                        assembler.short_().je(held);
+                        break;
+                    }
+                    assembler.short_().jne(differs);
+                }
+                assembler.bind(differs);
+                assembler.jmp(mismatch);
+                assembler.bind(held);
+                return std::nullopt;
+            }
 
             // Compared by twos where the first is below 8: ECX, the first, plus the
             // second times 8, less what they are assumed to be, is zero only where both
@@ -2459,7 +2488,7 @@ namespace bjit
         }
         if (!assumed.empty())
         {
-            if (const std::optional<std::string> problem = emitAssumptionCheck(assembler, assumed, mismatch))
+            if (const std::optional<std::string> problem = emitAssumptionCheck(assembler, assumed, mismatch, !segments.front().Lifted.EntryFlagsUnspecified))
             {
                 return fail(ErrorCode::Unsupported, std::format("cannot check what the block at {:#x} assumes: {}", entry, *problem));
             }

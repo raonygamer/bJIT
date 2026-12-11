@@ -1034,6 +1034,41 @@ namespace bjit::tests
             }, { 0x00000000, 0x3FF00000, 0x00000000, 0x40100000, 0x00000000, 0x40000000, 1, 1 });
         });
 
+        const TestCase s_X87ShapeAssumedFlagsWritten("a function that writes the flags before its x87 code, entered with another x87 stack shape than its translation assumed, runs as the i386 does", []
+        {
+            expect("x87 shape, flags written", join({ bits(2.0), bits(3.0) }), [](A& a)
+            {
+                asmjit::Label function = a.new_label();
+                asmjit::Label over = a.new_label();
+                a.jmp(over);
+                // Writes every flag before it reads one, then adds 1 to ST(1).
+                a.bind(function);
+                a.test(x86::eax, x86::eax);
+                a.fld1();
+                a.faddp(x86::st1);
+                a.ret();
+                a.bind(over);
+                a.mov(x86::eax, 5);
+                a.fldz();
+                a.call(function);
+                a.setz(x86::cl);
+                a.movzx(x86::ecx, x86::cl);
+                a.mov(out(6), x86::ecx);
+                a.fstp(out(0, 8));
+                // Two deeper: its block, translated where the stack held one, is entered
+                // where it holds two.
+                a.mov(x86::eax, 0);
+                a.fld(in(0, 8));
+                a.fld(in(2, 8));
+                a.call(function);
+                a.setz(x86::cl);
+                a.movzx(x86::ecx, x86::cl);
+                a.mov(out(7), x86::ecx);
+                a.fstp(out(2, 8));
+                a.fstp(out(4, 8));
+            }, { 0x00000000, 0x3FF00000, 0x00000000, 0x40100000, 0x00000000, 0x40000000, 0, 1 });
+        });
+
         const TestCase s_X87ControlAssumed("a function entered with another x87 control word than its translation assumed rounds at the precision that word sets", []
         {
             expect("x87 control", join({ bits(1.0), bits(3.0) }), [](A& a)
