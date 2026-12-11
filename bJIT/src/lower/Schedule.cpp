@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <queue>
 #include <utility>
 #include <vector>
 
@@ -49,14 +48,29 @@ namespace bjit::lower
         // The groups in their new order: chosen from the last to the first, each once
         // every group that depends on it is placed. The one that leaves the flags register
         // wanted where the placed ones start goes next where it can; else the last in the
-        // block's own order, which with nothing wanted is that order.
-        std::vector<std::uint32_t> order(const Block& block, const Host& host, const Dependence& dependence)
+        // block's own order, which with nothing wanted is that order. What it keeps is
+        // a thread's, kept from block to block.
+        struct Ordering
+        {
+            std::vector<std::uint32_t> Waiting;
+            std::vector<std::uint32_t> LeaverOf;
+            // The groups ready, a heap with the last on top.
+            std::vector<std::uint32_t> Ready;
+            std::vector<bool> Placed;
+            std::vector<std::uint32_t> Chosen;
+        };
+
+        const std::vector<std::uint32_t>& order(const Block& block, const Host& host, const Dependence& dependence)
         {
             const std::uint32_t count = dependence.groupCount();
+            thread_local Ordering s_Ordering;
+            Ordering& ordering = s_Ordering;
             // How many groups not yet placed depend on each, and the group that leaves
             // each flags register.
-            std::vector<std::uint32_t> waiting(count, 0);
-            std::vector<std::uint32_t> leaverOf(block.Registers.size(), NoGroup);
+            std::vector<std::uint32_t>& waiting = ordering.Waiting;
+            std::vector<std::uint32_t>& leaverOf = ordering.LeaverOf;
+            waiting.assign(count, 0);
+            leaverOf.assign(block.Registers.size(), NoGroup);
             for (std::uint32_t group = 0; group < count; group++)
             {
                 for (const std::uint32_t earlier : dependence.earlierOf(group))
@@ -71,16 +85,29 @@ namespace bjit::lower
                     }
                 }
             }
-            std::priority_queue<std::uint32_t> ready;
-            std::vector<bool> placed(count, false);
+            std::vector<std::uint32_t>& ready = ordering.Ready;
+            std::vector<bool>& placed = ordering.Placed;
+            std::vector<std::uint32_t>& chosen = ordering.Chosen;
+            ready.clear();
+            placed.assign(count, false);
+            chosen.clear();
+            const auto push = [&ready](std::uint32_t group)
+            {
+                ready.push_back(group);
+                std::ranges::push_heap(ready);
+            };
+            const auto pop = [&ready]()
+            {
+                std::ranges::pop_heap(ready);
+                ready.pop_back();
+            };
             for (std::uint32_t group = 0; group < count; group++)
             {
                 if (waiting[group] == 0)
                 {
-                    ready.push(group);
+                    push(group);
                 }
             }
-            std::vector<std::uint32_t> chosen;
             chosen.reserve(count);
             std::uint32_t wanted = NoRegister;
             while (chosen.size() < count)
@@ -93,16 +120,16 @@ namespace bjit::lower
                 else
                 {
                     // One the flags' leaver went ahead of is still in the queue.
-                    while (!ready.empty() && placed[ready.top()])
+                    while (!ready.empty() && placed[ready.front()])
                     {
-                        ready.pop();
+                        pop();
                     }
                     if (ready.empty())
                     {
                         break;
                     }
-                    next = ready.top();
-                    ready.pop();
+                    next = ready.front();
+                    pop();
                 }
                 placed[next] = true;
                 chosen.push_back(next);
@@ -111,7 +138,7 @@ namespace bjit::lower
                 {
                     if (--waiting[earlier] == 0)
                     {
-                        ready.push(earlier);
+                        push(earlier);
                     }
                 }
             }
@@ -122,13 +149,15 @@ namespace bjit::lower
 
     std::expected<Scheduled, Failure> schedule(Block block, const Host& host, bool reordered)
     {
-        const Dependence dependence = lower::dependence(block, host);
+        thread_local Dependence s_Dependence;
+        lower::dependence(block, host, s_Dependence);
+        const Dependence& dependence = s_Dependence;
         const std::uint32_t count = dependence.groupCount();
         if (!reordered)
         {
             return Scheduled{ .Code = std::move(block), .Groups = count, .Moved = 0 };
         }
-        const std::vector<std::uint32_t> chosen = order(block, host, dependence);
+        const std::vector<std::uint32_t>& chosen = order(block, host, dependence);
         if (!holds(dependence, chosen))
         {
             return std::unexpected(Failure{ .Stage = Stage, .Operation = NoOperation, .Form = {}, .Reason = "the order made does not hold by the block's dependence" });

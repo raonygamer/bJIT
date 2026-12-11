@@ -56,6 +56,10 @@ namespace bjit::lower
     // virtual registers.
     Dependence dependence(const Block& block, const Host& host);
 
+    // The same found into found, whose vectors keep what they hold: found again, it
+    // allocates nothing once it has been of a block as large.
+    void dependence(const Block& block, const Host& host, Dependence& found);
+
     // Whether order is the dependence's groups, each once, and each after those it
     // depends on.
     bool holds(const Dependence& dependence, std::span<const std::uint32_t> order);

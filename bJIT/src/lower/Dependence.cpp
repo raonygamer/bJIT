@@ -287,13 +287,22 @@ namespace bjit::lower
 
     Dependence dependence(const Block& block, const Host& host)
     {
+        Dependence found;
+        dependence(block, host, found);
+        return found;
+    }
+
+    void dependence(const Block& block, const Host& host, Dependence& found)
+    {
         const std::size_t count = block.Instructions.size();
         thread_local Progress s_Progress;
         Progress& progress = s_Progress;
         progress.start(block.Registers.size(), host.Homes.size());
         groupStarts(block, host, progress.Starts, progress.Ordering);
         const std::vector<bool>& starts = progress.Starts;
-        Dependence found;
+        found.Starts.clear();
+        found.Offsets.clear();
+        found.Earlier.clear();
         found.Offsets.reserve(count + 1);
         found.Starts.reserve(count + 1);
         found.Offsets.push_back(0);
@@ -355,7 +364,6 @@ namespace bjit::lower
             first = next;
         }
         found.Starts.push_back(static_cast<std::uint32_t>(count));
-        return found;
     }
 
     bool holds(const Dependence& dependence, std::span<const std::uint32_t> order)
@@ -365,7 +373,9 @@ namespace bjit::lower
         {
             return false;
         }
-        std::vector<std::uint32_t> placeOf(count, NoGroup);
+        thread_local std::vector<std::uint32_t> s_PlaceOf;
+        std::vector<std::uint32_t>& placeOf = s_PlaceOf;
+        placeOf.assign(count, NoGroup);
         for (std::uint32_t place = 0; place < count; place++)
         {
             if (order[place] >= count || placeOf[order[place]] != NoGroup)
