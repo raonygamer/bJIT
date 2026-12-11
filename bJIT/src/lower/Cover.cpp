@@ -564,8 +564,12 @@ namespace bjit::lower
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
         }
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {}, .Vendor = false, .Forms = {} };
-        // Each marker once, in order.
+        // Each marker once, in order. Over BLACK's blocks, an instruction each for nine in
+        // ten operations and two for each marker, and at most a register each: so that the
+        // block seldom grows, which copies every instruction made.
         covered.Code.Markers.reserve(markers.size());
+        covered.Code.Instructions.reserve(count + 2 * markers.size());
+        covered.Code.Registers.reserve(count);
         Builder out(covered.Code);
         // Kept from block to block, as the controls are.
         thread_local std::vector<std::uint32_t> s_RegisterOf;
