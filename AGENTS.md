@@ -117,7 +117,7 @@ Track the processes each test starts, including launchers, workers, and child pr
 
 ## bJIT-specific requirements
 
-bJIT is a dynamic recompiler for Xbox .xbe executables, designed around BLACK (2006) and usable with other games. Keep game-specific knowledge out of the generic recompiler; express it as data or metadata supplied by the embedder.
+bJIT runs BLACK (2006): one guest per process, the game's .xbe. It may rely on how BLACK behaves, such as how it uses memory, its stack, the x87 and its threads, where that makes translation simpler or faster. Record each such assumption where the code relies on it, with the evidence for it. bJIT does not implement the Xbox kernel; that is bKRNL's.
 
 ### Execution model
 
