@@ -261,11 +261,16 @@ namespace bjit
         // each reads the insert's low bits in its place, where its form reads only those.
         // Without it, such a load is its own, in a register of its own.
         Merged = 1u << 27,
+        // Of Immediates: a store of a constant another form has made a register of is of
+        // that register, as the guest's MOV [EAX+0x08], EDX is, which mov to memory holds
+        // in no bytes, and an immediate in as many as it stores. Without it, such a
+        // constant is the store's immediate.
+        Reused = 1u << 28,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

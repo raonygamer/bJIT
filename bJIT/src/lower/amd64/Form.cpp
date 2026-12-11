@@ -876,7 +876,11 @@ namespace bjit::lower::amd64
             }
             else
             {
-                target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), readOf(source, index, 1, width, target) }, index, landingOf(target));
+                // A constant another form made a register of is that register: mov to
+                // memory holds an immediate as wide as the access, and the register none.
+                const std::uint32_t made = immediateAt(source, index, 1, width) ? target.RegisterOf[operation.Operands[1]] : NoRegister;
+                const Operand value = target.Reuses && made != NoRegister ? virtualOperand(made, Access::Read) : readOf(source, index, 1, width, target);
+                target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::Write), value }, index, landingOf(target));
             }
             if (marks(operation, target))
             {

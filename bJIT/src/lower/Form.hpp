@@ -101,6 +101,9 @@ namespace bjit::lower
         // Whether a form takes a constant operand as its instruction's immediate where
         // it may, see Form::ImmediatesRead; else every operand is read from its register.
         bool Immediates = false;
+        // Whether a store of a constant that another form made a register of stores that
+        // register, LoweringOptimization::Reused.
+        bool Reuses = false;
         // Whether a form that computes a value has the operations after it that are
         // conditions of the flags its instruction leaves read those flags; else each
         // makes its own.
