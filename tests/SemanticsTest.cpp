@@ -223,6 +223,23 @@ namespace bjit::tests
             }, { { 0x23, 0xF000, 0x22, 0xF }, 0, AllFlags, 0x0001D200 });
             // On memory, their flags read: those of the instruction there, CF kept by DEC
             // and INC.
+            // A byte and a word loaded into a register's low bits, stored and tested after:
+            // in a block of their own, where nothing stored is forwarded to them.
+            expect("mov cl, [m]; mov dx, [m]; stores; test cl", { 0, 0, 0xAABBCC00, 0x11223300 }, 0x00001234, [](A& a)
+            {
+                asmjit::Label loads = a.new_label();
+                asmjit::Label skipped = a.new_label();
+                a.jmp(loads);
+                a.bind(loads);
+                a.mov(x86::cl, x86::byte_ptr(Buffer));
+                a.mov(x86::byte_ptr(Buffer + 3), x86::cl);
+                a.mov(x86::dx, x86::word_ptr(Buffer));
+                a.mov(x86::word_ptr(Buffer + 2), x86::dx);
+                a.test(x86::cl, 0x10);
+                a.jz(skipped);
+                a.mov(x86::eax, 1);
+                a.bind(skipped);
+            }, { { 1, 0, 0xAABBCC34, 0x11221234 }, 0, AllFlags, 0x12341234 });
             expect("stc; dec [m]", { 0, 0, 0, 0 }, 1, [](A& a)
             {
                 a.stc();

@@ -44,6 +44,8 @@ namespace bjit::lower
     // With shared, a fault's landing where guest state is at the access as at a linked
     // exit is an exit by the stubs', ExitCode::Faulted; else each stores it itself. With
     // updates, a store of an operation on a load from its address is that operation's
-    // instruction on the memory, Demand::Updates; else each is its own.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false);
+    // instruction on the memory, Demand::Updates; else each is its own. With merged, a
+    // load an insert into a register's low bits takes, read by others too, is read from
+    // those bits by them; else it is its own.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false);
 }

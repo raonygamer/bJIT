@@ -639,8 +639,74 @@ namespace bjit::lower
             });
         }
 
-        // Demand::Loads: each load a form takes as its memory operand.
-        void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
+        // Whether the insert at index puts all the load's bits at bit 0 of an i32 or an
+        // i64, and every other reader of the load, after it, reads it as operand 0 or 1 of
+        // a form that reads only its type's bits there, Form::FoldsLowBits: each may read
+        // the insert's low bits in its place, Demand::Narrowed, which commit makes so.
+        bool mergesLoad(const CoverSource& source, std::span<const Form* const> chosen, std::uint32_t index, std::uint32_t load, bool commit, Demand& demanded)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& inserted = operations[index];
+            const bool wide = inserted.DataType == bil::Type::I32 || inserted.DataType == bil::Type::I64;
+            if (inserted.Code != bil::Opcode::Insert || !wide || inserted.Immediate != 0 || inserted.Operands[1] != load || inserted.Operands[0] == load || inserted.Auxiliary != bil::bitWidth(operations[load].DataType))
+            {
+                return false;
+            }
+            // Not where the address is of the value inserted into, as MOV BL, [EBX+0x11]'s:
+            // the insert's register cannot be that value's while the access reads it, and
+            // is copied to and from.
+            std::uint32_t address = operations[load].Operands[0];
+            for (std::uint32_t links = 0; links < 8; links++)
+            {
+                const bil::Operation& computed = operations[address];
+                const bool sum = computed.Code == bil::Opcode::Add || computed.Code == bil::Opcode::Sub || computed.Code == bil::Opcode::ShiftLeft;
+                if (address == inserted.Operands[0] || (sum && computed.Operands[1] == inserted.Operands[0]))
+                {
+                    return false;
+                }
+                if (!sum)
+                {
+                    break;
+                }
+                address = computed.Operands[0];
+            }
+            for (std::uint32_t reader = load + 1; reader < operations.size(); reader++)
+            {
+                const bil::Operation& operation = operations[reader];
+                const std::uint32_t operands = bil::operandCount(operation);
+                for (std::uint32_t operand = 0; reader != index && operand < operands; operand++)
+                {
+                    if (operation.Operands[operand] != load)
+                    {
+                        continue;
+                    }
+                    const bool narrows = reader > index && operand < 2 && (chosen[reader]->FoldsLowBits & (1u << operand)) != 0 && !demanded.Folded[reader] && demanded.Narrowed[reader][operand] == Demand::NoFold;
+                    // Nor where what it computes of the load is inserted in turn, as AND AL,
+                    // 0x03 after MOV AL, [ESI+0x12] is: computed in place in the insert's
+                    // register from the load's, it would be copied out of the merged one.
+                    const auto inserted = [&]
+                    {
+                        return std::any_of(operations.begin() + reader + 1, operations.end(), [&](const bil::Operation& later)
+                        {
+                            return later.Code == bil::Opcode::Insert && later.Operands[1] == reader;
+                        });
+                    };
+                    if (!narrows || inserted())
+                    {
+                        return false;
+                    }
+                    if (commit)
+                    {
+                        demanded.Narrowed[reader][operand] = index;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Demand::Loads: each load a form takes as its memory operand. With merged, one
+        // others read too, where mergesLoad has them read the insert that takes it.
+        void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, bool merged, Demand& demanded)
         {
             const std::vector<bil::Operation>& operations = source.Code.Operations;
             for (std::uint32_t index = 0; index < operations.size(); index++)
@@ -652,16 +718,22 @@ namespace bjit::lower
                 {
                     const std::uint32_t load = operation.Operands[operand];
                     const bil::Operation& loaded = operations[load];
-                    if ((folds & (1u << operand)) == 0 || loaded.Code != bil::Opcode::Load || !chosen[load]->FoldsAddress || uses[load] != 1 || loaded.Source != operation.Source || demanded.Folded[load])
+                    if ((folds & (1u << operand)) == 0 || loaded.Code != bil::Opcode::Load || !chosen[load]->FoldsAddress || loaded.Source != operation.Source || demanded.Folded[load])
                     {
                         continue;
                     }
-                    if (aloneBetween(operations, load, index))
+                    const bool shared = uses[load] != 1;
+                    if ((shared && !(merged && mergesLoad(source, chosen, index, load, false, demanded))) || !aloneBetween(operations, load, index))
                     {
-                        demanded.Loads[index] = load;
-                        demanded.Folded[load] = true;
-                        break;
+                        continue;
                     }
+                    if (shared)
+                    {
+                        mergesLoad(source, chosen, index, load, true, demanded);
+                    }
+                    demanded.Loads[index] = load;
+                    demanded.Folded[load] = true;
+                    break;
                 }
             }
         }
@@ -804,7 +876,7 @@ namespace bjit::lower
         }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused)
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged)
     {
         const std::size_t count = source.Code.Operations.size();
         Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }), .Updates = std::vector<Demand::Update>(count), .UpdateAt = std::vector<std::uint32_t>(count, Demand::NoFold) };
@@ -836,7 +908,7 @@ namespace bjit::lower
             {
                 foldUpdates(source, chosen, uses, fused, demanded);
             }
-            foldLoads(source, chosen, uses, demanded);
+            foldLoads(source, chosen, uses, merged && !plain, demanded);
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];

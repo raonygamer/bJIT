@@ -256,11 +256,16 @@ namespace bjit
         // DEC [EBP+0x10] is. Without it, the load, the operation and the store are each
         // their own.
         Updates = 1u << 26,
+        // Of Addresses: a load that an insert of it into a register's low bits takes as its
+        // memory operand, as the guest's MOV CL, [EBP-0x19] is, where others read it too:
+        // each reads the insert's low bits in its place, where its form reads only those.
+        // Without it, such a load is its own, in a register of its own.
+        Merged = 1u << 27,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

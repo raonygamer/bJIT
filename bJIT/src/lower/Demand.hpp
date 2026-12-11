@@ -128,6 +128,9 @@ namespace bjit::lower
     // 2 GB is the access's alone; else it is a register's, the plain version. With
     // updates, as well as addresses, a store whose form takes an update takes one,
     // Demand::Updates; else none does, the plain version. With fused too, one whose flags
-    // are read; else only one whose flags nothing reads.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false);
+    // are read; else only one whose flags nothing reads. With merged, as well as
+    // addresses, a load an insert of all its bits at bit 0 takes as its memory operand
+    // may be read by others too, each reading the insert's low bits in its place,
+    // Demand::Narrowed, where its form reads only those; else it is the insert's only.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false);
 }
