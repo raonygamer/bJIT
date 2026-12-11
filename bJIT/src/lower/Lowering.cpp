@@ -140,7 +140,14 @@ namespace bjit::lower
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} control writes", FloatControlStage, start, lowering.Code.Instructions.size() - covering);
 
         stages.next(TranslationStage::Placement);
-        auto placed = has(optimizations, LoweringOptimization::Registers) ? allocate(lowering.Code, source.Target, liveness(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Found)), { .Targeted = has(optimizations, LoweringOptimization::Targets), .Kept = has(optimizations, LoweringOptimization::Kept), .Borrowed = has(optimizations, LoweringOptimization::Borrowed), .Remade = has(optimizations, LoweringOptimization::Remade), .Narrowed = has(optimizations, LoweringOptimization::Narrowed) }) : place(lowering.Code, source.Target);
+        const auto allocated = [&]()
+        {
+            // Kept from block to block, found again for each.
+            thread_local Liveness s_Liveness;
+            liveness(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Found), s_Liveness);
+            return allocate(lowering.Code, source.Target, s_Liveness, { .Targeted = has(optimizations, LoweringOptimization::Targets), .Kept = has(optimizations, LoweringOptimization::Kept), .Borrowed = has(optimizations, LoweringOptimization::Borrowed), .Remade = has(optimizations, LoweringOptimization::Remade), .Narrowed = has(optimizations, LoweringOptimization::Narrowed) });
+        };
+        auto placed = has(optimizations, LoweringOptimization::Registers) ? allocated() : place(lowering.Code, source.Target);
         if (!placed)
         {
             return std::unexpected(std::move(placed.error()));

@@ -78,4 +78,8 @@ namespace bjit::lower
     // homes: the fault stops its thread with the guest's state as it is found there, see
     // LoweringOptimization::Found.
     Liveness liveness(const Block& block, const Host& host, bool stopped = false);
+
+    // The same found into found, whose vectors keep what they hold: found again, it
+    // allocates nothing once it has been of a block as large.
+    void liveness(const Block& block, const Host& host, bool stopped, Liveness& found);
 }

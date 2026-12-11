@@ -39,9 +39,9 @@ namespace bjit::lower
 
         // The last instruction, in the block's order, that reads each virtual register: as
         // an operand, or as the register that addresses an operand's memory.
-        std::vector<std::uint32_t> lastReads(const Block& block)
+        void lastReads(const Block& block, std::vector<std::uint32_t>& last)
         {
-            std::vector<std::uint32_t> last(block.Registers.size(), NeverRead);
+            last.assign(block.Registers.size(), NeverRead);
             for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
             {
                 const Instruction& instruction = block.Instructions[index];
@@ -68,7 +68,6 @@ namespace bjit::lower
                     last[instruction.FlagsRead] = index;
                 }
             }
-            return last;
         }
 
         // The virtual registers live where each label is, by the ways through the block,
@@ -78,7 +77,10 @@ namespace bjit::lower
             const std::size_t words = (block.Registers.size() + Liveness::MaskBits - 1) / Liveness::MaskBits;
             found.LabelWords = words;
             found.AtLabel.assign(block.LabelCount * words, 0);
-            std::vector<std::uint64_t> live(words, 0);
+            // Kept from block to block.
+            thread_local std::vector<std::uint64_t> s_Live;
+            std::vector<std::uint64_t>& live = s_Live;
+            live.assign(words, 0);
             const auto set = [&](std::uint32_t reg, bool value)
             {
                 const std::uint64_t bit = std::uint64_t{ 1 } << reg % Liveness::MaskBits;
@@ -149,14 +151,24 @@ namespace bjit::lower
 
     Liveness liveness(const Block& block, const Host& host, bool stopped)
     {
+        Liveness found;
+        liveness(block, host, stopped, found);
+        return found;
+    }
+
+    void liveness(const Block& block, const Host& host, bool stopped, Liveness& found)
+    {
         const std::size_t count = block.Instructions.size();
-        Liveness found{ .LastRead = lastReads(block), .HomesAfter = std::vector<std::uint64_t>(count, 0), .AtLabel = {}, .LabelWords = 0 };
+        lastReads(block, found.LastRead);
+        found.HomesAfter.assign(count, 0);
         labelLiveness(block, found);
         const std::uint64_t every = everyHome(host);
         const std::uint64_t clobbered = clobberedHomes(host);
         // The homes live where each label is, known before any jump to it is reached:
-        // the walk is backward, and jumps go forward.
-        std::vector<std::uint64_t> atLabel(block.LabelCount, 0);
+        // the walk is backward, and jumps go forward. Kept from block to block.
+        thread_local std::vector<std::uint64_t> s_AtLabel;
+        std::vector<std::uint64_t>& atLabel = s_AtLabel;
+        atLabel.assign(block.LabelCount, 0);
         std::uint64_t live = 0;
         for (std::size_t index = count; index-- > 0;)
         {
@@ -211,6 +223,5 @@ namespace bjit::lower
             }
             live = ((live & ~written) | read) | elsewhere | landing;
         }
-        return found;
     }
 }
