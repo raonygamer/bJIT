@@ -528,8 +528,13 @@ context (`contextPart`), a generic form's handler, an access to the guest's memo
 may fault, what may leave the block, and an instruction a hook or a watch may see. So no
 landing and no way out of a block ever has a bit deferred, and a bit written twice with
 nothing between is written once, with the later value. A bit of a part of guest state
-that has a home is never deferred. Without the switch each form writes its bit where it
-is, the plain version.
+that has a home is never deferred. Nor is any bit past the block's last write of an i1
+slot: the bits are written right after it, not where the block leaves, so that the `and`
+and the `or` stand before what the block computes last. `fcom; fnstsw ax; test ah, 5; jp`
+writes the condition codes after FCOM's last, and the `jp` reads the flags of the `test`
+itself; written at the branch, the two clobbered them, and the condition was a `setnp`
+tested again (−15.9 KB in 245 blocks of BLACK). Without the switch each form writes its
+bit where it is, the plain version.
 
 What is left after that is a flag written at a block's end that the next block writes
 again before anything reads it. Where every way a block leaves by goes on at code that

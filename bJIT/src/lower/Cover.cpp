@@ -643,6 +643,18 @@ namespace bjit::lower
                 }
             }
         };
+        // The block's last store of an i1 state, after which no bit is deferred: the bits
+        // deferred are written right after it, so that the and and or that write them stand
+        // before what the block computes last, the flags its branch reads among it.
+        std::uint32_t lastBit = NoOperation;
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            if (operation.Code == bil::Opcode::SetState && source.Code.Layout->slot(operation.Immediate).DataType == bil::Type::I1)
+            {
+                lastBit = index;
+            }
+        }
         for (std::uint32_t index = 0; index < count; index++)
         {
             // Before the terminator, every instruction left: nothing follows it.
@@ -677,6 +689,10 @@ namespace bjit::lower
                 continue;
             }
             form->Expand(source, index, target);
+            if (index == lastBit)
+            {
+                writeDeferred(source, target, index);
+            }
             covered.Vendor = covered.Vendor || form->Vendor;
             if (form == &GenericForm)
             {
