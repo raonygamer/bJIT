@@ -1399,6 +1399,19 @@ namespace bjit::lower::amd64
             target.Out.truth(flags, conditionOf(holds), result);
         }
 
+        // An i1 slot's bit tested in its byte: its value is the condition NotEqual of the
+        // flags the test leaves, and in a register, where one is demanded, set from them.
+        void expandTestStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            const Memory home = homeOf(source, slot, target, false, index);
+            const std::uint32_t flags = target.Out.flags();
+            const std::uint32_t result = zeroed(source, index, target);
+            target.Out.leaving(flags, codeOf(Code::Test), ByteWidth, { memoryOperand(home, Access::Read), immediateOperand(std::int64_t{ 1 } << slot.Home.Bit) }, index);
+            setWhere(target, flags, Condition::NotEqual, result, index);
+            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Condition::NotEqual) };
+        }
+
         // The result zeroed where one is demanded, the operands compared in their type's own bits, and the
         // result's low byte set where Holds says so of them. The zero is a mov's, before
         // the comparison: it leaves the flags.
@@ -3663,6 +3676,7 @@ namespace bjit::lower::amd64
         };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
+            { "test of home's bit", TwoInstructions, &accessesBit, &expandTestStateBit, NoConditionRead, ConditionLeft::Own },
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
             { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector },
             { "status flags", OneInstruction, &accessesStatus, &expandGetStatus },
