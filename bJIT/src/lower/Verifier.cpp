@@ -58,11 +58,29 @@ namespace bjit::lower
             into->Standing = into->Standing == flags.Standing ? into->Standing : NoRegister;
         }
 
+        // Virtual registers, a bit each, in words.
+        constexpr std::uint32_t WordBits = 64;
+
+        struct RegisterSet
+        {
+            std::vector<std::uint64_t> Words;
+
+            bool has(std::uint32_t reg) const
+            {
+                return ((Words[reg / WordBits] >> (reg % WordBits)) & 1) != 0;
+            }
+
+            void add(std::uint32_t reg)
+            {
+                Words[reg / WordBits] |= std::uint64_t{ 1 } << (reg % WordBits);
+            }
+        };
+
         // What the verifier has seen of a block where it checks an instruction.
         struct Progress
         {
             // The virtual registers written so far.
-            std::vector<bool> Written;
+            RegisterSet Written;
             // Whether the flags are as a host instruction left them, and the flags register
             // they are, where that instruction named one.
             bool FlagsHeld = false;
@@ -76,27 +94,51 @@ namespace bjit::lower
             std::uint32_t Depth = 0;
             // Whether the host's exit target register is as a copy left it.
             bool TargetHeld = false;
-            // Each label: whether it is bound, and the registers written wherever an
-            // instruction that goes to it is, none until one does.
+            // Each label: whether it is bound, whether an instruction that goes to it has
+            // been seen, and the registers written wherever one is, the label's words of
+            // ReachingWords.
             std::vector<bool> Bound;
-            std::vector<std::optional<std::vector<bool>>> Reaching;
+            std::vector<bool> Reached;
+            std::vector<std::uint64_t> ReachingWords;
             // Each label: the flags wherever an instruction that goes to it is, none
             // until one does.
             std::vector<std::optional<HeldFlags>> FlagsReaching;
+
+            // Of a block of registers and labels, nothing seen yet; kept from block to
+            // block, so that a check allocates nothing once the thread has checked a
+            // block as large.
+            void start(std::size_t registers, std::size_t labels, bool settled, bool stacked)
+            {
+                const std::size_t words = (registers + WordBits - 1) / WordBits;
+                Written.Words.assign(words, 0);
+                FlagsHeld = false;
+                Standing = NoRegister;
+                Settled = settled;
+                Stacked = stacked;
+                Depth = 0;
+                TargetHeld = false;
+                Bound.assign(labels, false);
+                Reached.assign(labels, false);
+                ReachingWords.assign(labels * words, 0);
+                FlagsReaching.assign(labels, std::nullopt);
+            }
         };
 
-        // The registers written whichever way a place is reached: those of reaching, and
-        // of written too where there is one.
-        void meet(std::optional<std::vector<bool>>& reaching, const std::vector<bool>& written)
+        // The registers written whichever way the label is reached: those of the ways
+        // before, and of the one where the walk is.
+        void meet(Progress& progress, std::uint32_t label)
         {
-            if (!reaching)
+            const std::size_t words = progress.Written.Words.size();
+            const auto into = progress.ReachingWords.begin() + static_cast<std::ptrdiff_t>(label * words);
+            if (!progress.Reached[label])
             {
-                reaching = written;
+                progress.Reached[label] = true;
+                std::ranges::copy(progress.Written.Words, into);
                 return;
             }
-            for (std::size_t i = 0; i < written.size(); i++)
+            for (std::size_t word = 0; word < words; word++)
             {
-                (*reaching)[i] = (*reaching)[i] && written[i];
+                into[static_cast<std::ptrdiff_t>(word)] &= progress.Written.Words[word];
             }
         }
 
@@ -320,7 +362,7 @@ namespace bjit::lower
                 {
                     return std::format("{} reads v{} as a flags register, which it is not", name, read);
                 }
-                if (!progress.Written[read])
+                if (!progress.Written.has(read))
                 {
                     return std::format("{} reads f{} before an instruction leaves it", name, read);
                 }
@@ -339,7 +381,7 @@ namespace bjit::lower
                 {
                     return std::format("{} leaves v{} as a flags register, which it is not", name, written);
                 }
-                if (progress.Written[written])
+                if (progress.Written.has(written))
                 {
                     return std::format("f{} is left twice", written);
                 }
@@ -524,7 +566,7 @@ namespace bjit::lower
             {
                 return std::format("L{} is bound twice", instruction.Detail);
             }
-            if (!progress.Reaching[instruction.Detail] && !fallsInto(block, index))
+            if (!progress.Reached[instruction.Detail] && !fallsInto(block, index))
             {
                 return std::format("nothing goes to L{}", instruction.Detail);
             }
@@ -600,13 +642,13 @@ namespace bjit::lower
             }
             if (instruction.Landing != NoLabel)
             {
-                meet(progress.Reaching[instruction.Landing], progress.Written);
+                meet(progress, instruction.Landing);
             }
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 if (instruction.Operands[i].Kind == OperandKind::Label)
                 {
-                    meet(progress.Reaching[instruction.Operands[i].Label], progress.Written);
+                    meet(progress, instruction.Operands[i].Label);
                     meetFlags(progress.FlagsReaching[instruction.Operands[i].Label], { .Held = progress.FlagsHeld, .Standing = progress.Standing });
                 }
             }
@@ -614,7 +656,7 @@ namespace bjit::lower
             // of one that faults.
             if (instruction.FlagsWritten != NoRegister)
             {
-                progress.Written[instruction.FlagsWritten] = true;
+                progress.Written.add(instruction.FlagsWritten);
             }
         }
 
@@ -625,10 +667,12 @@ namespace bjit::lower
             const std::uint32_t label = block.Instructions[index].Detail;
             if (fallsInto(block, index))
             {
-                meet(progress.Reaching[label], progress.Written);
+                meet(progress, label);
                 meetFlags(progress.FlagsReaching[label], { .Held = progress.FlagsHeld, .Standing = progress.Standing });
             }
-            progress.Written = *progress.Reaching[label];
+            const std::size_t words = progress.Written.Words.size();
+            const auto reaching = progress.ReachingWords.begin() + static_cast<std::ptrdiff_t>(label * words);
+            std::copy(reaching, reaching + static_cast<std::ptrdiff_t>(words), progress.Written.Words.begin());
             progress.Bound[label] = true;
             const HeldFlags flags = progress.FlagsReaching[label].value_or(HeldFlags{});
             progress.FlagsHeld = flags.Held;
@@ -642,7 +686,7 @@ namespace bjit::lower
         // The operands every kind's must be: of a kind, virtual registers that exist and are
         // read only once written, and spill slots only once placed, with no virtual
         // register left.
-        Problem checkOperands(const Block& block, const Instruction& instruction, bool placed, const std::vector<bool>& written)
+        Problem checkOperands(const Block& block, const Instruction& instruction, bool placed, const RegisterSet& written)
         {
             if (instruction.OperandCount > MaxOperandCount)
             {
@@ -697,7 +741,7 @@ namespace bjit::lower
                     {
                         return std::format("f{} is an operand, and a flags register has no place", named);
                     }
-                    if ((addresses || reads(operand.Access)) && !written[named])
+                    if ((addresses || reads(operand.Access)) && !written.has(named))
                     {
                         return std::format("v{} is read before it is written", named);
                     }
@@ -723,7 +767,9 @@ namespace bjit::lower
                 return std::unexpected(Violation{ .Instruction = 0, .Reason = std::format("a truth has v{} hold what v{} says by condition {}: a general register, a flags register and a condition of {}'s they are not", truth.Value, truth.Flags, truth.Condition, host.Name) });
             }
         }
-        Progress progress{ .Written = std::vector<bool>(block.Registers.size(), false), .FlagsHeld = false, .Standing = NoRegister, .Settled = stage != BlockStage::Covered, .Stacked = stage == BlockStage::Stacked, .Depth = 0, .TargetHeld = false, .Bound = std::vector<bool>(block.LabelCount, false), .Reaching = std::vector<std::optional<std::vector<bool>>>(block.LabelCount), .FlagsReaching = std::vector<std::optional<HeldFlags>>(block.LabelCount) };
+        thread_local Progress s_Progress;
+        Progress& progress = s_Progress;
+        progress.start(block.Registers.size(), block.LabelCount, stage != BlockStage::Covered, stage == BlockStage::Stacked);
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -760,13 +806,13 @@ namespace bjit::lower
                 const Operand& operand = instruction.Operands[i];
                 if (operand.Kind == OperandKind::Virtual && writes(operand.Access))
                 {
-                    progress.Written[operand.Virtual] = true;
+                    progress.Written.add(operand.Virtual);
                 }
             }
         }
         for (std::uint32_t label = 0; label < block.LabelCount; label++)
         {
-            if (progress.Reaching[label] && !progress.Bound[label])
+            if (progress.Reached[label] && !progress.Bound[label])
             {
                 const auto last = static_cast<std::uint32_t>(block.Instructions.empty() ? 0 : block.Instructions.size() - 1);
                 return std::unexpected(Violation{ .Instruction = last, .Reason = std::format("L{} is named and not bound", label) });
