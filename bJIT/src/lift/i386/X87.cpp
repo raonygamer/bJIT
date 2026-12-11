@@ -152,21 +152,21 @@ namespace bjit::lift
         return b().emit(Opcode::FConvert, Type::F64, { extended, constant(16, InitialControl) });
     }
 
-    void Lifter::storeReal(Value at, Value value, std::uint32_t width, bil::Ordering order)
+    void Lifter::storeReal(Value at, Value value, std::uint32_t width, bil::Ordering order, std::uint32_t facts)
     {
         switch (width)
         {
         case 32:
-            b().store(at, b().emit(Opcode::FConvert, Type::F32, { value, b().getState(slots::MXCSR) }), order);
+            b().store(at, b().emit(Opcode::FConvert, Type::F32, { value, b().getState(slots::MXCSR) }), order, facts);
             break;
         case 64:
-            b().store(at, value, order);
+            b().store(at, value, order, facts);
             break;
         default: {
             // Exact: every f64 is an f80.
             const Value extended = b().emit(Opcode::FConvert, Type::F80, { value, constant(16, InitialControl) });
-            b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { extended }), order);
-            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::PackF80High, Type::I16, { extended }), order);
+            b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { extended }), order, facts);
+            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::PackF80High, Type::I16, { extended }), order, facts);
             break;
         }
         }
@@ -271,7 +271,7 @@ namespace bjit::lift
         fillTop();
     }
 
-    void Lifter::storeEnvironment(Value at, bil::Ordering order)
+    void Lifter::storeEnvironment(Value at, bil::Ordering order, std::uint32_t facts)
     {
         const Value zero = constant(32, 0);
         // The control, status and tag words in doublewords whose upper halves, reserved,
@@ -280,8 +280,8 @@ namespace bjit::lift
         {
             return b().binary(Opcode::Or, zeroExtend(value, 32), constant(32, 0xFFFF0000));
         };
-        b().store(at, word(b().getState(slots::FPUControl)), order);
-        b().store(b().binary(Opcode::Add, at, constant(32, 4)), word(statusWord()), order);
+        b().store(at, word(b().getState(slots::FPUControl)), order, facts);
+        b().store(b().binary(Opcode::Add, at, constant(32, 4)), word(statusWord()), order, facts);
         // The tag word: two bits a physical register, 11 where it is empty, of each
         // register's value, ST(0)'s stored to its own first.
         syncTop();
@@ -292,10 +292,10 @@ namespace bjit::lift
             const Value tag = b().select(bit(tags, i), classTag(b().getStateAt(slots::FPR, constant(32, i))), constant(16, 3));
             tagWord = b().binary(Opcode::Or, tagWord, b().binary(Opcode::ShiftLeft, tag, constant(16, i * 2)));
         }
-        b().store(b().binary(Opcode::Add, at, constant(32, 8)), word(tagWord), order);
+        b().store(b().binary(Opcode::Add, at, constant(32, 8)), word(tagWord), order, facts);
         for (std::uint32_t offset = 12; offset < EnvironmentSize; offset += 4)
         {
-            b().store(b().binary(Opcode::Add, at, constant(32, offset)), zero, order);
+            b().store(b().binary(Opcode::Add, at, constant(32, offset)), zero, order, facts);
         }
     }
 
@@ -374,10 +374,10 @@ namespace bjit::lift
             const Value high = b().binary(Opcode::RemUnsigned, magnitude, ten);
             magnitude = b().binary(Opcode::DivUnsigned, magnitude, ten);
             const Value byte = truncate(b().binary(Opcode::Or, b().binary(Opcode::ShiftLeft, high, constant(64, 4)), low), 8);
-            b().store(b().binary(Opcode::Add, at, constant(32, i)), byte, ordering(operand));
+            b().store(b().binary(Opcode::Add, at, constant(32, i)), byte, ordering(operand), facts(operand));
         }
         const Value sign = signOf(rounded);
-        b().store(b().binary(Opcode::Add, at, constant(32, 9)), b().select(sign, constant(8, 0x80), constant(8, 0)), ordering(operand));
+        b().store(b().binary(Opcode::Add, at, constant(32, 9)), b().select(sign, constant(8, 0x80), constant(8, 0)), ordering(operand), facts(operand));
         popStack(1);
     }
 
@@ -553,7 +553,7 @@ namespace bjit::lift
             const Value value = readStack(0);
             if (memory)
             {
-                storeReal(address(first), value, first.size, ordering(first));
+                storeReal(address(first), value, first.size, ordering(first), facts(first));
             }
             // FSTP ST(0) is a pop: what the write would tag valid, the pop tags empty.
             else if (mnemonic == ZYDIS_MNEMONIC_FST || stackIndex(first.reg.value) != 0)
@@ -649,7 +649,7 @@ namespace bjit::lift
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNSTENV: {
             // FNSTENV also masks every exception, which they are here already.
-            storeEnvironment(address(first), ordering(first));
+            storeEnvironment(address(first), ordering(first), facts(first));
             b().setState(slots::FPUControl, b().binary(Opcode::Or, b().getState(slots::FPUControl), constant(16, 0x3F)));
             return Outcome::Continue;
         }
@@ -658,10 +658,10 @@ namespace bjit::lift
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNSAVE: {
             const Value at = address(first);
-            storeEnvironment(at, ordering(first));
+            storeEnvironment(at, ordering(first), facts(first));
             for (std::uint32_t i = 0; i < 8; i++)
             {
-                storeReal(b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize)), readStack(i), 80, ordering(first));
+                storeReal(b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize)), readStack(i), 80, ordering(first), facts(first));
             }
             initializeFPU();
             return Outcome::Continue;

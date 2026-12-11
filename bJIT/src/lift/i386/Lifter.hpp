@@ -251,7 +251,7 @@ namespace bjit::lift
         // rounded in MXCSR. An f80 at memory, rounded to nearest.
         bil::Value loadReal(const ZydisDecodedOperand& operand);
         bil::Value loadExtended(bil::Value at, bil::Ordering order);
-        void storeReal(bil::Value at, bil::Value value, std::uint32_t width, bil::Ordering order);
+        void storeReal(bil::Value at, bil::Value value, std::uint32_t width, bil::Ordering order, std::uint32_t facts);
         bil::Value loadInteger(const ZydisDecodedOperand& operand);
         // An f64 operation, in MXCSR, at the precision the control word's PC sets; and
         // one at f64's, as the transcendentals compute.
@@ -270,7 +270,7 @@ namespace bjit::lift
         void compareFlags(bil::Value left, bil::Value right);
         bil::Value statusWord();
         void setStatusWord(bil::Value status);
-        void storeEnvironment(bil::Value at, bil::Ordering order);
+        void storeEnvironment(bil::Value at, bil::Ordering order, std::uint32_t facts);
         // A control word as FLDCW leaves it: bit 6 set, bits 13 to 15 clear, as the x87
         // reads them back.
         bil::Value controlWord(bil::Value loaded);
