@@ -74,7 +74,7 @@ namespace bjit::lower
 
     Residence entered(const Boundary& edge)
     {
-        Residence held{ .Home = std::vector<bool>(edge.Entry.size(), false), .Slot = std::vector<bool>(edge.Entry.size(), false) };
+        Residence held;
         for (std::size_t i = 0; i < edge.Entry.size(); i++)
         {
             held.Home[i] = edge.Entry[i] == Location::Home;

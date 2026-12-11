@@ -4,6 +4,7 @@
 #include "lower/Builder.hpp"
 #include "lower/Host.hpp"
 
+#include <bitset>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -62,10 +63,12 @@ namespace bjit::lower
     // Where each part of guest state is at a place in a block as Cover builds it, by the
     // host's homes: in its home, in the context, or in both, which then hold the same.
     // Cover's forms say where they need a part, and what they change.
+    // By the host's homes, in their order: a copy, as each exit and landing keeps one, is
+    // the bits alone.
     struct Residence
     {
-        std::vector<bool> Home;
-        std::vector<bool> Slot;
+        std::bitset<HomeLimit> Home;
+        std::bitset<HomeLimit> Slot;
 
         friend bool operator==(const Residence&, const Residence&) = default;
     };

@@ -31,6 +31,8 @@ namespace bjit::lower
     // How many registers of a class a host may number, and the number of no home.
     constexpr std::size_t HostRegisterLimit = 32;
     constexpr std::uint8_t NoHomeIndex = 0xFF;
+    // How many homes a host may have: each is a register of its own.
+    constexpr std::size_t HomeLimit = RegisterClassCount * HostRegisterLimit;
 
     // Each register's number among homes, by its class and number, NoHomeIndex where it is
     // none: so that a host's description answers which home a register is at once.
