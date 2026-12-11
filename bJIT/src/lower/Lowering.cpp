@@ -69,7 +69,10 @@ namespace bjit::lower
         const bool stacks = given.Target.Stack != nullptr;
         Throughput::Stages stages(TranslationStage::Cover);
         const CoverSource& source = given;
-        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions));
+        // Kept from block to block, made again for each.
+        thread_local Boundary s_Edges;
+        boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), s_Edges);
+        const Boundary& edges = s_Edges;
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute), has(optimizations, LoweringOptimization::Landings), has(optimizations, LoweringOptimization::Updates), has(optimizations, LoweringOptimization::Merged), has(optimizations, LoweringOptimization::Reused), has(optimizations, LoweringOptimization::Through));
         if (!covered)
         {

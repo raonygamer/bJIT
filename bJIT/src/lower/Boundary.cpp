@@ -31,11 +31,21 @@ namespace bjit::lower
 
     Boundary boundary(const Host& host, bool resident, bool lazy)
     {
+        Boundary edges;
+        boundary(host, resident, lazy, edges);
+        return edges;
+    }
+
+    void boundary(const Host& host, bool resident, bool lazy, Boundary& edges)
+    {
         const std::size_t count = host.Homes.size();
-        std::vector<Location> edges(count, Location::Home);
-        std::vector<Location> dispatched(count, Location::Slot);
-        std::vector<Location> within = dispatched;
-        std::vector<bool> changed(count, false);
+        edges.Entry.assign(count, Location::Home);
+        edges.Within.assign(count, Location::Slot);
+        edges.Seen.assign(count, Location::Home);
+        edges.Dispatched.assign(count, Location::Slot);
+        edges.Changed.assign(count, false);
+        edges.Linked.assign(count, Location::Home);
+        edges.Lazy = lazy;
         for (std::size_t i = 0; i < count; i++)
         {
             const HostRegister reg = host.Homes[i].Register;
@@ -43,11 +53,10 @@ namespace bjit::lower
             // code that runs needs it.
             if (resident && (reg.Class == RegisterClass::General || reg.Class == RegisterClass::Vector))
             {
-                within[i] = Location::Home;
+                edges.Within[i] = Location::Home;
             }
-            changed[i] = host.Clobbered(reg);
+            edges.Changed[i] = host.Clobbered(reg);
         }
-        return { .Entry = edges, .Within = within, .Seen = edges, .Dispatched = dispatched, .Changed = changed, .Linked = edges, .Lazy = lazy };
     }
 
     std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size)

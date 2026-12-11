@@ -51,6 +51,10 @@ namespace bjit::lower
     // stay in their homes. Lazy, a part is brought only where something needs it.
     Boundary boundary(const Host& host, bool resident = false, bool lazy = false);
 
+    // The same made into edges, whose vectors keep what they hold: made again, it
+    // allocates nothing once it has been of a host as large.
+    void boundary(const Host& host, bool resident, bool lazy, Boundary& edges);
+
     // The register that the size bytes of guest state at offset in the context are in
     // where at has them, if they are a part that is in its home there.
     std::optional<HostRegister> residentOf(const Host& host, std::span<const Location> at, std::uint32_t offset, std::uint32_t size);
