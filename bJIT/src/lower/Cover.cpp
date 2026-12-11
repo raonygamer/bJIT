@@ -719,24 +719,26 @@ namespace bjit::lower
         // terminator: the state is brought to the context there, from where it is at the
         // accesses, as where the block leaves through the dispatcher, and the fault is
         // the thread's stop.
-        // Where guest state is at the access as a linked exit has it, the stubs' exit
+        // Where guest state is brought to where a linked exit has it, the stubs' exit
         // stores it: from the host's flags, too, where they are the status, as found.
-        const auto linked = [&](const Residence& held)
+        // Where that moves no more parts than bringing it all to the context does: a
+        // form that took homes for its own instructions left their values in the
+        // context, and they are loaded back, rather than every other home stored.
+        const auto moves = [&](const Residence& held, std::span<const Location> to)
         {
-            for (std::size_t part = 0; part < boundary.Linked.size(); part++)
+            std::size_t count = 0;
+            for (std::size_t part = 0; part < to.size(); part++)
             {
-                if (boundary.Linked[part] == Location::Home ? !held.Home[part] : !held.Slot[part])
-                {
-                    return false;
-                }
+                count += to[part] == Location::Home ? !held.Home[part] : !held.Slot[part];
             }
-            return true;
+            return count;
         };
         for (Landing& landing : landings)
         {
             out.bind(landing.Label);
-            if (shared && linked(landing.Held) && (!landing.Status.Stale || found))
+            if (shared && (!landing.Status.Stale || found) && moves(landing.Held, boundary.Linked) <= moves(landing.Held, boundary.Dispatched))
             {
+                bring(out, host, boundary, landing.Held, boundary.Linked);
                 out.exit(ExitCode::Faulted, ExitCondition::Always, NoOperation, landing.Status.Stale ? 1u : 0u);
                 continue;
             }

@@ -733,6 +733,14 @@ faults. Nowhere else in a lowered block is a fault the guest's: the exit stub th
 directly translated code would read the guest's registers from host registers that do not
 hold them, so such a fault is left to the host, a defect's crash.
 
+With shared landings (`LoweringOptimization::Landings`), a landing whose guest state is
+where a linked exit has it leaves by the stubs' exit for faults instead (`ExitCode::Faulted`),
+which stores the homes, and the host's flags as found where the status is stale. A landing
+whose state is elsewhere is brought there first where that moves no more parts than
+bringing it all to the context would: a form that took homes for its own registers, as the
+string forms do, left their values in the context, and the landing loads them back rather
+than storing every other home and the status flags.
+
 A store's form marks the pages it wrote in `GuestWrites`' map, as the host's `store` does
 for the interpreter: after the store, so that whoever sees a mark sees what was written,
 the page of its first byte and of its last, the stack's stores too. The last byte's address
