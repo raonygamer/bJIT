@@ -45,9 +45,6 @@ namespace bjit::lower::amd64
         // Whether a block that puts nothing in a frame makes none, see
         // LoweringOptimization::Frames.
         bool Frames = false;
-        // Whether an entry computed with the top, the top dropped right after, is the
-        // x87's popping form, see LoweringOptimization::Popped.
-        bool Popped = false;
         // Where the offsets of the block's instructions are asked for, as Encoding has them.
         bool Offsets = false;
         // Where the next segment's code follows the block's: the guest address it starts

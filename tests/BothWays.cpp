@@ -2,7 +2,9 @@
 
 #include "Check.hpp"
 
+#include "bil/Printer.hpp"
 #include "lift/i386/GuestLayout.hpp"
+#include "lower/Expansion.hpp"
 #include "lower/Lowering.hpp"
 #include "lower/RecordedExit.hpp"
 #include "lower/amd64/Encoder.hpp"
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -143,14 +146,37 @@ namespace bjit::tests
         const Edge& edge = *m_Edge;
         const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
-        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, LoweringCheck::EveryStage, false);
+        // Expanded as the translator expands a block before it lowers it, and prepared
+        // again where it is.
+        const lower::Host& target = amd64::host(GuestSpace::base() != 0);
+        const std::optional<bil::Block> expanded = lower::expand(code, target, loweringExpansion());
+        std::optional<bil::PreparedBlock> reprepared;
+        if (expanded)
+        {
+            auto again = bil::Interpreter::prepare(*expanded);
+            if (!again)
+            {
+                return std::unexpected(std::format("the block, expanded, is not valid bIL: {}", again.error().Message));
+            }
+            reprepared = std::move(*again);
+        }
+        const auto lowering = lower::lower({ .Code = expanded ? *expanded : code, .Prepared = reprepared ? *reprepared : prepared, .Target = target }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, LoweringCheck::EveryStage, false);
         if (!lowering)
         {
             return std::unexpected(std::format("{}: {}", lowering.error().Stage, lowering.error().Reason));
         }
         if (generic && lowering->GenericForms != *generic)
         {
-            return std::unexpected(std::format("{} operations by the generic form, not {}", lowering->GenericForms, *generic));
+            std::string named;
+            const bil::Block& lowered = expanded ? *expanded : code;
+            for (std::uint32_t index = 0; index < lowering->Forms.size(); index++)
+            {
+                if (lowering->Forms[index] == &lower::GenericForm)
+                {
+                    named += std::format("\n  {}", bil::printOperation(lowered, index));
+                }
+            }
+            return std::unexpected(std::format("{} operations by the generic form, not {}:{}", lowering->GenericForms, *generic, named));
         }
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
@@ -161,7 +187,7 @@ namespace bjit::tests
         };
         // As the translator gives the encoder its environment, but for ReturnFlagsDead: a
         // block alone has no call's return after it.
-        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .LeaveStatusStub = stubs.leaveStatusAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
+        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .LeaveStatusStub = stubs.leaveStatusAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames) } };
         amd64::Encoding encoding;
         if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {

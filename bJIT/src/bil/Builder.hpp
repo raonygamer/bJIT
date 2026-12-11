@@ -19,6 +19,12 @@ namespace bjit::bil
         {
         }
 
+        // The block appended to.
+        const Block& block() const noexcept
+        {
+            return m_Block;
+        }
+
         // The guest instruction the operations appended next are lifted from.
         void setSource(Address source) noexcept
         {

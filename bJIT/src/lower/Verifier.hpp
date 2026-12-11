@@ -24,12 +24,8 @@ namespace bjit::lower
         Covered,
         // Out of Settle: one that names a flags register reads the flags that stand.
         Settled,
-        // Out of Placement: no virtual register is an operand, and spill slots are. An
-        // x87 value is its slot, as an operand of the instructions of such values.
-        Placed,
-        // Out of Stacking: no instruction is of x87 values, which are on the host's x87
-        // stack where its instructions compute them.
-        Stacked
+        // Out of Placement: no virtual register is an operand, and spill slots are.
+        Placed
     };
 
     // Checks what every stage must leave true of a block for host, and names the first

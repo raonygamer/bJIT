@@ -24,6 +24,7 @@
 #include "translate/RuleTable.hpp"
 #include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
+#include "translate/amd64/EmittedInstruction.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 #include "translate/amd64/X87Translation.hpp"
 #include "xbe/ImageMapping.hpp"
@@ -299,6 +300,12 @@ namespace bjit
                 return m_StashedStores;
             }
 
+            // Where finish placed the rules' data, after all the code.
+            std::size_t dataStart() const noexcept
+            {
+                return m_DataStart;
+            }
+
             std::uint32_t rebuiltLoads() const noexcept
             {
                 return m_RebuiltLoads;
@@ -539,6 +546,7 @@ namespace bjit
                 }
                 m_Cold.clear();
                 // The rules' data, after all the code.
+                m_DataStart = m_Assembler.offset();
                 for (const Constant& constant : m_Constants)
                 {
                     m_Assembler.align(AlignMode::kData, constant.Alignment);
@@ -629,6 +637,12 @@ namespace bjit
                 }
                 if (!ZYAN_SUCCESS(ZydisEncoderEncodeInstruction(&encoderRequest, bytes.data(), &length)))
                 {
+                    return false;
+                }
+                // Emitted code has no x87 or MMX instruction: the translation fails.
+                if (amd64translation::isX87OrMMX(std::span<const std::uint8_t>(bytes.data(), length)))
+                {
+                    m_Assembler.report_error(asmjit::Error::kInvalidInstruction, "an x87 or MMX instruction: emitted code has none");
                     return false;
                 }
                 m_Assembler.embed(bytes.data(), length);
@@ -1721,6 +1735,7 @@ namespace bjit
             std::array<std::uint32_t, StackForwarding::StashRegisters> m_StashedBy{};
             std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
             std::uint32_t m_StashedStores = 0;
+            std::size_t m_DataStart = 0;
             std::uint32_t m_RebuiltLoads = 0;
             // Whether TOP is 0 and every x87 register valid since the block's last x87
             // instruction or host code, as an MMX instruction leaves them.
@@ -2228,6 +2243,7 @@ namespace bjit
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
+        block.DataSize = static_cast<std::uint32_t>(code.code_size() - builder.dataStart());
         const std::uint64_t stashed = builder.stashedStores();
         const std::uint64_t rebuilt = builder.rebuiltLoads();
         if (options.Again)
@@ -2522,7 +2538,7 @@ namespace bjit
                     }
                 }
             }
-            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .LeaveStatusStub = m_LeaveStatusStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
+            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .LeaveStatusStub = m_LeaveStatusStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
         }
         lower::amd64::Encoding encoding;
         // Offsets from where the block's code starts, HostStart, the entry check included.
@@ -2558,6 +2574,8 @@ namespace bjit
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
+        // What asmjit places after the instructions, which are .text's buffer.
+        block.DataSize = static_cast<std::uint32_t>(code.code_size() - code.text_section()->buffer_size());
         m_Log.print(LogCategory::Translation, "lowered 0x{:08X} → {:#x}, {} instructions, {} segments, {} bytes", entry, block.HostStart, block.Instructions.size(), segments.size(), block.HostSize);
         if (dumped)
         {

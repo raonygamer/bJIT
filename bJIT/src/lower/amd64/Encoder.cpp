@@ -9,6 +9,7 @@
 #include "memory/WriteWatch.hpp"
 #include "support/Problem.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/amd64/EmittedInstruction.hpp"
 
 #include <bjit/Recompiler.hpp>
 
@@ -95,6 +96,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdImul,
             x86::Inst::kIdImul,
             x86::Inst::kIdPopcnt,
+            x86::Inst::kIdLzcnt,
             x86::Inst::kIdShlx,
             x86::Inst::kIdShrx,
             x86::Inst::kIdSarx,
@@ -212,90 +214,6 @@ namespace bjit::lower::amd64
             x86::Inst::kIdCvtdq2ps,
             x86::Inst::kIdCvtps2dq,
             x86::Inst::kIdCvttps2dq,
-            // Those of x87 values have no encoding: Stacking leaves none.
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdFld,
-            x86::Inst::kIdFstp,
-            x86::Inst::kIdFaddp,
-            x86::Inst::kIdFsubp,
-            x86::Inst::kIdFmulp,
-            x86::Inst::kIdFdivp,
-            x86::Inst::kIdFsqrt,
-            x86::Inst::kIdFchs,
-            x86::Inst::kIdFabs,
-            x86::Inst::kIdFrndint,
-            x86::Inst::kIdFild,
-            x86::Inst::kIdFisttp,
-            x86::Inst::kIdFucomip,
-            x86::Inst::kIdFstp,
-            x86::Inst::kIdFld,
-            x86::Inst::kIdFstp,
-            x86::Inst::kIdFld,
-            x86::Inst::kIdFst,
-            x86::Inst::kIdFstp,
-            x86::Inst::kIdFfree,
-            x86::Inst::kIdFld,
-            x86::Inst::kIdFild,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdFxch,
-            x86::Inst::kIdFadd,
-            x86::Inst::kIdFsub,
-            x86::Inst::kIdFsubr,
-            x86::Inst::kIdFmul,
-            x86::Inst::kIdFdiv,
-            x86::Inst::kIdFdivr,
-            x86::Inst::kIdFadd,
-            x86::Inst::kIdFsub,
-            x86::Inst::kIdFsubr,
-            x86::Inst::kIdFmul,
-            x86::Inst::kIdFdiv,
-            x86::Inst::kIdFdivr,
-            x86::Inst::kIdFiadd,
-            x86::Inst::kIdFisub,
-            x86::Inst::kIdFisubr,
-            x86::Inst::kIdFimul,
-            x86::Inst::kIdFidiv,
-            x86::Inst::kIdFidivr,
-            x86::Inst::kIdFchs,
-            x86::Inst::kIdFabs,
-            x86::Inst::kIdFsqrt,
-            x86::Inst::kIdFrndint,
-            x86::Inst::kIdFscale,
-            x86::Inst::kIdFsin,
-            x86::Inst::kIdFcos,
-            x86::Inst::kIdF2xm1,
-            x86::Inst::kIdFptan,
-            x86::Inst::kIdFsincos,
-            x86::Inst::kIdFyl2x,
-            x86::Inst::kIdFyl2xp1,
-            x86::Inst::kIdFpatan,
-            x86::Inst::kIdFucomi,
-            x86::Inst::kIdFcom,
-            x86::Inst::kIdFicom,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdNone,
-            x86::Inst::kIdFst,
-            x86::Inst::kIdFist,
-            x86::Inst::kIdFistp,
-            x86::Inst::kIdFisttp,
-            x86::Inst::kIdFnstsw,
             x86::Inst::kIdNone,
             x86::Inst::kIdInc,
             x86::Inst::kIdDec,
@@ -335,32 +253,6 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNone,
             x86::Inst::kIdNone
         };
-
-        // Whether an instruction is of the guest's entries: its operand that is the
-        // host's stack as one has no encoding, an immediate of it numbers a register
-        // of the stack from the top, and memory is what it exchanges with the top.
-        constexpr std::array<bool, CodeCount> makeEntryTable() noexcept
-        {
-            std::array<bool, CodeCount> table{};
-            for (std::size_t code = codeOf(Code::CopyEntry); code <= codeOf(Code::StoreEntryStatusToMemory); code++)
-            {
-                table[code] = true;
-            }
-            return table;
-        }
-
-        constexpr auto EntryTable = makeEntryTable();
-
-        // Of those, the ones whose encoding names the top where the instruction names
-        // nothing else: the top popped into itself.
-        constexpr std::array<bool, CodeCount> makeTopNamedTable() noexcept
-        {
-            std::array<bool, CodeCount> table{};
-            table[codeOf(Code::DropEntry)] = true;
-            return table;
-        }
-
-        constexpr auto TopNamedTable = makeTopNamedTable();
 
         // asmjit's instruction for a conditional one of Code's, of each condition: none of
         // the others has one here. Condition is numbered as asmjit's are, amd64's own way.
@@ -589,21 +481,6 @@ namespace bjit::lower::amd64
                     const Instruction& instruction = block.Instructions[index];
                     m_Last = index + 1 == block.Instructions.size();
                     const std::uint32_t start = offset();
-                    if (m_Environment.Popped && index + 1 < end)
-                    {
-                        const std::optional<bool> fused = popped(instruction, block.Instructions[index + 1]);
-                        if (!fused)
-                        {
-                            return Failure{ .Stage = "encoder", .Operation = instruction.Operation, .Form = {}, .Reason = std::format("instruction {}: no popping encoding", index) };
-                        }
-                        if (*fused)
-                        {
-                            record(index, start);
-                            index++;
-                            record(index, offset());
-                            continue;
-                        }
-                    }
                     m_Before = index == 0 ? nullptr : &block.Instructions[index - 1];
                     m_Index = index;
                     if (Problem problem = (this->*KindTable[static_cast<std::size_t>(instruction.Kind)])(instruction))
@@ -706,30 +583,16 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            Problem storeFloatControl(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                m_Assembler.fnstcw(memory);
-                return std::nullopt;
-            }
-
-            Problem loadFloatControl(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                m_Assembler.fldcw(memory);
-                return std::nullopt;
-            }
-
             using CopyEncoder = Problem (Encoder::*)(HostRegister, const x86::Mem&, std::uint8_t);
 
-            // A register's copy to memory and from it, in RegisterClass's order. An x87
-            // register has none: Stacking will place those. Nor have the flags, which are
-            // no part's home: the guest's are in the context; nor the host's x87 stack,
-            // which is none.
-            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl, nullptr };
-            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl, nullptr };
+            // A register's copy to memory and from it, in RegisterClass's order. The flags
+            // have none, which are no part's home: the guest's are in the context.
+            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, &Encoder::storeVectorControl };
+            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, &Encoder::loadVectorControl };
 
             // The bytes of a spill slot that a register of each class is, in RegisterClass's
             // order: a cell's Low, or the whole cell. None where the class has no slot.
-            static constexpr std::array<std::uint8_t, RegisterClassCount> SlotSizeTable = { 8, 16, 0, 0, 0, 0, 0 };
+            static constexpr std::array<std::uint8_t, RegisterClassCount> SlotSizeTable = { 8, 16, 0, 0 };
 
             // Where a copy's operand that is not its register is, of a register of reg's
             // class: memory as it says, or a spill slot's cell in the frame.
@@ -792,7 +655,7 @@ namespace bjit::lower::amd64
             Problem move(HostRegister to, HostRegister from, std::uint8_t width)
             {
                 using MoveEncoder = Problem (Encoder::*)(HostRegister, HostRegister, std::uint8_t);
-                static constexpr std::array<MoveEncoder, RegisterClassCount> MoveTable = { &Encoder::moveGeneral, &Encoder::moveVector, nullptr, nullptr, nullptr, nullptr, nullptr };
+                static constexpr std::array<MoveEncoder, RegisterClassCount> MoveTable = { &Encoder::moveGeneral, &Encoder::moveVector, nullptr, nullptr };
                 const MoveEncoder encoder = to.Class == from.Class ? MoveTable[static_cast<std::size_t>(to.Class)] : nullptr;
                 if (encoder == nullptr)
                 {
@@ -1497,100 +1360,6 @@ namespace bjit::lower::amd64
             // In OperandKind's order.
             static constexpr std::array<OperandEncoder, OperandKindCount> OperandTable = { &Encoder::unplaced, &Encoder::unplaced, &Encoder::encodeRegister, &Encoder::encodeMemory, &Encoder::encodeImmediate, &Encoder::encodeSlot, &Encoder::encodeLabel };
 
-            // An instruction of the guest's entries: the host's stack as one is what
-            // the encoding is of, and names nothing; an immediate is the register of
-            // the stack it numbers from the top; memory is the instruction's bits there,
-            // and the guest's names the landing a fault there goes to; and one that names
-            // nothing names the top where its encoding does, TopNamedTable.
-            Problem entry(const Instruction& instruction)
-            {
-                const lower::Host& description = amd64::host(m_Environment.Based);
-                const bool guest = std::ranges::any_of(std::span(instruction.Operands.data(), instruction.OperandCount), [](const Operand& operand)
-                {
-                    return operand.Kind == OperandKind::Memory && operand.Memory.Guest;
-                });
-                if ((instruction.Landing != NoLabel) != guest)
-                {
-                    return std::format("{} names a landing where it is of no memory of the guest's, or none where it is", nameOf(description, instruction));
-                }
-                const std::uint32_t start = offset();
-                std::array<asmjit::Operand, MaxOperandCount> operands{};
-                std::uint32_t count = 0;
-                for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
-                {
-                    const Operand& operand = instruction.Operands[i];
-                    if (operand.Kind == OperandKind::Host && operand.Host == FloatStack)
-                    {
-                        continue;
-                    }
-                    if (operand.Kind == OperandKind::Slot || operand.Kind == OperandKind::Memory)
-                    {
-                        if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, instruction.Width, operands[count++]))
-                        {
-                            return std::format("{}'s operand {}: {}", nameOf(description, instruction), i, *problem);
-                        }
-                        continue;
-                    }
-                    if (operand.Kind != OperandKind::Immediate || operand.Immediate < 0 || operand.Immediate >= description.StackDepth)
-                    {
-                        return std::format("{}'s operand {} numbers no register of the x87 stack", nameOf(description, instruction), i);
-                    }
-                    operands[count++] = x86::st(static_cast<std::uint32_t>(operand.Immediate));
-                }
-                if (count == 0 && TopNamedTable[instruction.Code])
-                {
-                    operands[count++] = x86::st(0);
-                }
-                if (m_Assembler.emit_op_array(InstructionTable[instruction.Code], operands.data(), count) != asmjit::Error::kOk)
-                {
-                    return std::format("{} has no encoding with its operands", nameOf(description, instruction));
-                }
-                if (guest)
-                {
-                    return landed(instruction, start);
-                }
-                return std::nullopt;
-            }
-
-            // An entry computed with the top into another, the top dropped right after:
-            // the x87's popping form of the computation, FADDP ST(i) and so on, whose
-            // opcodes are the same computations' with DE for DC,
-            // one instruction for two. Whether it encoded them, or nothing where it
-            // could not.
-            std::optional<bool> popped(const Instruction& computed, const Instruction& next)
-            {
-                struct PoppedForm
-                {
-                    Code Computed;
-                    InstId Popped;
-                };
-
-                static constexpr std::array<PoppedForm, 6> PoppedFormTable = { {
-                    { Code::AddEntry, x86::Inst::kIdFaddp },
-                    { Code::SubtractEntry, x86::Inst::kIdFsubp },
-                    { Code::SubtractEntryReversed, x86::Inst::kIdFsubrp },
-                    { Code::MultiplyEntry, x86::Inst::kIdFmulp },
-                    { Code::DivideEntry, x86::Inst::kIdFdivp },
-                    { Code::DivideEntryReversed, x86::Inst::kIdFdivrp },
-                } };
-                if (computed.Kind != InstructionKind::Host || next.Kind != InstructionKind::Host || next.Code != codeOf(Code::DropEntry) || computed.OperandCount != 3)
-                {
-                    return false;
-                }
-                const auto form = std::ranges::find(PoppedFormTable, static_cast<Code>(computed.Code), &PoppedForm::Computed);
-                const Operand& written = computed.Operands[1];
-                const Operand& read = computed.Operands[2];
-                if (form == PoppedFormTable.end() || written.Kind != OperandKind::Immediate || read.Kind != OperandKind::Immediate || read.Immediate != 0 || written.Immediate <= 0 || written.Immediate >= 8)
-                {
-                    return false;
-                }
-                if (m_Assembler.emit(form->Popped, x86::st(static_cast<std::uint32_t>(written.Immediate))) != asmjit::Error::kOk)
-                {
-                    return std::nullopt;
-                }
-                return true;
-            }
-
             // The flags whole, which no one instruction moves: through the host's stack,
             // below the frame. And those that only say what the flags are, which have no
             // code.
@@ -1702,10 +1471,6 @@ namespace bjit::lower::amd64
                     return std::format("instruction {} is not amd64's", instruction.Code);
                 }
                 const HostInstruction& known = description.Instructions[instruction.Code];
-                if (EntryTable[instruction.Code])
-                {
-                    return entry(instruction);
-                }
                 if (instruction.Code >= codeOf(Code::ReadFlags))
                 {
                     return flags(instruction);
@@ -1768,26 +1533,6 @@ namespace bjit::lower::amd64
                     }
                     operands[0] = x86::gpb_hi(operand.Host.Number);
                 }
-                // And those of the x87 stack whose encodings name one of its registers:
-                // the top against the one below it, and the top popped into itself.
-                if (instruction.Code == codeOf(Code::CompareStack) && count == 0)
-                {
-                    operands[count++] = x86::st(1);
-                }
-                if (instruction.Code == codeOf(Code::DropStack) && count == 0)
-                {
-                    operands[count++] = x86::st(0);
-                }
-                // And the register an immediate numbers from the top.
-                if (instruction.Code == codeOf(Code::CopyStack) || instruction.Code == codeOf(Code::ReplaceStack))
-                {
-                    const std::int64_t number = instruction.Operands[0].Immediate;
-                    if (count != 1 || instruction.Operands[0].Kind != OperandKind::Immediate || number < 0 || number >= description.StackDepth)
-                    {
-                        return std::format("{} numbers no register of the x87 stack", nameOf(description, instruction));
-                    }
-                    operands[0] = x86::st(static_cast<std::uint32_t>(number));
-                }
                 // LEA's address, of the registers' 64 bits: what it leaves is of its Width.
                 if (instruction.Code == codeOf(Code::ScaleAddress))
                 {
@@ -1828,6 +1573,11 @@ namespace bjit::lower::amd64
                         operands[1] = x86::ptr(base, static_cast<std::int32_t>(instruction.Operands[2].Immediate));
                     }
                     count = 2;
+                }
+                // Emitted code has no x87 or MMX instruction: the translation fails.
+                if (amd64translation::isX87OrMMX(encoded, std::span<const asmjit::Operand>(operands.data(), count)))
+                {
+                    return std::format("{} is an x87 or MMX instruction, which emitted code has none", nameOf(description, instruction));
                 }
                 if (reachesShort(instruction))
                 {

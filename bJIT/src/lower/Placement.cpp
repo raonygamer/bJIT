@@ -185,13 +185,11 @@ namespace bjit::lower
                         continue;
                     }
                     // A register of a class the host has no temporary of is its slot to
-                    // the instruction, as an x87 value is: what the host makes of the
-                    // instruction reads and writes it there. One of another class only
-                    // where the instruction takes memory for it.
+                    // the instruction, only where the instruction takes memory for it.
                     if (isSlotBound(operand.Virtual))
                     {
                         const OperandKinds kinds = m_Host.Instructions[instruction.Code].Kinds[i];
-                        if (m_From.Registers[operand.Virtual].Class != RegisterClass::Float && kinds != AnyKind && (kinds & MemoryKind) == 0)
+                        if (kinds != AnyKind && (kinds & MemoryKind) == 0)
                         {
                             return "the host has no temporary of the register's class, and the instruction takes no memory for it";
                         }

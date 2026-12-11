@@ -58,9 +58,6 @@ namespace bjit
         // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         // abridged tag byte has them.
         std::uint8_t FPUTags;
-        // The host's x87 control word as the enter stub found it, which lowered code's x87
-        // instructions of f80s load back where they leave the guest's in the host's.
-        std::uint16_t HostFPUControl;
         ServiceRequest Service;
         // The guest's FS base: this thread's KPCR.
         Address KPCR;

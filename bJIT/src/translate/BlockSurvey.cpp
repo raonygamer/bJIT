@@ -3,6 +3,9 @@
 #include "bil/Block.hpp"
 #include "execute/ThreadContext.hpp"
 #include "translate/Translator.hpp"
+#if !defined(__aarch64__) && !defined(_M_ARM64)
+#include "translate/amd64/EmittedInstruction.hpp"
+#endif
 
 #include <bjit/Throughput.hpp>
 
@@ -11,6 +14,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -39,6 +43,20 @@ namespace bjit
         {
             const auto* start = reinterpret_cast<const std::uint8_t*>(block.IndirectStart);
             return { start, start + bytesOf(block) };
+        }
+
+        // Where the block's code, but its data, has an x87 or MMX instruction: amd64's
+        // emitted code has none. aarch64 has neither.
+        std::optional<std::uint32_t> x87Of(const std::vector<std::uint8_t>& code, std::uint32_t dataSize)
+        {
+#if !defined(__aarch64__) && !defined(_M_ARM64)
+            const std::optional<std::size_t> found = amd64translation::firstX87OrMMX(std::span(code).first(code.size() - dataSize));
+            return found ? std::optional(static_cast<std::uint32_t>(*found)) : std::nullopt;
+#else
+            static_cast<void>(code);
+            static_cast<void>(dataSize);
+            return std::nullopt;
+#endif
         }
 
         // Where the block's code goes on that it names.
@@ -102,6 +120,7 @@ namespace bjit
             survey.Lowered.InstructionCount = static_cast<std::uint32_t>((*lowered)->Instructions.size());
             survey.Lowered.Last = (*lowered)->Instructions.empty() ? entry : (*lowered)->Instructions.back().second;
             survey.Lowered.Code = codeOf(**lowered);
+            survey.Lowered.X87At = x87Of(survey.Lowered.Code, (*lowered)->DataSize);
             translator.discard((*lowered)->HostStart);
         }
 
@@ -117,6 +136,7 @@ namespace bjit
         survey.Direct.Bytes = bytesOf(block);
         survey.Direct.EntryBytes = static_cast<std::uint32_t>(block.HostStart - block.IndirectStart);
         survey.Direct.Code = codeOf(block);
+        survey.Direct.X87At = x87Of(survey.Direct.Code, block.DataSize);
         survey.Instructions.reserve(block.Instructions.size());
         for (std::size_t index = 0; index < block.Instructions.size(); index++)
         {

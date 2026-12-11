@@ -29,7 +29,6 @@ namespace bjit
         Settle,
         FloatControl,
         Placement,
-        Stacking,
         // The lowering's checks of what each of its stages left.
         Verify,
         // Host code encoded from the lowering.

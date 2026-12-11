@@ -459,14 +459,24 @@ namespace
         }
     }
 
-    // Why the block fails the census, if it does: it must lower, cover the instructions
-    // direct does, and take no more bytes than direct.
+    // Why the block fails the census, if it does: its code, lowered and direct, must have
+    // no x87 or MMX instruction, and it must lower, cover the instructions direct does, and
+    // take no more bytes than direct.
     std::optional<std::string> verdictOf(const bjit::BlockSurvey& block)
     {
         const bjit::SurveyedLowering& lowered = block.Lowered;
         if (!block.Direct.Failure.empty())
         {
             return std::nullopt;
+        }
+        // Emitted code has no x87 or MMX instruction (docs/x87.md), whatever else holds.
+        if (block.Direct.X87At)
+        {
+            return std::format("x87: direct's code at +{:#x}", *block.Direct.X87At);
+        }
+        if (lowered.X87At)
+        {
+            return std::format("x87: lowered code at +{:#x}", *lowered.X87At);
         }
         if (!lowered.Failure.empty())
         {

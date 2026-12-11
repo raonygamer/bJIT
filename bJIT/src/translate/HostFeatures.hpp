@@ -21,11 +21,10 @@ namespace bjit
 
         // amd64: BMI2, whose SHRX and RORX shift without changing the flags.
         bool BMI2 = false;
-        // amd64: SSE3's FISTTP, which stores an x87 value truncated, whatever the control
-        // word's rounding.
-        bool SSE3 = false;
         // amd64: POPCNT, which counts a value's set bits.
         bool POPCNT = false;
+        // amd64: LZCNT, which counts a value's leading zero bits, its width for zero.
+        bool LZCNT = false;
         // amd64: SSE4.1's ROUNDSD, which rounds to an integer in a mode it names.
         bool SSE41 = false;
         // aarch64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.

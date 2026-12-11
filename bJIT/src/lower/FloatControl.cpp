@@ -68,8 +68,8 @@ namespace bjit::lower
         writes.clear();
         // Whether each control register is known to hold the host's own value here: by
         // the block's order, from the load of it.
-        const std::array<const Home*, 2> controls = { &host.VectorControl, &host.FloatControl };
-        std::array<bool, 2> own = { false, false };
+        const std::array<const Home*, 1> controls = { &host.VectorControl };
+        std::array<bool, 1> own = { false };
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -78,7 +78,7 @@ namespace bjit::lower
             // after it.
             if (instruction.Kind == InstructionKind::Label || instruction.Kind == InstructionKind::Marker)
             {
-                own = { false, false };
+                own = { false };
             }
             if (needsHost[static_cast<std::size_t>(instruction.Kind)](block, instruction))
             {
@@ -97,8 +97,7 @@ namespace bjit::lower
                 }
             }
             // A copy that writes one leaves it what the copy says: the guest's, as
-            // Boundary's are. A call leaves both as it found them, by the host's
-            // convention.
+            // Boundary's are. A call leaves it as it found it, by the host's convention.
             if (instruction.Kind == InstructionKind::Copy && instruction.Operands[0].Kind == OperandKind::Host)
             {
                 for (std::size_t i = 0; i < controls.size(); i++)

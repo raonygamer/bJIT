@@ -1,5 +1,7 @@
 #include "lower/Cover.hpp"
 
+#include "bil/Printer.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -20,7 +22,7 @@ namespace bjit::lower
 
         bool isControl(HostRegister reg) noexcept
         {
-            return reg.Class == RegisterClass::VectorControl || reg.Class == RegisterClass::FloatControl;
+            return reg.Class == RegisterClass::VectorControl;
         }
 
         // Whether the operation touches no guest state and computes an integer from
@@ -236,35 +238,17 @@ namespace bjit::lower
             return accessesControl(code, control, operation, bil::Opcode::SetState) || (writes && operation.Code != bil::Opcode::SetState && operation.Code != bil::Opcode::SetStateAt);
         }
 
-        // The number of the host's control register reg is among ControlReach's, or none.
-        std::optional<std::size_t> controlNumber(const Host& host, HostRegister reg)
-        {
-            if (reg == host.VectorControl.Register)
-            {
-                return 0;
-            }
-            if (reg == host.FloatControl.Register)
-            {
-                return 1;
-            }
-            return std::nullopt;
-        }
     }
 
     void ControlReach::find(const bil::Block& code, const Host& host, std::span<const Marker> markers)
     {
         const std::size_t count = code.Operations.size();
-        const std::array<HostRegister, 2> controls = { host.VectorControl.Register, host.FloatControl.Register };
-        for (std::size_t number = 0; number < controls.size(); number++)
+        Changes.assign(count + 1, 0);
+        const auto home = std::ranges::find(host.Homes, host.VectorControl.Register, &Home::Register);
+        for (std::size_t index = 0; index < count; index++)
         {
-            std::vector<std::uint32_t>& changes = Changes[number];
-            changes.assign(count + 1, 0);
-            const auto home = std::ranges::find(host.Homes, controls[number], &Home::Register);
-            for (std::size_t index = 0; index < count; index++)
-            {
-                const bool changed = home != host.Homes.end() && changesControl(code, *home, code.Operations[index]);
-                changes[index + 1] = changes[index] + (changed ? 1 : 0);
-            }
+            const bool changed = home != host.Homes.end() && changesControl(code, *home, code.Operations[index]);
+            Changes[index + 1] = Changes[index] + (changed ? 1 : 0);
         }
         Seen.clear();
         for (const Marker& marker : markers)
@@ -291,13 +275,13 @@ namespace bjit::lower
             return false;
         }
         const ControlReach* const reach = source.Controls;
-        if (const std::optional<std::size_t> found = controlNumber(source.Target, reg); reach != nullptr && found)
+        if (reach != nullptr && reg == source.Target.VectorControl.Register)
         {
             // Nothing changes it after the value, up to the operation; and a marker is
             // before its instruction's first operation: none after the value's
             // instruction, up to the operation's own, is between the two, of which there
             // are none where the operation's instruction is the earlier.
-            const std::vector<std::uint32_t>& changes = reach->Changes[*found];
+            const std::vector<std::uint32_t>& changes = reach->Changes;
             const auto seenBy = [&](Address at)
             {
                 return std::ranges::upper_bound(reach->Seen, at) - reach->Seen.begin();
@@ -594,6 +578,15 @@ namespace bjit::lower
         if (source.Prepared.Instructions.size() != count)
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
+        }
+        // No host computes in the guest's 80-bit format, docs/x87.md: the expansions make
+        // memory's f80 bits of an f64's and an f64 of them, and an f80 left is refused.
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            if (source.Code.Operations[index].DataType == bil::Type::F80)
+            {
+                return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = std::format("an f80, no host computes in the 80-bit format: {}", bil::printOperation(source.Code, index)) });
+            }
         }
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {}, .Vendor = false, .Forms = {} };
         // Each marker once, in order. Over BLACK's blocks, an instruction each for nine in

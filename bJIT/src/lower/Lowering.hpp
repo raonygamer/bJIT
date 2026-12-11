@@ -48,7 +48,7 @@ namespace bjit::lower
     };
 
     // Runs the stages on source, in the order docs/lowering.md gives: Boundary, Cover with the host's forms and the generic form, Schedule, Settle,
-    // FloatControl, Placement and Stacking. Each stage runs its plain version but where optimizations has its
+    // FloatControl and Placement. Each stage runs its plain version but where optimizations has its
     // optimization: without Forms, Cover takes every operation by the generic form;
     // without Demand, every value has its register; without Schedule, bIL's order
     // stands; without Homes, Boundary has all of guest state in the context within the

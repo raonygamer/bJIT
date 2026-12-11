@@ -5,7 +5,9 @@
 #include "lower/Host.hpp"
 
 #include <array>
+#include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -94,6 +96,13 @@ namespace bjit::lower
             return b.emit(Opcode::FlagsFrom, Type::Flags, { bits });
         }
 
+        // A shift's or rotate's count masked as the i386 masks it, where it is a constant.
+        std::optional<std::uint64_t> knownCount(const Builder& b, Value count) noexcept
+        {
+            const bil::Operation& given = b.block().Operations[count.Index];
+            return given.Code == Opcode::Const ? std::optional(given.Immediate & 31) : std::nullopt;
+        }
+
         // flagsof, by its kind's definition in bil/Flags.hpp. The flags it leaves
         // unspecified are clear, as bil::UnspecifiedFlags::Clear has them.
         Value expandFlags(Builder& b, const bil::Operation& operation, std::span<const Value> operands)
@@ -128,8 +137,15 @@ namespace bjit::lower
             case FlagsKind::ShiftLeft:
             case FlagsKind::ShiftRight:
             case FlagsKind::ShiftRightArithmetic: {
+                // A constant count is known here: none keeps the flags, and any other needs
+                // no choice of them.
+                const std::optional<std::uint64_t> known = knownCount(b, operands[1]);
+                if (known == 0)
+                {
+                    return before;
+                }
                 // In 64 bits, where no masked count shifts every bit out.
-                const Value count = b.binary(Opcode::And, operands[1], b.constant(type, 31));
+                const Value count = known ? b.constant(type, *known) : b.binary(Opcode::And, operands[1], b.constant(type, 31));
                 const Value wideCount = b.convert(Opcode::ZeroExtend, Type::I64, count);
                 const Value lastCount = b.binary(Opcode::Sub, wideCount, b.constant(Type::I64, 1));
                 Value r{};
@@ -160,11 +176,16 @@ namespace bjit::lower
                 const Value carried = kind == FlagsKind::ShiftRightArithmetic ? out : b.binary(Opcode::And, out, widened(b, b.compare(Opcode::LessUnsigned, count, b.constant(type, width))));
                 const Value once = b.binary(Opcode::And, overflow, widened(b, b.compare(Opcode::Equal, count, b.constant(type, 1))));
                 const Value shiftedFlags = flagsFrom(b, either(b, { carried, placed(b, once, Flag::OF), resultFlags(b, r, type) }));
-                return b.select(b.compare(Opcode::Equal, count, b.constant(type, 0)), before, shiftedFlags);
+                return known ? shiftedFlags : b.select(b.compare(Opcode::Equal, count, b.constant(type, 0)), before, shiftedFlags);
             }
             case FlagsKind::RotateLeft:
             case FlagsKind::RotateRight: {
-                const Value count = b.binary(Opcode::And, operands[1], b.constant(type, 31));
+                const std::optional<std::uint64_t> known = knownCount(b, operands[1]);
+                if (known == 0)
+                {
+                    return before;
+                }
+                const Value count = known ? b.constant(type, *known) : b.binary(Opcode::And, operands[1], b.constant(type, 31));
                 const bool left = kind == FlagsKind::RotateLeft;
                 const Value r = b.binary(left ? Opcode::RotateLeft : Opcode::RotateRight, a, count);
                 const Value high = bitOf(b, r, width - 1);
@@ -174,7 +195,7 @@ namespace bjit::lower
                 // OF where the count is 1.
                 const Value once = b.binary(Opcode::And, overflow, widened(b, b.compare(Opcode::Equal, count, b.constant(type, 1))));
                 const Value rotated = flagsFrom(b, either(b, { out, placed(b, once, Flag::OF), kept(b, before, Others) }));
-                return b.select(b.compare(Opcode::Equal, count, b.constant(type, 0)), before, rotated);
+                return known ? rotated : b.select(b.compare(Opcode::Equal, count, b.constant(type, 0)), before, rotated);
             }
             case FlagsKind::MultiplyUnsigned:
             case FlagsKind::MultiplySigned: {
@@ -224,6 +245,240 @@ namespace bjit::lower
             return b.emit(Opcode::Bitcast, Type::F64, { b.select(single, rounded, bits) });
         }
 
+        // The f80s, docs/x87.md: the guest's 80-bit format is memory's alone, made of the
+        // bits an f32 or an f64 has and made into them, and no host computes in it. A
+        // conversion out of an unpackf80, and the packs of a conversion into an f80, are
+        // the integer operations on those bits that Float80's toBinary and fromBinary are,
+        // and the f80 between them is never made.
+
+        // An IEEE binary format, by its fraction's and exponent's bits.
+        struct BinaryFormat
+        {
+            std::uint32_t FractionBits;
+            std::uint32_t ExponentBits;
+            Type Bits;
+            Type Float;
+        };
+
+        constexpr std::uint64_t IntegerBit = std::uint64_t{ 1 } << 63;
+        constexpr std::uint64_t QuietBit = std::uint64_t{ 1 } << 62;
+        constexpr std::uint64_t ExtendedBias = 16383;
+        constexpr std::uint64_t ExtendedMaxExponent = 0x7FFF;
+
+        std::optional<BinaryFormat> binaryFormatOf(Type type) noexcept
+        {
+            switch (type)
+            {
+            case Type::F32:
+                return BinaryFormat{ .FractionBits = 23, .ExponentBits = 8, .Bits = Type::I32, .Float = Type::F32 };
+            case Type::F64:
+                return BinaryFormat{ .FractionBits = 52, .ExponentBits = 11, .Bits = Type::I64, .Float = Type::F64 };
+            default:
+                return std::nullopt;
+            }
+        }
+
+        // The rounding control of a conversion's environment, the control word, where it
+        // is a constant of code's.
+        std::optional<std::uint32_t> roundingOf(const bil::Block& code, std::uint32_t environment) noexcept
+        {
+            const bil::Operation& given = code.Operations[environment];
+            if (given.Code != Opcode::Const)
+            {
+                return std::nullopt;
+            }
+            return static_cast<std::uint32_t>((given.Immediate >> 10) & 3);
+        }
+
+        Value constant64(Builder& b, std::uint64_t value)
+        {
+            return b.constant(Type::I64, value);
+        }
+
+        // The f32 or f64 nearest the f80 of significand and top, rounded as rounding, the
+        // control word's RC, says, as Float80::toFloat64 and toFloat32 give it.
+        Value fromExtended(Builder& b, BinaryFormat format, Value significand, Value top, std::uint32_t rounding)
+        {
+            const std::uint32_t f = format.FractionBits;
+            const std::uint64_t formatBias = (std::uint64_t{ 1 } << (format.ExponentBits - 1)) - 1;
+            const std::uint64_t formatMax = (std::uint64_t{ 1 } << format.ExponentBits) - 1;
+            const std::uint64_t fractionMask = (std::uint64_t{ 1 } << f) - 1;
+            const std::uint64_t dropped = 63 - f;
+            const auto i64 = [&](std::uint64_t value)
+            {
+                return constant64(b, value);
+            };
+            const auto bit = [&](Value condition)
+            {
+                return b.convert(Opcode::ZeroExtend, Type::I64, condition);
+            };
+            const Value word = b.convert(Opcode::ZeroExtend, Type::I64, top);
+            const Value exponent = b.binary(Opcode::And, word, i64(ExtendedMaxExponent));
+            const Value negative = b.binary(Opcode::And, b.binary(Opcode::ShiftRight, word, i64(15)), i64(1));
+            const Value negativeSet = b.compare(Opcode::NotEqual, negative, i64(0));
+            const Value sign = b.binary(Opcode::ShiftLeft, negative, i64(f + format.ExponentBits));
+            const Value maxed = b.binary(Opcode::ShiftLeft, i64(formatMax), i64(f));
+
+            // A finite value: a denormal's significand normalized, its exponent the least
+            // normal one's less the shift.
+            const Value denormal = b.compare(Opcode::Equal, exponent, i64(0));
+            const Value shift = b.select(denormal, b.unary(Opcode::LeadingZeros, significand), i64(0));
+            const Value normalized = b.binary(Opcode::ShiftLeft, significand, shift);
+            const Value effective = b.binary(Opcode::Sub, b.select(denormal, i64(1), exponent), shift);
+            const Value biased = b.binary(Opcode::Sub, effective, i64(ExtendedBias - formatBias));
+            const Value below = b.compare(Opcode::LessSigned, biased, i64(1));
+            // The bits dropped below the kept ones: past 64 of them, none is kept, and the
+            // value is one of the least denormal or zero.
+            const Value dropping = b.select(below, b.binary(Opcode::Sub, i64(dropped + 1), biased), i64(dropped));
+            const Value beyond = b.compare(Opcode::LessUnsigned, i64(64), dropping);
+            const Value count = b.select(beyond, i64(64), dropping);
+            const Value whole = b.compare(Opcode::Equal, count, i64(64));
+            const Value kept = b.select(whole, i64(0), b.binary(Opcode::ShiftRight, normalized, count));
+            const Value rest = b.binary(Opcode::ShiftLeft, normalized, b.binary(Opcode::Sub, i64(64), count));
+            const Value inexact = b.compare(Opcode::NotEqual, rest, i64(0));
+            const Value nonzero = b.compare(Opcode::NotEqual, normalized, i64(0));
+            Value up{};
+            Value least{};
+            Value overflowed{};
+            const Value greatest = i64(((formatMax - 1) << f) | fractionMask);
+            switch (rounding)
+            {
+            case 0: {
+                const Value above = b.compare(Opcode::LessUnsigned, i64(IntegerBit), rest);
+                const Value tie = b.compare(Opcode::Equal, rest, i64(IntegerBit));
+                const Value odd = b.compare(Opcode::NotEqual, b.binary(Opcode::And, kept, i64(1)), i64(0));
+                up = bit(b.binary(Opcode::Or, above, b.binary(Opcode::And, tie, odd)));
+                least = i64(0);
+                overflowed = maxed;
+                break;
+            }
+            case 1:
+                up = b.binary(Opcode::And, negative, bit(inexact));
+                least = b.binary(Opcode::And, negative, bit(nonzero));
+                overflowed = b.select(negativeSet, maxed, greatest);
+                break;
+            case 2:
+                up = b.binary(Opcode::And, b.binary(Opcode::Xor, negative, i64(1)), bit(inexact));
+                least = b.binary(Opcode::And, b.binary(Opcode::Xor, negative, i64(1)), bit(nonzero));
+                overflowed = b.select(negativeSet, greatest, maxed);
+                break;
+            default:
+                up = i64(0);
+                least = i64(0);
+                overflowed = greatest;
+                break;
+            }
+            const Value rounded = b.binary(Opcode::Add, kept, up);
+            const Value field = b.select(below, i64(0), biased);
+            // The kept bits carry the integer bit to the exponent's field, which then
+            // holds the exponent less one; a carry out of a denormal goes on into it too.
+            const Value packed = b.select(b.compare(Opcode::Equal, field, i64(0)), rounded, b.binary(Opcode::Add, b.binary(Opcode::ShiftLeft, b.binary(Opcode::Sub, field, i64(1)), i64(f)), rounded));
+            const Value overflow = b.binary(Opcode::Or, b.compare(Opcode::LessEqualSigned, i64(formatMax), biased), b.compare(Opcode::LessEqualUnsigned, maxed, packed));
+            const Value finite = b.select(beyond, least, b.select(overflow, overflowed, packed));
+
+            // An infinity and a NaN, quiet, its payload's top bits kept.
+            const Value payload = b.binary(Opcode::ShiftLeft, significand, i64(1));
+            const Value fraction = b.binary(Opcode::ShiftRight, payload, i64(64 - f));
+            const Value quiet = b.select(b.compare(Opcode::NotEqual, payload, i64(0)), i64(std::uint64_t{ 1 } << (f - 1)), i64(0));
+            const Value special = b.binary(Opcode::Or, b.binary(Opcode::Or, maxed, fraction), quiet);
+            // An exponent with no integer bit, which the i387 refuses: the indefinite NaN.
+            const Value unnormal = b.compare(Opcode::Equal, b.binary(Opcode::And, significand, i64(IntegerBit)), i64(0));
+            const Value refused = b.binary(Opcode::And, b.compare(Opcode::NotEqual, exponent, i64(0)), unnormal);
+            const std::uint64_t indefinite = (std::uint64_t{ 1 } << (f + format.ExponentBits)) | (formatMax << f) | (std::uint64_t{ 1 } << (f - 1));
+            const Value magnitude = b.select(b.compare(Opcode::Equal, exponent, i64(ExtendedMaxExponent)), special, finite);
+            Value bits = b.select(refused, i64(indefinite), b.binary(Opcode::Or, sign, magnitude));
+            if (format.Bits != Type::I64)
+            {
+                bits = b.convert(Opcode::Truncate, format.Bits, bits);
+            }
+            return b.emit(Opcode::Bitcast, format.Float, { bits });
+        }
+
+        // An f80's bits: its significand, and its sign and exponent above it.
+        struct ExtendedBits
+        {
+            Value Significand;
+            Value Top;
+        };
+
+        // The f80 an f32 or an f64 is, exactly, as Float80::fromFloat64 and fromFloat32 make
+        // it.
+        ExtendedBits toExtended(Builder& b, BinaryFormat format, Value value)
+        {
+            const std::uint32_t f = format.FractionBits;
+            const std::uint64_t formatBias = (std::uint64_t{ 1 } << (format.ExponentBits - 1)) - 1;
+            const std::uint64_t formatMax = (std::uint64_t{ 1 } << format.ExponentBits) - 1;
+            const auto i64 = [&](std::uint64_t constant)
+            {
+                return constant64(b, constant);
+            };
+            Value bits = b.emit(Opcode::Bitcast, format.Bits, { value });
+            if (format.Bits != Type::I64)
+            {
+                bits = b.convert(Opcode::ZeroExtend, Type::I64, bits);
+            }
+            const Value exponent = b.binary(Opcode::And, b.binary(Opcode::ShiftRight, bits, i64(f)), i64(formatMax));
+            const Value fraction = b.binary(Opcode::And, bits, i64((std::uint64_t{ 1 } << f) - 1));
+            const Value maxed = b.compare(Opcode::Equal, exponent, i64(formatMax));
+            const Value least = b.compare(Opcode::Equal, exponent, i64(0));
+            const Value none = b.compare(Opcode::Equal, fraction, i64(0));
+            const Value zeros = b.unary(Opcode::LeadingZeros, fraction);
+            // A signaling NaN is made quiet, as loading it does with the exception masked.
+            const Value integer = b.binary(Opcode::Or, i64(IntegerBit), b.binary(Opcode::ShiftLeft, fraction, i64(63 - f)));
+            const Value special = b.select(none, i64(IntegerBit), b.binary(Opcode::Or, integer, i64(QuietBit)));
+            const Value significand = b.select(maxed, special, b.select(least, b.binary(Opcode::ShiftLeft, fraction, zeros), integer));
+            const Value sign = b.binary(Opcode::ShiftLeft, b.binary(Opcode::ShiftRight, bits, i64(f + format.ExponentBits)), i64(15));
+            const Value normal = b.binary(Opcode::Add, exponent, i64(ExtendedBias - formatBias));
+            // A denormal's: its fraction's top bit moved to bit 63.
+            const Value denormal = b.select(none, i64(0), b.binary(Opcode::Sub, i64(64 - formatBias - f + ExtendedBias), zeros));
+            const Value field = b.select(maxed, i64(ExtendedMaxExponent), b.select(least, denormal, normal));
+            return { .Significand = significand, .Top = b.convert(Opcode::Truncate, Type::I16, b.binary(Opcode::Or, sign, field)) };
+        }
+
+        // Which of code's f80s are never made: an unpackf80 each user of which converts
+        // it, as its operand 0, to an f32 or an f64 by a constant control word, and a
+        // conversion of an f32 or an f64 to an f80 each user of which packs it.
+        // The f80s never made: each one unpacked from memory's bits or converted from an
+        // f32 or f64, every use of which packs its bits or converts it to an f32 or f64 by
+        // a constant environment. Such an f80 is its bits alone, in integer values. Magnum
+        // folds an f80 packed and unpacked again into the f80, so a conversion may meet
+        // either.
+        std::vector<bool> unmadeExtended(const bil::Block& code)
+        {
+            const std::size_t count = code.Operations.size();
+            std::vector<bool> candidate(count, false);
+            for (std::uint32_t index = 0; index < count; index++)
+            {
+                const bil::Operation& operation = code.Operations[index];
+                candidate[index] = operation.Code == Opcode::UnpackF80 || (operation.Code == Opcode::FConvert && operation.DataType == Type::F80 && binaryFormatOf(code.Operations[operation.Operands[0]].DataType));
+            }
+            std::vector<bool> refused(count, false);
+            std::vector<bool> used(count, false);
+            for (std::uint32_t index = 0; index < count; index++)
+            {
+                const bil::Operation& operation = code.Operations[index];
+                const std::uint32_t operands = bil::operandCount(operation);
+                for (std::uint32_t i = 0; i < operands; i++)
+                {
+                    const std::uint32_t value = operation.Operands[i];
+                    if (!candidate[value])
+                    {
+                        continue;
+                    }
+                    used[value] = true;
+                    const bool packs = operation.Code == Opcode::PackF80Low || operation.Code == Opcode::PackF80High;
+                    const bool converts = operation.Code == Opcode::FConvert && binaryFormatOf(operation.DataType) && roundingOf(code, operation.Operands[1]);
+                    refused[value] = refused[value] || i != 0 || !(packs || converts);
+                }
+            }
+            std::vector<bool> unmade(count, false);
+            for (std::uint32_t index = 0; index < count; index++)
+            {
+                unmade[index] = candidate[index] && used[index] && !refused[index];
+            }
+            return unmade;
+        }
+
         Expander expanderOf(const bil::Operation& operation) noexcept
         {
             if (operation.Code == Opcode::FlagsOf && bil::kindOf(operation.Auxiliary) < FlagsKind::Count)
@@ -245,6 +500,14 @@ namespace bjit::lower
 
     std::optional<bil::Block> expand(const bil::Block& code, const Host& host, LoweringExpansion expansion)
     {
+        // The f80s never made, and what converts out of them or packs them, on every host.
+        const std::vector<bool> unmade = unmadeExtended(code);
+        const auto extended = [&](std::uint32_t index)
+        {
+            const bil::Operation& operation = code.Operations[index];
+            const bool reads = operation.Code == Opcode::FConvert || operation.Code == Opcode::PackF80Low || operation.Code == Opcode::PackF80High;
+            return unmade[index] || (reads && unmade[operation.Operands[0]]);
+        };
         const auto expanded = [&](std::uint32_t index)
         {
             if (!expandable(code.Operations[index]))
@@ -256,7 +519,7 @@ namespace bjit::lower
         bool any = false;
         for (std::uint32_t index = 0; index < code.Operations.size() && !any; index++)
         {
-            any = expanded(index);
+            any = extended(index) || expanded(index);
         }
         if (!any)
         {
@@ -267,14 +530,43 @@ namespace bjit::lower
         bil::Builder builder(out);
         // Where each of code's values is in the copy.
         std::vector<std::uint32_t> moved(code.Operations.size());
+        // The bits of each f80 never made, once something has read them.
+        std::vector<std::optional<ExtendedBits>> bits(code.Operations.size());
+        const auto operandOf = [&](std::uint32_t value, std::uint32_t operand)
+        {
+            return bil::Value{ moved[code.Operations[value].Operands[operand]] };
+        };
         for (std::uint32_t index = 0; index < code.Operations.size(); index++)
         {
             const bil::Operation& operation = code.Operations[index];
+            if (unmade[index])
+            {
+                continue;
+            }
             const std::uint32_t count = bil::operandCount(operation);
             std::array<bil::Value, bil::MaxOperandCount> operands{};
             for (std::uint32_t i = 0; i < count; i++)
             {
                 operands[i] = bil::Value{ moved[operation.Operands[i]] };
+            }
+            if (extended(index))
+            {
+                builder.setSource(operation.Source);
+                const std::uint32_t made = operation.Operands[0];
+                if (!bits[made])
+                {
+                    const bil::Operation& f80 = code.Operations[made];
+                    bits[made] = f80.Code == Opcode::UnpackF80 ? ExtendedBits{ operandOf(made, 0), operandOf(made, 1) } : toExtended(builder, *binaryFormatOf(code.Operations[f80.Operands[0]].DataType), operandOf(made, 0));
+                }
+                if (operation.Code == Opcode::FConvert)
+                {
+                    moved[index] = fromExtended(builder, *binaryFormatOf(operation.DataType), bits[made]->Significand, bits[made]->Top, *roundingOf(code, operation.Operands[1])).Index;
+                }
+                else
+                {
+                    moved[index] = (operation.Code == Opcode::PackF80High ? bits[made]->Top : bits[made]->Significand).Index;
+                }
+                continue;
             }
             if (expanded(index))
             {

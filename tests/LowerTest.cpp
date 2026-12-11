@@ -31,10 +31,12 @@
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/HostFeatures.hpp"
+#include "translate/amd64/EmittedInstruction.hpp"
 
 #include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
 
+#include <Zydis/Zydis.h>
 #include <asmjit/x86.h>
 #include <xmmintrin.h>
 
@@ -46,6 +48,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <print>
@@ -373,8 +376,8 @@ namespace bjit::tests
             const std::size_t before = code.Instructions.size();
             writeControls(code, host);
             BJIT_CHECK(verify(code, host));
-            // Two registers, for five calls and the exit always taken.
-            BJIT_CHECK(code.Instructions.size() == before + 2 * 6);
+            // MXCSR, for five calls and the exit always taken.
+            BJIT_CHECK(code.Instructions.size() == before + 6);
             for (std::size_t i = 0; i < code.Instructions.size(); i++)
             {
                 const Instruction& instruction = code.Instructions[i];
@@ -383,11 +386,9 @@ namespace bjit::tests
                 {
                     continue;
                 }
-                BJIT_CHECK(i >= 2);
-                const Instruction& vector = code.Instructions[i - 2];
-                const Instruction& floating = code.Instructions[i - 1];
+                BJIT_CHECK(i >= 1);
+                const Instruction& vector = code.Instructions[i - 1];
                 BJIT_CHECK(isLoad(vector) && vector.Operands[0].Host == amd64::VectorControl && vector.Operands[1].Memory.Displacement == offsetof(ThreadContext, HostMXCSR));
-                BJIT_CHECK(isLoad(floating) && floating.Operands[0].Host == amd64::FloatControl && floating.Operands[1].Memory.Displacement == offsetof(ThreadContext, HostFPUControl));
             }
         });
 
@@ -412,24 +413,20 @@ namespace bjit::tests
             // the status bits stored before the first call, read from the flags the block is
             // entered with, which still stand there.
             BJIT_CHECK(lowered->SlotCount == 5);
-            BJIT_CHECK(verify(lowered->Code, amd64::host(false), BlockStage::Stacked));
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement" && lowered->Stages[5].Stage == "stacking");
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Stage == "cover" && lowered->Stages[1].Stage == "schedule" && lowered->Stages[2].Stage == "settle" && lowered->Stages[3].Stage == "floatcontrol" && lowered->Stages[4].Stage == "placement");
             // The texts name each instruction's operation after it; a call's registers are
-            // their slots once placed. With every operation a call, nothing is moved, and
-            // with no x87 value, nothing stacked.
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[0].Text.find("v4 = call v1, v3    ; %2 = add.i32 %0, %1") != std::string::npos);
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[1].Text == lowered->Stages[0].Text);
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[4].Text.find("s4 = call s1, s3    ; %2 = add.i32 %0, %1") != std::string::npos);
-            BJIT_CHECK(lowered->Stages.size() == 6 && lowered->Stages[5].Text == lowered->Stages[4].Text);
+            // their slots once placed. With every operation a call, nothing is moved.
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[0].Text.find("v4 = call v1, v3    ; %2 = add.i32 %0, %1") != std::string::npos);
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[1].Text == lowered->Stages[0].Text);
+            BJIT_CHECK(lowered->Stages.size() == 5 && lowered->Stages[4].Text.find("s4 = call s1, s3    ; %2 = add.i32 %0, %1") != std::string::npos);
             if ((builtLogCategories() & static_cast<LogCategories>(LogCategory::Lowering)) != 0)
             {
                 const std::vector<std::string> expected = {
                     "cover 0x00011000: 5 operations, 5 generic, 67 instructions",
                     "schedule 0x00011000: 67 groups, 0 moved",
                     "settle 0x00011000: 1 reads kept, 0 tested, 0 values made",
-                    "floatcontrol 0x00011000: 12 control writes",
-                    "placement 0x00011000: 5 registers, 5 slots, 4 copies",
-                    "stacking 0x00011000: 0 stack instructions"
+                    "floatcontrol 0x00011000: 6 control writes",
+                    "placement 0x00011000: 5 registers, 5 slots, 4 copies"
                 };
                 // The census after Cover's line: an operation the generic form took a line.
                 constexpr std::string_view Census = "cover 0x00011000: generic ";
@@ -1032,72 +1029,6 @@ namespace bjit::tests
             BJIT_CHECK(print(through->Code, amd64::host(false)) == addressedExpected);
         });
 
-        const TestCase s_Stacks("Stacking pushes the x87 values an instruction reads from their slots, in their order, and pops the one it writes into its own", []
-        {
-            const Host& host = amd64::host(false);
-            Block block;
-            Builder builder(block);
-            const std::uint32_t left = builder.add(bil::Type::F80);
-            const std::uint32_t right = builder.add(bil::Type::F80);
-            const std::uint32_t made = builder.add(bil::Type::F80);
-            builder.call(Handled, left, {}, NoOperation);
-            builder.call(Handled, right, {}, NoOperation);
-            builder.host(amd64::codeOf(amd64::Code::SubtractFloat), 80, { virtualOperand(made, Access::Write), virtualOperand(left, Access::Read), virtualOperand(right, Access::Read) });
-            const std::array<std::uint32_t, 1> read = { made };
-            builder.call(Handled, std::nullopt, read, NoOperation);
-            builder.exit(ExitCode::Recorded, ExitCondition::Always);
-            BJIT_CHECK(verify(block, host, BlockStage::Covered));
-            constexpr std::string_view expected =
-                "  s0 = call\n"
-                "  s1 = call\n"
-                "  fld.80 s0\n"
-                "  fld.80 s1\n"
-                "  fsubp\n"
-                "  fstp.80 s2\n"
-                "  call s2\n"
-                "  exit recorded\n";
-            // An x87 value is in its slot however the block is placed, the instruction's
-            // operand there until the block is stacked.
-            auto plain = place(block, host);
-            auto allocated = allocate(block, host, liveness(block, host));
-            BJIT_CHECK(plain && allocated);
-            if (!plain || !allocated)
-            {
-                return;
-            }
-            for (Block* placed : { &plain->Code, &allocated->Code })
-            {
-                BJIT_CHECK(verify(*placed, host, BlockStage::Placed));
-                BJIT_CHECK(print(*placed, host).find("  subf80.80 s2, s0, s1\n") != std::string::npos);
-                const auto unstacked = verify(*placed, host, BlockStage::Stacked);
-                BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
-                std::uint32_t slots = 3;
-                host.Stack(*placed, slots, false);
-                // No slot of Stacking's own: the stack exchanges no integer here.
-                BJIT_CHECK(slots == 3);
-                BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
-                BJIT_CHECK(print(*placed, host) == expected);
-            }
-
-            // The verifier holds the stack's instructions to what the stack holds: one
-            // takes no more off it than is there, and nothing is on it where the block
-            // leaves.
-            Block& stacked = plain->Code;
-            const Instruction push = stacked.Instructions[2];
-            stacked.Instructions.erase(stacked.Instructions.begin() + 3);
-            const auto taken = verify(stacked, host, BlockStage::Stacked);
-            BJIT_CHECK(!taken && taken.error().Instruction == 3);
-            stacked.Instructions.insert(stacked.Instructions.begin() + 3, push);
-            stacked.Instructions.insert(stacked.Instructions.begin() + 3, push);
-            const auto kept = verify(stacked, host, BlockStage::Stacked);
-            BJIT_CHECK(!kept && kept.error().Instruction == 7);
-            // And to the stack's registers: a ninth value has none.
-            stacked.Instructions.erase(stacked.Instructions.begin() + 3);
-            stacked.Instructions.insert(stacked.Instructions.begin() + 2, 7, push);
-            const auto filled = verify(stacked, host, BlockStage::Stacked);
-            BJIT_CHECK(!filled && filled.error().Instruction == 10);
-        });
-
         // A state for BothWays, with what the stubs need of it as a thread's has it.
         ThreadContext startingState()
         {
@@ -1180,6 +1111,16 @@ namespace bjit::tests
                         failures += formed(both, start, [&](bil::Builder& b)
                         {
                             keep(b, b.unary(code, b.constant(type, cut(left, type))), type);
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                    // clz's of processors that count leading zeros, of the types it takes.
+                    if (type == bil::Type::I32 || type == bil::Type::I64)
+                    {
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            keep(b, b.unary(bil::Opcode::LeadingZeros, b.constant(type, cut(left, type))), type);
                         })
                                         ? 0
                                         : 1;
@@ -1659,10 +1600,9 @@ namespace bjit::tests
             // To nearest, down, up and toward zero; then with results that underflow
             // flushed to zero, and with denormal operands read as zero.
             constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
-            // The f80's unpacking and its two packings, and the f80 made an f64 by a
-            // constant control word, which no form takes: the narrowing's form is for the
-            // guest's control word as it is there.
-            constexpr std::uint32_t Packings = 4;
+            // The f80's unpacking and its two packings, and the f80 made an f64, are
+            // expanded into integer operations on their bits, which forms take.
+            constexpr std::uint32_t Packings = 0;
             // As the lifter converts between an f64 and an f80: by the initial control
             // word, which every f64 is exact in.
             constexpr std::uint64_t InitialControl = 0x037F;
@@ -1702,7 +1642,12 @@ namespace bjit::tests
                     start.MM[1] = from.Significand;
                     start.GPR[lift::slots::ECX] = from.Top;
                     run++;
-                    failures += both.agree(block, start, amd64::forms(), Packings) ? 0 : 1;
+                    const std::optional<std::string> difference = both.difference(block, start, amd64::forms(), Packings);
+                    if (difference && failures == 0)
+                    {
+                        std::fputs(std::format("{:016X} {:04X} by {:04X}: {}\n", from.Significand, from.Top, control, *difference).c_str(), stderr);
+                    }
+                    failures += difference ? 1 : 0;
                 }
             }
             BJIT_CHECK(failures == 0);
@@ -2567,7 +2512,7 @@ namespace bjit::tests
             // By handlers: the first that touches guest state finds all of it in the
             // context, stored once, and nothing is loaded again, as the block leaves as
             // its last handler recorded. A handler that computes integers alone has no
-            // need of the host's control values: FloatControl loads them for the three
+            // need of the host's MXCSR: FloatControl loads it for the three
             // that touch guest state, and for the exit.
             const auto generic = cover(sample.source(), {}, edge, {});
             BJIT_CHECK(generic && verify(generic->Code, host) && generic->GenericForms == 5);
@@ -2578,12 +2523,12 @@ namespace bjit::tests
                 BJIT_CHECK(std::ranges::count(code.Calls, true, &GenericCall::HostControls) == 3);
                 const std::size_t before = code.Instructions.size();
                 writeControls(code, host);
-                BJIT_CHECK(verify(code, host) && code.Instructions.size() == before + 2 * 4);
-                // By what the registers are known to hold, once: nothing between the
-                // first of them and the exit writes either.
+                BJIT_CHECK(verify(code, host) && code.Instructions.size() == before + 4);
+                // By what the register is known to hold, once: nothing between the
+                // first of them and the exit writes it.
                 Block once = generic->Code;
                 writeControls(once, host, true);
-                BJIT_CHECK(verify(once, host) && once.Instructions.size() == before + 2);
+                BJIT_CHECK(verify(once, host) && once.Instructions.size() == before + 1);
             }
             // An access that may fault goes on at a landing that stores what is not in
             // the context where the access is: here every part, and nothing is loaded.
@@ -2666,13 +2611,13 @@ namespace bjit::tests
             if (landing != std::string::npos)
             {
                 // The label, the status bits of the flags still standing there stored
-                // through a slot, the host's control values, and the exit.
-                BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 12);
+                // through a slot, the host's MXCSR, and the exit.
+                BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 11);
             }
             // With LeftStatus, the flags still standing are read whole there, for the
             // stubs' leave to store; found, the host's as the access left them. With
-            // LeftControls, the leave loads the host's control values too.
-            const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n  copy fcw, [r15{:+#x}]:2\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)), static_cast<std::int32_t>(offsetof(ThreadContext, HostFPUControl)));
+            // LeftControls, the leave loads the host's MXCSR too.
+            const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)));
             const auto leftStatus = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found) & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftControls), log, LoweringCheck::EveryStage, false);
             BJIT_CHECK(leftStatus && verify(leftStatus->Code, host, BlockStage::Placed) && print(leftStatus->Code, host).ends_with("L0:\n  leaveflags by f0\n" + controls + "  exit stopped with status\n"));
             const auto left = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, LoweringCheck::EveryStage, false);
@@ -4012,8 +3957,8 @@ namespace bjit::tests
                     }
                 }, static_cast<LogCategories>(LogCategory::Lowering));
                 const auto lowered = lower::lower(source, {}, amd64::forms(), optimizations, log, LoweringCheck::EveryStage, true);
-                BJIT_CHECK(lowered && lowered->Stages.size() == 6 && verify(lowered->Code, host, BlockStage::Stacked));
-                return { lowered && lowered->Stages.size() == 6 ? lowered->Stages[1].Text : std::string(), settled };
+                BJIT_CHECK(lowered && lowered->Stages.size() == 5 && verify(lowered->Code, host, BlockStage::Placed));
+                return { lowered && lowered->Stages.size() == 5 ? lowered->Stages[1].Text : std::string(), settled };
             };
             const auto text = [](const std::string& staged)
             {
@@ -4321,8 +4266,8 @@ namespace bjit::tests
             // They leave by the stubs' leave, with the host's control values, which
             // FloatControl loads before each; with LeftStatus, by the one that stores the
             // status flags, which the block's read whole before them; with LeftControls,
-            // the leave loads the control values itself.
-            const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n  copy fcw, [r15{:+#x}]:2\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)), static_cast<std::int32_t>(offsetof(ThreadContext, HostFPUControl)));
+            // the leave loads MXCSR itself.
+            const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)));
             const auto withStatus = [](std::string_view exit)
             {
                 return std::string(exit.substr(0, exit.size() - 1)) + " with status\n";
@@ -4467,6 +4412,199 @@ namespace bjit::tests
                 }
             }
             bil::setUnspecifiedFlags(bil::UnspecifiedFlags::Host);
+        });
+
+        std::uint32_t stubsNeverRun(ThreadContext*)
+        {
+            return 0;
+        }
+
+        const TestCase s_NoX87Emitted("No x87 or MMX instruction is emitted: the stubs have none, decoded whole in every configuration, and the check refuses each such encoding", []
+        {
+            namespace x86 = asmjit::x86;
+            using amd64translation::isX87OrMMX;
+            // By asmjit's ids and operands, as the lowered encoder asks.
+            const std::array<asmjit::Operand, 2> fpu = { x86::st0, x86::st1 };
+            const std::array<asmjit::Operand, 2> media = { x86::mm0, x86::rax };
+            const std::array<asmjit::Operand, 2> vector = { x86::xmm0, x86::rax };
+            const std::array<asmjit::Operand, 1> memory = { x86::ptr(x86::rax) };
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdFadd, fpu));
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdFld, memory));
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdFldcw, memory));
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdFxsave, memory));
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdEmms, {}));
+            BJIT_CHECK(isX87OrMMX(x86::Inst::kIdMovq, media));
+            BJIT_CHECK(!isX87OrMMX(x86::Inst::kIdMovq, vector));
+            BJIT_CHECK(!isX87OrMMX(x86::Inst::kIdLdmxcsr, memory));
+            // By their bytes, as the direct translator's re-encodings are.
+            const auto bytes = [](std::initializer_list<std::uint8_t> encoding)
+            {
+                return isX87OrMMX(std::span(encoding.begin(), encoding.size()));
+            };
+            BJIT_CHECK(bytes({ 0xD9, 0xC0 }));                    // fld st0
+            BJIT_CHECK(bytes({ 0xDD, 0x18 }));                    // fstp qword [rax]
+            BJIT_CHECK(bytes({ 0x0F, 0x77 }));                    // emms
+            BJIT_CHECK(bytes({ 0x0F, 0x6F, 0xC1 }));              // movq mm0, mm1
+            BJIT_CHECK(bytes({ 0x0F, 0xAE, 0x00 }));              // fxsave [rax]
+            BJIT_CHECK(!bytes({ 0x66, 0x48, 0x0F, 0x6E, 0xC0 })); // movq xmm0, rax
+            BJIT_CHECK(!bytes({ 0xF2, 0x0F, 0x10, 0xC1 }));       // movsd xmm0, xmm1
+            BJIT_CHECK(!bytes({ 0x0F, 0xAE, 0x10 }));             // ldmxcsr [rax]
+
+            ZydisDecoder decoder;
+            ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+            for (const std::uintptr_t base : { std::uintptr_t{ 0 }, GuestSpace::base() })
+            {
+                for (const EdgeFlags flags : { EdgeFlags::Host, EdgeFlags::Status })
+                {
+                    asmjit::JitRuntime runtime;
+                    const auto stubs = ExecutionStubTable::create(runtime, base, &stubsNeverRun, &stubsNeverRun, flags);
+                    BJIT_CHECK(stubs);
+                    if (!stubs)
+                    {
+                        continue;
+                    }
+                    for (const ExecutionStubTable::Part& part : stubs->parts())
+                    {
+                        const auto* code = reinterpret_cast<const std::uint8_t*>(part.Start);
+                        std::size_t offset = 0;
+                        while (offset < part.Size)
+                        {
+                            ZydisDecodedInstruction instruction;
+                            const bool decoded = ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, nullptr, code + offset, part.Size - offset, &instruction));
+                            const bool refused = !decoded || isX87OrMMX(std::span(code + offset, instruction.length));
+                            if (refused)
+                            {
+                                std::fputs(std::format("{}+{:#x}: an x87 or MMX instruction, or none\n", part.Name, offset).c_str(), stderr);
+                            }
+                            BJIT_CHECK(!refused);
+                            if (refused)
+                            {
+                                break;
+                            }
+                            offset += instruction.length;
+                        }
+                    }
+                }
+            }
+        });
+
+        const TestCase s_ExtendedExpand("The guest's 80-bit format is made of an f64's bits and made into them by integer operations alone, as Float80 converts", []
+        {
+            namespace slots = lift::slots;
+            std::mt19937_64 random(0x80F80);
+            // The f80s near the edges: f64's range and its denormals, the format's own,
+            // NaNs, infinities, unnormals and pseudo-denormals.
+            constexpr std::array<std::uint64_t, 8> Significands = { 0, std::uint64_t{ 1 } << 63, (std::uint64_t{ 1 } << 63) | 1, (std::uint64_t{ 1 } << 63) | 0x400, (std::uint64_t{ 1 } << 63) | 0x7FF, (std::uint64_t{ 1 } << 63) | 0xC00, 0x4000000000000000, ~std::uint64_t{ 0 } };
+            constexpr std::array<std::uint16_t, 12> Exponents = { 0, 1, 16383 - 1022 - 53, 16383 - 1022 - 52, 16383 - 1022 - 1, 16383 - 1022, 16383, 16383 + 1023, 16383 + 1024, 0x7FFE, 0x7FFF, 16383 - 1022 - 64 };
+            constexpr std::array<std::uint64_t, 10> Doubles = { 0, std::uint64_t{ 1 } << 63, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, 0x7FF0000000000001, 0x7FF8000000000000, 0xFFF4000000000123 };
+            const auto check = [](const bil::Block& block, std::string_view what, auto&& fill)
+            {
+                const std::optional<bil::Block> expanded = expand(block, amd64::host(false), LoweringExpansion::Legal);
+                BJIT_CHECK(expanded);
+                if (!expanded)
+                {
+                    return;
+                }
+                BJIT_CHECK(std::ranges::none_of(expanded->Operations, [](const bil::Operation& operation)
+                {
+                    return operation.DataType == bil::Type::F80;
+                }));
+                auto reference = bil::Interpreter::prepare(block);
+                auto expansion = bil::Interpreter::prepare(*expanded);
+                BJIT_CHECK(reference && expansion);
+                if (!reference || !expansion)
+                {
+                    std::println(stderr, "{}", expansion ? std::string() : expansion.error().Message);
+                    return;
+                }
+                bil::Interpreter interpreter;
+                int reported = 0;
+                for (int run = 0; run < 20000; run++)
+                {
+                    ThreadContext defined{};
+                    fill(defined, run);
+                    ThreadContext computed = defined;
+                    interpreter.run(*reference, &defined);
+                    interpreter.run(*expansion, &computed);
+                    const bool same = defined.GPR[0] == computed.GPR[0] && defined.GPR[2] == computed.GPR[2] && defined.GPR[1] == computed.GPR[1];
+                    BJIT_CHECK(same);
+                    if (!same && reported++ < 5)
+                    {
+                        std::println(stderr, "{} of {:#x} {:#x} {:#x}: defined {:#x} {:#x} {:#x}, expanded {:#x} {:#x} {:#x}", what, computed.GPR[3], computed.GPR[5], computed.GPR[6], defined.GPR[2], defined.GPR[0], defined.GPR[1], computed.GPR[2], computed.GPR[0], computed.GPR[1]);
+                    }
+                }
+            };
+            const auto wide = [](bil::Builder& b, std::uint32_t low, std::uint32_t high)
+            {
+                const bil::Value l = b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, b.getState(low));
+                const bil::Value h = b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, b.getState(high));
+                return b.binary(bil::Opcode::Or, l, b.binary(bil::Opcode::ShiftLeft, h, b.constant(bil::Type::I64, 32)));
+            };
+            const auto split = [](bil::Builder& b, bil::Value value, std::uint32_t low, std::uint32_t high)
+            {
+                b.setState(low, b.convert(bil::Opcode::Truncate, bil::Type::I32, value));
+                b.setState(high, b.convert(bil::Opcode::Truncate, bil::Type::I32, b.binary(bil::Opcode::ShiftRight, value, b.constant(bil::Type::I64, 32))));
+            };
+            // An f80 of EBX's significand bits and ESI's, and of DI's top, to an f64 in
+            // EDX:EAX, by each rounding control.
+            for (std::uint16_t rounding = 0; rounding < 4; rounding++)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+                bil::Builder b(block);
+                b.setSource(0x1000);
+                const bil::Value extended = b.emit(bil::Opcode::UnpackF80, bil::Type::F80, { wide(b, slots::EBX, slots::ESI), b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(slots::EDI)) });
+                const bil::Value narrowed = b.emit(bil::Opcode::FConvert, bil::Type::F64, { extended, b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
+                split(b, b.emit(bil::Opcode::Bitcast, bil::Type::I64, { narrowed }), slots::EAX, slots::EDX);
+                b.jump(0x2000);
+                check(block, std::format("fconvert.f64 by RC {}", rounding), [&](ThreadContext& context, int run)
+                {
+                    const std::uint64_t significand = (run & 1) != 0 ? Significands[random() % Significands.size()] ^ ((run & 2) != 0 ? random() & 0xFFF : 0) : random() | (std::uint64_t{ 1 } << 63);
+                    const std::uint16_t exponent = (run & 4) != 0 ? Exponents[random() % Exponents.size()] : static_cast<std::uint16_t>(16383 - 1100 + random() % 2200);
+                    context.GPR[3] = static_cast<std::uint32_t>(significand);
+                    context.GPR[6] = static_cast<std::uint32_t>(significand >> 32);
+                    context.GPR[7] = exponent | ((run & 8) != 0 ? 0x8000u : 0u);
+                    context.GPR[5] = context.GPR[7];
+                });
+            }
+            // An f64 of EBX:ESI to an f80, its significand in EDX:EAX and its top in CX.
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+                bil::Builder b(block);
+                b.setSource(0x1000);
+                const bil::Value value = b.emit(bil::Opcode::Bitcast, bil::Type::F64, { wide(b, slots::EBX, slots::ESI) });
+                const bil::Value extended = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, 0x037F) });
+                split(b, b.emit(bil::Opcode::PackF80Low, bil::Type::I64, { extended }), slots::EAX, slots::EDX);
+                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { extended })));
+                b.jump(0x2000);
+                check(block, "fconvert.f80", [&](ThreadContext& context, int run)
+                {
+                    const std::uint64_t bits = (run & 1) != 0 ? Doubles[random() % Doubles.size()] ^ ((run & 2) != 0 ? random() & 0xFF : 0) : random();
+                    context.GPR[3] = static_cast<std::uint32_t>(bits);
+                    context.GPR[6] = static_cast<std::uint32_t>(bits >> 32);
+                    context.GPR[5] = 0;
+                });
+            }
+            // And back, as Magnum leaves an f80 stored and loaded again: an f64 of EBX:ESI
+            // made an f80 and that an f64 in EDX:EAX, by each rounding control, also packed.
+            for (std::uint16_t rounding = 0; rounding < 4; rounding++)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
+                bil::Builder b(block);
+                b.setSource(0x1000);
+                const bil::Value value = b.emit(bil::Opcode::Bitcast, bil::Type::F64, { wide(b, slots::EBX, slots::ESI) });
+                const bil::Value extended = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, 0x037F) });
+                const bil::Value narrowed = b.emit(bil::Opcode::FConvert, bil::Type::F64, { extended, b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
+                split(b, b.emit(bil::Opcode::Bitcast, bil::Type::I64, { narrowed }), slots::EAX, slots::EDX);
+                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { extended })));
+                b.jump(0x2000);
+                check(block, std::format("fconvert.f80, fconvert.f64 by RC {}", rounding), [&](ThreadContext& context, int run)
+                {
+                    const std::uint64_t bits = (run & 1) != 0 ? Doubles[random() % Doubles.size()] ^ ((run & 2) != 0 ? random() & 0xFF : 0) : random();
+                    context.GPR[3] = static_cast<std::uint32_t>(bits);
+                    context.GPR[6] = static_cast<std::uint32_t>(bits >> 32);
+                    context.GPR[5] = 0;
+                });
+            }
         });
     }
 }

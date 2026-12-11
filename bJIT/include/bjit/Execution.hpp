@@ -218,103 +218,98 @@ namespace bjit
         // address is a register's.
         Absolute = std::uint64_t{ 1 } << 18,
         // A frame on the host's stack only for a block that puts something in it: spill
-        // slots, calls of handlers, exits as recorded; a value moved between the x87 and
-        // another register goes through the thread's context. Without it, every block
-        // makes one, and such a value goes through a slot of it.
+        // slots, calls of handlers, exits as recorded. Without it, every block makes one.
         Frames = std::uint64_t{ 1 } << 19,
-        // An x87 entry computed with the top, the top dropped right after, the x87's
-        // popping form: fmulp st(i), st0. Without it, the computation and fstp st0.
-        Popped = std::uint64_t{ 1 } << 20,
         // A fault's landing where guest state is at the access as at a linked exit: no
         // code of the block's, the fault handler having the thread go on at the stubs'
         // exit, which stores it, as a directly translated block's fault does. Without
         // it, each such landing is the block's own code that stores it.
-        Landings = std::uint64_t{ 1 } << 21,
+        Landings = std::uint64_t{ 1 } << 20,
         // A value in a home rather than a temporary, where the home's guest value is
         // needed by nothing over the value's life, nothing else names the home then, and
         // no value made then ends in it: the direct translator's scratch registers are
         // so the guest's own, whose instructions the host encodes shorter. Without it,
         // a value is in a home only where it ends there.
-        Borrowed = std::uint64_t{ 1 } << 22,
+        Borrowed = std::uint64_t{ 1 } << 21,
         // The guest's status flags left unspecified where a block leaves for code that
         // writes them all before it reads one, as the direct translator decides it there:
         // what computes them only for that way out is not translated, and the way out
         // keeps none. Each such block is invalidated with the code it was decided by.
         // Without it, every way out keeps the flags the block left.
-        ExitFlags = std::uint64_t{ 1 } << 23,
+        ExitFlags = std::uint64_t{ 1 } << 22,
         // A spilled value that one instruction made of a constant alone made again where
         // it is read, rather than stored and loaded: the constant is no slot's. Without
         // it, every spilled value is stored.
-        Remade = std::uint64_t{ 1 } << 24,
+        Remade = std::uint64_t{ 1 } << 23,
         // A copy between general registers of a value of 32 bits or fewer of those bits
         // alone, which the host encodes shorter, as the direct translator does: the
         // rest is zero either way. Without it, a copy is of the register whole.
-        Narrowed = std::uint64_t{ 1 } << 25,
+        Narrowed = std::uint64_t{ 1 } << 24,
         // Of Addresses: a store of an addition, a subtraction or a logical operation of
         // a load from the same address, all three of one guest instruction, which
         // nothing else reads, an instruction on the memory itself, as the guest's
         // DEC [EBP+0x10] is. Without it, the load, the operation and the store are each
         // their own.
-        Updates = std::uint64_t{ 1 } << 26,
+        Updates = std::uint64_t{ 1 } << 25,
         // Of Addresses: a load that an insert of it into a register's low bits takes as its
         // memory operand, as the guest's MOV CL, [EBP-0x19] is, where others read it too:
         // each reads the insert's low bits in its place, where its form reads only those.
         // Without it, such a load is its own, in a register of its own.
-        Merged = std::uint64_t{ 1 } << 27,
+        Merged = std::uint64_t{ 1 } << 26,
         // Of Immediates: a store of a constant another form has made a register of is of
         // that register, as the guest's MOV [EAX+0x08], EDX is, which mov to memory holds
         // in no bytes, and an immediate in as many as it stores. Without it, such a
         // constant is the store's immediate.
-        Reused = std::uint64_t{ 1 } << 28,
+        Reused = std::uint64_t{ 1 } << 27,
         // Of Forms: a form that reads, in place of its operands, values they are computed
         // from, as BTR, BTS and BTC read the number of the bit a shift of one clears, sets
         // or flips, and ucomisd the two floats whose comparisons the guest's flags are made
         // of, Form::ReadsInstead; what computes the operands, then read by none, is
         // folded. Without it, no such form is chosen.
-        Through = std::uint64_t{ 1 } << 29,
+        Through = std::uint64_t{ 1 } << 28,
         // A translation assumes the x87 stack's top and tags the thread has where it is
         // translated, where its first bIL block reads them as it is entered, and checks
         // them there: its pushes and pops are of fixed registers, and it stores the top and
         // tags it leaves as constants. Where they differ, the address is translated again
         // assuming nothing, for good. See docs/x87.md. Without it, the code computes them
         // as it runs.
-        Shape = std::uint64_t{ 1 } << 30,
+        Shape = std::uint64_t{ 1 } << 29,
         // Of Demand: the additions after a copy or a fill that advance its addresses past
         // it, as the guest's REP MOVS sets ESI and EDI, the registers the host's own
         // instruction leaves so, with no instruction of their own. Without it, each
         // addition is computed.
-        Advanced = std::uint64_t{ 1 } << 31,
+        Advanced = std::uint64_t{ 1 } << 30,
         // Of Demand: a division of a dividend twice its divisor's width, as the guest's
         // DIV and IDIV are lifted, that the host's own division of that width makes, its
         // fault the guest's: the remainder of the same operands and the check that the
         // quotient fits are folded into it, one division. Without it, the remainder
         // divides again and the check is computed.
-        Divided = std::uint64_t{ 1 } << 32,
+        Divided = std::uint64_t{ 1 } << 31,
         // Of Demand: a flags value with two or more of its bits packed, by a tree of ors
         // that gathers them or by stores of i1 state, read whole once where it is made,
         // its image, and those bits packed from it, masked and shifted once. Without it,
         // each bit is its own instruction's, and each is shifted into place.
-        Imaged = std::uint64_t{ 1 } << 33,
+        Imaged = std::uint64_t{ 1 } << 32,
         // The guest's status flags, stale in the context where the block leaves through
         // the dispatcher (a fault's landing, an exit the dispatcher takes, a stop), left
         // in the host's for the stubs' leave, which stores them: one instruction, the
         // jump. Without it, the block stores them itself before it jumps there.
-        LeftStatus = std::uint64_t{ 1 } << 34,
+        LeftStatus = std::uint64_t{ 1 } << 33,
         // The host's control values, MXCSR's and the x87's control word, where the block
         // leaves through the dispatcher without a call first (a fault's landing, an exit
         // the dispatcher takes, a stop), loaded by the stubs' leave, which loads them
         // anyway. Without it, the block loads them before it jumps there.
-        LeftControls = std::uint64_t{ 1 } << 35,
+        LeftControls = std::uint64_t{ 1 } << 34,
         // A fault's landing whose moves of guest state are another's and more, where the
         // two leave alike, makes only the more and goes on into the other, the one of the
         // most moves it can: a chain of landings, each the code the one before it lacks.
         // Without it, each landing makes all of its own.
-        Chained = std::uint64_t{ 1 } << 36,
+        Chained = std::uint64_t{ 1 } << 35,
     };
 
     using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 37) - 1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 36) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

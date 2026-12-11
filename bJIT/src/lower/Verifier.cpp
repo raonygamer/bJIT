@@ -88,10 +88,6 @@ namespace bjit::lower
             // Whether the block is settled: a read of a flags register is of the flags
             // that stand.
             bool Settled = false;
-            // Whether the block is stacked: no instruction is of x87 values.
-            bool Stacked = false;
-            // How many registers of the host's x87 stack hold a value.
-            std::uint32_t Depth = 0;
             // Whether the host's exit target register is as a copy left it.
             bool TargetHeld = false;
             // Each label: whether it is bound, whether an instruction that goes to it has
@@ -107,15 +103,13 @@ namespace bjit::lower
             // Of a block of registers and labels, nothing seen yet; kept from block to
             // block, so that a check allocates nothing once the thread has checked a
             // block as large.
-            void start(std::size_t registers, std::size_t labels, bool settled, bool stacked)
+            void start(std::size_t registers, std::size_t labels, bool settled)
             {
                 const std::size_t words = (registers + WordBits - 1) / WordBits;
                 Written.Words.assign(words, 0);
                 FlagsHeld = false;
                 Standing = NoRegister;
                 Settled = settled;
-                Stacked = stacked;
-                Depth = 0;
                 TargetHeld = false;
                 Bound.assign(labels, false);
                 Reached.assign(labels, false);
@@ -436,14 +430,9 @@ namespace bjit::lower
             }
             bool addressed = false;
             bool guarded = false;
-            // Whether an operand is the host's x87 stack as one, and whether one is a label.
-            bool stacked = false;
-            bool labelled = false;
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
-                stacked = stacked || (operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack);
-                labelled = labelled || operand.Kind == OperandKind::Label;
                 if (operand.Kind == OperandKind::Memory && operand.Memory.Guest)
                 {
                     guarded = true;
@@ -472,17 +461,9 @@ namespace bjit::lower
                 {
                     return std::format("{} writes an immediate", name);
                 }
-                // A spill slot is the x87 value it holds where the instruction takes one,
-                // until Stacking has the value on the host's stack, and its cell as memory
-                // anywhere else.
-                const bool valued = operand.Kind == OperandKind::Slot && known.Classes[i] == RegisterClass::Float && (known.Kinds[i] & RegisterKind) != 0;
-                if (valued && progress.Stacked)
-                {
-                    return std::format("{}'s operand {} is an x87 value, which is not on the host's stack", name, i);
-                }
-                const bool stored = operand.Kind == OperandKind::Memory || (operand.Kind == OperandKind::Slot && !valued);
-                const OperandKinds kind = valued ? RegisterKind : stored ? MemoryKind
-                                                                         : OperandKindTable[static_cast<std::size_t>(operand.Kind)];
+                // A spill slot is its cell, memory.
+                const bool stored = operand.Kind == OperandKind::Memory || operand.Kind == OperandKind::Slot;
+                const OperandKinds kind = stored ? MemoryKind : OperandKindTable[static_cast<std::size_t>(operand.Kind)];
                 if (known.Kinds[i] != AnyKind && (known.Kinds[i] & kind) == 0)
                 {
                     return std::format("{}'s operand {} is of a kind the instruction does not take there", name, i);
@@ -526,27 +507,6 @@ namespace bjit::lower
                 {
                     return std::format("{} writes {} bits of a register, and leaves the rest", name, known.widthOf(i, instruction.Width));
                 }
-            }
-            // The x87 stack has what the instruction takes off it and room for what it
-            // leaves, and nothing where the block may go on elsewhere.
-            if (known.Popped > progress.Depth)
-            {
-                return std::format("{} takes {} registers off the x87 stack, which holds {}", name, known.Popped, progress.Depth);
-            }
-            if (progress.Depth - known.Popped + known.Pushed > host.StackDepth)
-            {
-                return std::format("{} leaves the x87 stack more than its {} registers", name, host.StackDepth);
-            }
-            // One of the host's stack as one is of the guest's entries, which are where
-            // it numbers them only with none of the block's own values above them.
-            if (progress.Depth != 0 && stacked)
-            {
-                return std::format("{} is of the guest's entries, with {} values of the block's on the x87 stack", name, progress.Depth);
-            }
-            const bool leaves = instruction.Landing != NoLabel || labelled;
-            if (leaves && progress.Depth != 0)
-            {
-                return std::format("{} may go on elsewhere, with {} values on the x87 stack", name, progress.Depth);
             }
             // An access to the guest's memory may fault, and goes on at a label after it;
             // an instruction that faults of its own, a division, may.
@@ -637,7 +597,6 @@ namespace bjit::lower
         {
             const Instruction& instruction = block.Instructions[index];
             const HostInstruction& known = host.Instructions[instruction.Code];
-            progress.Depth = progress.Depth - known.Popped + known.Pushed;
             // An access faults before it writes anything: its landing has the flags as
             // they were.
             if (instruction.Landing != NoLabel)
@@ -819,7 +778,7 @@ namespace bjit::lower
 
     std::expected<void, Violation> verify(const Block& block, const Host& host, BlockStage stage)
     {
-        const bool placed = stage == BlockStage::Placed || stage == BlockStage::Stacked;
+        const bool placed = stage == BlockStage::Placed;
         for (const Truth& truth : block.Truths)
         {
             const bool general = truth.Value < block.Registers.size() && block.Registers[truth.Value].Class == RegisterClass::General;
@@ -831,7 +790,7 @@ namespace bjit::lower
         }
         thread_local Progress s_Progress;
         Progress& progress = s_Progress;
-        progress.start(block.Registers.size(), block.LabelCount, stage != BlockStage::Covered, stage == BlockStage::Stacked);
+        progress.start(block.Registers.size(), block.LabelCount, stage != BlockStage::Covered);
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
@@ -844,21 +803,6 @@ namespace bjit::lower
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "it names a flags register, and is no instruction of the host's" });
             }
             Problem problem = checkOperands(block, instruction, placed, progress.Written);
-            // Only the host's instructions and copies are between two of its x87 stack's,
-            // and markers nothing may run at. A copy of the stack itself is none of
-            // those: the guest's takes its place, or is taken from it.
-            const auto passed = [&]()
-            {
-                return instruction.Kind == InstructionKind::Marker && instruction.Detail < block.Markers.size() && !block.Markers[instruction.Detail].Hooked && !block.Markers[instruction.Detail].Watched;
-            };
-            const auto own = [&]()
-            {
-                return instruction.Kind == InstructionKind::Host || (instruction.Kind == InstructionKind::Copy && !movesStack(instruction));
-            };
-            if (!problem && progress.Depth != 0 && !own() && !passed())
-            {
-                problem = std::format("{} values are on the x87 stack where the block may be left, or code that is not its own runs", progress.Depth);
-            }
             if (!problem)
             {
                 problem = step(block, host, index, progress);

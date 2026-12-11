@@ -17,22 +17,17 @@ through the plain version of each stage. A lowered guest leaves what an interpre
 does, slot for slot: the gate below passes, and from here each step replaces generic forms
 or plain decisions with better ones.
 
-- Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Stacking,
-  Verifier, the amd64 Encoder. Stacking has its plain version, for the f80s of memory, see
-  "f80s" below.
+- Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement,
+  Verifier, the amd64 Encoder.
   Demand and Dependence have their first parts, below. Liveness is what Placement
   allocates by.
 - The x87's values are f64s since docs/x87.md's stages 2 and 3: ST(0) in XMM8, the other
   entries in the context, their operations SSE2's. Its stage 4 deleted what 5a and 5b
-  built for f80s on the host's x87 stack: the kept Stacking, the thunks, residency across
-  edges (`Resident`), computing in place (`InPlace`, `Transcendentals`) and host code's
-  declarations (`X87Use`). bIL's stack operations stay, since 5b-1, see "The guest's x87
-  stack" below, and the translator lifts with them expanded. An x87 instruction and the
-  pop of its top right after are encoded as its popping form, with
-  `LoweringOptimization::Popped` (`--without=popped`). A value moved between a
-  register and memory for an instruction of Stacking's goes through the context's exchange
-  cell (`ThreadContext::Exchange`) rather than a frame's slot, with
-  `LoweringOptimization::Frames` (`--without=frames`).
+  built for f80s on the host's x87 stack: Stacking, the thunks, residency across edges
+  (`Resident`), computing in place (`InPlace`, `Transcendentals`) and host code's
+  declarations (`X87Use`). Emitted code has no x87 or MMX instruction, see "f80s" below.
+  bIL's stack operations stay, since 5b-1, see "The guest's x87 stack" below, and the
+  translator lifts with them expanded.
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -864,29 +859,12 @@ An f80 is only where the guest's memory has one: a load of 80 bits unpacks its b
 packs its bits (`PackF80Low`, `PackF80High`). Both conversions are by the initial control
 word, a constant.
 
-An f80 is a virtual register of its own class, and the host has instructions of such
-values (`fld` and `fstp` of each width, …), which forms expand to as they do to any other.
-The host has no register to keep one in between instructions, so both placements leave an
-x87 value in its spill slot, and the instruction's operand is the slot: a cell holds an
-f80 in its first 10 bytes, as `fld` and `fstp` read and write one, and as a handler leaves
-it.
-
-Stacking, the host's own stage (`Host::Stack`, `amd64/Stacking.cpp`), then makes each such
-instruction the x87 stack's: it pushes the values read from their slots, in the operands'
-order, runs the stack's instruction, and pops the value written into its slot. The stack
-is empty before each and after, so nothing of a block's is on it where a handler, a hook
-or the next block runs. The verifier counts the stack's registers through a block
-(`HostInstruction::Popped`, `Pushed`): an instruction finds what it takes, the stack never
-holds more than it has, and it is empty at a marker, a call, an exit, a label and whatever
-names a label or a landing. Once stacked, no instruction of x87 values is left; the
-encoder has none. An integer or a narrower float goes through memory, as the x87 has it:
-stored to the value's slot and pushed from there, or popped into a slot of Stacking's own,
-the block's last, and loaded from it.
-
-An f80 operation's environment is the x87 control word: a form takes the operation where
-that is the constant it converts by, and has it in the host's by `controlHome`, whose home
-is the control word the enter stub found (`ThreadContext::HostFPUControl`), loaded back
-where the block leaves.
+No host computes in the 80-bit format, and emitted code has no x87 or MMX instruction, so
+the expansion (lower/Expansion.cpp, always, on every host) makes both conversions integer
+operations on the bits: `fromExtended` reproduces `Float80::toBinary` (unnormals and
+pseudo-encodings to the indefinite, NaNs quieted, overflow and tiny results by the
+rounding mode), `toExtended` reproduces `Float80::fromBinary`. An f80 left at cover fails
+the lowering; a block whose f80 the expansion cannot take runs on another mode.
 
 ### The guest's x87 stack
 

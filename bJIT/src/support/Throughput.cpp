@@ -16,7 +16,7 @@ namespace bjit
     {
         using Clock = Throughput::Clock;
 
-        constexpr std::array<std::string_view, TranslationStageCount> StageNameTable = { "decode", "lift", "magnum", "prepare", "expand", "cover", "schedule", "settle", "floatcontrol", "placement", "stacking", "verify", "encode", "reencode", "place" };
+        constexpr std::array<std::string_view, TranslationStageCount> StageNameTable = { "decode", "lift", "magnum", "prepare", "expand", "cover", "schedule", "settle", "floatcontrol", "placement", "verify", "encode", "reencode", "place" };
 
         // How often the log has a line, at most.
         constexpr auto ReportPeriod = std::chrono::seconds(1);

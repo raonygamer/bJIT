@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,9 @@ namespace bjit
         bool Vendor = false;
         // Its host code, from where indirect branches enter it.
         std::vector<std::uint8_t> Code;
+        // Where its code has an x87 or MMX instruction, or bytes that are no instruction:
+        // emitted code has neither (docs/x87.md).
+        std::optional<std::uint32_t> X87At;
     };
 
     // A block's direct translation.
@@ -87,6 +91,8 @@ namespace bjit
         SurveyedTime Time;
         // Its host code, from where indirect branches enter it.
         std::vector<std::uint8_t> Code;
+        // As SurveyedLowering's, of its instructions: the rules' data after them is not.
+        std::optional<std::uint32_t> X87At;
     };
 
     // What one block of guest code is, lowered and translated directly: see

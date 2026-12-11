@@ -103,10 +103,6 @@ namespace bjit::lower
         // The class of the register each operand is, where it is one: general, but where
         // the instruction says otherwise.
         std::array<RegisterClass, MaxOperandCount> Classes{};
-        // Of an instruction of the host's x87 stack: how many of the stack's registers it
-        // takes off the top, and how many it leaves there after.
-        std::uint8_t Popped = 0;
-        std::uint8_t Pushed = 0;
         // Whether it may fault of its own, as a division does at a zero divisor or a
         // quotient past its width: it may name a landing, as an access to the guest's
         // memory must.
@@ -200,15 +196,6 @@ namespace bjit::lower
         void (*WriteBits)(Builder& out, std::uint32_t offset, std::span<const StateBit> bits, std::uint32_t operation) = nullptr;
         // The condition the flags say exactly where they do not say condition.
         std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
-        // How the instructions of x87 values become the host's, in a placed block, where
-        // each value is a spill slot: every such instruction of the block's is replaced
-        // by those of the host's x87 stack, which is empty before each and after. The
-        // block has slots spill slots, and one more after for each this adds, which hold
-        // nothing between two instructions. None where the host has no instruction of x87
-        // values.
-        void (*Stack)(Block& block, std::uint32_t& slots, bool exchangedInContext) = nullptr;
-        // How many registers the host's x87 stack has.
-        std::uint8_t StackDepth = 0;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.
@@ -228,10 +215,9 @@ namespace bjit::lower
         std::span<const Home> Homes;
         // Homes' numbers by register, homeIndexTable's of Homes.
         HomeIndexTable HomeIndex{};
-        // The control registers, and where the context has the values host code runs with,
+        // The control register, and where the context has the value host code runs with,
         // rather than the guest's.
         Home VectorControl;
-        Home FloatControl;
         // Whether a call of the host's functions, by the platform's convention, may change
         // the register: what holds a value across one is in a register it does not, or
         // stored before the call and loaded after it.

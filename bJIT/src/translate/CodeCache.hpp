@@ -145,6 +145,9 @@ namespace bjit
         // Where it is lowered, what it assumes the context holds where it is entered, which
         // its entry checks; see Translator::lower.
         std::vector<EntryAssumption> Assumed;
+        // The bytes at the end of its host code that are data, not instructions: the
+        // direct translator's rules' constants, and what asmjit places after the code.
+        std::uint32_t DataSize = 0;
     };
 
     // What the host code at a program counter is to the fault handler: the guest

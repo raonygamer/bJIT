@@ -108,8 +108,8 @@ if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
 endif()
 # The hosts the lowering has: see docs/lowering.md.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/lower/amd64/Encoder.cpp src/lower/amd64/Form.cpp src/lower/amd64/Host.cpp src/lower/amd64/Stacking.cpp)
-    list(APPEND BJIT_SOURCES src/translate/amd64/MMXTranslation.cpp src/translate/amd64/X87Translation.cpp)
+    list(APPEND BJIT_SOURCES src/lower/amd64/Encoder.cpp src/lower/amd64/Form.cpp src/lower/amd64/Host.cpp)
+    list(APPEND BJIT_SOURCES src/translate/amd64/EmittedInstruction.cpp src/translate/amd64/MMXTranslation.cpp src/translate/amd64/X87Translation.cpp)
 endif()
 
 if(WIN32)

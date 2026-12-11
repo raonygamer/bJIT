@@ -27,7 +27,6 @@ namespace bjit::lower
         constexpr std::string_view SettleStage = "settle";
         constexpr std::string_view FloatControlStage = "floatcontrol";
         constexpr std::string_view PlacementStage = "placement";
-        constexpr std::string_view StackingStage = "stacking";
 
         // Without the host's forms, every operation has the generic one.
         constexpr FormTable GenericOnly{};
@@ -64,9 +63,6 @@ namespace bjit::lower
     {
         const Address start = given.Code.Start;
         const bool everyStage = check == LoweringCheck::EveryStage;
-        // A host with no x87 stack has no instruction of x87 values, and nothing to stack:
-        // placement is its last stage.
-        const bool stacks = given.Target.Stack != nullptr;
         Throughput::Stages stages(TranslationStage::Cover);
         const CoverSource& source = given;
         // Kept from block to block, made again for each.
@@ -157,24 +153,11 @@ namespace bjit::lower
         lowering.Code = std::move(placed->Code);
         lowering.SlotCount = placed->SlotCount;
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, everyStage || !stacks, staged, lowering.Stages))
+        if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, true, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size()) - unplaced);
-
-        if (stacks)
-        {
-            stages.next(TranslationStage::Stacking);
-            const std::size_t placing = lowering.Code.Instructions.size();
-            source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Frames));
-            stages.next(TranslationStage::Verify);
-            if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, true, staged, lowering.Stages))
-            {
-                return std::unexpected(std::move(*failure));
-            }
-            log.print(LogCategory::Lowering, "{} 0x{:08X}: {} stack instructions", StackingStage, start, lowering.Code.Instructions.size() - placing);
-        }
         return lowering;
     }
 }

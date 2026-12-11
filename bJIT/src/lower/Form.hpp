@@ -36,13 +36,13 @@ namespace bjit::lower
         const ControlReach* Controls = nullptr;
     };
 
-    // For each of the host's control registers, how many operations before each of the
-    // block's change the part of guest state the register is the home of, or may; and
+    // For the host's control register, how many operations before each of the block's
+    // change the part of guest state the register is the home of, or may; and
     // where the guest instructions a hook or a watch may see start, ascending. So that
     // whether the part changes between two operations is a difference of two counts.
     struct ControlReach
     {
-        std::array<std::vector<std::uint32_t>, 2> Changes;
+        std::vector<std::uint32_t> Changes;
         std::vector<Address> Seen;
 
         void find(const bil::Block& code, const Host& host, std::span<const Marker> markers);

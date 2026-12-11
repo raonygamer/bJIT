@@ -149,7 +149,6 @@ namespace bjit
         a.lea(x86::rax, x86::ptr(x86::rsp, -8 - ReturnStackBudget));
         a.mov(field(offsetof(ThreadContext, StackLimit), 8), x86::rax);
         a.stmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-        a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         for (std::uint32_t i = 0; i < 8; i++)
         {
@@ -340,8 +339,9 @@ namespace bjit
         // The guest's state is in the context, ST(0) too, with EIP where it goes on: lowered
         // code's exits put it there, as host code that left did. With EdgeFlags::Status,
         // leaveStatus is reached with the status flags still in the host's. The host's
-        // control values are loaded here, whatever the code left in the control
-        // registers: the guest's are in the context.
+        // MXCSR is loaded here, whatever the code left in it: the guest's is in the
+        // context. Translated code has no x87 instruction, so the host's x87 control word
+        // stays as the host left it.
         Label leaveStatus = a.new_label();
         a.bind(leaveStatus);
         if (status)
@@ -350,7 +350,6 @@ namespace bjit
         }
         a.bind(leave);
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 

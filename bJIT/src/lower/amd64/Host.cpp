@@ -3,7 +3,6 @@
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/HostCall.hpp"
 #include "lower/amd64/Instruction.hpp"
-#include "lower/amd64/Stacking.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 
 #include <algorithm>
@@ -23,7 +22,8 @@ namespace bjit::lower::amd64
         // What the execution stubs carry, see amd64/ExecutionStubTable.cpp: the guest's
         // registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and the
         // guest's MXCSR in the host's. The x87 control word is the context's alone: the
-        // guest's x87 computes on SSE2 (docs/x87.md), and the host's x87 is the host's. EFLAGS has no home: a lowered
+        // guest's x87 computes on SSE2 (docs/x87.md), and the host's x87 is the host's.
+        // EFLAGS has no home: a lowered
         // block's edges have its status flags in the host's (EdgeFlags::Status), which
         // Cover keeps as a flags register, and the rest in the context. Last, the guest's
         // ST(0), the x87 stack's cached top, which the stubs carry in XMM8 (docs/x87.md):
@@ -53,21 +53,15 @@ namespace bjit::lower::amd64
 
         constexpr std::array<std::string_view, 16> GeneralNameTable = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
         constexpr std::array<std::string_view, 16> VectorNameTable = { "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15" };
-        constexpr std::array<std::string_view, 8> FloatNameTable = { "st0", "st1", "st2", "st3", "st4", "st5", "st6", "st7" };
         constexpr std::array<std::string_view, 1> FlagsNameTable = { "rflags" };
         constexpr std::array<std::string_view, 1> VectorControlNameTable = { "mxcsr" };
-        constexpr std::array<std::string_view, 1> FloatControlNameTable = { "fcw" };
-        constexpr std::array<std::string_view, 1> FloatStackNameTable = { "x87" };
 
         // In RegisterClass's order.
         constexpr std::array<std::span<const std::string_view>, RegisterClassCount> NameTable = {
             std::span<const std::string_view>(GeneralNameTable),
             std::span<const std::string_view>(VectorNameTable),
-            std::span<const std::string_view>(FloatNameTable),
             std::span<const std::string_view>(FlagsNameTable),
-            std::span<const std::string_view>(VectorControlNameTable),
-            std::span<const std::string_view>(FloatControlNameTable),
-            std::span<const std::string_view>(FloatStackNameTable)
+            std::span<const std::string_view>(VectorControlNameTable)
         };
 
         std::string_view registerName(HostRegister reg)
@@ -91,8 +85,6 @@ namespace bjit::lower::amd64
         constexpr OperandKinds Target = LabelKind;
         constexpr RegisterClass Vector = RegisterClass::Vector;
         constexpr RegisterClass General = RegisterClass::General;
-        constexpr RegisterClass Float = RegisterClass::Float;
-        constexpr RegisterClass Stack = RegisterClass::FloatStack;
 
         // In Code's order.
         constexpr std::array<HostInstruction, CodeCount> InstructionTable = { {
@@ -127,6 +119,7 @@ namespace bjit::lower::amd64
             { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
             { "imul by immediate", 3, { W, R, R }, {}, Writes, { Reg, Place, Imm } },
             { "popcnt", 2, { W, R }, {}, Writes, { Reg, Place } },
+            { "lzcnt", 2, { W, R }, {}, Writes, { Reg, Place } },
             { "shlx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "shrx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "sarx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
@@ -248,89 +241,6 @@ namespace bjit::lower::amd64
             { "cvtdq2ps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "cvtps2dq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "cvttps2dq", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
-            { "addf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
-            { "subf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
-            { "mulf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
-            { "divf80", 3, { W, R, R }, {}, Leaves, { Reg, Reg, Reg }, false, { Float, Float, Float } },
-            { "sqrtf80", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Float, Float } },
-            { "negf80", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Float, Float } },
-            { "absf80", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Float, Float } },
-            { "roundf80", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Float, Float } },
-            { "itof80", 2, { W, R }, { 80 }, Leaves, { Reg, Reg }, false, { Float, General } },
-            { "f80toi", 2, { W, R }, { 0, 80 }, Leaves, { Reg, Reg }, false, { General, Float } },
-            { "cmpf80", 2, { R, R }, {}, Writes, { Reg, Reg }, false, { Float, Float } },
-            { "loadf80", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Float, General } },
-            { "storef80", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Float } },
-            { "widenf80", 2, { W, R }, { 80 }, Leaves, { Reg, Reg }, false, { Float, Vector } },
-            { "narrowf80", 2, { W, R }, { 0, 80 }, Leaves, { Reg, Reg }, false, { Vector, Float } },
-            { "bitsf80", 2, { W, R }, { 80 }, Leaves, { Reg, Reg }, false, { Float, Vector } },
-            { "fld", 1, { R }, {}, Leaves, { Mem }, false, {}, 0, 1 },
-            { "fstp", 1, { W }, {}, Leaves, { Mem }, false, {}, 1, 0 },
-            { "faddp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
-            { "fsubp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
-            { "fmulp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
-            { "fdivp", 0, {}, {}, Leaves, {}, false, {}, 2, 1 },
-            { "fsqrt", 0, {}, {}, Leaves, {}, false, {}, 1, 1 },
-            { "fchs", 0, {}, {}, Leaves, {}, false, {}, 1, 1 },
-            { "fabs", 0, {}, {}, Leaves, {}, false, {}, 1, 1 },
-            { "frndint", 0, {}, {}, Leaves, {}, false, {}, 1, 1 },
-            { "fild", 1, { R }, {}, Leaves, { Mem }, false, {}, 0, 1 },
-            { "fisttp", 1, { W }, {}, Leaves, { Mem }, false, {}, 1, 0 },
-            { "fucomip", 0, {}, {}, Writes, {}, false, {}, 2, 1 },
-            { "fstp st0", 0, {}, {}, Leaves, {}, false, {}, 1, 0 },
-            { "fld st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 0, 1 },
-            { "fstp st", 1, { R }, { 8 }, Leaves, { Imm }, false, {}, 1, 0 },
-            { "fld entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
-            { "fst entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
-            { "fstp entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "ffree entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
-            { "fld entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fild entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fst entry to", 2, { RW, W }, {}, Leaves, { Reg, Reg }, false, { Stack, Vector } },
-            { "fxch entry", 2, { RW, R }, { 0, 8 }, Leaves, { Reg, Imm }, false, { Stack } },
-            { "fadd entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fsub entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fsubr entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fmul entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fdiv entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fdivr entry", 3, { RW, R, R }, { 0, 8, 8 }, Leaves, { Reg, Imm, Imm }, false, { Stack } },
-            { "fadd entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fsub entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fsubr entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fmul entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fdiv entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fdivr entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "fiadd entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fisub entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fisubr entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fimul entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fidiv entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fidivr entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fchs entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fabs entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fsqrt entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "frndint entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fscale entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fsin entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fcos entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "f2xm1 entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fptan entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fsincos entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fyl2x entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fyl2xp1 entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fpatan entry", 1, { RW }, {}, Leaves, { Reg }, false, { Stack } },
-            { "fucomi entry", 2, { RW, R }, { 0, 8 }, Writes, { Reg, Imm }, false, { Stack } },
-            { "fcom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, Vector } },
-            { "ficom entry of", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Stack, General } },
-            { "fnstsw entry to", 2, { RW, W }, { 0, 32 }, Leaves, { Reg, Reg }, false, { Stack, General } },
-            { "fist entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
-            { "fistp entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
-            { "fisttp entry to", 2, { RW, W }, { 0, 64 }, Leaves, { Reg, Reg }, false, { Stack, General } },
-            { "fst entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
-            { "fist entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
-            { "fistp entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
-            { "fisttp entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
-            { "fnstsw entry to memory", 2, { RW, W }, {}, Leaves, { Reg, Mem }, false, { Stack } },
             { "j", 1, { R }, {}, Reads, { Target }, true },
             { "inc", 1, { RW }, {}, ReadsAndWrites, { Place } },
             { "dec", 1, { RW }, {}, ReadsAndWrites, { Place } },
@@ -537,17 +447,11 @@ namespace bjit::lower::amd64
             return conditionOf(oppositeOf(static_cast<Condition>(condition)));
         }
 
-        // The convention's general and XMM registers, and XMM8 as the guest's ST(0); the flags
-        // and the x87 registers, which no convention keeps; and not the control registers,
-        // which every one does.
+        // The convention's general and XMM registers, and XMM8 as the guest's ST(0); the flags,
+        // which no convention keeps; and not the control register, which every one does.
         bool clobbered(HostRegister reg)
         {
-            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false, false };
-            constexpr std::uint8_t StackTop = 8;
-            if (reg.Class == RegisterClass::FloatStack)
-            {
-                return std::ranges::find(bjit::amd64::hostClobberedVector(), StackTop) != bjit::amd64::hostClobberedVector().end();
-            }
+            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, false };
             if (reg.Class != RegisterClass::General && reg.Class != RegisterClass::Vector)
             {
                 return AlwaysTable[static_cast<std::size_t>(reg.Class)];
@@ -589,16 +493,13 @@ namespace bjit::lower::amd64
                 .LeaveFlags = codeOf(Code::LeaveFlags),
                 .WriteBits = &writeBits,
                 .Opposite = &opposite,
-                .Stack = &stack,
-                .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
-                .Temporaries = { std::span<const HostRegister>(based ? BasedGeneralTemporaryTable : GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
+                .Temporaries = { std::span<const HostRegister>(based ? BasedGeneralTemporaryTable : GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {} },
                 .Context = Context,
                 .ExitTarget = ExitTarget,
                 .MarkMap = based ? std::nullopt : std::optional(MarkMap),
                 .Homes = homes,
                 .HomeIndex = homeIndexTable(homes),
                 .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
-                .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
                 .Clobbered = &clobbered,
                 .RegisterName = &registerName
             };

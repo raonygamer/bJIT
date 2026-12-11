@@ -22,8 +22,6 @@ namespace bjit::lower
         General,
         // 128 bits: v128s, and f32s and f64s.
         Vector,
-        // An x87 value, an f80.
-        Float,
         // The host's flags. A virtual one, a flags register, is the flags as one
         // instruction of the block left them: no place of its own, only what the
         // instructions that read a condition name, for Settle to have them read it where
@@ -31,17 +29,13 @@ namespace bjit::lower
         Flags,
         // What the host's vector arithmetic rounds by: MXCSR.
         VectorControl,
-        // The x87 control word.
-        FloatControl,
-        // The host's x87 stack as one: all its registers, which are empty and which is
-        // the top. A part of guest state where the guest's stack is kept in it.
-        FloatStack,
         Count
     };
 
     constexpr std::size_t RegisterClassCount = static_cast<std::size_t>(RegisterClass::Count);
 
-    // The class of the virtual register a bIL value of type is in.
+    // The class of the virtual register a bIL value of type is in. An f80 is in none, as
+    // no host computes in it: Cover refuses one, and its row is Count.
     constexpr RegisterClass classOf(bil::Type type) noexcept
     {
         constexpr RegisterClass ClassTable[bil::TypeCount] = {
@@ -53,7 +47,7 @@ namespace bjit::lower
             RegisterClass::Vector,
             RegisterClass::Vector,
             RegisterClass::Vector,
-            RegisterClass::Float,
+            RegisterClass::Count,
             RegisterClass::Flags
         };
         return ClassTable[static_cast<std::size_t>(type)];
@@ -394,17 +388,6 @@ namespace bjit::lower
         // none, it reads them as the instruction before it left them.
         std::uint32_t FlagsRead = NoRegister;
     };
-
-    // Whether the instruction is a copy of the host's floating-point stack as one, to the
-    // context or from it: the stack holds none of the block's values there.
-    constexpr bool movesStack(const Instruction& instruction) noexcept
-    {
-        const auto isStack = [](const Operand& operand)
-        {
-            return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack;
-        };
-        return instruction.Kind == InstructionKind::Copy && (isStack(instruction.Operands[0]) || isStack(instruction.Operands[1]));
-    }
 
     // A guest instruction in the block: At, the one after it at Next. A hooked one goes to
     // the hook stub there, and a watched one has a patch point; see Translator.

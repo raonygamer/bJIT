@@ -15,7 +15,7 @@
 #   plain-writes                   without forms; conditions without flags, demand,
 #                                  immediates, fused, schedule, status and reused; boundary
 #                                  without homes, transitions, calls, found, landings,
-#                                  exitflags, shape, leftstatus, leftcontrols and chained; registers without registers, frames, popped,
+#                                  exitflags, shape, leftstatus, leftcontrols and chained; registers without registers, frames,
 #                                  addresses, indexed, absolute, updates, merged,
 #                                  through and advanced; writes
 #                                  without writes, targets, kept, marks, borrowed, remade and
@@ -59,7 +59,7 @@ declare -A modes=(
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --without=reused --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --without=shape --without=leftstatus --without=leftcontrols --without=chained --coherence"
-    [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --without=advanced --without=divided --without=imaged --coherence"
+    [plain-registers]="--lowered --without=registers --without=frames --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --without=advanced --without=divided --without=imaged --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --without=narrowed --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )
