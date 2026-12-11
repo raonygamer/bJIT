@@ -1897,14 +1897,23 @@ namespace bjit::lower::amd64
         constexpr HostRegister QuotientRegister{ RegisterClass::General, 0 };
         constexpr HostRegister RemainderRegister{ RegisterClass::General, 2 };
 
-        // Whether the guest instruction of the operation at index sets the part whole after
-        // it, before anything reads the part or leaves: its value there is no one's.
+        // Whether the block sets the part whole after the operation at index, before
+        // anything reads the part, leaves, or is a guest instruction a hook or a watch
+        // sees: its value there is no one's.
         bool overwritten(const CoverSource& source, std::uint32_t index, const Home& part)
         {
             const std::span<const bil::Operation> operations = source.Code.Operations;
-            for (std::size_t at = index + 1; at < operations.size() && operations[at].Source == operations[index].Source; at++)
+            for (std::size_t at = index + 1; at < operations.size(); at++)
             {
                 const bil::Operation& operation = operations[at];
+                if (operation.Source != operations[at - 1].Source)
+                {
+                    const auto marker = std::ranges::find(source.Markers, operation.Source, &Marker::At);
+                    if (marker == source.Markers.end() || marker->Hooked || marker->Watched)
+                    {
+                        return false;
+                    }
+                }
                 const bil::Effects effects = bil::effects(operation.Code);
                 if (bil::has(effects, bil::Effect::Leaves))
                 {
@@ -1932,8 +1941,8 @@ namespace bjit::lower::amd64
 
         // The guest state the registers are homes of, in the context alone from here: a
         // form that needs them stores it, and settles the homes after. Found, a part that
-        // the guest instruction overwrites stays in its home, unstored: a fault before the
-        // instruction sets it finds there what the form left.
+        // the block overwrites before anything sees it stays in its home, unstored: a
+        // fault before it is set finds there what the form left.
         void freeHomes(const CoverSource& source, CoverTarget& target, std::initializer_list<HostRegister> registers, std::uint32_t index)
         {
             const Host& host = source.Target;
