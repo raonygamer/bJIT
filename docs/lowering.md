@@ -99,9 +99,11 @@ or plain decisions with better ones.
   `vor`, `vxor` and `vandn` by `andps`, `orps`, `xorps` and `andnps` (4a-5); `vfcmp` by `cmpps`, whose predicates are
   numbered as bIL's, `vshuffle` of f32 lanes by `shufps` where its two low lanes are operand
   0's and its two high ones operand 1's, `vunpacklo` and `vunpackhi` of f32 lanes by
-  `unpcklps` and `unpckhps`, and `signmask` of them by `movmskps` (4a-6). `frecip`, `frsqrt`
-  and their lanes' stay the handler's: bIL has the console's estimates, and a host's `rcpps`
-  and `rsqrtps` are its own; a v128's integer lanes, which MMX's operations lift to, by
+  `unpcklps` and `unpckhps`, and `signmask` of them by `movmskps` (4a-6). `frecip` and
+  `frsqrt` of an f32, and of f32 lanes, by `rcpss`, `rsqrtss`, `rcpps` and `rsqrtps`: the
+  host's estimates are its vendor's, where bIL's interpreter has the console's, so the
+  forms are `Form::Vendor` and a coherence check reports their differences as the vendor's;
+  a v128's integer lanes, which MMX's operations lift to, by
   SSE2's instructions where amd64 has one for the lanes before SSE4.1: `vadd` and `vsub`
   (`paddb` to `paddq`, `psubb` to `psubq`), their saturating ones of bytes and words,
   `vmul`, `vmulhi`, `vmulhiu` and `vmaddpairs` of words, `vavgu`, `vsad`, `vcmpeq` and

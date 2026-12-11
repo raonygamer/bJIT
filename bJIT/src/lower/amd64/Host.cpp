@@ -139,6 +139,8 @@ namespace bjit::lower::amd64
             { "divss", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             // What the rest of operand 0 held stays, and is no f32's: written, not read.
             { "sqrtss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "rcpss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "rsqrtss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "minss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "maxss", 2, { RW, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "ucomiss", 2, { R, R }, {}, Writes, { Reg, Place }, false, { Vector, Vector } },
@@ -176,6 +178,8 @@ namespace bjit::lower::amd64
             { "mulps", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "divps", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "sqrtps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "rcpps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "rsqrtps", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "minps", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "maxps", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "andps", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },

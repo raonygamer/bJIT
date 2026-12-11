@@ -593,6 +593,15 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
+        // The host's estimate, which no control value rounds: its vendor's in its last
+        // bits, where the interpreter's handler has the console's (Form::Vendor).
+        template <Code Instruction>
+        void expandEstimate(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
         // The bits of an x87 value, which its instructions are of.
         constexpr std::uint8_t FloatWidth = 80;
 
@@ -4003,6 +4012,8 @@ namespace bjit::lower::amd64
             { .Name = "sqrtsd", .Cost = OneInstruction, .Matches = &roundsDouble<1>, .Expand = &expandSquareRoot<Code::SquareRootDouble>, .Unread = 2 },
             { .Name = "x87 sqrt", .Cost = ThreeInstructions, .Matches = &roundsFloat<1>, .Expand = &expandFloatSquareRoot, .Unread = 2 },
         };
+        constexpr Form FRecipFormTable[] = { { .Name = "rcpss", .Cost = OneInstruction, .Matches = &computes<bil::maskOf(bil::Type::F32)>, .Expand = &expandEstimate<Code::ReciprocalSingle>, .Vendor = true } };
+        constexpr Form FRSqrtFormTable[] = { { .Name = "rsqrtss", .Cost = OneInstruction, .Matches = &computes<bil::maskOf(bil::Type::F32)>, .Expand = &expandEstimate<Code::ReciprocalSquareRootSingle>, .Vendor = true } };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
         constexpr Form VFAddFormTable[] = { { .Name = "addps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::AddSingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
@@ -4010,6 +4021,8 @@ namespace bjit::lower::amd64
         constexpr Form VFMulFormTable[] = { { .Name = "mulps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::MultiplySingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
         constexpr Form VFDivFormTable[] = { { .Name = "divps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::DivideSingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
         constexpr Form VFSqrtFormTable[] = { { .Name = "sqrtps", .Cost = OneInstruction, .Matches = &roundsSingleLanes<1>, .Expand = &expandSquareRoot<Code::SquareRootSingleLanes>, .Unread = 2 } };
+        constexpr Form VRecipFormTable[] = { { .Name = "rcpps", .Cost = OneInstruction, .Matches = &takesSingleLane, .Expand = &expandEstimate<Code::ReciprocalSingleLanes>, .Vendor = true } };
+        constexpr Form VRSqrtFormTable[] = { { .Name = "rsqrtps", .Cost = OneInstruction, .Matches = &takesSingleLane, .Expand = &expandEstimate<Code::ReciprocalSquareRootSingleLanes>, .Vendor = true } };
         // Integer lanes by SSE2's instructions, which MMX's operations lift to: only the
         // lanes amd64 has an instruction for before SSE4.1, the handler's otherwise.
         constexpr bil::LaneFormat ByteLanes = bil::LaneFormat::I8x16;
@@ -4736,6 +4749,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FMul) = FMulFormTable;
             at(bil::Opcode::FDiv) = FDivFormTable;
             at(bil::Opcode::FSqrt) = FSqrtFormTable;
+            at(bil::Opcode::FRecip) = FRecipFormTable;
+            at(bil::Opcode::FRSqrt) = FRSqrtFormTable;
             at(bil::Opcode::FMin) = FMinFormTable;
             at(bil::Opcode::FMax) = FMaxFormTable;
             at(bil::Opcode::VFAdd) = VFAddFormTable;
@@ -4743,6 +4758,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::VFMul) = VFMulFormTable;
             at(bil::Opcode::VFDiv) = VFDivFormTable;
             at(bil::Opcode::VFSqrt) = VFSqrtFormTable;
+            at(bil::Opcode::VRecip) = VRecipFormTable;
+            at(bil::Opcode::VRSqrt) = VRSqrtFormTable;
             at(bil::Opcode::VMin) = VMinFormTable;
             at(bil::Opcode::VMax) = VMaxFormTable;
             at(bil::Opcode::VMinUnsigned) = VMinUnsignedFormTable;

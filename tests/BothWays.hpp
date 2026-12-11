@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <string>
@@ -57,6 +58,18 @@ namespace bjit::tests
         // form.
         bool agree(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::uint32_t generic);
 
+        // What a lowered block left: the guest's state, and whether a form it took is
+        // the vendor's, lower::Lowering::Vendor.
+        struct Run
+        {
+            ThreadContext State;
+            bool Vendor = false;
+        };
+
+        // code lowered with forms and the optimizations the process starts with, run
+        // from start; why not, where it cannot be.
+        std::expected<Run, std::string> lowered(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms);
+
     private:
         // What the interpreter left: the state, and what observe is told of it.
         struct Reference
@@ -79,6 +92,10 @@ namespace bjit::tests
         };
 
         std::optional<Edge> makeEdge();
+
+        // code lowered with optimizations, run from start: with generic, of its
+        // operations that many by the generic form, or not run.
+        std::expected<Run, std::string> run(const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const lower::FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations);
 
         asmjit::JitRuntime m_Runtime;
         std::optional<Edge> m_Edge;

@@ -89,6 +89,10 @@ namespace bjit::lower::amd64
         MultiplySingle,
         DivideSingle,
         SquareRootSingle,
+        // Operand 0's low 32 bits become the host's estimates of operand 1's reciprocal and
+        // reciprocal square root, its vendor's in their last bits; the rest stays.
+        ReciprocalSingle,
+        ReciprocalSquareRootSingle,
         // Operand 0's low 32 bits become the lesser and the greater of them and operand
         // 1's, as f32s: operand 1's where either is a NaN, and where the two are equal.
         MinimumSingle,
@@ -152,6 +156,9 @@ namespace bjit::lower::amd64
         MultiplySingleLanes,
         DivideSingleLanes,
         SquareRootSingleLanes,
+        // Each lane's, as ReciprocalSingle and ReciprocalSquareRootSingle.
+        ReciprocalSingleLanes,
+        ReciprocalSquareRootSingleLanes,
         // The lesser and the greater of each lane, as MinimumSingle and MaximumSingle.
         MinimumSingleLanes,
         MaximumSingleLanes,

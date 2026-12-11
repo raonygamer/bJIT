@@ -36,6 +36,7 @@
 #include <bjit/Recompiler.hpp>
 
 #include <asmjit/x86.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -1702,6 +1703,72 @@ namespace bjit::tests
                     start.GPR[lift::slots::ECX] = from.Top;
                     run++;
                     failures += both.agree(block, start, amd64::forms(), Packings) ? 0 : 1;
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
+        const TestCase s_EstimateFormsAreTheHosts("amd64's forms of f32 reciprocal and reciprocal square root estimates leave the host's rcpss, rsqrtss, rcpps and rsqrtps bit for bit, their blocks the vendor's", []
+        {
+            BothWays both;
+            ThreadContext start = startingState();
+            const std::array<float, 8> valueTable = { 1.0f, 3.0f, 0.1f, -2.5f, 0.0f, -0.0f, std::numeric_limits<float>::infinity(), 1e30f };
+            // XMM1 becomes the estimate of XMM0's lowest lane in its lowest, or of each of
+            // XMM0's lanes.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value whole = b.getState(lift::slots::XMM);
+                bil::Value made;
+                if (code == bil::Opcode::VRecip || code == bil::Opcode::VRSqrt)
+                {
+                    made = b.vector(code, bil::LaneFormat::F32x4, { whole });
+                }
+                else
+                {
+                    const bil::Value low = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { whole }, 0);
+                    made = b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), b.emit(code, bil::Type::F32, { low }) }, 0);
+                }
+                b.setState(lift::slots::XMM + 1, made);
+                b.jump(0x12000);
+                return block;
+            };
+            const auto hostOf = [](bil::Opcode code, __m128 value, __m128 rest)
+            {
+                switch (code)
+                {
+                case bil::Opcode::FRecip:
+                    return _mm_move_ss(rest, _mm_rcp_ss(value));
+                case bil::Opcode::FRSqrt:
+                    return _mm_move_ss(rest, _mm_rsqrt_ss(value));
+                case bil::Opcode::VRecip:
+                    return _mm_rcp_ps(value);
+                default:
+                    return _mm_rsqrt_ps(value);
+                }
+            };
+            constexpr std::array<bil::Opcode, 4> EstimateTable = { bil::Opcode::FRecip, bil::Opcode::FRSqrt, bil::Opcode::VRecip, bil::Opcode::VRSqrt };
+            std::uint32_t failures = 0;
+            for (std::size_t first = 0; first < valueTable.size(); first++)
+            {
+                for (std::size_t lane = 0; lane < 4; lane++)
+                {
+                    std::memcpy(&start.XMM[0][lane * 4], &valueTable[(first + lane) % valueTable.size()], sizeof(float));
+                    const float other = 7.0f;
+                    std::memcpy(&start.XMM[1][lane * 4], &other, sizeof(float));
+                }
+                __m128 value;
+                __m128 rest;
+                std::memcpy(&value, start.XMM[0], sizeof(value));
+                std::memcpy(&rest, start.XMM[1], sizeof(rest));
+                for (const bil::Opcode code : EstimateTable)
+                {
+                    const bil::Block block = blockOf(code);
+                    const auto ran = both.lowered(block, start, amd64::forms());
+                    const __m128 expected = hostOf(code, value, rest);
+                    failures += bil::verify(block) && ran && ran->Vendor && std::memcmp(ran->State.XMM[1], &expected, sizeof(expected)) == 0 ? 0 : 1;
                 }
             }
             BJIT_CHECK(failures == 0);

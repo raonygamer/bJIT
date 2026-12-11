@@ -138,21 +138,19 @@ namespace bjit::tests
         return std::nullopt;
     }
 
-    std::optional<std::string> BothWays::differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations)
+    std::expected<BothWays::Run, std::string> BothWays::run(const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations)
     {
-        const ThreadContext& interpreted = reference.State;
-        const Left& interpretedLeft = reference.Observed;
         const Edge& edge = *m_Edge;
         const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
         const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, LoweringCheck::EveryStage, false);
         if (!lowering)
         {
-            return std::format("{}: {}", lowering.error().Stage, lowering.error().Reason);
+            return std::unexpected(std::format("{}: {}", lowering.error().Stage, lowering.error().Reason));
         }
         if (generic && lowering->GenericForms != *generic)
         {
-            return std::format("{} operations by the generic form, not {}", lowering->GenericForms, *generic);
+            return std::unexpected(std::format("{} operations by the generic form, not {}", lowering->GenericForms, *generic));
         }
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
@@ -167,12 +165,12 @@ namespace bjit::tests
         amd64::Encoding encoding;
         if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {
-            return std::format("{}: {}", failure->Stage, failure->Reason);
+            return std::unexpected(std::format("{}: {}", failure->Stage, failure->Reason));
         }
         void* host = nullptr;
         if (m_Runtime._add(&host, &holder) != asmjit::Error::kOk)
         {
-            return "the block's code cannot be placed";
+            return std::unexpected("the block's code cannot be placed");
         }
         ThreadContext lowered = start;
         lowered.Target = reinterpret_cast<std::uint64_t>(host);
@@ -182,6 +180,33 @@ namespace bjit::tests
         lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(stubs.missAddress());
         stubs.enter(lowered);
         m_Runtime._release(host);
+        return Run{ .State = lowered, .Vendor = lowering->Vendor };
+    }
+
+    std::expected<BothWays::Run, std::string> BothWays::lowered(const bil::Block& code, const ThreadContext& start, const FormTable& forms)
+    {
+        if (!m_Edge)
+        {
+            return std::unexpected("no execution stubs");
+        }
+        const auto prepared = bil::Interpreter::prepare(code);
+        if (!prepared)
+        {
+            return std::unexpected(std::format("the interpreter does not take the block: {}", prepared.error().Message));
+        }
+        return run(code, *prepared, start, forms, std::nullopt, DefaultLoweringOptimizations);
+    }
+
+    std::optional<std::string> BothWays::differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations)
+    {
+        const ThreadContext& interpreted = reference.State;
+        const Left& interpretedLeft = reference.Observed;
+        const auto ran = run(code, prepared, start, forms, generic, optimizations);
+        if (!ran)
+        {
+            return ran.error();
+        }
+        const ThreadContext& lowered = ran->State;
         const Left loweredLeft = m_Left ? m_Left() : Left{};
 
         if (std::optional<std::string> slot = slotDifference(*code.Layout, interpreted, lowered, reference.UndefinedStatus))
