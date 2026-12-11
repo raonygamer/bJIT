@@ -14,6 +14,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -1307,6 +1308,141 @@ namespace bjit::lower::amd64
             const bil::Type type = source.Code.Operations[index].DataType;
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Code::CountLeadingZeros), computedWidth(type), { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // Memory's 80-bit format, docs/x87.md "The m80 edge": each form computes the common
+        // values in line, then tests whether the value is one, and goes on at done where it
+        // is. The rest falls into the operation's handler, which leaves its result where the
+        // form's is; guest state is then brought back where the form had it, so that both
+        // ways meet holding the same.
+        void handleRest(const CoverSource& source, std::uint32_t index, CoverTarget& target, std::uint32_t result, std::uint32_t done)
+        {
+            const Residence before = target.Held;
+            GenericForm.Expand(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(target.RegisterOf[index], Access::Read), index);
+            target.RegisterOf[index] = result;
+            for (std::size_t part = 0; part < source.Target.Homes.size(); part++)
+            {
+                if (before.Home[part] && !target.Held.Home[part])
+                {
+                    bring(target.Out, source.Target, target.Edge, target.Held, part, Location::Home, index);
+                }
+            }
+            target.Held = before;
+            target.Out.bind(done);
+        }
+
+        // A general register of the f64 operand's bits.
+        std::uint32_t bitsOf(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = target.Out.add(bil::Type::I64);
+            target.Out.host(codeOf(Code::MoveToGeneralFull), FullWidth, { virtualOperand(bits, Access::Write), operandOf(source, index, 0, target) }, index);
+            return bits;
+        }
+
+        // A copy of operand, to compute in.
+        std::uint32_t copied(CoverTarget& target, Operand operand, std::uint32_t index)
+        {
+            const std::uint32_t copy = target.Out.add(bil::Type::I64);
+            target.Out.copy(virtualOperand(copy, Access::Write), operand, index);
+            return copy;
+        }
+
+        // Of a register, by an immediate: a comparison reads it, the rest change it.
+        void byImmediate(CoverTarget& target, Code code, std::uint8_t width, std::uint32_t value, std::int64_t immediate, std::uint32_t index)
+        {
+            const Access access = code == Code::Compare ? Access::Read : Access::ReadWrite;
+            target.Out.host(codeOf(code), width, { virtualOperand(value, access), immediateOperand(immediate) }, index);
+        }
+
+        // Whether it rounds to nearest, as the lifter's initial control word has it: the
+        // form's in-line rounding is that one.
+        bool convertsFromExtended(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& control = source.Code.Operations[source.Code.Operations[index].Operands[2]];
+            return control.Code == bil::Opcode::Const && ((control.Immediate >> 10) & 3) == 0;
+        }
+
+        bool convertsToExtended(const CoverSource&, std::uint32_t)
+        {
+            return true;
+        }
+
+        // An f80 whose integer bit is set and whose exponent, less 15361, is at most 2045:
+        // f64's normal range. Its fraction is the significand's bits 62 to 11, the
+        // exponent rebiased, and one more where bits 10 to 0 are past the half or at it
+        // with bit 11 set, which carries into the exponent, to the infinity at the top.
+        void expandFromExtended(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const Operand significand = operandOf(source, index, 0, target);
+            const Operand top = operandOf(source, index, 1, target);
+            const std::uint32_t exponent = copied(target, top, index);
+            byImmediate(target, Code::And, HalfWidth, exponent, 0x7FFF, index);
+            byImmediate(target, Code::Sub, HalfWidth, exponent, 15361, index);
+            const std::uint32_t kept = copied(target, significand, index);
+            byImmediate(target, Code::ShiftRight, FullWidth, kept, 11, index);
+            const std::uint32_t rounding = copied(target, virtualOperand(kept, Access::Read), index);
+            byImmediate(target, Code::And, HalfWidth, rounding, 1, index);
+            const std::uint32_t low = copied(target, significand, index);
+            byImmediate(target, Code::And, HalfWidth, low, 0x7FF, index);
+            target.Out.host(codeOf(Code::Add), FullWidth, { virtualOperand(low, Access::ReadWrite), virtualOperand(rounding, Access::Read) }, index);
+            byImmediate(target, Code::Add, FullWidth, low, 0x3FF, index);
+            byImmediate(target, Code::ShiftRight, FullWidth, low, 11, index);
+            // The exponent's field, the integer bit at 52 adding the one it lacks.
+            const std::uint32_t bits = copied(target, virtualOperand(exponent, Access::Read), index);
+            byImmediate(target, Code::ShiftLeft, FullWidth, bits, 52, index);
+            target.Out.host(codeOf(Code::Add), FullWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(kept, Access::Read) }, index);
+            target.Out.host(codeOf(Code::Add), FullWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(low, Access::Read) }, index);
+            const std::uint32_t sign = copied(target, top, index);
+            byImmediate(target, Code::And, HalfWidth, sign, 0x8000, index);
+            byImmediate(target, Code::ShiftLeft, FullWidth, sign, 48, index);
+            target.Out.host(codeOf(Code::Or), FullWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(sign, Access::Read) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read) }, index);
+            // Out of the range where the integer bit is clear.
+            const std::uint32_t integer = copied(target, significand, index);
+            byImmediate(target, Code::ShiftRight, FullWidth, integer, 63, index);
+            byImmediate(target, Code::Xor, HalfWidth, integer, 1, index);
+            byImmediate(target, Code::ShiftLeft, HalfWidth, integer, 12, index);
+            target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(exponent, Access::ReadWrite), virtualOperand(integer, Access::Read) }, index);
+            const std::uint32_t done = target.Out.label();
+            byImmediate(target, Code::Compare, HalfWidth, exponent, 2045, index);
+            target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::BelowEqual), NoWidth, { labelOperand(done) }, index, NoRegister);
+            handleRest(source, index, target, result, done);
+        }
+
+        // A normal f64's: its fraction shifted left 11 with the integer bit set, and its
+        // sign over its exponent rebiased by 15360.
+        void expandToExtended(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = bitsOf(source, index, target);
+            const std::uint32_t field = copied(target, virtualOperand(bits, Access::Read), index);
+            byImmediate(target, Code::ShiftRight, FullWidth, field, 52, index);
+            const std::uint32_t exponent = copied(target, virtualOperand(field, Access::Read), index);
+            byImmediate(target, Code::And, HalfWidth, exponent, 0x7FF, index);
+            const std::uint32_t result = define(source, index, target);
+            if (source.Code.Operations[index].Code == bil::Opcode::ToExtendedLow)
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read), index);
+                byImmediate(target, Code::ShiftLeft, FullWidth, result, 11, index);
+                const std::uint32_t integer = target.Out.add(bil::Type::I64);
+                target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(integer, Access::Write), immediateOperand(std::numeric_limits<std::int64_t>::min()) }, index);
+                target.Out.host(codeOf(Code::Or), FullWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(integer, Access::Read) }, index);
+            }
+            else
+            {
+                target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(exponent, Access::Read), index);
+                byImmediate(target, Code::Add, HalfWidth, result, 15360, index);
+                byImmediate(target, Code::And, HalfWidth, field, 0x800, index);
+                byImmediate(target, Code::ShiftLeft, HalfWidth, field, 4, index);
+                target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(field, Access::Read) }, index);
+            }
+            // Normal: an exponent of 1 to 2046.
+            const std::uint32_t done = target.Out.label();
+            byImmediate(target, Code::Sub, HalfWidth, exponent, 1, index);
+            byImmediate(target, Code::Compare, HalfWidth, exponent, 2045, index);
+            target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::BelowEqual), NoWidth, { labelOperand(done) }, index, NoRegister);
+            handleRest(source, index, target, result, done);
         }
 
         // An i1's complement: its one bit, flipped. Of a value the flags are in, it is in
@@ -4503,6 +4639,8 @@ namespace bjit::lower::amd64
         };
         constexpr Form PopCountFormTable[] = { { "popcnt", OneInstruction, &countsSet, &expandCountSet } };
         constexpr Form LeadingZerosFormTable[] = { { "lzcnt", OneInstruction, &countsLeadingZeros, &expandCountLeadingZeros } };
+        constexpr Form FromExtendedFormTable[] = { { "normal f80 in line", SixInstructions, &convertsFromExtended, &expandFromExtended } };
+        constexpr Form ToExtendedFormTable[] = { { "normal f64 in line", SixInstructions, &convertsToExtended, &expandToExtended } };
         // By a count the block does not have known, where the processor shifts by a
         // register's: the rotates have no such instruction, and are the handler's.
         constexpr Form ShiftLeftFormTable[] = {
@@ -4654,6 +4792,9 @@ namespace bjit::lower::amd64
             at(bil::Opcode::RemSigned) = RemSignedFormTable;
             at(bil::Opcode::PopCount) = PopCountFormTable;
             at(bil::Opcode::LeadingZeros) = LeadingZerosFormTable;
+            at(bil::Opcode::FromExtended) = FromExtendedFormTable;
+            at(bil::Opcode::ToExtendedLow) = ToExtendedFormTable;
+            at(bil::Opcode::ToExtendedHigh) = ToExtendedFormTable;
             at(bil::Opcode::ShiftLeft) = ShiftLeftFormTable;
             at(bil::Opcode::ShiftRight) = ShiftRightFormTable;
             at(bil::Opcode::ShiftRightArithmetic) = ShiftRightArithmeticFormTable;

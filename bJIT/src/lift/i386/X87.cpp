@@ -148,8 +148,7 @@ namespace bjit::lift
     {
         const Value significand = b().load(Type::I64, at, order);
         const Value top = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), order);
-        const Value extended = b().emit(Opcode::UnpackF80, Type::F80, { significand, top });
-        return b().emit(Opcode::FConvert, Type::F64, { extended, constant(16, InitialControl) });
+        return b().emit(Opcode::FromExtended, Type::F64, { significand, top, constant(16, InitialControl) });
     }
 
     void Lifter::storeReal(Value at, Value value, std::uint32_t width, bil::Ordering order, std::uint32_t facts)
@@ -164,9 +163,8 @@ namespace bjit::lift
             break;
         default: {
             // Exact: every f64 is an f80.
-            const Value extended = b().emit(Opcode::FConvert, Type::F80, { value, constant(16, InitialControl) });
-            b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { extended }), order, facts);
-            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::PackF80High, Type::I16, { extended }), order, facts);
+            b().store(at, b().emit(Opcode::ToExtendedLow, Type::I64, { value }), order, facts);
+            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::ToExtendedHigh, Type::I16, { value }), order, facts);
             break;
         }
         }

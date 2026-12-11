@@ -727,22 +727,24 @@ namespace bjit::bil::handlers
             return instruction + 1;
         }
 
-        // An f80 from its parts, and its parts.
-        const Instruction* unpackF80(const Instruction* instruction, Frame& frame) noexcept
+        // Memory's 80-bit format and an f64, of no f80 value: as Float80 converts.
+        const Instruction* fromExtended(const Instruction* instruction, Frame& frame) noexcept
         {
-            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].Low, frame.Values[instruction->Operands[1]].Low & 0xFFFF };
+            const Float80 value{ frame.Values[instruction->Operands[0]].Low, static_cast<std::uint16_t>(frame.Values[instruction->Operands[1]].Low) };
+            const auto mode = static_cast<Rounding>((get<std::uint32_t>(frame, instruction->Operands[2]) >> 10) & 3);
+            frame.Values[instruction->Result] = { Float80::toFloat64(value, mode), 0 };
             return instruction + 1;
         }
 
-        const Instruction* packF80Low(const Instruction* instruction, Frame& frame) noexcept
+        const Instruction* toExtendedLow(const Instruction* instruction, Frame& frame) noexcept
         {
-            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].Low, 0 };
+            frame.Values[instruction->Result] = { Float80::fromFloat64(frame.Values[instruction->Operands[0]].Low).Significand, 0 };
             return instruction + 1;
         }
 
-        const Instruction* packF80High(const Instruction* instruction, Frame& frame) noexcept
+        const Instruction* toExtendedHigh(const Instruction* instruction, Frame& frame) noexcept
         {
-            frame.Values[instruction->Result] = { frame.Values[instruction->Operands[0]].High & 0xFFFF, 0 };
+            frame.Values[instruction->Result] = { Float80::fromFloat64(frame.Values[instruction->Operands[0]].Low).Top, 0 };
             return instruction + 1;
         }
 
@@ -789,7 +791,6 @@ namespace bjit::bil::handlers
         // By the result's type; the operand's width is in Auxiliary.
         table[at(Opcode::IntToFloat)] = floatRow<FromInt>();
         table[at(Opcode::FConvert)] = floatRow<Convert>();
-        table[at(Opcode::UnpackF80)][at(Type::F80)] = &unpackF80;
         // v128s of f32 lanes.
         table[at(Opcode::VFAdd)][at(Type::V128)] = &RoundedBinary<&Float80::add, FAdd>::runLanes;
         table[at(Opcode::VFSub)][at(Type::V128)] = &RoundedBinary<&Float80::subtract, FSub>::runLanes;
@@ -821,7 +822,8 @@ namespace bjit::bil::handlers
         table[at(Opcode::FLog2)][at(Type::F80)] = &unary80<FLog2>;
         table[at(Opcode::FExp2)][at(Type::F80)] = &unary80<FExp2>;
         table[at(Opcode::FAtan2)][at(Type::F80)] = &binaryAsDouble80<FAtan2>;
-        table[at(Opcode::PackF80Low)][at(Type::I64)] = &packF80Low;
-        table[at(Opcode::PackF80High)][at(Type::I16)] = &packF80High;
+        table[at(Opcode::FromExtended)][at(Type::F64)] = &fromExtended;
+        table[at(Opcode::ToExtendedLow)][at(Type::I64)] = &toExtendedLow;
+        table[at(Opcode::ToExtendedHigh)][at(Type::I16)] = &toExtendedHigh;
     }
 }

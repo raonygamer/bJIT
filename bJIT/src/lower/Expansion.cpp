@@ -245,11 +245,9 @@ namespace bjit::lower
             return b.emit(Opcode::Bitcast, Type::F64, { b.select(single, rounded, bits) });
         }
 
-        // The f80s, docs/x87.md: the guest's 80-bit format is memory's alone, made of the
-        // bits an f32 or an f64 has and made into them, and no host computes in it. A
-        // conversion out of an unpackf80, and the packs of a conversion into an f80, are
-        // the integer operations on those bits that Float80's toBinary and fromBinary are,
-        // and the f80 between them is never made.
+        // Memory's 80-bit format, docs/x87.md: fromextended and toextended, whole, as the
+        // integer operations on the bits that Float80's toBinary and fromBinary are. This is
+        // the baseline amd64's forms of them are switched back to.
 
         // An IEEE binary format, by its fraction's and exponent's bits.
         struct BinaryFormat
@@ -435,48 +433,17 @@ namespace bjit::lower
             return { .Significand = significand, .Top = b.convert(Opcode::Truncate, Type::I16, b.binary(Opcode::Or, sign, field)) };
         }
 
-        // Which of code's f80s are never made: an unpackf80 each user of which converts
-        // it, as its operand 0, to an f32 or an f64 by a constant control word, and a
-        // conversion of an f32 or an f64 to an f80 each user of which packs it.
-        // The f80s never made: each one unpacked from memory's bits or converted from an
-        // f32 or f64, every use of which packs its bits or converts it to an f32 or f64 by
-        // a constant environment. Such an f80 is its bits alone, in integer values. Magnum
-        // folds an f80 packed and unpacked again into the f80, so a conversion may meet
-        // either.
-        std::vector<bool> unmadeExtended(const bil::Block& code)
+        // memory's 80-bit format of an f64 and back, by its integer bits alone.
+        Value expandFromExtended(Builder& b, const bil::Operation&, std::span<const Value> operands)
         {
-            const std::size_t count = code.Operations.size();
-            std::vector<bool> candidate(count, false);
-            for (std::uint32_t index = 0; index < count; index++)
-            {
-                const bil::Operation& operation = code.Operations[index];
-                candidate[index] = operation.Code == Opcode::UnpackF80 || (operation.Code == Opcode::FConvert && operation.DataType == Type::F80 && binaryFormatOf(code.Operations[operation.Operands[0]].DataType));
-            }
-            std::vector<bool> refused(count, false);
-            std::vector<bool> used(count, false);
-            for (std::uint32_t index = 0; index < count; index++)
-            {
-                const bil::Operation& operation = code.Operations[index];
-                const std::uint32_t operands = bil::operandCount(operation);
-                for (std::uint32_t i = 0; i < operands; i++)
-                {
-                    const std::uint32_t value = operation.Operands[i];
-                    if (!candidate[value])
-                    {
-                        continue;
-                    }
-                    used[value] = true;
-                    const bool packs = operation.Code == Opcode::PackF80Low || operation.Code == Opcode::PackF80High;
-                    const bool converts = operation.Code == Opcode::FConvert && binaryFormatOf(operation.DataType) && roundingOf(code, operation.Operands[1]);
-                    refused[value] = refused[value] || i != 0 || !(packs || converts);
-                }
-            }
-            std::vector<bool> unmade(count, false);
-            for (std::uint32_t index = 0; index < count; index++)
-            {
-                unmade[index] = candidate[index] && used[index] && !refused[index];
-            }
-            return unmade;
+            const std::uint32_t rounding = *roundingOf(b.block(), operands[2].Index);
+            return fromExtended(b, *binaryFormatOf(Type::F64), operands[0], operands[1], rounding);
+        }
+
+        Value expandToExtended(Builder& b, const bil::Operation& operation, std::span<const Value> operands)
+        {
+            const ExtendedBits bits = toExtended(b, *binaryFormatOf(Type::F64), operands[0]);
+            return operation.Code == Opcode::ToExtendedHigh ? bits.Top : bits.Significand;
         }
 
         Expander expanderOf(const bil::Operation& operation) noexcept
@@ -489,6 +456,14 @@ namespace bjit::lower
             {
                 return &expandPrecision;
             }
+            if (operation.Code == Opcode::FromExtended)
+            {
+                return &expandFromExtended;
+            }
+            if (operation.Code == Opcode::ToExtendedLow || operation.Code == Opcode::ToExtendedHigh)
+            {
+                return &expandToExtended;
+            }
             return nullptr;
         }
     }
@@ -500,17 +475,11 @@ namespace bjit::lower
 
     std::optional<bil::Block> expand(const bil::Block& code, const Host& host, LoweringExpansion expansion)
     {
-        // The f80s never made, and what converts out of them or packs them, on every host.
-        const std::vector<bool> unmade = unmadeExtended(code);
-        const auto extended = [&](std::uint32_t index)
-        {
-            const bil::Operation& operation = code.Operations[index];
-            const bool reads = operation.Code == Opcode::FConvert || operation.Code == Opcode::PackF80Low || operation.Code == Opcode::PackF80High;
-            return unmade[index] || (reads && unmade[operation.Operands[0]]);
-        };
         const auto expanded = [&](std::uint32_t index)
         {
-            if (!expandable(code.Operations[index]))
+            const bil::Operation& operation = code.Operations[index];
+            // memory's 80-bit format by a rounding known here.
+            if (!expandable(operation) || (operation.Code == Opcode::FromExtended && !roundingOf(code, operation.Operands[2])))
             {
                 return false;
             }
@@ -519,7 +488,7 @@ namespace bjit::lower
         bool any = false;
         for (std::uint32_t index = 0; index < code.Operations.size() && !any; index++)
         {
-            any = extended(index) || expanded(index);
+            any = expanded(index);
         }
         if (!any)
         {
@@ -530,43 +499,14 @@ namespace bjit::lower
         bil::Builder builder(out);
         // Where each of code's values is in the copy.
         std::vector<std::uint32_t> moved(code.Operations.size());
-        // The bits of each f80 never made, once something has read them.
-        std::vector<std::optional<ExtendedBits>> bits(code.Operations.size());
-        const auto operandOf = [&](std::uint32_t value, std::uint32_t operand)
-        {
-            return bil::Value{ moved[code.Operations[value].Operands[operand]] };
-        };
         for (std::uint32_t index = 0; index < code.Operations.size(); index++)
         {
             const bil::Operation& operation = code.Operations[index];
-            if (unmade[index])
-            {
-                continue;
-            }
             const std::uint32_t count = bil::operandCount(operation);
             std::array<bil::Value, bil::MaxOperandCount> operands{};
             for (std::uint32_t i = 0; i < count; i++)
             {
                 operands[i] = bil::Value{ moved[operation.Operands[i]] };
-            }
-            if (extended(index))
-            {
-                builder.setSource(operation.Source);
-                const std::uint32_t made = operation.Operands[0];
-                if (!bits[made])
-                {
-                    const bil::Operation& f80 = code.Operations[made];
-                    bits[made] = f80.Code == Opcode::UnpackF80 ? ExtendedBits{ operandOf(made, 0), operandOf(made, 1) } : toExtended(builder, *binaryFormatOf(code.Operations[f80.Operands[0]].DataType), operandOf(made, 0));
-                }
-                if (operation.Code == Opcode::FConvert)
-                {
-                    moved[index] = fromExtended(builder, *binaryFormatOf(operation.DataType), bits[made]->Significand, bits[made]->Top, *roundingOf(code, operation.Operands[1])).Index;
-                }
-                else
-                {
-                    moved[index] = (operation.Code == Opcode::PackF80High ? bits[made]->Top : bits[made]->Significand).Index;
-                }
-                continue;
             }
             if (expanded(index))
             {

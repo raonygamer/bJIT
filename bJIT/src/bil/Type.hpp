@@ -8,8 +8,9 @@ namespace bjit::bil
 {
     // The types of bIL's values. f80 is the x87's extended float: a 64-bit significand with
     // its integer bit explicit and a 15-bit exponent, which a value holds as memory does,
-    // its significand in the low 64 bits and its sign and exponent in the 16 above. Memory
-    // has it as an i64 and an i16, which unpackf80 and packf80lo and packf80hi take apart.
+    // its significand in the low 64 bits and its sign and exponent in the 16 above. Memory's
+    // 80-bit format is no f80 value: fromextended and toextended convert an f64 from and to
+    // its i64 and i16.
     //
     // flags is the status flags an arithmetic operation leaves, as one value: CF, PF, AF,
     // ZF, SF and OF, at the bits EFLAGS has them in (bil/Flags.hpp). Conditions and single

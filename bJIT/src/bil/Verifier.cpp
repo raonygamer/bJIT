@@ -402,14 +402,18 @@ namespace bjit::bil
                     return std::format("{} does not bitcast to {}", typeName(operand(0)), typeName(operation.DataType));
                 }
                 return std::nullopt;
-            case Shape::UnpackF80:
+            case Shape::FromExtended:
                 if (auto problem = expectType(operand(0), Type::I64, "the significand"))
                 {
                     return problem;
                 }
-                return expectType(operand(1), Type::I16, "the sign and exponent");
-            case Shape::PackF80:
-                return expectType(operand(0), Type::F80, "the operand");
+                if (auto problem = expectType(operand(1), Type::I16, "the sign and exponent"))
+                {
+                    return problem;
+                }
+                return expectType(operand(2), Type::I16, "the control word");
+            case Shape::ToExtended:
+                return expectType(operand(0), Type::F64, "the operand");
             case Shape::RoundedVectorUnary:
                 if (auto problem = expectType(operand(0), Type::V128, "the operand"))
                 {

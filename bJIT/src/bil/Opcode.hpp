@@ -192,11 +192,13 @@ namespace bjit::bil
         FConvert,
         // The operand's bits as the result's type, of the same width.
         Bitcast,
-        // The f80 whose significand is the i64 operand 0 and whose sign and exponent are the
-        // i16 operand 1; and the significand and the sign and exponent of an f80.
-        UnpackF80,
-        PackF80Low,
-        PackF80High,
+        // The guest's 80-bit format in memory, of no f80 value (docs/x87.md): the f64 of
+        // the f80 whose significand is the i64 operand 0 and whose sign and exponent are the
+        // i16 operand 1, rounded as the i16 x87 control word operand 2's RC says; and the
+        // significand and the sign and exponent of the f64 operand as an f80, exact.
+        FromExtended,
+        ToExtendedLow,
+        ToExtendedHigh,
         // v128 operations, their lanes as Auxiliary's LaneFormat says.
         VAdd,
         VSub,
@@ -448,8 +450,10 @@ namespace bjit::bil
         IntToFloat,
         FloatConvert,
         Bitcast,
-        UnpackF80,
-        PackF80,
+        // An f80's i64 significand, its i16 sign and exponent, and an i16 control word.
+        FromExtended,
+        // An f64.
+        ToExtended,
         // v128s, lanes in Auxiliary.
         VectorUnary,
         VectorBinary,
@@ -578,9 +582,9 @@ namespace bjit::bil
         { Opcode::IntToFloat, "itof", Shape::IntToFloat, 2, true, false, FloatTypeMask },
         { Opcode::FConvert, "fconvert", Shape::FloatConvert, 2, true, false, FloatTypeMask },
         { Opcode::Bitcast, "bitcast", Shape::Bitcast, 1, true, false, maskOf(Type::I32) | maskOf(Type::I64) | FloatTypeMask },
-        { Opcode::UnpackF80, "unpackf80", Shape::UnpackF80, 2, true, false, maskOf(Type::F80) },
-        { Opcode::PackF80Low, "packf80lo", Shape::PackF80, 1, true, false, maskOf(Type::I64) },
-        { Opcode::PackF80High, "packf80hi", Shape::PackF80, 1, true, false, maskOf(Type::I16) },
+        { Opcode::FromExtended, "fromextended", Shape::FromExtended, 3, true, false, maskOf(Type::F64) },
+        { Opcode::ToExtendedLow, "toextendedlo", Shape::ToExtended, 1, true, false, maskOf(Type::I64) },
+        { Opcode::ToExtendedHigh, "toextendedhi", Shape::ToExtended, 1, true, false, maskOf(Type::I16) },
         { Opcode::VAdd, "vadd", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VSub, "vsub", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },
         { Opcode::VMul, "vmul", Shape::VectorBinary, 2, true, false, maskOf(Type::V128) },

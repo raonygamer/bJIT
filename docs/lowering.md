@@ -854,17 +854,15 @@ zero, tags valid, EMMS) modelled in bIL and produced only where something reads 
 
 ### f80s
 
-An f80 is only where the guest's memory has one: a load of 80 bits unpacks its bits
-(`UnpackF80`) and converts it to an f64, and a store converts the f64, which is exact, and
-packs its bits (`PackF80Low`, `PackF80High`). Both conversions are by the initial control
-word, a constant.
+Memory's 80-bit format is no value of bIL's (docs/x87.md, "The m80 edge"): a load of 80
+bits is `FromExtended` of its i64 and i16, rounded by the initial control word, a
+constant, and a store is `ToExtendedLow` and `ToExtendedHigh` of the f64, exact.
 
-No host computes in the 80-bit format, and emitted code has no x87 or MMX instruction, so
-the expansion (lower/Expansion.cpp, always, on every host) makes both conversions integer
-operations on the bits: `fromExtended` reproduces `Float80::toBinary` (unnormals and
-pseudo-encodings to the indefinite, NaNs quieted, overflow and tiny results by the
-rounding mode), `toExtended` reproduces `Float80::fromBinary`. An f80 left at cover fails
-the lowering; a block whose f80 the expansion cannot take runs on another mode.
+No host computes in the 80-bit format, and emitted code has no x87 or MMX instruction. The
+amd64 forms compute a normal value in line and leave the rest to the operation's handler,
+jumped over; the expansion (lower/Expansion.cpp, in the expanded mode) makes each the
+integer operations on the bits that `Float80::toBinary` and `fromBinary` are, the baseline.
+An f80 at cover fails the lowering.
 
 ### The guest's x87 stack
 

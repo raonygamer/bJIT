@@ -515,19 +515,6 @@ namespace bjit::magnum
             return mask(block, at);
         }
 
-        // unpackf80(packf80lo(x), packf80hi(x)): x, as FRSTOR reads what FNSAVE wrote.
-        std::uint32_t unpack(bil::Block& block, std::uint32_t at)
-        {
-            const Operation& operation = block.Operations[at];
-            const Operation& low = block.Operations[operation.Operands[0]];
-            const Operation& high = block.Operations[operation.Operands[1]];
-            if (low.Code != Opcode::PackF80Low || high.Code != Opcode::PackF80High || low.Operands[0] != high.Operands[0])
-            {
-                return Unchanged;
-            }
-            return low.Operands[0];
-        }
-
         // extractlane(insertlane(v, x, j), k), the lanes of one format: x where j is k, else
         // the lane of v, operand 0 rewritten to it, through every such insertion.
         std::uint32_t extractLane(bil::Block& block, std::uint32_t at)
@@ -666,7 +653,6 @@ namespace bjit::magnum
             { Opcode::ShiftRightArithmetic, unchanging, false },
             { Opcode::Sub, difference, false },
             { Opcode::Sub, borrow, true },
-            { Opcode::UnpackF80, unpack, true },
             { Opcode::ExtractLane, extractLane, true },
             { Opcode::InsertLane, insertLane, true },
             { Opcode::FRoundPrecision, precision, true },

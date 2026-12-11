@@ -1600,8 +1600,8 @@ namespace bjit::tests
             // To nearest, down, up and toward zero; then with results that underflow
             // flushed to zero, and with denormal operands read as zero.
             constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
-            // The f80's unpacking and its two packings, and the f80 made an f64, are
-            // expanded into integer operations on their bits, which forms take.
+            // Memory's 80-bit format has forms of its own: the common values in line, the
+            // rest by the handler, which the tables' edges reach.
             constexpr std::uint32_t Packings = 0;
             // As the lifter converts between an f64 and an f80: by the initial control
             // word, which every f64 is exact in.
@@ -1620,14 +1620,12 @@ namespace bjit::tests
             const bil::Value vector = b.getState(lift::slots::MXCSR);
             const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { value, vector });
             b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-            const bil::Value packed = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, InitialControl) });
-            b.setState(lift::slots::MM, b.emit(bil::Opcode::PackF80Low, bil::Type::I64, { packed }));
-            b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { packed })));
+            b.setState(lift::slots::MM, b.emit(bil::Opcode::ToExtendedLow, bil::Type::I64, { value }));
+            b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::ToExtendedHigh, bil::Type::I16, { value })));
             const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
             b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FConvert, bil::Type::F64, { lane, vector }));
             const bil::Value top = b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX));
-            const bil::Value unpacked = b.emit(bil::Opcode::UnpackF80, bil::Type::F80, { b.getState(lift::slots::MM + 1), top });
-            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FConvert, bil::Type::F64, { unpacked, b.constant(bil::Type::I16, InitialControl) }));
+            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FromExtended, bil::Type::F64, { b.getState(lift::slots::MM + 1), top, b.constant(bil::Type::I16, InitialControl) }));
             b.jump(0x12000);
             BJIT_CHECK(bil::verify(block));
             std::uint32_t failures = 0;
@@ -4488,7 +4486,7 @@ namespace bjit::tests
             }
         });
 
-        const TestCase s_ExtendedExpand("The guest's 80-bit format is made of an f64's bits and made into them by integer operations alone, as Float80 converts", []
+        const TestCase s_ExtendedExpand("Memory's 80-bit format is made of an f64's bits and made into them by integer operations alone, as Float80 converts", []
         {
             namespace slots = lift::slots;
             std::mt19937_64 random(0x80F80);
@@ -4499,7 +4497,7 @@ namespace bjit::tests
             constexpr std::array<std::uint64_t, 10> Doubles = { 0, std::uint64_t{ 1 } << 63, 1, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF, 0x7FF0000000000000, 0x7FF0000000000001, 0x7FF8000000000000, 0xFFF4000000000123 };
             const auto check = [](const bil::Block& block, std::string_view what, auto&& fill)
             {
-                const std::optional<bil::Block> expanded = expand(block, amd64::host(false), LoweringExpansion::Legal);
+                const std::optional<bil::Block> expanded = expand(block, amd64::host(false), LoweringExpansion::All);
                 BJIT_CHECK(expanded);
                 if (!expanded)
                 {
@@ -4552,8 +4550,7 @@ namespace bjit::tests
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
                 bil::Builder b(block);
                 b.setSource(0x1000);
-                const bil::Value extended = b.emit(bil::Opcode::UnpackF80, bil::Type::F80, { wide(b, slots::EBX, slots::ESI), b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(slots::EDI)) });
-                const bil::Value narrowed = b.emit(bil::Opcode::FConvert, bil::Type::F64, { extended, b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
+                const bil::Value narrowed = b.emit(bil::Opcode::FromExtended, bil::Type::F64, { wide(b, slots::EBX, slots::ESI), b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(slots::EDI)), b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
                 split(b, b.emit(bil::Opcode::Bitcast, bil::Type::I64, { narrowed }), slots::EAX, slots::EDX);
                 b.jump(0x2000);
                 check(block, std::format("fconvert.f64 by RC {}", rounding), [&](ThreadContext& context, int run)
@@ -4572,9 +4569,8 @@ namespace bjit::tests
                 bil::Builder b(block);
                 b.setSource(0x1000);
                 const bil::Value value = b.emit(bil::Opcode::Bitcast, bil::Type::F64, { wide(b, slots::EBX, slots::ESI) });
-                const bil::Value extended = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, 0x037F) });
-                split(b, b.emit(bil::Opcode::PackF80Low, bil::Type::I64, { extended }), slots::EAX, slots::EDX);
-                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { extended })));
+                split(b, b.emit(bil::Opcode::ToExtendedLow, bil::Type::I64, { value }), slots::EAX, slots::EDX);
+                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::ToExtendedHigh, bil::Type::I16, { value })));
                 b.jump(0x2000);
                 check(block, "fconvert.f80", [&](ThreadContext& context, int run)
                 {
@@ -4584,18 +4580,18 @@ namespace bjit::tests
                     context.GPR[5] = 0;
                 });
             }
-            // And back, as Magnum leaves an f80 stored and loaded again: an f64 of EBX:ESI
-            // made an f80 and that an f64 in EDX:EAX, by each rounding control, also packed.
+            // And back, as FNSAVE and FRSTOR in one block: an f64 of EBX:ESI made memory's
+            // 80-bit format and that an f64 in EDX:EAX, by each rounding control.
             for (std::uint16_t rounding = 0; rounding < 4; rounding++)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x1000 };
                 bil::Builder b(block);
                 b.setSource(0x1000);
                 const bil::Value value = b.emit(bil::Opcode::Bitcast, bil::Type::F64, { wide(b, slots::EBX, slots::ESI) });
-                const bil::Value extended = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, 0x037F) });
-                const bil::Value narrowed = b.emit(bil::Opcode::FConvert, bil::Type::F64, { extended, b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
+                const bil::Value high = b.emit(bil::Opcode::ToExtendedHigh, bil::Type::I16, { value });
+                const bil::Value narrowed = b.emit(bil::Opcode::FromExtended, bil::Type::F64, { b.emit(bil::Opcode::ToExtendedLow, bil::Type::I64, { value }), high, b.constant(bil::Type::I16, 0x037F | (rounding << 10)) });
                 split(b, b.emit(bil::Opcode::Bitcast, bil::Type::I64, { narrowed }), slots::EAX, slots::EDX);
-                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { extended })));
+                b.setState(slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, high));
                 b.jump(0x2000);
                 check(block, std::format("fconvert.f80, fconvert.f64 by RC {}", rounding), [&](ThreadContext& context, int run)
                 {
