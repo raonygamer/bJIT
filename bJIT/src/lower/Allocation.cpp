@@ -1,6 +1,7 @@
 #include "lower/Allocation.hpp"
 
 #include "lower/Builder.hpp"
+#include "support/Problem.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +16,6 @@ namespace bjit::lower
     namespace
     {
         constexpr std::string_view Stage = "placement";
-
-        using Problem = std::optional<std::string>;
 
         // Of Place::Slot: none yet.
         constexpr std::uint32_t NoSlot = UINT32_MAX;

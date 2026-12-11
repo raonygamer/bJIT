@@ -1,6 +1,7 @@
 #include "lower/Placement.hpp"
 
 #include "lower/Builder.hpp"
+#include "support/Problem.hpp"
 
 #include <array>
 #include <cstddef>
@@ -13,8 +14,6 @@ namespace bjit::lower
     namespace
     {
         constexpr std::string_view Stage = "placement";
-
-        using Problem = std::optional<std::string>;
 
         // Places one block: each instruction of from, by its kind, into to.
         class PlainPlacement

@@ -1,5 +1,7 @@
 #include "bil/Verifier.hpp"
 
+#include "support/Problem.hpp"
+
 #include <bit>
 #include <format>
 #include <optional>
@@ -9,8 +11,6 @@ namespace bjit::bil
 {
     namespace
     {
-        using Problem = std::optional<std::string>;
-
         Problem expectType(Type actual, Type expected, std::string_view what)
         {
             if (actual != expected)

@@ -1,5 +1,7 @@
 #include "lower/Verifier.hpp"
 
+#include "support/Problem.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -12,43 +14,6 @@ namespace bjit::lower
 {
     namespace
     {
-        // Why the rule last found broken on the thread is: kept here, so that a check
-        // that finds none returns a flag alone, in a register.
-        std::string& reason()
-        {
-            thread_local std::string s_Reason;
-            return s_Reason;
-        }
-
-        // A rule a check finds broken, if it finds one, said in reason.
-        class Problem
-        {
-        public:
-            Problem(std::nullopt_t) noexcept
-            {
-            }
-
-            Problem(std::string text) :
-                m_Found(true)
-            {
-                reason() = std::move(text);
-            }
-
-            Problem(const char* text) :
-                m_Found(true)
-            {
-                reason() = text;
-            }
-
-            explicit operator bool() const noexcept
-            {
-                return m_Found;
-            }
-
-        private:
-            bool m_Found = false;
-        };
-
         // A host instruction's name, as nameOf gives it, made only where a problem is
         // written of it.
         struct InstructionName
@@ -894,7 +859,7 @@ namespace bjit::lower
             }
             if (problem)
             {
-                return std::unexpected(Violation{ .Instruction = index, .Reason = std::move(reason()) });
+                return std::unexpected(Violation{ .Instruction = index, .Reason = std::move(*problem) });
             }
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {

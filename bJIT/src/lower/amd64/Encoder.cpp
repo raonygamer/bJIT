@@ -7,6 +7,7 @@
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "memory/WriteWatch.hpp"
+#include "support/Problem.hpp"
 #include "translate/BlockLinker.hpp"
 
 #include <bjit/Recompiler.hpp>
@@ -28,8 +29,6 @@ namespace bjit::lower::amd64
     namespace
     {
         using namespace asmjit;
-
-        using Problem = std::optional<std::string>;
 
         constexpr std::int32_t FrameAlignment = 16;
         constexpr std::int32_t PageSize = 4096;
