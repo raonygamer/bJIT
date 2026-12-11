@@ -18,16 +18,19 @@ namespace bjit::lift
         const ZydisMnemonic mnemonic = instruction().mnemonic;
         const std::uint32_t width = instruction().operand_width;
         const auto repeat = instruction().attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE);
-        // ESI's segment may be overridden; EDI's is ES, flat.
-        Value sourceBase = constant(32, 0);
+        // ESI's segment may be overridden, to FS; EDI's is ES, flat. Where the source's
+        // is flat too, its address is ESI's alone.
+        bool overridden = false;
         for (std::uint8_t i = 0; i < instruction().operand_count; i++)
         {
             const ZydisDecodedOperand& memory = operand(i);
-            if (memory.type == ZYDIS_OPERAND_TYPE_MEMORY && memory.mem.base == ZYDIS_REGISTER_ESI && memory.mem.segment == ZYDIS_REGISTER_FS)
-            {
-                sourceBase = b().getState(slots::KPCR);
-            }
+            overridden = overridden || (memory.type == ZYDIS_OPERAND_TYPE_MEMORY && memory.mem.base == ZYDIS_REGISTER_ESI && memory.mem.segment == ZYDIS_REGISTER_FS);
         }
+        const auto sourceAddress = [&]
+        {
+            const Value index = b().getState(slots::ESI);
+            return overridden ? b().binary(Opcode::Add, index, b().getState(slots::KPCR)) : index;
+        };
         const bool moves = mnemonic == ZYDIS_MNEMONIC_MOVSB || mnemonic == ZYDIS_MNEMONIC_MOVSW || mnemonic == ZYDIS_MNEMONIC_MOVSD;
         const bool fills = mnemonic == ZYDIS_MNEMONIC_STOSB || mnemonic == ZYDIS_MNEMONIC_STOSW || mnemonic == ZYDIS_MNEMONIC_STOSD;
         if (repeat != 0 && (moves || fills))
@@ -38,7 +41,7 @@ namespace bjit::lift
             const Value count = b().select(b().getState(slots::DF), b().unary(Opcode::Neg, wide), wide);
             if (moves)
             {
-                b().copyMemory(typeOfWidth(width), b().getState(slots::EDI), b().binary(Opcode::Add, b().getState(slots::ESI), sourceBase), count, bil::Ordering::Shared);
+                b().copyMemory(typeOfWidth(width), b().getState(slots::EDI), sourceAddress(), count, bil::Ordering::Shared);
             }
             else
             {
@@ -64,7 +67,7 @@ namespace bjit::lift
         };
         const auto sourceElement = [&]
         {
-            return b().load(typeOfWidth(width), b().binary(Opcode::Add, b().getState(slots::ESI), sourceBase), bil::Ordering::Shared);
+            return b().load(typeOfWidth(width), sourceAddress(), bil::Ordering::Shared);
         };
         const auto compare = [&](Value left, Value right)
         {
