@@ -1,7 +1,6 @@
 #include "lower/Demand.hpp"
 
 #include "lower/Form.hpp"
-#include "lower/StackCover.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -503,19 +502,11 @@ namespace bjit::lower
             }
         }
 
-        // Whether value is one of the host's stack's, with a role in its cover.
-        bool ofStack(const CoverSource& source, std::uint32_t value)
-        {
-            return source.Stack != nullptr && source.Stack->Of[value] != NoStackRole;
-        }
-
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
         // access's folded address reading what it folds to, an operand its form takes
-        // as an immediate read by none. An operation in place on the host's stack keeps
-        // its role, and reads every operand of the stack's; one its form does not read
-        // that is none of the stack's, such as a rounding control the host's own holds,
-        // it does not.
+        // as an immediate read by none, or one it does not read, such as a rounding
+        // control the host's own holds.
         void foldUnread(const CoverSource& source, std::span<const Form* const> chosen, bool immediates, Demand& demanded)
         {
             const std::size_t count = source.Code.Operations.size();
@@ -525,12 +516,11 @@ namespace bjit::lower
                 const bil::Operation& operation = source.Code.Operations[index];
                 const Form& form = *chosen[index];
                 const bil::Effects effects = static_cast<bil::Effects>(bil::effects(operation.Code) & ~static_cast<bil::Effects>(bil::Effect::ReadsState));
-                const bool kept = form.InPlace || (source.Stack != nullptr && source.Stack->Of[index] != NoStackRole);
                 if (demanded.Folded[index])
                 {
                     continue;
                 }
-                if (!read[index] && !kept && effects == 0 && bil::info(operation.Code).HasResult)
+                if (!read[index] && effects == 0 && bil::info(operation.Code).HasResult)
                 {
                     demanded.Folded[index] = true;
                     continue;
@@ -550,10 +540,10 @@ namespace bjit::lower
                     continue;
                 }
                 const std::uint32_t operands = bil::operandCount(operation);
-                const std::uint8_t immediate = immediates && !kept && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
+                const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
                 for (std::uint32_t operand = 0; operand < operands; operand++)
                 {
-                    if ((immediate & (1u << operand)) != 0 || ((form.Unread & (1u << operand)) != 0 && (!kept || !ofStack(source, operation.Operands[operand]))))
+                    if ((immediate & (1u << operand)) != 0 || (form.Unread & (1u << operand)) != 0)
                     {
                         continue;
                     }
@@ -608,29 +598,6 @@ namespace bjit::lower
             });
         }
 
-        // Of Form::FoldsMadeLoad: the load the push's value, in place on the host's stack,
-        // is made of, at that value's operation.
-        void foldMadeLoad(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t index, Demand& demanded)
-        {
-            const std::vector<bil::Operation>& operations = source.Code.Operations;
-            const std::uint32_t made = operations[index].Operands[0];
-            if (bil::operandCount(operations[made]) == 0 || uses[made] != 1 || !chosen[made]->InPlace)
-            {
-                return;
-            }
-            const std::uint32_t load = operations[made].Operands[0];
-            const bil::Operation& loaded = operations[load];
-            if (loaded.Code != bil::Opcode::Load || !chosen[load]->FoldsAddress || uses[load] != 1 || loaded.Source != operations[index].Source || demanded.Folded[load])
-            {
-                return;
-            }
-            if (aloneBetween(operations, load, index))
-            {
-                demanded.Loads[made] = load;
-                demanded.Folded[load] = true;
-            }
-        }
-
         // Demand::Loads: each load a form takes as its memory operand.
         void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
         {
@@ -653,37 +620,6 @@ namespace bjit::lower
                         demanded.Folded[load] = true;
                         break;
                     }
-                }
-                if (chosen[index]->FoldsMadeLoad)
-                {
-                    foldMadeLoad(source, chosen, uses, index, demanded);
-                }
-            }
-        }
-
-        // Demand::Stores: each narrowing of the x87 top a store takes.
-        void foldTops(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, Demand& demanded)
-        {
-            const std::vector<bil::Operation>& operations = source.Code.Operations;
-            for (std::uint32_t index = 0; index < operations.size(); index++)
-            {
-                const bil::Operation& operation = operations[index];
-                if (!chosen[index]->FoldsTop)
-                {
-                    continue;
-                }
-                const std::uint32_t narrowed = operation.Operands[1];
-                if (uses[narrowed] != 1 || operations[narrowed].Source != operation.Source || !chosen[narrowed]->InPlace)
-                {
-                    continue;
-                }
-                const bool alone = aloneBetween(operations, narrowed, index) && std::ranges::none_of(std::views::iota(narrowed + 1, index), [&](std::uint32_t between)
-                {
-                    return ofStack(source, between);
-                });
-                if (alone)
-                {
-                    demanded.Stores[narrowed] = index;
                 }
             }
         }
@@ -719,7 +655,7 @@ namespace bjit::lower
     Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Stores = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
+        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }) };
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -744,7 +680,6 @@ namespace bjit::lower
                 }
             }
             foldLoads(source, chosen, uses, demanded);
-            foldTops(source, chosen, uses, demanded);
             for (std::size_t index = 0; index < count; index++)
             {
                 const Form& form = *chosen[index];
@@ -794,7 +729,7 @@ namespace bjit::lower
             for (std::uint32_t operand = 0; operand < operands; operand++)
             {
                 std::uint32_t value = operation.Operands[operand];
-                if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index] || demanded.Stores[value] == index)
+                if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
                     continue;
                 }
@@ -811,7 +746,7 @@ namespace bjit::lower
                         demanded.Registered[demanded.Addresses[index].Added] = true;
                     }
                 }
-                if (!plain && (form.Unread & (1u << operand)) != 0 && (!form.InPlace || !ofStack(source, operation.Operands[operand])))
+                if (!plain && (form.Unread & (1u << operand)) != 0)
                 {
                     continue;
                 }

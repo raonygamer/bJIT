@@ -4,7 +4,6 @@
 #include "lower/Builder.hpp"
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
-#include "lower/amd64/StackKeeping.hpp"
 
 #include <algorithm>
 #include <array>
@@ -468,15 +467,11 @@ namespace bjit::lower::amd64
         }
     }
 
-    void stack(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext)
+    void stack(Block& block, std::uint32_t& slots, bool exchangedInContext)
     {
         EntryExchange(block, slots, exchangedInContext).run();
         // A block of no x87 values has nothing to stack, and the stack empty throughout.
         if (std::ranges::none_of(block.Instructions, &PlainStacking::expands))
-        {
-            return;
-        }
-        if (kept && keepOnStack(block, slots))
         {
             return;
         }

@@ -72,11 +72,6 @@ namespace bjit
         SurveyedTime Time;
         std::vector<SurveyedOperation> Operations;
         std::vector<SurveyedHostInstruction> HostInstructions;
-        // Where it has the guest's x87 stack: "context", "passed", "stored" or "resident".
-        std::string_view Residence;
-        // Where it touches the stack and it is not resident: the operation that kept it
-        // from that, as bIL prints it, and why.
-        std::string Refusal;
         // Whether a form it took has the vendor's results in their last bits.
         bool Vendor = false;
         // Its host code, from where indirect branches enter it.

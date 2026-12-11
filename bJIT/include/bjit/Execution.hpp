@@ -88,9 +88,8 @@ namespace bjit
 
     // How many checked runs of blocks, in the whole process, left state or memory that
     // differed from the reference's: but those of blocks whose code computes with an
-    // instruction of the host's whose result is the vendor's in its last bits, as the
-    // x87's transcendentals are (LoweringOptimization::Transcendentals), which
-    // coherenceVendorDifferences counts. Both are logged.
+    // instruction of the host's whose result is the vendor's in its last bits, as an
+    // estimate's is, which coherenceVendorDifferences counts. Both are logged.
     BJIT_API std::uint64_t coherenceDifferences() noexcept;
     BJIT_API std::uint64_t coherenceVendorDifferences() noexcept;
 
@@ -176,32 +175,17 @@ namespace bjit
         // instruction that computed the value it is of. Without it, each is computed by
         // instructions of its own.
         Fused = 1u << 11,
-        // An x87 value kept on the host's x87 stack from the instruction that makes it to
-        // those that read it. Without it, every value is loaded from the frame and stored
-        // to it around each instruction.
-        Stack = 1u << 12,
-        // The guest's x87 stack kept in the host's between blocks: its top the host's,
-        // its registers the host's of the same numbers. The stubs carry it between the
-        // context and the host, and a block that touches it stores it to the context
-        // first and loads it where it goes on to another. Without it, the stack is in
-        // the context at every edge, and the host's is empty there.
-        Resident = 1u << 13,
-        // With Resident, a block whose operations of the guest's x87 stack each have an
-        // instruction of the host's that does it where the entries are computes on the
-        // host's stack in place, and stores nothing. Without it, every block that
-        // touches the stack stores it.
-        InPlace = 1u << 14,
         // The guest's status flags moved from the host's flags to a register and back
         // by LAHF and SAHF, with SETO and an addition for the overflow flag, where the
         // flags must be kept whole: a fraction of PUSHFQ's and POPFQ's time. Without
         // it, by PUSHFQ and POPFQ.
-        Status = 1u << 15,
+        Status = 1u << 12,
         // A guest call a call of the host's, and its return the host's return, which
         // the processor predicts: the return comes back to the code after the call,
         // where the translation goes on as the direct translator's does, the bIL block
         // after the call lowered too, its code right there. Without it, a call is a
         // linked jump, and a return finds its block as any computed address's is found.
-        Calls = 1u << 16,
+        Calls = 1u << 13,
         // A fault stops its thread with the guest's state as it is found: where the
         // status flags the context has are stale there, they become the host's flags as
         // the access found them, so no access needs the guest's own standing, nor the
@@ -212,72 +196,65 @@ namespace bjit
         // dead may hold another the block computes (Borrowed). Without it, an access has the
         // status standing in the host's flags, restored where needed, and every home the
         // guest's value there.
-        Found = 1u << 17,
+        Found = 1u << 14,
         // An access's address, a register plus constants or a register shifted left by
         // 1 to 3 bits plus constants, folded into its addressing, which wraps at 4 GB as
         // the guest's: one instruction. Not with based guest addressing, whose base is
         // the address's 64-bit part. Without it, the address is computed first.
-        Addresses = 1u << 18,
+        Addresses = 1u << 15,
         // Write marks as the direct translator makes them: none for stores through the
         // guest's stack pointer, as the stack is not tracked; stores at constants from
         // one value within a page marked once, after the last of them; and the map's
         // address, whose low half is the page shift, kept in the register the direct
         // translator keeps it in, or where the host keeps none, loaded once in a block.
         // Without it, every store marks, loading both.
-        Marks = 1u << 19,
+        Marks = 1u << 16,
         // Of Addresses: an addition of two values under the constants, one of them
         // shifted left by 1 to 3 bits or neither, folded too, [ebx+ecx*4+8] one memory
         // operand. Without it, the addition is computed first.
-        Indexed = 1u << 20,
+        Indexed = 1u << 17,
         // Of Addresses: a constant address below 2 GB, with the constants added to it,
         // the access's memory operand alone, no register holding it. Without it, the
         // address is a register's.
-        Absolute = 1u << 21,
+        Absolute = 1u << 18,
         // A frame on the host's stack only for a block that puts something in it: spill
         // slots, calls of handlers, exits as recorded; a value moved between the x87 and
         // another register goes through the thread's context. Without it, every block
         // makes one, and such a value goes through a slot of it.
-        Frames = 1u << 22,
+        Frames = 1u << 19,
         // An x87 entry computed with the top, the top dropped right after, the x87's
         // popping form: fmulp st(i), st0. Without it, the computation and fstp st0.
-        Popped = 1u << 23,
-        // With InPlace, the x87's transcendentals computed on the host's stack by the
-        // host's own instructions, fsin, fcos, fsincos, fptan, f2xm1, fyl2x, fyl2xp1 and
-        // fpatan, as the guest's code does them: their last bits are the vendor's, not
-        // the interpreter's, and the coherence check counts what differs in such a block
-        // apart. Without it, the interpreter's handlers compute them, and a block with
-        // one stores the stack.
-        Transcendentals = 1u << 24,
+        Popped = 1u << 20,
         // A fault's landing where guest state is at the access as at a linked exit: no
         // code of the block's, the fault handler having the thread go on at the stubs'
         // exit, which stores it, as a directly translated block's fault does. Without
         // it, each such landing is the block's own code that stores it.
-        Landings = 1u << 25,
+        Landings = 1u << 21,
         // A value in a home rather than a temporary, where the home's guest value is
         // needed by nothing over the value's life, nothing else names the home then, and
         // no value made then ends in it: the direct translator's scratch registers are
         // so the guest's own, whose instructions the host encodes shorter. Without it,
         // a value is in a home only where it ends there.
-        Borrowed = 1u << 26,
+        Borrowed = 1u << 22,
         // The guest's status flags left unspecified where a block leaves for code that
         // writes them all before it reads one, as the direct translator decides it there:
         // what computes them only for that way out is not translated, and the way out
         // keeps none. Each such block is invalidated with the code it was decided by.
         // Without it, every way out keeps the flags the block left.
-        ExitFlags = 1u << 27,
+        ExitFlags = 1u << 23,
         // A spilled value that one instruction made of a constant alone made again where
         // it is read, rather than stored and loaded: the constant is no slot's. Without
         // it, every spilled value is stored.
-        Remade = 1u << 28,
+        Remade = 1u << 24,
         // A copy between general registers of a value of 32 bits or fewer of those bits
         // alone, which the host encodes shorter, as the direct translator does: the
         // rest is zero either way. Without it, a copy is of the register whole.
-        Narrowed = 1u << 29,
+        Narrowed = 1u << 25,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

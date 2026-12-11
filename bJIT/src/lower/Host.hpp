@@ -3,7 +3,6 @@
 #include "bil/Block.hpp"
 #include "lower/Block.hpp"
 #include "lower/Builder.hpp"
-#include "lower/StackCover.hpp"
 
 #include <array>
 #include <cstdint>
@@ -184,25 +183,13 @@ namespace bjit::lower
         std::uint8_t (*Opposite)(std::uint8_t condition) = nullptr;
         // How the instructions of x87 values become the host's, in a placed block, where
         // each value is a spill slot: every such instruction of the block's is replaced
-        // by those of the host's x87 stack. Plain, the stack is empty before each and
-        // after; kept, a value stays on it from the instruction that makes it to those
-        // that read it, and is in its slot only where something reads it there or the
-        // stack must be empty. The block has slots spill slots, and one more after for
-        // each this adds, which hold nothing between two instructions. None where the
-        // host has no instruction of x87 values.
-        void (*Stack)(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext) = nullptr;
+        // by those of the host's x87 stack, which is empty before each and after. The
+        // block has slots spill slots, and one more after for each this adds, which hold
+        // nothing between two instructions. None where the host has no instruction of x87
+        // values.
+        void (*Stack)(Block& block, std::uint32_t& slots, bool exchangedInContext) = nullptr;
         // How many registers the host's x87 stack has.
         std::uint8_t StackDepth = 0;
-        // Which of a bIL block's operations the host does in place on its own stack,
-        // where it has the guest's there, a home of RegisterClass::FloatStack: the role
-        // of each, where every operation that names the guest's stack or computes with
-        // its values has one, and else the first that has none. By the block alone, and
-        // its markers, for what a hook or a watch may change between two operations. An
-        // operation with a role is covered by a form that is in place, Form::InPlace.
-        // Transcendentals have roles only where transcendentals says, by the host's own
-        // instructions, whose results are the vendor's: LoweringOptimization's. None where
-        // the host has no such home.
-        std::expected<StackCover, StackRefusal> (*CoverStack)(const bil::Block& code, std::span<const Marker> markers, bool transcendentals) = nullptr;
         // For each register class, the registers an instruction's operands are in while it
         // runs where their virtual registers are in spill slots, in the operands' order:
         // none of them holds anything between two instructions.

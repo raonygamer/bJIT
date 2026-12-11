@@ -88,16 +88,9 @@ namespace bjit::lower
                 storeStatus(source, target, index);
             }
             const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
-            // A part that is moved is the host's floating-point stack, which no handler
-            // touches: bJIT's code is built without the x87 (see its CMakeLists), and the
-            // library functions it calls use none. It is in the context only for one that
-            // names its slots, and stays where it is through the others, a fault in guest
-            // memory among them, which leaves it in the host's as FloatStackHome says.
-            const bil::SlotArray* stack = stackOf(source.Code, host);
-            const bool floats = stack != nullptr && namesStack(operation, *stack);
             const auto leaves = [&](std::size_t part)
             {
-                return (edge.Moved[part] ? floats : effects != 0 || edge.Changed[part]) || (controls && isControl(host.Homes[part].Register));
+                return effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register));
             };
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {
@@ -139,50 +132,24 @@ namespace bjit::lower
             }
         }
 
-        // Whether the operation at index has a role on the host's stack: only a form
-        // that is in place takes it then, and such a form takes no other.
-        bool isOnStack(const CoverSource& source, std::uint32_t index)
-        {
-            return source.Stack != nullptr && source.Stack->Of[index] != NoStackRole;
-        }
-
         // The cheapest of its opcode's forms that takes the operation at index, or else the
-        // generic form. Of an operation on the host's stack, the cheapest that is in
-        // place, or none: its handler would find the stack in the context.
+        // generic form.
         const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms)
         {
-            const bool placed = isOnStack(source, index);
             const Form* chosen = nullptr;
             for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
-                if (form.InPlace == placed && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
+                if ((chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
                     chosen = &form;
                 }
             }
-            if (chosen == nullptr && !placed && GenericForm.Matches(source, index))
+            if (chosen == nullptr && GenericForm.Matches(source, index))
             {
                 chosen = &GenericForm;
             }
             return chosen;
         }
-    }
-
-    bool takesInPlace(const CoverSource& given, const StackCover& cover, const FormTable& forms)
-    {
-        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = &cover };
-        if (cover.Of.size() != source.Code.Operations.size())
-        {
-            return false;
-        }
-        for (std::uint32_t index = 0; index < cover.Of.size(); index++)
-        {
-            if (isOnStack(source, index) && choose(source, index, forms) == nullptr)
-            {
-                return false;
-            }
-        }
-        return true;
     }
 
     const Form FoldedForm{ .Name = "folded into an address", .Cost = 0, .Matches = nullptr, .Expand = nullptr };
@@ -589,15 +556,11 @@ namespace bjit::lower
         // two operations.
         thread_local ControlReach s_Controls;
         s_Controls.find(given.Code, given.Target, markers);
-        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers, .Stack = given.Stack, .Controls = &s_Controls };
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers, .Controls = &s_Controls };
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
         {
             return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations prepared, of {}", source.Prepared.Instructions.size(), count) });
-        }
-        if (source.Stack != nullptr && source.Stack->Of.size() != count)
-        {
-            return std::unexpected(Failure{ .Stage = "cover", .Operation = NoOperation, .Form = {}, .Reason = std::format("{} operations have a role on the stack, of {}", source.Stack->Of.size(), count) });
         }
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {}, .Vendor = false, .Forms = {} };
         Builder out(covered.Code);

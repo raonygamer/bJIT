@@ -82,9 +82,9 @@ namespace bjit::tests
         }
     }
 
-    std::optional<BothWays::Edge> BothWays::makeEdge(EdgeStack stack)
+    std::optional<BothWays::Edge> BothWays::makeEdge()
     {
-        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Status, stack);
+        auto stubs = ExecutionStubTable::create(m_Runtime, GuestSpace::base(), &neverRuns, &neverRuns, EdgeFlags::Status);
         BJIT_CHECK(stubs);
         if (!stubs)
         {
@@ -94,8 +94,7 @@ namespace bjit::tests
     }
 
     BothWays::BothWays() :
-        m_Kept(makeEdge(EdgeStack::Kept)),
-        m_Carried(makeEdge(EdgeStack::Carried))
+        m_Edge(makeEdge())
     {
     }
 
@@ -106,7 +105,7 @@ namespace bjit::tests
 
     std::optional<std::string> BothWays::difference(const bil::Block& code, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic)
     {
-        if (!m_Kept || !m_Carried)
+        if (!m_Edge)
         {
             return "no execution stubs";
         }
@@ -143,7 +142,7 @@ namespace bjit::tests
     {
         const ThreadContext& interpreted = reference.State;
         const Left& interpretedLeft = reference.Observed;
-        const Edge& edge = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0 ? *m_Carried : *m_Kept;
+        const Edge& edge = *m_Edge;
         const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
         const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, LoweringCheck::EveryStage, false);
@@ -164,7 +163,7 @@ namespace bjit::tests
         };
         // As the translator gives the encoder its environment, but for ReturnFlagsDead: a
         // block alone has no call's return after it.
-        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
+        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
         amd64::Encoding encoding;
         if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {
@@ -182,8 +181,6 @@ namespace bjit::tests
         lowered.IndirectTable = reinterpret_cast<std::uint64_t>(edge.Table.data());
         lowered.IndirectMiss = reinterpret_cast<std::uint64_t>(stubs.missAddress());
         stubs.enter(lowered);
-        // As the dispatcher does before anything but the next block.
-        stubs.homeStack(lowered);
         m_Runtime._release(host);
         const Left loweredLeft = m_Left ? m_Left() : Left{};
 

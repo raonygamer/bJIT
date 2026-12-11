@@ -68,7 +68,7 @@ For an embedder or a mod that changes the guest's own behaviour, the Recompiler'
 **Instruction hooks** run host code before a guest instruction, every time a thread reaches it.
 
 - They can read and change the guest's registers, flags and XMM registers, skip the instruction or go on elsewhere, and call guest functions.
-- The translation jumps to a stub that saves the guest's state, runs the hooks on the host's stack and goes back into the translated code. Hooks and bound functions declare what they do with the x87 (`HostTraits::X87`): by default the guest's x87 state is set aside raw around them, so that any host code is safe; code that leaves the x87 alone can say so and skip that, and code that reads the guest's x87 state finds it in the context.
+- The translation jumps to a stub that saves the guest's state, runs the hooks on the host's stack and goes back into the translated code. Host code may use the host's x87 freely: translated code keeps none of the guest's state there, and code that reads the guest's x87 state finds it in the context.
 
 **Function hooks** replace a guest function.
 

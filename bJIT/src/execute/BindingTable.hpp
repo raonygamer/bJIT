@@ -19,7 +19,6 @@ namespace bjit
         CallingConvention Convention;
         // Stack arguments the callee removes; ignored for cdecl.
         std::uint32_t ArgumentCount;
-        HostTraits Traits = {};
     };
 
     // The host functions at one guest address, the first bound and the hooks over it in the

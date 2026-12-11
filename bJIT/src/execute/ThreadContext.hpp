@@ -15,18 +15,6 @@ namespace bjit
         ReadTimeStampCounter
     };
 
-    // Where the guest's x87 stack is while translated code that carries it in the host's
-    // (EdgeStack::Carried) does not run: in the context's FPR, FPUTop and FPUTags, or still
-    // in the host's own, as at that code's edges. The stubs' thunks keep it. Aside: in the
-    // image the dispatcher set the host's state aside in, for host code that may use the
-    // x87, as the stubs never find it.
-    enum class StackHome : std::uint8_t
-    {
-        Context,
-        Host,
-        Aside
-    };
-
     // The state of one guest thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on amd64
     // and X27 on aarch64, so its layout is part of their ABI. EFLAGS is in the i386's form also
@@ -66,7 +54,8 @@ namespace bjit
         // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         // abridged tag byte has them.
         std::uint8_t FPUTags;
-        StackHome FloatStackHome;
+        // The host's x87 control word as the enter stub found it, which lowered code's x87
+        // instructions of f80s load back where they leave the guest's in the host's.
         std::uint16_t HostFPUControl;
         ServiceRequest Service;
         // The guest's FS base: this thread's KPCR.
@@ -107,9 +96,6 @@ namespace bjit
         // aarch64's only, whose translated code keeps the guest's MMX and x87 state apart from
         // the host's. MM0 to MM7.
         std::uint64_t MM[8];
-        // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
-        // FPR[(FPUTop + i) % 8].
-        alignas(16) std::uint8_t FPR[8][16];
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
@@ -119,5 +105,5 @@ namespace bjit
     static_assert(offsetof(ThreadContext, ST0) == 0x38 && offsetof(ThreadContext, HostMXCSR) == 0x7C && offsetof(ThreadContext, DoubleFPR) == 0x80);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
-    static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, FPR) % 16 == 0);
+    static_assert(offsetof(ThreadContext, MM) % 8 == 0);
 }

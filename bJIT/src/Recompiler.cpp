@@ -102,7 +102,7 @@ namespace bjit
         std::atomic<LoweringCheck> s_LoweringCheck = LoweringCheck::Result;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 30> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals", "landings", "borrowed", "exitflags", "remade", "narrowed" };
+        constexpr std::array<std::string_view, 26> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "landings", "borrowed", "exitflags", "remade", "narrowed" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
@@ -271,11 +271,9 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
-        // Lowered code has the guest's status flags in the host's at its edges, and its x87
-        // stack in the host's where the lowering keeps it there.
+        // Lowered code has the guest's status flags in the host's at its edges.
         const LoweringOptimizations optimizations = loweringOptimizations();
-        const bool resident = mode == ExecutionMode::Lowered && (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Status : EdgeFlags::Host, resident ? EdgeStack::Carried : EdgeStack::Kept);
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Status : EdgeFlags::Host);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -288,7 +286,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion(), loweringCheck());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based(), optimizations, loweringExpansion(), loweringCheck());
         if (Cache.describing())
         {
             describeCode();
@@ -436,10 +434,10 @@ namespace bjit
         return state.Threads.wait();
     }
 
-    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
+    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         State& state = *m_State;
-        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
+        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
         state.Links.forget(removed);
@@ -462,7 +460,7 @@ namespace bjit
         return {};
     }
 
-    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
+    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         if (auto valid = checkOrdinal(ordinal); !valid)
         {
@@ -473,7 +471,7 @@ namespace bjit
         {
             static_cast<void>(m_State->setThunks(ordinal, s_KernelThunkBase | ordinal));
         }
-        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount, traits);
+        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
         return {};
     }
 

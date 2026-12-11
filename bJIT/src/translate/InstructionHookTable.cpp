@@ -6,13 +6,13 @@
 
 namespace bjit
 {
-    void InstructionHookTable::add(Address address, HookID id, InstructionHook hook, HostTraits traits)
+    void InstructionHookTable::add(Address address, HookID id, InstructionHook hook)
     {
         std::scoped_lock lock(m_Mutex);
         const InstructionHook& stored = *m_Hooks.emplace_back(std::make_unique<InstructionHook>(std::move(hook)));
         const InstructionHookSet* current = m_Index.find(address);
         std::vector<InstructionHookSet::Entry> hooks = current ? current->Hooks : std::vector<InstructionHookSet::Entry>{};
-        hooks.push_back({ id, &stored, traits });
+        hooks.push_back({ id, &stored });
         publish(address, std::move(hooks));
     }
 
@@ -63,12 +63,7 @@ namespace bjit
             m_Index.erase(address);
             return;
         }
-        X87Use use = X87Use::Leaves;
-        for (const InstructionHookSet::Entry& entry : hooks)
-        {
-            use = std::max(use, entry.Traits.X87);
-        }
-        const InstructionHookSet& set = *m_Sets.emplace_back(std::make_unique<InstructionHookSet>(InstructionHookSet{ address, std::move(hooks), use }));
+        const InstructionHookSet& set = *m_Sets.emplace_back(std::make_unique<InstructionHookSet>(InstructionHookSet{ address, std::move(hooks) }));
         if (!m_Index.replace(set))
         {
             m_Index.insert(set);

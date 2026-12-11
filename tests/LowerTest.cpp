@@ -128,24 +128,16 @@ namespace bjit::tests
             }
         };
 
-        // Whether the stubs carry the home's part in its register, as the boundary the
-        // tests here cover by has it: every home's but the x87 stack's, which is in the
-        // context at every edge without LoweringOptimization::Resident.
-        bool isCarried(const Home& home)
-        {
-            return home.Register.Class != RegisterClass::FloatStack;
-        }
-
+        // The homes the stubs carry in their registers, as the boundary the tests here
+        // cover by has it: every one.
         std::size_t carriedHomes(const Host& host)
         {
-            return static_cast<std::size_t>(std::ranges::count_if(host.Homes, isCarried));
+            return host.Homes.size();
         }
 
         // Every optimization the process starts with but Homes: what the texts here
         // expect of a block's edges is the plain boundary's copies.
-        // Without Resident and InPlace too: the plain boundary has the x87 stack in the
-        // context.
-        constexpr LoweringOptimizations PlainBoundary = DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
+        constexpr LoweringOptimizations PlainBoundary = DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Homes) & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transitions);
         // And without Registers too: what the texts expect of a placed block is the plain
         // placement's slots. AllocationTest has what Allocation leaves.
         constexpr LoweringOptimizations PlainPlaced = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::Registers);
@@ -894,10 +886,6 @@ namespace bjit::tests
             for (std::size_t i = host.Homes.size(); i-- > 0;)
             {
                 const Home& home = host.Homes[i];
-                if (!isCarried(home))
-                {
-                    continue;
-                }
                 text += std::format("  copy {}, [r15{:+#x}]:{}\n", host.RegisterName(home.Register), static_cast<std::int32_t>(home.Offset), home.Size);
             }
             return text;
@@ -1082,7 +1070,7 @@ namespace bjit::tests
                 const auto unstacked = verify(*placed, host, BlockStage::Stacked);
                 BJIT_CHECK(!unstacked && unstacked.error().Instruction == 2);
                 std::uint32_t slots = 3;
-                host.Stack(*placed, slots, false, false);
+                host.Stack(*placed, slots, false);
                 // No slot of Stacking's own: the stack exchanges no integer here.
                 BJIT_CHECK(slots == 3);
                 BJIT_CHECK(verify(*placed, host, BlockStage::Stacked));
@@ -1106,61 +1094,6 @@ namespace bjit::tests
             stacked.Instructions.insert(stacked.Instructions.begin() + 2, 7, push);
             const auto filled = verify(stacked, host, BlockStage::Stacked);
             BJIT_CHECK(!filled && filled.error().Instruction == 10);
-        });
-
-        const TestCase s_StacksKept("Stacking keeps an x87 value on the stack from the instruction that makes it to those that read it, and has it in its slot where a hook may run or a call reads it", []
-        {
-            using amd64::Code;
-            const Host& host = amd64::host(false);
-            // The difference of two values, its square, and across a marker the square's
-            // root, which a call reads.
-            const auto stackedWith = [&](bool hooked) -> std::optional<std::vector<Code>>
-            {
-                Block block;
-                Builder builder(block);
-                const std::uint32_t left = builder.add(bil::Type::F80);
-                const std::uint32_t right = builder.add(bil::Type::F80);
-                const std::uint32_t made = builder.add(bil::Type::F80);
-                const std::uint32_t squared = builder.add(bil::Type::F80);
-                const std::uint32_t root = builder.add(bil::Type::F80);
-                builder.call(Handled, left, {}, NoOperation);
-                builder.call(Handled, right, {}, NoOperation);
-                builder.host(amd64::codeOf(Code::SubtractFloat), 80, { virtualOperand(made, Access::Write), virtualOperand(left, Access::Read), virtualOperand(right, Access::Read) });
-                builder.host(amd64::codeOf(Code::MultiplyFloat), 80, { virtualOperand(squared, Access::Write), virtualOperand(made, Access::Read), virtualOperand(made, Access::Read) });
-                builder.marker({ .At = 0x11002, .Next = 0x11004, .Hooked = hooked, .Watched = false, .Stored = false });
-                builder.host(amd64::codeOf(Code::SquareRootFloat), 80, { virtualOperand(root, Access::Write), virtualOperand(squared, Access::Read) });
-                const std::array<std::uint32_t, 1> read = { root };
-                builder.call(Handled, std::nullopt, read, NoOperation);
-                builder.exit(ExitCode::Recorded, ExitCondition::Always);
-                auto placed = place(block, host);
-                if (!placed)
-                {
-                    return std::nullopt;
-                }
-                std::uint32_t slots = 5;
-                host.Stack(placed->Code, slots, true, false);
-                if (slots != 5 || !verify(placed->Code, host, BlockStage::Stacked))
-                {
-                    return std::nullopt;
-                }
-                std::vector<Code> codes;
-                for (const Instruction& instruction : placed->Code.Instructions)
-                {
-                    if (instruction.Kind == InstructionKind::Host)
-                    {
-                        codes.push_back(static_cast<Code>(instruction.Code));
-                    }
-                }
-                return codes;
-            };
-            // The difference is squared as two copies of its register, which the square
-            // then takes; the root is made where the square is, and stored for the call.
-            const std::vector<Code> through = { Code::PushFloat, Code::PushFloat, Code::SubtractStack, Code::CopyStack, Code::CopyStack, Code::MultiplyStack, Code::ReplaceStack, Code::SquareRootStack, Code::PopFloat };
-            // With a hook at the marker, the square is in its slot there, and pushed
-            // from it after.
-            const std::vector<Code> emptied = { Code::PushFloat, Code::PushFloat, Code::SubtractStack, Code::CopyStack, Code::CopyStack, Code::MultiplyStack, Code::ReplaceStack, Code::PopFloat, Code::PushFloat, Code::SquareRootStack, Code::PopFloat };
-            BJIT_CHECK(stackedWith(false) == through);
-            BJIT_CHECK(stackedWith(true) == emptied);
         });
 
         // A state for BothWays, with what the stubs need of it as a thread's has it.
@@ -1532,49 +1465,57 @@ namespace bjit::tests
             BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), AllFormed + 2));
         });
 
-        // An f80 in the context's x87 register number, as FXSAVE has one.
-        void setFloat(ThreadContext& context, std::size_t number, std::uint64_t significand, std::uint16_t top)
+        // An f64 in the context's x87 register number, by its bits.
+        void setDouble(ThreadContext& context, std::size_t number, std::uint64_t bits)
         {
-            std::memcpy(context.FPR[number], &significand, sizeof(significand));
-            std::memcpy(context.FPR[number] + sizeof(significand), &top, sizeof(top));
+            std::memcpy(&context.DoubleFPR[number], &bits, sizeof(bits));
         }
 
-        const TestCase s_FloatFormsAgree("amd64's forms of f80 arithmetic leave what the interpreter leaves, in every precision and rounding the guest's control word asks for", []
+        // Doubles' bits: zeros, one, three, a third, values whose sums and quotients round,
+        // the ends of an i32's range and an i64's and values past them, the greatest, a
+        // denormal, the infinities and NaNs, quiet and signaling.
+        constexpr std::array<std::uint64_t, 20> DoubleTable = {
+            0x0000000000000000,
+            0x8000000000000000,
+            0x3FF0000000000000,
+            0x4008000000000000,
+            0x3FD5555555555555,
+            0x3FF8000000000000,
+            0xC004000000000000,
+            0x3FF0000000000001,
+            0x41DFFFFFFFC00000,
+            0x41E0000000000000,
+            0xC1E0000000000000,
+            0xC1E0000000200000,
+            0x43DFFFFFFFFFFFFF,
+            0x43E0000000000000,
+            0xC3E0000000000000,
+            0x7FEFFFFFFFFFFFFF,
+            0x0000000000000003,
+            0xFFF0000000000000,
+            0x7FF8000000001234,
+            0xFFF4000000005678,
+        };
+
+        // The x87's control word with the precision and rounding given, and MXCSR with that
+        // rounding, as the lifter keeps them.
+        void setFloatControl(ThreadContext& context, std::uint16_t control)
+        {
+            context.FPUControl = control;
+            context.MXCSR = 0x1F80 | ((control & 0x0C00u) << 3);
+        }
+
+        const TestCase s_FloatFormsAgree("amd64's forms of the x87's f64 arithmetic, rounded to the precision the guest's control word asks for, leave what the interpreter leaves, in every precision and rounding", []
         {
             BothWays both;
             ThreadContext start = startingState();
-            struct Float
-            {
-                std::uint64_t Significand;
-                std::uint16_t Top;
-            };
-            // Zeros, one, values whose sums and quotients round, the ends of the range, a
-            // denormal, the infinities and NaNs, quiet and signaling.
-            constexpr std::array<Float, 14> FloatTable = { {
-                { 0, 0 },
-                { 0, 0x8000 },
-                { 0x8000000000000000, 0x3FFF },
-                { 0xC000000000000000, 0x4000 },
-                { 0xAAAAAAAAAAAAAAAB, 0x3FFD },
-                { 0x8000000000000001, 0xBFFF },
-                { 0xFFFFFFFFFFFFFFFF, 0x403E },
-                { 0x8000000000000000, 0x0001 },
-                { 0xFFFFFFFFFFFFFFFF, 0x7FFE },
-                { 0x0000000000000001, 0x0000 },
-                { 0x8000000000000000, 0x7FFF },
-                { 0x8000000000000000, 0xFFFF },
-                { 0xC000000000001234, 0x7FFF },
-                { 0xA000000000005678, 0xFFFF },
-            } };
             // Each precision, 24 bits, 53 and 64, in each rounding: to nearest, down, up
             // and toward zero.
             constexpr std::array<std::uint16_t, 3> PrecisionTable = { 0x007F, 0x027F, 0x037F };
             constexpr std::array<std::uint16_t, 4> RoundingTable = { 0x0000, 0x0400, 0x0800, 0x0C00 };
             constexpr std::array<bil::Opcode, 4> BinaryTable = { bil::Opcode::FAdd, bil::Opcode::FSub, bil::Opcode::FMul, bil::Opcode::FDiv };
-            // The x87 registers are an array's, read and written at the context's offsets
-            // of constant indexes.
-            constexpr std::uint32_t Accesses = AllFormed;
-            // Register 2 becomes what the operation makes of registers 0 and 1.
+            // Register 2 becomes what the operation makes of registers 0 and 1, as the
+            // lifter makes it: in MXCSR, then at the control word's precision.
             const auto blockOf = [](bil::Opcode code)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -1582,9 +1523,10 @@ namespace bjit::tests
                 b.setSource(0x11000);
                 const bil::Value left = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 0));
                 const bil::Value right = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 1));
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value made = code == bil::Opcode::FSqrt ? b.emit(code, bil::Type::F80, { left, control }) : b.emit(code, bil::Type::F80, { left, right, control });
-                b.setStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 2), made);
+                const bil::Value vector = b.getState(lift::slots::MXCSR);
+                const bil::Value made = code == bil::Opcode::FSqrt ? b.emit(code, bil::Type::F64, { left, vector }) : b.emit(code, bil::Type::F64, { left, right, vector });
+                const bil::Value rounded = b.emit(bil::Opcode::FRoundPrecision, bil::Type::F64, { made, b.getState(lift::slots::FPUControl) });
+                b.setStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 2), rounded);
                 b.jump(0x12000);
                 return block;
             };
@@ -1593,81 +1535,40 @@ namespace bjit::tests
             {
                 for (const std::uint16_t rounding : RoundingTable)
                 {
-                    start.FPUControl = precision | rounding;
-                    for (const Float& left : FloatTable)
+                    setFloatControl(start, precision | rounding);
+                    for (const std::uint64_t left : DoubleTable)
                     {
-                        setFloat(start, 0, left.Significand, left.Top);
+                        setDouble(start, 0, left);
                         const bil::Block root = blockOf(bil::Opcode::FSqrt);
-                        failures += bil::verify(root) && both.agree(root, start, amd64::forms(), Accesses) ? 0 : 1;
-                        for (const Float& right : FloatTable)
+                        failures += bil::verify(root) && both.agree(root, start, amd64::forms(), AllFormed) ? 0 : 1;
+                        for (const std::uint64_t right : DoubleTable)
                         {
-                            setFloat(start, 1, right.Significand, right.Top);
+                            setDouble(start, 1, right);
                             for (const bil::Opcode code : BinaryTable)
                             {
                                 const bil::Block block = blockOf(code);
-                                failures += bil::verify(block) && both.agree(block, start, amd64::forms(), Accesses) ? 0 : 1;
+                                failures += bil::verify(block) && both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
                             }
                         }
                     }
                 }
             }
             BJIT_CHECK(failures == 0);
-
-            // An environment that is not the guest's control word as it is there is the
-            // handler's: the word's value from before a write of it.
-            start.FPUControl = 0x0C7F;
-            setFloat(start, 0, 0x8000000000000000, 0x3FFF);
-            setFloat(start, 1, 0xC000000000000000, 0x4000);
-            bil::Block other{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-            bil::Builder o(other);
-            o.setSource(0x11000);
-            const bil::Value one = o.getStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 0));
-            const bil::Value three = o.getStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 1));
-            const bil::Value before = o.getState(lift::slots::FPUControl);
-            o.setState(lift::slots::FPUControl, o.constant(bil::Type::I16, 0x037F));
-            const bil::Value stale = o.emit(bil::Opcode::FDiv, bil::Type::F80, { one, three, before });
-            const bil::Value fresh = o.emit(bil::Opcode::FDiv, bil::Type::F80, { stale, three, o.getState(lift::slots::FPUControl) });
-            o.setStateAt(lift::slots::FPR, o.constant(bil::Type::I32, 2), fresh);
-            o.jump(0x12000);
-            BJIT_CHECK(bil::verify(other) && both.agree(other, start, amd64::forms(), Accesses + 1));
         });
 
-        const TestCase s_FloatConversionFormsAgree("amd64's forms of an f80's sign, rounding, integers and comparisons, and of the x87 registers at a computed index, leave what the interpreter leaves", []
+        const TestCase s_FloatConversionFormsAgree("amd64's forms of the x87's f64 sign, rounding, integers and comparisons, and of the x87 registers at a computed index, leave what the interpreter leaves", []
         {
             BothWays both;
             ThreadContext start = startingState();
-            struct Float
-            {
-                std::uint64_t Significand;
-                std::uint16_t Top;
-            };
-            // Zeros, halves that round each way, the ends of an i32's range and an
-            // i64's and values past them, a denormal, the infinities and NaNs.
-            constexpr std::array<Float, 18> FloatTable = { {
-                { 0, 0 },
-                { 0, 0x8000 },
-                { 0x8000000000000000, 0x3FFF },
-                { 0xC000000000000000, 0x3FFF },
-                { 0xA000000000000000, 0x4000 },
-                { 0xA000000000000000, 0xC000 },
-                { 0xFFFFFFFF00000000, 0x401D },
-                { 0x8000000000000000, 0x401E },
-                { 0x8000000000000000, 0xC01E },
-                { 0x8000000080000000, 0xC01E },
-                { 0xFFFFFFFFFFFFFFFF, 0x403D },
-                { 0x8000000000000000, 0x403E },
-                { 0x8000000000000000, 0xC03E },
-                { 0x0000000000000001, 0x0000 },
-                { 0x8000000000000000, 0x7FFF },
-                { 0x8000000000000000, 0xFFFF },
-                { 0xC000000000001234, 0x7FFF },
-                { 0xA000000000005678, 0xFFFF },
-            } };
             constexpr std::array<std::uint16_t, 4> RoundingTable = { 0x037F, 0x077F, 0x0B7F, 0x0F7F };
+            // The rounding to an integer in the control word's rounding, which no form of
+            // an f64 takes.
+            constexpr std::uint32_t Rounded = 1;
             // Of registers 0 and 1: 2 to 4 become the first's negation, magnitude and
             // rounding; EDX and MM0 its truncations; four flags its comparisons with the
-            // second; 5 to 7 the integers EAX, MM1 and ECX's low 16 bits hold; and the
-            // register after the one EBX numbers what that one holds.
+            // second; 5 to 7 the integers EAX, MM1 and ECX's low 16 bits hold, in MXCSR's
+            // rounding and an i16 as the i32 it is, as the lifter converts them; and the register after the one EBX
+            // numbers what that one holds.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);
             b.setSource(0x11000);
@@ -1679,9 +1580,10 @@ namespace bjit::tests
             const bil::Value right = b.getStateAt(lift::slots::FPR, at(1));
             const bil::Value control = b.getState(lift::slots::FPUControl);
             const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FNeg, bil::Type::F80, { left }));
-            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FAbs, bil::Type::F80, { left }));
-            b.setStateAt(lift::slots::FPR, at(4), b.emit(bil::Opcode::FRound, bil::Type::F80, { left, mode }));
+            const bil::Value vectorMode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::MXCSR) }, 13, 2);
+            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FNeg, bil::Type::F64, { left }));
+            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FAbs, bil::Type::F64, { left }));
+            b.setStateAt(lift::slots::FPR, at(4), b.emit(bil::Opcode::FRound, bil::Type::F64, { left, mode }));
             // The conversions as the lifter makes them, with no width of their own.
             b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { left }));
             b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { left }));
@@ -1689,9 +1591,9 @@ namespace bjit::tests
             setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { left, right }));
             setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { left, right }));
             setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { left, right }));
-            b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
-            b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }));
-            b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }));
+            b.setStateAt(lift::slots::FPR, at(5), b.emit(bil::Opcode::IntToFloat, bil::Type::F64, { b.getState(lift::slots::EAX), vectorMode }));
+            b.setStateAt(lift::slots::FPR, at(6), b.emit(bil::Opcode::IntToFloat, bil::Type::F64, { b.getState(lift::slots::MM + 1), vectorMode }));
+            b.setStateAt(lift::slots::FPR, at(7), b.emit(bil::Opcode::IntToFloat, bil::Type::F64, { b.convert(bil::Opcode::SignExtend, bil::Type::I32, b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX))), vectorMode }));
             const bil::Value number = b.getState(lift::slots::EBX);
             b.setStateAt(lift::slots::FPR, b.emit(bil::Opcode::Add, bil::Type::I32, { number, at(1) }), b.getStateAt(lift::slots::FPR, number));
             b.jump(0x12000);
@@ -1700,13 +1602,13 @@ namespace bjit::tests
             std::uint32_t run = 0;
             for (const std::uint16_t rounding : RoundingTable)
             {
-                start.FPUControl = rounding;
-                for (const Float& first : FloatTable)
+                setFloatControl(start, rounding);
+                for (const std::uint64_t first : DoubleTable)
                 {
-                    for (const Float& second : FloatTable)
+                    for (const std::uint64_t second : DoubleTable)
                     {
-                        setFloat(start, 0, first.Significand, first.Top);
-                        setFloat(start, 1, second.Significand, second.Top);
+                        setDouble(start, 0, first);
+                        setDouble(start, 1, second);
                         // An index past the array's length too, and integers at the
                         // ends of each width.
                         start.GPR[lift::slots::EBX] = run * 3;
@@ -1714,14 +1616,14 @@ namespace bjit::tests
                         start.GPR[lift::slots::ECX] = static_cast<std::uint32_t>(ValueTable[(run / 3) % ValueTable.size()]);
                         start.MM[1] = ValueTable[(run / 7) % ValueTable.size()];
                         run++;
-                        failures += both.agree(block, start, amd64::forms(), AllFormed) ? 0 : 1;
+                        failures += both.agree(block, start, amd64::forms(), Rounded) ? 0 : 1;
                     }
                 }
             }
             BJIT_CHECK(failures == 0);
         });
 
-        const TestCase s_FloatWidthFormsAgree("amd64's forms of an f80 made an f32 and an f64 and of those made an f80, and of an f80 constant, leave what the interpreter leaves, in every rounding the guest's control word asks for", []
+        const TestCase s_FloatWidthFormsAgree("amd64's forms of an f64 made an f32 and of an f32 made an f64, in every rounding MXCSR asks for, and of an f80 in memory's bits made an f64 and of an f64 made one, leave what the interpreter leaves", []
         {
             BothWays both;
             ThreadContext start = startingState();
@@ -1730,39 +1632,41 @@ namespace bjit::tests
                 std::uint64_t Significand;
                 std::uint16_t Top;
             };
-            // Zeros, one, a third, values halfway between two f32s and two f64s, ones past
-            // each type's greatest and within and below its denormals, an f80 denormal,
-            // the infinities and NaNs.
-            constexpr std::array<Float, 17> FloatTable = { {
+            // f80s: zeros, one, a third, values halfway between two f64s, ones past an
+            // f64's greatest and within and below its denormals, an f80 denormal, an
+            // unnormal, the infinities and NaNs.
+            constexpr std::array<Float, 14> ExtendedTable = { {
                 { 0, 0 },
                 { 0, 0x8000 },
                 { 0x8000000000000000, 0x3FFF },
                 { 0xAAAAAAAAAAAAAAAB, 0xBFFD },
-                { 0x8000008000000000, 0x3FFF },
                 { 0x8000000000000400, 0x3FFF },
-                { 0xFFFFFFFFFFFFFFFF, 0x407E },
                 { 0x8000000000000000, 0x7FFE },
-                { 0xC000000000000000, 0x3F6A },
-                { 0xC000000000000000, 0xBF69 },
                 { 0xC000000000000001, 0x3BCD },
                 { 0x8000000000000000, 0x3BCB },
                 { 0x0000000000000001, 0x0000 },
+                { 0x4000000000000000, 0x3FFF },
                 { 0x8000000000000000, 0x7FFF },
                 { 0x8000000000000000, 0xFFFF },
                 { 0xC000000000001234, 0x7FFF },
                 { 0xA000000000005678, 0xFFFF },
             } };
-            // An f32's bits and an f64's: zeros, one, the least denormal and the greatest
-            // value, an infinity, a quiet NaN and a signaling one.
+            // An f32's bits: zeros, one, the least denormal and the greatest value, an
+            // infinity, a quiet NaN and a signaling one.
             constexpr std::array<std::uint32_t, 8> SingleTable = { 0x00000000, 0x80000000, 0x3F800000, 0x00000001, 0x7F7FFFFF, 0xFF800000, 0x7FC01234, 0xFFA05678 };
-            constexpr std::array<std::uint64_t, 8> DoubleTable = { 0x0000000000000000, 0x8000000000000000, 0x3FF0000000000000, 0x0000000000000001, 0x7FEFFFFFFFFFFFFF, 0xFFF0000000000000, 0x7FF8000000001234, 0xFFF4000000005678 };
-            // The roundings, and one with a precision of 24 bits, which narrowing does not
-            // go by.
-            constexpr std::array<std::uint16_t, 5> ControlTable = { 0x037F, 0x077F, 0x0B7F, 0x0F7F, 0x007F };
-            // The two bitcasts, which no form takes.
-            constexpr std::uint32_t Bitcasts = 2;
-            // Of register 0: XMM1's low lane becomes it as an f32, and MM0 it as an f64.
-            // Registers 2 and 3 become XMM0's low lane and MM1's f64.
+            // To nearest, down, up and toward zero; then with results that underflow
+            // flushed to zero, and with denormal operands read as zero.
+            constexpr std::array<std::uint32_t, 6> ControlTable = { 0x1F80, 0x3F80, 0x5F80, 0x7F80, 0x9F80, 0x1FC0 };
+            // The f80's unpacking and its two packings, and the f80 made an f64 by a
+            // constant control word, which no form takes: the narrowing's form is for the
+            // guest's control word as it is there.
+            constexpr std::uint32_t Packings = 4;
+            // As the lifter converts between an f64 and an f80: by the initial control
+            // word, which every f64 is exact in.
+            constexpr std::uint64_t InitialControl = 0x037F;
+            // Of register 0: XMM1's low lane becomes it as an f32, and MM0 and DX the
+            // f80's bits it is. Register 2 becomes XMM0's low lane, and 3 the f80 whose bits
+            // MM1 and CX hold.
             bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
             bil::Builder b(block);
             b.setSource(0x11000);
@@ -1771,30 +1675,32 @@ namespace bjit::tests
                 return b.constant(bil::Type::I32, number);
             };
             const bil::Value value = b.getStateAt(lift::slots::FPR, at(0));
-            const bil::Value control = b.getState(lift::slots::FPUControl);
-            const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { value, control });
+            const bil::Value vector = b.getState(lift::slots::MXCSR);
+            const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { value, vector });
             b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-            b.setState(lift::slots::MM, b.convert(bil::Opcode::Bitcast, bil::Type::I64, b.emit(bil::Opcode::FConvert, bil::Type::F64, { value, control })));
+            const bil::Value packed = b.emit(bil::Opcode::FConvert, bil::Type::F80, { value, b.constant(bil::Type::I16, InitialControl) });
+            b.setState(lift::slots::MM, b.emit(bil::Opcode::PackF80Low, bil::Type::I64, { packed }));
+            b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::PackF80High, bil::Type::I16, { packed })));
             const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }));
-            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control }));
-            // Registers 4 and 5 become constants bit for bit: pi, and a signaling NaN.
-            b.setStateAt(lift::slots::FPR, at(4), b.constant80(0xC90FDAA22168C235, 0x4000));
-            b.setStateAt(lift::slots::FPR, at(5), b.constant80(0xA000000000005678, 0xFFFF));
+            b.setStateAt(lift::slots::FPR, at(2), b.emit(bil::Opcode::FConvert, bil::Type::F64, { lane, vector }));
+            const bil::Value top = b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX));
+            const bil::Value unpacked = b.emit(bil::Opcode::UnpackF80, bil::Type::F80, { b.getState(lift::slots::MM + 1), top });
+            b.setStateAt(lift::slots::FPR, at(3), b.emit(bil::Opcode::FConvert, bil::Type::F64, { unpacked, b.constant(bil::Type::I16, InitialControl) }));
             b.jump(0x12000);
             BJIT_CHECK(bil::verify(block));
             std::uint32_t failures = 0;
             std::uint32_t run = 0;
-            for (const std::uint16_t word : ControlTable)
+            for (const std::uint32_t control : ControlTable)
             {
-                start.FPUControl = word;
-                for (const Float& from : FloatTable)
+                start.MXCSR = control;
+                for (const Float& from : ExtendedTable)
                 {
-                    setFloat(start, 0, from.Significand, from.Top);
+                    setDouble(start, 0, DoubleTable[run % DoubleTable.size()]);
                     std::memcpy(&start.XMM[0][0], &SingleTable[run % SingleTable.size()], sizeof(std::uint32_t));
-                    start.MM[1] = DoubleTable[run % DoubleTable.size()];
+                    start.MM[1] = from.Significand;
+                    start.GPR[lift::slots::ECX] = from.Top;
                     run++;
-                    failures += both.agree(block, start, amd64::forms(), Bitcasts) ? 0 : 1;
+                    failures += both.agree(block, start, amd64::forms(), Packings) ? 0 : 1;
                 }
             }
             BJIT_CHECK(failures == 0);
@@ -2626,686 +2532,6 @@ namespace bjit::tests
             {
                 BJIT_CHECK(copies(loading->Code) == std::pair(carriedHomes(host), std::size_t{ 0 }));
                 BJIT_CHECK(print(loading->Code, host).ends_with(std::format("  copy [r15+{:#x}]:4, mxcsr\n  copy [r15+{:#x}]:8, xmm8\n  exit stopped\n", offsetof(ThreadContext, MXCSR), offsetof(ThreadContext, ST0))));
-            }
-        });
-
-        const TestCase s_CarriesStack("The x87 stack is in the host's at a block's edges where the stubs carry it: passed through a block that leaves it alone, and stored within one that touches it", []
-        {
-            const Host& host = amd64::host(false);
-            const auto part = static_cast<std::size_t>(std::ranges::find_if_not(host.Homes, isCarried) - host.Homes.begin());
-            BJIT_CHECK(part < host.Homes.size());
-            if (part >= host.Homes.size())
-            {
-                return;
-            }
-            const Boundary context = boundary(host, true, true);
-            BJIT_CHECK(context.Entry[part] == Location::Slot && context.Seen[part] == Location::Slot && context.Linked[part] == Location::Slot && context.Within[part] == Location::Slot && !context.Moved[part]);
-            const Boundary passed = boundary(host, true, true, StackResidence::Passed);
-            BJIT_CHECK(passed.Entry[part] == Location::Home && passed.Seen[part] == Location::Home && passed.Linked[part] == Location::Home && passed.Within[part] == Location::Home && passed.Dispatched[part] == Location::Slot && passed.Moved[part]);
-            const Boundary stored = boundary(host, true, true, StackResidence::Stored);
-            BJIT_CHECK(stored.Entry[part] == Location::Home && stored.Linked[part] == Location::Home && stored.Within[part] == Location::Slot && stored.Moved[part]);
-
-            // A block of integers leaves the stack where it is: nothing copies it.
-            const Sample sample;
-            BJIT_CHECK(!touchesStack(sample.Code, host));
-            const auto through = cover(sample.source(), {}, passed, amd64::forms());
-            BJIT_CHECK(through && verify(through->Code, host));
-            if (through)
-            {
-                BJIT_CHECK(std::ranges::none_of(through->Code.Instructions, movesStack));
-            }
-            // By handlers, which leave the x87 alone, it stays where it is too: those that
-            // touch guest state but not the stack's slots find it in the host's.
-            const auto handled = cover(sample.source(), {}, passed, {});
-            BJIT_CHECK(handled && verify(handled->Code, host));
-            if (handled)
-            {
-                BJIT_CHECK(std::ranges::none_of(handled->Code.Instructions, movesStack));
-            }
-
-            // One that writes the stack's top touches it: stored before anything else of
-            // the block's but the status flags it is entered with, lazy as the boundary is,
-            // and loaded once, for the linked exit.
-            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-            bil::Builder b(block);
-            b.setSource(0x11000);
-            b.setState(lift::slots::FPUTop, b.constant(bil::Type::I32, 3));
-            b.jump(0x12000);
-            const auto prepared = bil::Interpreter::prepare(block);
-            BJIT_CHECK(bil::verify(block) && prepared && touchesStack(block, host));
-            if (!prepared)
-            {
-                return;
-            }
-            const auto touching = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, stored, amd64::forms());
-            BJIT_CHECK(touching && verify(touching->Code, host));
-            if (touching)
-            {
-                const std::vector<Instruction>& instructions = touching->Code.Instructions;
-                BJIT_CHECK(std::ranges::count_if(instructions, movesStack) == 2);
-                BJIT_CHECK(instructions.size() > 1 && instructions.front().Code == host.EnterFlags && movesStack(instructions[1]) && isStore(instructions[1]));
-                const auto last = std::ranges::find_if(instructions.rbegin(), instructions.rend(), movesStack);
-                BJIT_CHECK(last != instructions.rend() && isLoad(*last));
-                BJIT_CHECK(print(touching->Code, host).contains("  copy x87, [r15"));
-            }
-        });
-
-        const TestCase s_ComputesInPlace("A block whose operations of the x87 stack each have an instruction of the host's in place computes on the guest's stack in the host's, and any other stores it", []
-        {
-            const Host& host = amd64::host(false);
-            BothWays both;
-            ThreadContext start = startingState();
-            // The four entries from the top hold a value, in registers 5, 6, 7 and 0: a
-            // block may push four more.
-            start.FPUTop = 5;
-            start.FPUTags = 0xE1;
-            for (std::size_t number = 0; number < 8; number++)
-            {
-                setFloat(start, number, 0x8000000000000000 | (std::uint64_t{ number + 1 } << 8), static_cast<std::uint16_t>(0x3FFF + number));
-            }
-            constexpr std::uint32_t Stack = lift::slots::FPR;
-            using Build = void (*)(bil::Builder&);
-            struct Case
-            {
-                Build Make;
-                bool Resident;
-                // How many instructions of the guest's entries the block is, resident.
-                std::size_t Entries;
-                // Whether its instructions are the vendor's in their last bits, which the
-                // interpreter's are not: resident only with Transcendentals.
-                bool Vendor = false;
-            };
-            constexpr std::array<Case, 59> CaseTable = { {
-                // fcomip st0, st1 as the lifter makes it: EFLAGS of the two, then a pop.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, below });
-                setFlag(b, bil::Flag::CF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
-                setFlag(b, bil::Flag::ZF, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
-                setFlag(b, bil::Flag::PF, unordered);
-                b.popState(Stack, 1);
-            },
-                  true, 4 },
-                // An entry against the top, each way, and of one with itself.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value third = b.getStateFromTop(Stack, 2);
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { third, top }));
-                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { third, top }));
-                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { top, third }));
-                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, top }));
-                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { third, top }));
-            },
-                  true, 5 },
-                // A NaN pushed and compared with the top below it, every way.
-                { [](bil::Builder& b)
-            {
-                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
-                const bil::Value nan = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, below }));
-                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { below, nan }));
-                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { below, nan }));
-                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, below }));
-                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { below, nan }));
-                setFlag(b, bil::Flag::AF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { below, nan }));
-            },
-                  true, 7 },
-                // fucompp, then fnstsw: C0, C2 and C3, two pops, and the top read.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, below });
-                b.setState(lift::slots::C0, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, below }), unordered));
-                b.setState(lift::slots::C0 + 2, unordered);
-                b.setState(lift::slots::C0 + 3, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, below }), unordered));
-                b.popState(Stack, 2);
-                b.setState(lift::slots::EDX, b.getState(lift::slots::FPUTop));
-            },
-                  true, 6 },
-                // fcom m32, then fnstsw: C0, C2 and C3 of the top against an f32.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control });
-                const bil::Value unordered = b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { top, single });
-                b.setState(lift::slots::C0, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { top, single }), unordered));
-                b.setState(lift::slots::C0 + 2, unordered);
-                b.setState(lift::slots::C0 + 3, b.binary(bil::Opcode::Or, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { top, single }), unordered));
-            },
-                  true, 6 },
-                // fcomp m64 as a less or equal, and ficom of an i16 and an i32.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-                const bil::Value wide = b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control });
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), wide }));
-                const bil::Value narrow = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode });
-                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { b.getStateFromTop(Stack, 0), narrow }));
-                const bil::Value integer = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode });
-                setFlag(b, bil::Flag::SF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 0), integer }));
-                b.popState(Stack, 1);
-            },
-                  true, 7 },
-                // A NaN pushed and compared with an f32, every way.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
-                const bil::Value nan = b.getStateFromTop(Stack, 0);
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control });
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { nan, single }));
-                setFlag(b, bil::Flag::ZF, b.emit(bil::Opcode::FCmpEqual, bil::Type::I1, { nan, single }));
-                setFlag(b, bil::Flag::PF, b.emit(bil::Opcode::FCmpUnordered, bil::Type::I1, { nan, single }));
-                setFlag(b, bil::Flag::OF, b.emit(bil::Opcode::FCmpLessEqual, bil::Type::I1, { nan, single }));
-            },
-                  true, 9 },
-                // An f32 first and the top second have no comparison in place: the x87
-                // compares the top with memory, not memory with the top.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), b.getStateFromTop(Stack, 0) }));
-            },
-                  false, 0 },
-                // fistp m64 as the lifter makes it: the top rounded by RC, then popped.
-                { [](bil::Builder& b)
-            {
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
-                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
-                b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { rounded }));
-                b.popState(Stack, 1);
-            },
-                  true, 1 },
-                // fist m32 and fist m16, the top left.
-                { [](bil::Builder& b)
-            {
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
-                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
-                b.setState(lift::slots::EAX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { rounded }));
-                const bil::Value again = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
-                b.setState(lift::slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::FloatToInt, bil::Type::I16, { again })));
-            },
-                  true, 2 },
-                // fisttp m32, then a pop of two: the top's and the next's.
-                { [](bil::Builder& b)
-            {
-                b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { b.getStateFromTop(Stack, 0) }));
-                b.popState(Stack, 2);
-            },
-                  true, 2 },
-                // A NaN pushed and made an i16 by fistp: the integer indefinite.
-                { [](bil::Builder& b)
-            {
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
-                b.pushState(Stack, b.constant80(0xC000000000000000, 0x7FFF));
-                const bil::Value rounded = b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode });
-                b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.emit(bil::Opcode::FloatToInt, bil::Type::I16, { rounded })));
-                b.popState(Stack, 1);
-            },
-                  true, 2 },
-                // An i64 of the top that no pop follows has no instruction in place.
-                { [](bil::Builder& b)
-            {
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
-                b.setState(lift::slots::MM, b.emit(bil::Opcode::FloatToInt, bil::Type::I64, { b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode }) }));
-            },
-                  false, 0 },
-                // Nor one whose pop has a read of the stack before it.
-                { [](bil::Builder& b)
-            {
-                b.setState(lift::slots::EDX, b.emit(bil::Opcode::FloatToInt, bil::Type::I32, { b.getStateFromTop(Stack, 0) }));
-                b.setState(lift::slots::EAX, b.getState(lift::slots::FPUTop));
-                b.popState(Stack, 1);
-            },
-                  false, 0 },
-                // The top read between an exchange's two writes, where bIL has it half
-                // done: no fxch.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                b.setStateFromTop(Stack, 1, top);
-                const bil::Value between = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), control });
-                b.setStateFromTop(Stack, 0, below);
-                b.setState(lift::slots::EDX, b.convert(bil::Opcode::Bitcast, bil::Type::I32, between));
-            },
-                  false, 0 },
-                // Two entries neither of which is the top have no comparison in place.
-                { [](bil::Builder& b)
-            {
-                setFlag(b, bil::Flag::CF, b.emit(bil::Opcode::FCmpLess, bil::Type::I1, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 2) }));
-            },
-                  false, 0 },
-                // Nor which entries hold a value.
-                { [](bil::Builder& b)
-            {
-                b.setState(lift::slots::EDX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.getState(lift::slots::FPUTags)));
-            },
-                  false, 0 },
-                // The top multiplied by an f32 and an f64, and less them, by an integer of
-                // 16 and of 32 bits, and those divided by it: each from memory.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }), control }));
-                const bil::Value wide = b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1));
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.emit(bil::Opcode::FConvert, bil::Type::F80, { wide, control }), b.getStateFromTop(Stack, 0), control }));
-            },
-                  true, 2 },
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-                const bil::Value narrow = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode });
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), narrow, control }));
-                const bil::Value integer = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode });
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FDiv, bil::Type::F80, { integer, b.getStateFromTop(Stack, 0), control }));
-            },
-                  true, 2 },
-                // The top less an entry and an entry less the top, written to the top.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 2), control }));
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { b.getStateFromTop(Stack, 3), b.getStateFromTop(Stack, 0), control }));
-            },
-                  true, 2 },
-                // An entry divided by the top, the top by an entry, written to the entry.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                b.setStateFromTop(Stack, 2, b.emit(bil::Opcode::FDiv, bil::Type::F80, { b.getStateFromTop(Stack, 2), b.getStateFromTop(Stack, 0), control }));
-                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FDiv, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1), control }));
-            },
-                  true, 2 },
-                // faddp: the sum to the entry below, and the top popped.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 0), control }));
-                b.popState(Stack, 1);
-            },
-                  true, 2 },
-                // The top squared, by one read of it.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FMul, bil::Type::F80, { top, top, b.getState(lift::slots::FPUControl) }));
-            },
-                  true, 1 },
-                // The top's sign changed and cleared, its square root, and rounded.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FAbs, b.getStateFromTop(Stack, 0)));
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSqrt, bil::Type::F80, { b.getStateFromTop(Stack, 0), control }));
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FRound, bil::Type::F80, { b.getStateFromTop(Stack, 0), mode }));
-            },
-                  true, 4 },
-                // fxch st1 and st3, as the lifter makes them, and the other way round.
-                { [](bil::Builder& b)
-            {
-                for (const std::uint32_t other : { 1u, 3u })
-                {
-                    const bil::Value top = b.getStateFromTop(Stack, 0);
-                    const bil::Value below = b.getStateFromTop(Stack, other);
-                    b.setStateFromTop(Stack, 0, below);
-                    b.setStateFromTop(Stack, other, top);
-                }
-            },
-                  true, 2 },
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 2);
-                b.setStateFromTop(Stack, 2, top);
-                b.setStateFromTop(Stack, 0, below);
-            },
-                  true, 1 },
-                // fxch st1, then the new top stored as an f32 and popped, as BLACK does.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                b.setStateFromTop(Stack, 0, below);
-                b.setStateFromTop(Stack, 1, top);
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), b.getState(lift::slots::FPUControl) });
-                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-                b.popState(Stack, 1);
-            },
-                  true, 3 },
-                // An entry written with what two others make has no instruction in place.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 2), b.getStateFromTop(Stack, 0), b.getState(lift::slots::FPUControl) }));
-            },
-                  false, 0 },
-                // Nor one computed on an entry below the top.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 1, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 1)));
-            },
-                  false, 0 },
-                // Nor an entry and the top arithmetic of a 64-bit integer, which fiadd
-                // does not take.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-                const bil::Value wide = b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode });
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), wide, control }));
-            },
-                  false, 0 },
-                // Nor the top rounded in a control word that is not the guest's there.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.constant(bil::Type::I16, 0x037F);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1), control }));
-            },
-                  false, 0 },
-                // Nor half an exchange: the two entries' values as they were, each
-                // written where something else is between.
-                { [](bil::Builder& b)
-            {
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value below = b.getStateFromTop(Stack, 1);
-                b.setStateFromTop(Stack, 0, below);
-                b.popState(Stack, 1);
-                b.setStateFromTop(Stack, 1, top);
-            },
-                  false, 0 },
-                // An f32 and an f64 pushed as the f80s they are, from the registers that
-                // hold them.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                b.pushState(Stack, b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, control }));
-                b.pushState(Stack, b.emit(bil::Opcode::FConvert, bil::Type::F80, { b.convert(bil::Opcode::Bitcast, bil::Type::F64, b.getState(lift::slots::MM + 1)), control }));
-            },
-                  true, 2 },
-                // One made once and pushed twice is made by each push.
-                { [](bil::Builder& b)
-            {
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                const bil::Value made = b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, b.getState(lift::slots::FPUControl) });
-                b.pushState(Stack, made);
-                b.pushState(Stack, made);
-            },
-                  true, 2 },
-                // Signed integers of 32, 64 and 16 bits pushed.
-                { [](bil::Builder& b)
-            {
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { b.getState(lift::slots::FPUControl) }, 10, 2);
-                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
-                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::MM + 1), mode }));
-                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.convert(bil::Opcode::Truncate, bil::Type::I16, b.getState(lift::slots::ECX)), mode }));
-            },
-                  true, 3 },
-                // Constants pushed bit for bit: pi, and a signaling NaN.
-                { [](bil::Builder& b)
-            {
-                b.pushState(Stack, b.constant80(0xC90FDAA22168C235, 0x4000));
-                b.pushState(Stack, b.constant80(0x8000000000000001, 0x7FFF));
-            },
-                  true, 2 },
-                // The top stored as an f32 and as an f64, by one read of it, and popped.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value top = b.getStateFromTop(Stack, 0);
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { top, control });
-                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-                b.setState(lift::slots::MM, b.convert(bil::Opcode::Bitcast, bil::Type::I64, b.emit(bil::Opcode::FConvert, bil::Type::F64, { top, control })));
-                b.popState(Stack, 1);
-            },
-                  true, 3 },
-                // An integer pushed, and stored back as an f32: a push, then a read of it.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value mode = b.emit(bil::Opcode::Extract, bil::Type::I32, { control }, 10, 2);
-                b.pushState(Stack, b.emit(bil::Opcode::IntToFloat, bil::Type::F80, { b.getState(lift::slots::EAX), mode }));
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 0), control });
-                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-            },
-                  true, 2 },
-                // An entry below the top stored as an f32 would need it on top.
-                { [](bil::Builder& b)
-            {
-                const bil::Value single = b.emit(bil::Opcode::FConvert, bil::Type::F32, { b.getStateFromTop(Stack, 1), b.getState(lift::slots::FPUControl) });
-                b.setState(lift::slots::XMM + 1, b.vector(bil::Opcode::InsertLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM + 1), single }, 0));
-            },
-                  false, 0 },
-                // An entry written with what is no entry has no instruction in place.
-                { [](bil::Builder& b)
-            {
-                const bil::Value lane = b.vector(bil::Opcode::ExtractLane, bil::LaneFormat::F32x4, { b.getState(lift::slots::XMM) }, 0);
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FConvert, bil::Type::F80, { lane, b.getState(lift::slots::FPUControl) }));
-            },
-                  false, 0 },
-                { [](bil::Builder& b)
-            {
-                b.popState(Stack, 1);
-            },
-                  true, 1 },
-                { [](bil::Builder& b)
-            {
-                b.popState(Stack, 3);
-            },
-                  true, 3 },
-                { [](bil::Builder& b)
-            {
-                b.pushState(Stack, b.getStateFromTop(Stack, 0));
-                b.pushState(Stack, b.getStateFromTop(Stack, 3));
-            },
-                  true, 2 },
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 2, b.getStateFromTop(Stack, 0));
-                b.setStateFromTop(Stack, 0, b.getStateFromTop(Stack, 0));
-            },
-                  true, 2 },
-                // An entry that holds no value is written, and holds one.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 6, b.getStateFromTop(Stack, 0));
-            },
-                  true, 1 },
-                { [](bil::Builder& b)
-            {
-                b.pushState(Stack, b.getStateFromTop(Stack, 1));
-                b.setStateFromTop(Stack, 3, b.getStateFromTop(Stack, 0));
-                b.popState(Stack, 1);
-                b.setState(lift::slots::EDX, b.getState(lift::slots::ECX));
-            },
-                  true, 3 },
-                // One read pushed twice is the entry it was only for the first push.
-                { [](bil::Builder& b)
-            {
-                const bil::Value read = b.getStateFromTop(Stack, 0);
-                b.pushState(Stack, read);
-                b.pushState(Stack, read);
-            },
-                  false, 0 },
-                // An entry written with one that is not the top's would need a register.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.getStateFromTop(Stack, 2));
-            },
-                  false, 0 },
-                // The stack's top written is no operation from it.
-                { [](bil::Builder& b)
-            {
-                b.popState(Stack, 1);
-                b.setState(lift::slots::FPUTop, b.constant(bil::Type::I32, 3));
-            },
-                  false, 0 },
-                // The top negated, in place.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FNeg, b.getStateFromTop(Stack, 0)));
-            },
-                  true, 1 },
-                // fscale: the top scaled by entry 1, exactly.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.binary(bil::Opcode::FScale, b.getStateFromTop(Stack, 0), b.getStateFromTop(Stack, 1)));
-            },
-                  true, 1 },
-                // fsin as the lifter makes it: the top's sine, and C0 to C3 cleared.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FSin, b.getStateFromTop(Stack, 0)));
-                for (std::uint32_t bit = 0; bit < 4; bit++)
-                {
-                    b.setState(lift::slots::C0 + bit, b.constant(bil::Type::I1, 0));
-                }
-            },
-                  true, 1, true },
-                // f2xm1: 2 to the power of the top, less one, rounded by the control word.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value power = b.unary(bil::Opcode::FExp2, b.getStateFromTop(Stack, 0));
-                b.setStateFromTop(Stack, 0, b.emit(bil::Opcode::FSub, bil::Type::F80, { power, b.constant80(0x8000000000000000, 0x3FFF), control }));
-            },
-                  true, 1, true },
-                // fptan: the tangent, then 1 pushed, one instruction.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FTan, b.getStateFromTop(Stack, 0)));
-                b.pushState(Stack, b.constant80(0x8000000000000000, 0x3FFF));
-            },
-                  true, 1, true },
-                // fsincos: the sine, then the cosine of the same pushed.
-                { [](bil::Builder& b)
-            {
-                const bil::Value angle = b.getStateFromTop(Stack, 0);
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FSin, angle));
-                b.pushState(Stack, b.unary(bil::Opcode::FCos, angle));
-            },
-                  true, 1, true },
-                // fyl2x: entry 1 times the top's base 2 logarithm, then the top popped.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value logarithm = b.unary(bil::Opcode::FLog2, b.getStateFromTop(Stack, 0));
-                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 1), logarithm, control }));
-                b.popState(Stack, 1);
-            },
-                  true, 1, true },
-                // fyl2xp1: of the top plus one.
-                { [](bil::Builder& b)
-            {
-                const bil::Value control = b.getState(lift::slots::FPUControl);
-                const bil::Value added = b.emit(bil::Opcode::FAdd, bil::Type::F80, { b.getStateFromTop(Stack, 0), b.constant80(0x8000000000000000, 0x3FFF), control });
-                b.setStateFromTop(Stack, 1, b.emit(bil::Opcode::FMul, bil::Type::F80, { b.getStateFromTop(Stack, 1), b.unary(bil::Opcode::FLog2, added), control }));
-                b.popState(Stack, 1);
-            },
-                  true, 1, true },
-                // fpatan: entry 1's arctangent over the top, popped.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 1, b.binary(bil::Opcode::FAtan2, b.getStateFromTop(Stack, 1), b.getStateFromTop(Stack, 0)));
-                b.popState(Stack, 1);
-            },
-                  true, 1, true },
-                // The tangent with nothing pushed after it has no instruction in place.
-                { [](bil::Builder& b)
-            {
-                b.setStateFromTop(Stack, 0, b.unary(bil::Opcode::FTan, b.getStateFromTop(Stack, 0)));
-            },
-                  false, 0 },
-            } };
-            const auto isEntry = [](const Instruction& instruction)
-            {
-                return instruction.Kind == InstructionKind::Host && instruction.Code >= amd64::codeOf(amd64::Code::CopyEntry) && instruction.Code <= amd64::codeOf(amd64::Code::StoreEntryStatusToMemory);
-            };
-            const Log log;
-            const Marker marker{ .At = 0x11000, .Next = 0x11000, .Hooked = false, .Watched = false };
-            std::uint32_t failures = 0;
-            for (const Case& made : CaseTable)
-            {
-                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-                bil::Builder b(block);
-                b.setSource(0x11000);
-                made.Make(b);
-                b.jump(0x12000);
-                const auto prepared = bil::Interpreter::prepare(block);
-                bool held = bil::verify(block) && prepared;
-                if (held)
-                {
-                    const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
-                    const auto lowering = lower::lower(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log, LoweringCheck::EveryStage, false);
-                    held = lowering.has_value() && residesInPlace(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log) == made.Resident;
-                    if (lowering)
-                    {
-                        const std::vector<Instruction>& instructions = lowering->Code.Instructions;
-                        held = held && lowering->Stack == (made.Resident ? StackResidence::Resident : StackResidence::Stored);
-                        held = held && static_cast<std::size_t>(std::ranges::count_if(instructions, isEntry)) == made.Entries;
-                        // Resident, the stack is copied nowhere but around a handler's
-                        // call: the block is entered and left with it in the host's.
-                        const bool calls = std::ranges::any_of(instructions, [](const Instruction& instruction)
-                        {
-                            return instruction.Kind == InstructionKind::Call;
-                        });
-                        held = held && (!made.Resident || calls || std::ranges::none_of(instructions, movesStack));
-                    }
-                    // Without the two, and without forms, it is the context's.
-                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log, LoweringCheck::EveryStage, false);
-                    held = held && plain && plain->Stack == StackResidence::Context;
-                    // A vendor's, only with Transcendentals; its last bits are the host's.
-                    if (made.Vendor)
-                    {
-                        constexpr LoweringOptimizations Exact = AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Transcendentals);
-                        held = held && lowering && lowering->Vendor && !residesInPlace(source, std::span(&marker, 1), amd64::forms(), Exact, log);
-                    }
-                    else
-                    {
-                        held = held && lowering && !lowering->Vendor && !both.difference(block, start, amd64::forms()).has_value();
-                    }
-                }
-                failures += held ? 0 : 1;
-            }
-            BJIT_CHECK(failures == 0);
-
-            // Where a hook may run between a read of an entry and what takes it, the
-            // entry may be another's by then: the block is stored.
-            bil::Block hooked{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
-            bil::Builder b(hooked);
-            b.setSource(0x11000);
-            const bil::Value read = b.getStateFromTop(Stack, 0);
-            b.setSource(0x11002);
-            b.pushState(Stack, read);
-            b.jump(0x12000);
-            const auto prepared = bil::Interpreter::prepare(hooked);
-            BJIT_CHECK(bil::verify(hooked) && prepared);
-            if (prepared)
-            {
-                const CoverSource source{ .Code = hooked, .Prepared = *prepared, .Target = host };
-                const std::array<Marker, 2> passed = { { { .At = 0x11000, .Next = 0x11002, .Hooked = false, .Watched = false }, { .At = 0x11002, .Next = 0x11004, .Hooked = false, .Watched = false } } };
-                std::array<Marker, 2> seen = passed;
-                seen[1].Hooked = true;
-                BJIT_CHECK(residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations, log));
-                BJIT_CHECK(!residesInPlace(source, seen, amd64::forms(), AllLoweringOptimizations, log));
-                // Nor without the switch, or without the stubs that carry the stack.
-                BJIT_CHECK(!residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log));
-                BJIT_CHECK(!residesInPlace(source, passed, amd64::forms(), AllLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident), log));
             }
         });
 

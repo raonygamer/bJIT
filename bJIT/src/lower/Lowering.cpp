@@ -22,7 +22,6 @@ namespace bjit::lower
 {
     namespace
     {
-        constexpr std::string_view StackStage = "stack";
         constexpr std::string_view CoverStage = "cover";
         constexpr std::string_view ScheduleStage = "schedule";
         constexpr std::string_view SettleStage = "settle";
@@ -61,61 +60,6 @@ namespace bjit::lower
         }
     }
 
-    namespace
-    {
-        // Where a block has the guest's stack, and the role of each operation where it
-        // computes on it in place; where it does not and might have, why.
-        struct StackPlace
-        {
-            StackResidence Residence = StackResidence::Context;
-            std::optional<StackCover> Cover;
-            std::optional<StackRefusal> Refusal;
-        };
-
-        // The stubs carry the guest's stack in its home, always: a block that touches it
-        // has it stored to the context first, its operations the context's, but where the
-        // host does each in place and the forms have that.
-        StackPlace placeStack(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations)
-        {
-            if (!touchesStack(source.Code, source.Target))
-            {
-                return { .Residence = StackResidence::Passed, .Cover = std::nullopt, .Refusal = std::nullopt };
-            }
-            if (!has(optimizations, LoweringOptimization::InPlace) || !has(optimizations, LoweringOptimization::Forms) || source.Target.CoverStack == nullptr)
-            {
-                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = std::nullopt };
-            }
-            auto roles = source.Target.CoverStack(source.Code, markers, has(optimizations, LoweringOptimization::Transcendentals));
-            if (!roles)
-            {
-                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = roles.error() };
-            }
-            if (!takesInPlace(source, *roles, forms))
-            {
-                return { .Residence = StackResidence::Stored, .Cover = std::nullopt, .Refusal = StackRefusal{ .Operation = NoOperation, .Reason = "the forms have none in place for a role" } };
-            }
-            return { .Residence = StackResidence::Resident, .Cover = std::move(*roles), .Refusal = std::nullopt };
-        }
-    }
-
-    bool residesInPlace(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, std::optional<StackRefusal>* refusal)
-    {
-        const StackPlace stack = placeStack(source, markers, forms, optimizations);
-        if (refusal != nullptr)
-        {
-            *refusal = stack.Refusal;
-        }
-        // The census of what keeps blocks from computing in place: the operation, by
-        // its opcode and type, and what of it.
-        if (stack.Refusal)
-        {
-            const bool named = stack.Refusal->Operation < source.Code.Operations.size();
-            const bil::Operation* const operation = named ? &source.Code.Operations[stack.Refusal->Operation] : nullptr;
-            log.print(LogCategory::Lowering, "{} 0x{:08X}: stored, {}.{}: {}", StackStage, source.Code.Start, named ? bil::info(operation->Code).Name : std::string_view("none"), named ? bil::typeName(operation->DataType) : std::string_view("none"), stack.Refusal->Reason);
-        }
-        return stack.Residence == StackResidence::Resident;
-    }
-
     std::expected<Lowering, Failure> lower(const CoverSource& given, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, LoweringCheck check, bool staged)
     {
         const Address start = given.Code.Start;
@@ -123,17 +67,15 @@ namespace bjit::lower
         // A host with no x87 stack has no instruction of x87 values, and nothing to stack:
         // placement is its last stage.
         const bool stacks = given.Target.Stack != nullptr;
-        Throughput::Stages stages(TranslationStage::Residence);
-        const StackPlace stack = placeStack(given, markers, forms, optimizations);
-        stages.next(TranslationStage::Cover);
-        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = given.Markers, .Stack = stack.Cover ? &*stack.Cover : nullptr };
-        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions), stack.Residence);
+        Throughput::Stages stages(TranslationStage::Cover);
+        const CoverSource& source = given;
+        const Boundary edges = boundary(source.Target, has(optimizations, LoweringOptimization::Homes), has(optimizations, LoweringOptimization::Transitions));
         auto covered = cover(source, markers, edges, has(optimizations, LoweringOptimization::Forms) ? forms : GenericOnly, has(optimizations, LoweringOptimization::Demand), has(optimizations, LoweringOptimization::Writes), has(optimizations, LoweringOptimization::Immediates), has(optimizations, LoweringOptimization::Fused), has(optimizations, LoweringOptimization::Calls), has(optimizations, LoweringOptimization::Found), has(optimizations, LoweringOptimization::Addresses), has(optimizations, LoweringOptimization::Marks), has(optimizations, LoweringOptimization::Indexed), has(optimizations, LoweringOptimization::Absolute), has(optimizations, LoweringOptimization::Landings));
         if (!covered)
         {
             return std::unexpected(std::move(covered.error()));
         }
-        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Vendor = covered->Vendor, .Forms = std::move(covered->Forms), .Stages = {} };
+        Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Vendor = covered->Vendor, .Forms = std::move(covered->Forms), .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         stages.next(TranslationStage::Verify);
         if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, everyStage, staged, lowering.Stages))
@@ -215,7 +157,7 @@ namespace bjit::lower
         {
             stages.next(TranslationStage::Stacking);
             const std::size_t placing = lowering.Code.Instructions.size();
-            source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Stack), has(optimizations, LoweringOptimization::Frames));
+            source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Frames));
             stages.next(TranslationStage::Verify);
             if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, true, staged, lowering.Stages))
             {

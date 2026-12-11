@@ -27,9 +27,6 @@ namespace bjit::lower
         const bil::PreparedBlock& Prepared;
         const Host& Target;
         std::span<const Marker> Markers{};
-        // Where the block computes on the guest's stack in the host's, in place: the
-        // role of each operation there. None otherwise.
-        const StackCover* Stack = nullptr;
         // What isControlAt asks of the block, found once for it: none where it is not,
         // and isControlAt finds it for each question.
         const ControlReach* Controls = nullptr;
@@ -210,9 +207,7 @@ namespace bjit::lower
     // has it registered. And the operands of the operation at index that it takes as
     // immediates of its instructions, a bit each, which it so needs in no register:
     // constants its instructions can hold. A constant that every user takes so has no
-    // register, and no instruction of its own. And whether it is in place: of an
-    // operation that has a role on the host's stack, CoverSource::Stack, which only such
-    // a form takes, and which it takes by that role. And whether it folds the address
+    // register, and no instruction of its own. And whether it folds the address
     // its operand 0 is into its access, Demand::Addresses: always, or, of a store, where
     // the store leaves no write marks, which read the address in a register. And the operands it does not read, a bit each: an
     // environment the host's own control register holds where the form matches, or a
@@ -226,7 +221,6 @@ namespace bjit::lower
         std::uint8_t ConditionsRead = 0;
         ConditionLeft Left = ConditionLeft::None;
         std::uint8_t (*ImmediatesRead)(const CoverSource& source, std::uint32_t index) = nullptr;
-        bool InPlace = false;
         bool FoldsAddress = false;
         bool FoldsUnmarkedAddress = false;
         std::uint8_t Unread = 0;
@@ -248,12 +242,6 @@ namespace bjit::lower
         // own type of: one that extracts a value's low bits may be that value,
         // Demand::Narrowed.
         std::uint8_t FoldsLowBits = 0;
-        // Whether, of a push of what its operand 0 is made of, it takes a load that value
-        // is made of as its instruction's memory operand, Demand::Loads.
-        bool FoldsMadeLoad = false;
-        // Whether, of a store, it stores the x87 top its value narrows by its own
-        // instruction, Demand::Stores.
-        bool FoldsTop = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

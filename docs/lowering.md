@@ -18,46 +18,21 @@ does, slot for slot: the gate below passes, and from here each step replaces gen
 or plain decisions with better ones.
 
 - Stages with code: Boundary, Cover, Schedule, Settle, FloatControl, Placement, Stacking,
-  Verifier, the amd64 Encoder. Stacking has its plain version, and since 5a-5 the one
-  that keeps values on the stack, see "x87 values" below; `LoweringOptimization::Stack`
-  switches the latter off (`--without=stack`).
+  Verifier, the amd64 Encoder. Stacking has its plain version, for the f80s of memory, see
+  "f80s" below.
   Demand and Dependence have their first parts, below. Liveness is what Placement
   allocates by.
-- f80 sums, differences, products, quotients and square roots are the host's x87's since
-  5a-1, where they round in the guest's control word as it is there. Since 5a-2 so are an
-  f80's negation, absolute value, rounding to an integer in the control word's rounding,
-  its comparisons, its conversions from an integer and truncated to one, and the x87
-  registers read and written at a computed index, and since 5a-3 an f80 made of an f32
-  or an f64 and made one, with an f64's loads and stores, and an f80 constant. The
-  transcendentals are handlers' still. 5a is done with these: a block's x87 values are on
-  the host's stack between its instructions, and no block of the benchmarks loads a
-  control word.
-- bIL has a stack's operations since 5b-1, see "The guest's x87 stack" below, and since
-  5b-2 the lifter's x87 instructions are those. `magnum::optimize` expands them first,
-  so the lowering sees what it did before. Since 5b-3a the stubs have the two thunks
-  that residency converts with, and since 5b-3b `LoweringOptimization::Resident`
-  (`--without=resident`) has the guest's x87 stack in the
-  host's at a block's edges: the stubs carry it, a block that does not touch it passes
-  it through, and one that does stores it first and loads it where it goes on. Since
-  5b-4a `LoweringOptimization::InPlace` (`--without=inplace`, on Resident) has a block
-  compute in the host's stack where the host's
-  `CoverStack` has an idiom for each of its stack operations, which so far are a pop,
-  a push of an entry and an entry written with the top, and since 5b-4b a push of an
-  f32, an f64, a signed integer or a constant, and the top stored as an f32 or an f64,
-  and since 5b-4c an entry's arithmetic with the top, of the top with an f32, an f64 or
-  an integer from memory, either way round, the top's sign, square root and rounding,
-  and an exchange of the top with an entry, and since 5b-4d a comparison of the top with
-  an entry and a read of the stack's top, and since 5b-4e of the top with memory, by
-  `fcom` or `ficom` and the status word's condition bits, and since 5b-4f the top made an
-  integer, by `fist`, or `fistp` and `fisttp` with the guest's pop, and the x87's functions,
-  `fscale` and, with `LoweringOptimization::Transcendentals` (`--without=transcendentals`),
-  the transcendentals, the vendor's in their last bits; any other block is stored as before, and the
-  log's `stack` lines say what refused it. Both are among the defaults since host code
-  declares what it does to the x87 (`X87Use`). An entry computed with the top and the top
-  dropped right after are the x87's popping form, `fmulp st(i), st0`, with
-  `LoweringOptimization::Popped` (`--without=popped`); a value moved between the x87 and
-  another register goes through the context's exchange cell (`ThreadContext::Exchange`)
-  rather than a frame's slot, with `LoweringOptimization::Frames` (`--without=frames`).
+- The x87's values are f64s since docs/x87.md's stages 2 and 3: ST(0) in XMM8, the other
+  entries in the context, their operations SSE2's. Its stage 4 deleted what 5a and 5b
+  built for f80s on the host's x87 stack: the kept Stacking, the thunks, residency across
+  edges (`Resident`), computing in place (`InPlace`, `Transcendentals`) and host code's
+  declarations (`X87Use`). bIL's stack operations stay, since 5b-1, see "The guest's x87
+  stack" below, and the translator lifts with them expanded. An x87 instruction and the
+  pop of its top right after are encoded as its popping form, with
+  `LoweringOptimization::Popped` (`--without=popped`). A value moved between a
+  register and memory for an instruction of Stacking's goes through the context's exchange
+  cell (`ThreadContext::Exchange`) rather than a frame's slot, with
+  `LoweringOptimization::Frames` (`--without=frames`).
 - Schedule moves what leaves a flags register to right before the read that names it,
   where Dependence allows; `LoweringOptimization::Schedule` switches that off
   (`--without=schedule`), which leaves bIL's order.
@@ -787,80 +762,51 @@ to keep right than those are worth. The context is the layout.
 
 ## Floating point
 
-x87 stays x87 on amd64, transcendentals included: exact, never SSE. Gains come from exact
-changes only: FISTTP for truncation, FloatControl's merged control-word writes, Stacking's
-fewer exchanges and memory round trips. SSE has flat registers and goes through allocation;
-MIN, MAX and CMP are never commuted, RCP and RSQRT are the host's instructions, DAZ is never
-set, FMA never fused. MMX is lowered to SSE2's integer instructions, its effect on the x87
-state (TOP zero, tags valid, EMMS) modelled in bIL and produced only where something reads
-it.
+The x87's values are f64s (docs/x87.md): ST(0) is the stack's cached top, in XMM8, and the
+other entries are in the context's `DoubleFPR`. Their operations have SSE2 forms, as any
+f64's; FRoundPrecision, the control word's precision, is expanded. The host's x87 holds
+nothing of the guest's between instructions, so host code, a handler, a binding or a mod
+may use it freely. SSE has flat registers and goes through allocation; MIN, MAX and CMP
+are never commuted, RCP and RSQRT are the host's instructions, DAZ is never set, FMA never
+fused. MMX is lowered to SSE2's integer instructions, its effect on the x87 state (TOP
+zero, tags valid, EMMS) modelled in bIL and produced only where something reads it.
 
-### x87 values
+### f80s
+
+An f80 is only where the guest's memory has one: a load of 80 bits unpacks its bits
+(`UnpackF80`) and converts it to an f64, and a store converts the f64, which is exact, and
+packs its bits (`PackF80Low`, `PackF80High`). Both conversions are by the initial control
+word, a constant.
 
 An f80 is a virtual register of its own class, and the host has instructions of such
-values (`addf80`, …), which forms expand to as they do to any other: operand 0 becomes
-operands 1 and 2 added. The host has no register to keep one in between instructions, so
-both placements leave an x87 value in its spill slot, and the instruction's operand is the
-slot: a cell holds an f80 in its first 10 bytes, as `fld` and `fstp` read and write one,
-and as a handler leaves it. What the cell holds above them is nothing's value: `fstp`
-leaves it as it was, so the handlers that read an f80 read its 80 bits, and those that
-bring one to its home in guest state or from it copy its 10 bytes and no more.
+values (`fld` and `fstp` of each width, …), which forms expand to as they do to any other.
+The host has no register to keep one in between instructions, so both placements leave an
+x87 value in its spill slot, and the instruction's operand is the slot: a cell holds an
+f80 in its first 10 bytes, as `fld` and `fstp` read and write one, and as a handler leaves
+it.
 
 Stacking, the host's own stage (`Host::Stack`, `amd64/Stacking.cpp`), then makes each such
-instruction the x87 stack's: plain, it pushes the values read from their slots, in the
-operands' order, runs the stack's instruction, and pops the value written into its slot.
-The stack is empty before each and after, so nothing of a block's is on it where a
-handler, a hook or the next block runs. The verifier counts the stack's registers through
-a block (`HostInstruction::Popped`, `Pushed`): an instruction finds what it takes, the
-stack never holds more than it has, and it is empty at a marker, a call, an exit, a label
-and whatever names a label or a landing. Once stacked, no instruction of x87 values is
-left; the encoder has none.
+instruction the x87 stack's: it pushes the values read from their slots, in the operands'
+order, runs the stack's instruction, and pops the value written into its slot. The stack
+is empty before each and after, so nothing of a block's is on it where a handler, a hook
+or the next block runs. The verifier counts the stack's registers through a block
+(`HostInstruction::Popped`, `Pushed`): an instruction finds what it takes, the stack never
+holds more than it has, and it is empty at a marker, a call, an exit, a label and whatever
+names a label or a landing. Once stacked, no instruction of x87 values is left; the
+encoder has none. An integer or a narrower float goes through memory, as the x87 has it:
+stored to the value's slot and pushed from there, or popped into a slot of Stacking's own,
+the block's last, and loaded from it.
 
-Kept (`amd64/StackKeeping.cpp`, `LoweringOptimization::Stack`), a value stays on the stack
-from the instruction that makes it to those that read it: it is on the stack or in its
-slot, never both. Stacking follows what each register of the stack holds through the
-block. An instruction takes a value that is on the stack in place, where it is where the
-instruction pops it and nothing reads it after, and as a copy of its register (`fld st(i)`)
-otherwise; one in its slot is pushed from there. What the instruction makes stays on top.
-After each instruction, a register whose value nothing reads again is dropped: the top
-popped, one below it replaced by the top (`fstp st(i)`). The stack is emptied, the values
-still read popped into their slots, before whatever the verifier has it empty at, before
-an instruction that reads such a value in its slot, and where an instruction would push
-past its eighth register. A marker nothing may run at, one neither hooked nor watched,
-needs no empty stack, so a value crosses the guest's instructions.
-
-Whether a value is read again is whether an instruction after this one in the block
-names its slot to read: more than is so where a slot holds another value later, which
-only stores one that needed none. That is the order things run in only where every jump
-goes forward, so a block with a label before an instruction that names it has the plain
-version.
-
-What is not a value's goes through memory, as the x87 has it. An integer becomes an f80 by
-`fild` from the value's own slot, where Stacking first stores it; an f80 truncates by
-`fisttp` (SSE3) into a slot of Stacking's own, the block's last, which the register is then
-loaded from. A comparison pushes both values and leaves the host's flags by `fucomip`,
-which the comparison's form reads as it does `ucomiss`'s. An x87 register of the guest's
-is `fld` or `fstp` of its 10 bytes in the context: at a constant index the address is the
-context's, and at a computed one the form masks and scales the index into a register.
-An f32 or an f64, which is a vector register's, becomes an f80 as an integer does: stored
-to the value's slot by `movss` or `movsd` and pushed from there by `fld` of its width,
-which is exact and makes a NaN quiet as bIL does. An f80 becomes one by `fstp` of that
-width into Stacking's slot, rounded as the control word says, and the register's load
-from it; the form takes it where the environment is the guest's control word as it is
-there. An f80 constant is computed by nothing: its form makes the 80 bits in a vector
-register (`movq`, `pinsrw`), and Stacking stores the register whole to the value's slot.
-A slot named by any other instruction of the host's is its cell as memory.
-
-An f80 operation's environment is the x87 control word, whose precision and rounding the
-host's x87 computes by: a form takes the operation where that value is the guest's control
-word as it is there, as below for MXCSR, and has it in the host's by `controlHome`.
+An f80 operation's environment is the x87 control word: a form takes the operation where
+that is the constant it converts by, and has it in the host's by `controlHome`, whose home
+is the control word the enter stub found (`ThreadContext::HostFPUControl`), loaded back
+where the block leaves.
 
 ### The guest's x87 stack
 
-Between blocks the guest's x87 registers are to stay in the host's (5b), the host's top
-the guest's. The lowering learns of the stack from bIL alone, so bIL says it: a slot array
-may be a stack, of a slot that numbers the entry at its top and a slot whose bits say
-which entries hold a value, and five operations reach it from the top.
+The lowering learns of the guest's stack from bIL alone, so bIL says it: a slot array may
+be a stack, of a slot that numbers the entry at its top and a slot whose bits say which
+entries hold a value, and five operations reach it from the top.
 
 | Operation | Meaning |
 | --- | --- |
@@ -876,10 +822,8 @@ what it last held, as the lifter's own operations did.
 
 `magnum::expandStackOperations` rewrites the five as the `getstate`, `setstate`,
 `getstateat` and `setstateat` that compute the same, which is both what they mean, checked
-against the interpreter's own handlers over random blocks, and the foundation under 5b: a
-lowering that keeps no host stack for the guest's expands them, and lowers what it did
-before. The passes take them as they are, without following the top: a write from the top
-may be of any entry.
+against the interpreter's own handlers over random blocks, and what the translator lowers:
+it lifts every block with them expanded.
 
 The i386 lifter reads, writes, pushes and pops the x87's registers by them, and says the
 depth where the instruction sets it: none after FNINIT and EMMS, all eight on entering
@@ -887,180 +831,6 @@ MMX. It does not say it at a call: MSVC's `_ftol` and `_CI` functions take their
 on the stack. What they do not say stays state operations of FPUTop, FPUTags and the
 registers: FFREE, FINCSTP and FDECSTP, FXAM's tag, the status word's top, FNINIT's and
 MMX's top, the environment loaded and stored, and FRSTOR's registers.
-
-Resident, `holdstate a, 0` is eight `ffree`s; the x87 has no instruction that makes an
-empty register hold a value, so any other depth is not in place.
-
-#### Residency, as designed (5b-3 on)
-
-Each paragraph is a step or a decision of one. Built so far: the contract, the stubs
-that carry it, the thunks, and the blocks that pass the stack through or store it (5b-3).
-Resident blocks are 5b-4. `LoweringOptimization::Resident` (`--with=resident`) switches
-all of it on, and is not among the defaults until resident blocks make it faster than
-the stack in the context at every edge, which is what stays under it.
-
-**The contract.** At every edge of a lowered block the host's x87 holds the guest's: its
-top is the guest's, physical register for physical register, and a register is tagged
-empty exactly where the guest's entry holds no value. C0 to C3 and the MMX registers stay
-in the context. The context's FPR, FPUTop and FPUTags are stale while that holds.
-
-**Stubs carry it.** Where lowered code meets other code, a stub converts: `enter` loads
-the host's x87 from the context, `exit` stores it and leaves the host's stack empty, and
-the hook and call stubs do both around the host code they run. Between lowered blocks,
-by linked exits, the indirect table and return frames, nothing converts. The stubs'
-`leave`, which a block goes to with all of guest state in the context, converts nothing:
-the x87 is a part of the Boundary, a home of a register class of its own
-(`RegisterClass::FloatStack`), in the context where the block leaves through the
-dispatcher and around a call of a handler, which the host's convention lets use the x87
-and enter with its stack empty. A handler that touches no guest state and computes
-integers from integers has no code of the x87's, and is called with the part where it
-is. The part is moved, not copied (`Boundary::Moved`): it is in one place only, and
-brought to where the block has it as soon as it is elsewhere, lazy or not, since nothing
-reads it by its bytes in the host's. A copy of it is where Stacking has the host's stack
-empty of the block's own values, and the verifier holds it to that.
-
-**Where the stack is outside lowered code (5b-5).** A round trip of the thunks costs as
-much as tens of lowered instructions, and the stubs converted at every exit and call:
-the warm benchmark ran 8% slower with the stack resident, a third of its time in the
-thunks. The stack now stays in the host's x87 outside lowered code in two places only,
-and converts at every other. The context says where it is (`ThreadContext::FloatStackHome`):
-`enter` and the call stub load it where it is in the context, the thunks keep the field.
-
-1. *The dispatcher's own path back into lowered code*: an exit whose next block is
-   translated already, with nothing to link, and entering it. The loop stores the stack
-   before anything else it does: translating, linking (once an exit), interpreting, a
-   coherence check, a service, every host function the call stub runs, and
-   every stop, which returns to the embedder (a kernel call that nothing binds is one).
-   bJIT's library has x87 code (libstdc++'s formatter of `long double`, and GCC's `fprem`
-   for an interpreter handler's `fmod`), none on that path.
-2. *A host function bound or hooked with `X87Use::None`*: it neither reads the guest's x87
-   state nor runs an x87 instruction, nor does anything it calls, directly or not. Every
-   other binding is `X87Use::Any`, the default, and finds the stack in the context and
-   the host's empty, as the host's convention has it. A hook layer under it, reached by
-   `callOriginal`, is judged by its own. A guest call such a function makes runs on the
-   stack where it is; one that returns into a frame of `X87Use::Any` stores it again.
-   Instruction hooks run where the lowering's own values may be on the stack, and
-   convert, as before.
-
-Where it re-enters lowered code with the stack still in the host's, a debug build
-compares FNSAVE's whole image, the registers' bits, the control, status and tag words and
-the last instruction's addresses, with the one it took where the stack left lowered code,
-and stops the thread with an error where they differ: any x87 instruction between,
-balanced or not, changes the addresses. Release builds trust the declarations.
-
-**Two thunks convert.** One stores the host's x87 to the context and leaves the stack
-empty, one loads it; a block calls them where Boundary brings the part, and the stubs
-where they carry it. Both keep every register, the flags (LAHF and SETO, no `popfq`) and
-the control word. The image is FNSAVE's and FRSTOR's, which touch nothing of SSE: its
-registers are in stack order, copied to and from the context's by their physical numbers
-from the top, and its tag word's two bits a register are FPUTags' one, by shifts and
-masks either way, which every amd64 host has. They are `ExecutionStubTable`'s
-`storeStackAddress` and `loadStackAddress`, null on a host without an x87.
-
-**A block is resident or stored, whole.** A block that touches no x87 state and has no
-f80 passes the host's x87 through untouched (`touchesStack`, `StackResidence::Passed`).
-One that does is resident where every one of its operations of the stack has an
-instruction of the host's that does it in place (below), and stored otherwise: its stack
-operations expanded, the host's x87 stored to the context by a thunk before the block's
-first instruction of x87 and loaded by one before every way out, and in between what the
-lowering did before 5b, on an empty host stack. Stored is the foundation, always correct
-and two thunks slower than the stack in the context throughout. A census of what makes
-blocks stored drives them to none, as the generic forms' did.
-
-**Resident, the block computes in place (5b-4).** `LoweringOptimization::InPlace`
-(`--with=inplace`), a switch of its own over Resident: without it every block that
-touches the stack is stored. A resident block has the guest's stack in the host's
-throughout (`StackResidence::Resident`), and no x87 value of its own: no register of the
-host's stack is known free, since the guest may hold a value in all eight, so nothing is
-pushed that the guest does not push. Each operation of the stack is an instruction of
-the x87 on the entries where they are, an idiom: `fld st(j)` for a push of an entry,
-`fst st(i)` for an entry written with the top's, `fstp st0` for a pop, `fadd st(i), st0`
-for an entry written with its sum with the top, `fld` and `fild` of memory for a push of
-what a narrower float or an integer becomes, and so on, one for each instruction the x87
-has. The stack's own bookkeeping, its top and which entries hold a value, is the
-processor's.
-
-The host says which operations it takes so (`Host::CoverStack`, `amd64/StackCover.cpp`),
-from bIL alone: for each operation a role, the idiom it is the root of, or that its
-value is read in place by one. A root is an operation that changes the stack or leaves a
-value that is no f80; the operations whose f80 it computes with are taken by it, and have
-no register and no instruction. A read of an entry is taken where the entry is still
-what was read when the root's instruction runs: no operation between the two writes the
-stack, and no instruction a hook or a watch may see starts between them. The block is
-resident where every operation that names the stack or has an f80 is a root or taken by
-every operation that reads it, and the forms have an in-place form (`Form::InPlace`) for
-each, which Cover then holds the block to. Otherwise it is stored, and the log says which
-operation made it so. The idioms are forms as any other: an in-place instruction names
-the host's stack as one, an operand of `RegisterClass::FloatStack`, so nothing is
-scheduled across it, and the verifier has none of the block's own values on the stack
-where one is.
-
-An instruction that exchanges with a register that is not the stack's, an integer or a
-narrower float, goes through memory, as the x87 has it: Stacking has the register stored
-to a slot of its own before the instruction, or loaded from it after (`EntryExchange`),
-and the instruction is of the slot. One that writes a register says what the register
-holds after, all of it: the f32's or f64's vector register with the rest zero, the
-status word zero-extended. It has no encoding; Stacking makes it an instruction that
-writes only the slot's bits, and a load that writes the whole register. Where its
-register is not one Stacking can exchange, it stays, and the verifier and the encoder
-refuse it: the block fails, rather than leave the rest of a register or slot stale.
-
-A comparison of the top with an entry is `fucomi st(j)`, whose flags are `ucomiss`'s. One
-with memory, the top first, is `fcom` or `ficom` of the slot, which leaves the status
-word's C3, C2 and C0, and `fnstsw` reads them: unordered is all three, less C0, equal C3.
-The x87 has no comparison with memory that leaves no exception where a value is a quiet
-NaN; with the invalid operation masked, the result is the same, and a guest that unmasks
-it has the host's instruction raise it, as its own `fcom` does. Each bIL comparison is
-its own instruction: three of them compare three times.
-
-The top made an integer is `fist` of the slot, rounded by RC; of 64 bits there is only
-`fistp`, and truncated only `fisttp` (where the processor has SSE3), which pop. Those take
-the guest's own pop where it is the next operation of the stack, with nothing between that
-names it (`Popped`): the conversion's instruction pops there, as `fxch` is both of an
-exchange's writes. An integer read back is zero-extended to the whole register. Without
-such a pop the block is stored: pushing a copy to pop it again takes an entry the guest
-never did, which a full stack has not.
-
-The x87's functions are its own instructions, which compute in place: `fscale` of the top
-by entry 1, exactly; and with `LoweringOptimization::Transcendentals`
-(`--without=transcendentals`), `fsin`, `fcos` and `f2xm1` of the top
-(`set[0] = fsub(fexp2(get[0]), 1)`), `fptan` and `fsincos`, whose push of 1, or of the
-cosine of the same angle, is the guest's next operation of the stack (`Pushed`), and
-`fyl2x`, `fyl2xp1` and `fpatan`, which write entry 1 and pop the top, the guest's pop
-`Popped` as a conversion's is. Each under the guest's control word, the host's. Their
-last bits are the vendor's: the interpreter computes the transcendentals as f64s, the
-host as the x87 it is, as directly translated code does. A form says so (`Form::Vendor`),
-the block says so (`TranslatedBlock::Vendor`), and the coherence check logs what differs
-in such a block, `vendor's`, and counts it apart (`coherenceVendorDifferences`), so that
-the gate fails only on what is exact. Without the switch, they are the handlers', and a
-block with one is stored, which costs an `fnsave` and an `frstor` each run: the intro's
-video decoder runs one in its inner loop.
-
-A value a push makes an entry of, an f80 made of a
-narrower float or an integer, or a constant, is taken by the push as an entry read is:
-it is nowhere, and the push's instruction makes it of what it is made of. So is what is
-computed on an entry, by the write of it: `set[i] = fop(get[i], get[0])` is
-`fop st(i), st0`, `set[0] = fop(get[0], fconvert(m32))` is `fop dword [slot]`, the
-other way round `fopr`; and an exchange is two writes, the first of which is the root
-of `fxch`, the second's role saying it is done.
-
-The translator lifts a block with its stack operations as they are where the lowering
-may take them in place, asks the lowering whether the block is resident
-(`residesInPlace`), and lifts it again with them expanded where it is not: a stored
-block is lowered from what the passes make of the state operations, as before.
-
-**What makes a block stored.** An operation of the stack with no idiom: a handler that
-computes with an f80 (the transcendentals without `Transcendentals`, `fprem`), a state operation of FPUTop, FPUTags or the registers, a value that needs a register of
-the stack to be in (a copy between two entries neither of which is the top). Should the
-census ask for those, temporaries come after: in a register the block knows empty,
-because the guest popped it or is about to push it.
-
-**What bIL gives up.** An entry that holds no value has no value to speak of: the
-interpreter keeps what it last held, and the host's instruction that reads an empty
-register computes with a NaN. And a push onto an entry that holds a value, which bIL has
-written over, leaves a NaN there in the host's. Neither happens in code compiled for the
-console, which never overflows the stack nor reads what it did not write; which entries
-hold a value is the same either way.
 
 ### The environment
 
@@ -1181,6 +951,7 @@ translator, warm-up included, and the time to Press Start.
 | 5b-5a | the stack stays in the host's on the dispatcher's path back into lowered code; FloatStackHome; the debug comparison |
 | 5b-5b | `X87Use::None` bindings and hooks keep it there |
 | 5b | x87 values resident across edges |
+| x87 | docs/x87.md: the x87 as f64s in XMM8 and the context; 5a-5's and 5b's residency, in-place forms, thunks and `X87Use` deleted |
 | 6 | BLACK's generic forms to zero, speed |
 | 7 | regions, tuning; flag writes the next block overwrites, dead code elimination, and the other optimizations that need more than one block |
 

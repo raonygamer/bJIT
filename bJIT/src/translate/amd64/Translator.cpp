@@ -2161,8 +2161,6 @@ namespace bjit
         };
 
         std::deque<Segment> segments;
-        constexpr auto InPlace = static_cast<LoweringOptimizations>(LoweringOptimization::Resident) | static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
-        const bool kept = (m_Optimizations & InPlace) == InPlace;
         const bool continues = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Calls)) != 0;
         const bool dumped = dumping();
         std::size_t first = 0;
@@ -2187,37 +2185,14 @@ namespace bjit
                     segment.Markers.push_back({ .At = segment.Entry, .Next = segment.Entry, .Hooked = false, .Watched = m_Watches.contains(segment.Entry) });
                 }
             };
-            // Where the lowering may compute on the guest's stack in the host's, the block
-            // is lifted with its operations from the stack's top as they are; and again
-            // with them expanded where it does not, for the passes to follow what they are
-            // made of.
-            auto lifted = liftDecoded(segment.Entry, rest, kept ? magnum::StackOperations::Kept : magnum::StackOperations::Expanded);
+            // With the operations from the stack's top expanded, for the passes to follow
+            // what they are made of.
+            auto lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded);
             if (!lifted)
             {
                 return std::unexpected(std::move(lifted.error()));
             }
             mark(lifted->InstructionCount);
-            bool stored = false;
-            if (kept && magnum::hasStackOperations(lifted->Code))
-            {
-                const Throughput::Stages residence(TranslationStage::Residence);
-                std::optional<lower::StackRefusal> refusal;
-                stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
-                if (survey != nullptr && refusal && survey->Refusal.empty())
-                {
-                    const std::string operation = refusal->Operation == lower::NoOperation ? std::string("the block") : bil::printOperation(lifted->Code, refusal->Operation);
-                    survey->Refusal = std::format("{}: {}", operation, refusal->Reason);
-                }
-            }
-            if (stored)
-            {
-                lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded);
-                if (!lifted)
-                {
-                    return std::unexpected(std::move(lifted.error()));
-                }
-                mark(lifted->InstructionCount);
-            }
             segment.Lifted = std::move(*lifted);
             segment.Count = segment.Lifted.InstructionCount;
             // On after a call whose return is the next instruction the direct translator
@@ -2355,7 +2330,7 @@ namespace bjit
                     }
                 }
             }
-            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
+            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
         }
         lower::amd64::Encoding encoding;
         if (std::optional<lower::Failure> failure = lower::amd64::encode(assembler, encoded, encoding))
@@ -2433,13 +2408,6 @@ namespace bjit
 
     void Translator::surveyLowering(SurveyedLowering& survey, const bil::Block& code, const lower::Lowering& lowering, std::span<const std::uint32_t> starts, std::span<const std::uint32_t> ends) const
     {
-        constexpr std::array<std::string_view, 4> ResidenceNameTable = { "context", "passed", "stored", "resident" };
-        // The block's first segment's, and the most of the others'.
-        const std::string_view residence = ResidenceNameTable[static_cast<std::size_t>(lowering.Stack)];
-        if (survey.Residence.empty() || std::ranges::find(ResidenceNameTable, residence) > std::ranges::find(ResidenceNameTable, survey.Residence))
-        {
-            survey.Residence = residence;
-        }
         survey.Vendor = survey.Vendor || lowering.Vendor;
         const auto base = static_cast<std::uint32_t>(survey.Operations.size());
         for (std::uint32_t index = 0; index < code.Operations.size(); index++)

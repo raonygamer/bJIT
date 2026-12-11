@@ -79,16 +79,8 @@ namespace bjit::lower
         // For each operation, the load its form takes as its memory operand, of the
         // operand Form::FoldsLoad names: one of the same guest instruction, which nothing
         // else reads, and no operation between the two has an effect. The load is
-        // folded, and its address read where its user is. Of a push whose form has
-        // Form::FoldsMadeLoad, the load is the one the pushed value is made of, at that
-        // value's operation, which reads its address. NoFold of the others.
+        // folded, and its address read where its user is. NoFold of the others.
         std::vector<std::uint32_t> Loads;
-        // For each operation, the store that takes its value where it is, of a store whose
-        // form has Form::FoldsTop: the x87 top narrowed, which the store's own instruction
-        // stores. The two are of one guest instruction, the narrowing read by the store
-        // alone, and no operation between has an effect or a role on the host's stack.
-        // The narrowing has no register. NoFold of the others.
-        std::vector<std::uint32_t> Stores;
         // For each operation, of its operands 0 and 1 that Form::FoldsLowBits names: the
         // value whose low bits the operand extracts, which the form reads in its place, an
         // i32 or an i64 the extraction takes from bit 0 as many bits as its own type has.

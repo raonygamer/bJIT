@@ -32,10 +32,6 @@ namespace bjit::lower::amd64
         void* ExitStatusStub = nullptr;
         // Where a hooked instruction goes first, as the direct translator's does.
         void* HookStub = nullptr;
-        // What a copy of the x87 stack to the context and from it calls: the stubs'
-        // thunks, which keep every register and the flags.
-        void* StoreStack = nullptr;
-        void* LoadStack = nullptr;
         bool Based = false;
         // Whether the flags whole move to a register and back by LAHF and SAHF, see
         // LoweringOptimization::Status; by PUSHFQ and POPFQ otherwise.

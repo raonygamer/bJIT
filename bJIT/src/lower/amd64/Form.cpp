@@ -2,7 +2,6 @@
 
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
-#include "lower/amd64/StackCover.hpp"
 #include "memory/WriteWatch.hpp"
 #include "translate/HostFeatures.hpp"
 
@@ -3063,537 +3062,6 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(doubles ? Code::StoreDouble : Code::StoreFloat), doubles ? FullWidth : FloatWidth, { memoryOperand(element, Access::Write), operandOf(source, index, 1, target) }, index);
         }
 
-        // Whether the operation has the role on the host's stack, where the block
-        // computes on the guest's there in place.
-        template <StackRole Role>
-        bool hasRole(const CoverSource& source, std::uint32_t index)
-        {
-            return source.Stack != nullptr && source.Stack->Of[index] == Role;
-        }
-
-        // A value the roots that read it take where it is: nothing of its own.
-        void expandTaken(const CoverSource&, std::uint32_t, CoverTarget&)
-        {
-        }
-
-        // The bits of the number of an entry from the top.
-        constexpr std::uint8_t EntryWidth = 8;
-
-        // An instruction of the guest's entries, on the host's stack as one.
-        void entry(CoverTarget& target, Code code, std::uint32_t index)
-        {
-            target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite) }, index);
-        }
-
-        void entry(CoverTarget& target, Code code, std::uint32_t position, std::uint32_t index)
-        {
-            target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(position) }, index);
-        }
-
-        // The entry, numbered from the top, that the operation's operand reads.
-        std::uint32_t entryRead(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
-        {
-            return source.Code.Operations[source.Code.Operations[index].Operands[operand]].Auxiliary;
-        }
-
-        // The top popped, once for each entry the operation pops.
-        void expandDropEntries(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            for (std::uint32_t popped = 0; popped < source.Code.Operations[index].Auxiliary; popped++)
-            {
-                entry(target, Code::DropEntry, index);
-            }
-        }
-
-        // Every entry freed: the stack's length of them, from the top.
-        void expandFreeEntries(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const bil::SlotArray& stack = *source.Code.Layout->arrayAt(static_cast<std::uint32_t>(source.Code.Operations[index].Immediate));
-            for (std::uint32_t freed = 0; freed < stack.Length; freed++)
-            {
-                entry(target, Code::FreeEntry, freed, index);
-            }
-        }
-
-        // A copy of the entry the operation's value reads, pushed.
-        void expandPushEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            entry(target, Code::CopyEntry, entryRead(source, index, 0), index);
-        }
-
-        // The entry the operation writes becomes the top's value.
-        void expandStoreTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            entry(target, Code::StoreEntry, source.Code.Operations[index].Auxiliary, index);
-        }
-
-        // An instruction of the guest's entries that exchanges a register with the top.
-        void entry(CoverTarget& target, Code code, std::uint8_t width, const Operand& exchanged, std::uint32_t index)
-        {
-            target.Out.host(codeOf(code), width, { hostOperand(FloatStack, Access::ReadWrite), exchanged }, index);
-        }
-
-        // What the value the operation pushes is made of, pushed: an f32 or an f64 as
-        // the f80 it is, by Pushed PushEntryFloat, and a signed integer as the one it
-        // is, by PushEntryInteger, from the guest's memory where Demand folds the load
-        // it is. The value itself is nowhere.
-        template <Code Pushed>
-        void expandPushMade(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t made = source.Code.Operations[index].Operands[0];
-            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, made, 0)));
-            if (const std::uint32_t load = target.Wanted.Loads[made]; load != Demand::NoFold)
-            {
-                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(width / 8), target);
-                target.Out.host(codeOf(Pushed), width, { hostOperand(FloatStack, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
-                return;
-            }
-            entry(target, Pushed, width, operandOf(source, made, 0, target), index);
-        }
-
-        // The constant the operation pushes, its bits pushed as the f80 they are.
-        void expandPushConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t bits = floatBits(source, source.Code.Operations[index].Operands[0], index, target);
-            entry(target, Code::PushEntryFloat, FloatWidth, virtualOperand(bits, Access::Read), index);
-        }
-
-        // Whether it makes an f32 or an f64 of the top where it is, rounded as the
-        // guest's control word as it is there says: narrowsFloat's, of the entry.
-        bool narrowsTop(const CoverSource& source, std::uint32_t index)
-        {
-            return hasRole<roleOf(StackIdiom::NarrowTop)>(source, index) && narrowsFloat(source, index);
-        }
-
-        // A store that takes it stores the top itself, see expandStoreNarrowed.
-        void expandNarrowTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            controlHome(source, target, source.Target.FloatControl.Register, index);
-            if (target.Wanted.Stores[index] != Demand::NoFold)
-            {
-                return;
-            }
-            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
-            const std::uint32_t result = define(source, index, target);
-            entry(target, Code::StoreEntryFloat, width, virtualOperand(result, Access::Write), index);
-        }
-
-        // Whether it stores to the guest's memory an f32 or an f64 that narrows the top.
-        template <bil::Type Type>
-        bool storesTop(const CoverSource& source, std::uint32_t index)
-        {
-            return accessesGuest<Type>(source, index) && narrowsTop(source, source.Code.Operations[index].Operands[1]);
-        }
-
-        // fst to the guest's memory where Demand has the store take the narrowing, under
-        // the control word the narrowing's place has the host's hold; else Instruction
-        // of the narrowed value's register.
-        template <Code Instruction>
-        void expandStoreNarrowed(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const bil::Operation& operation = source.Code.Operations[index];
-            if (target.Wanted.Stores[operation.Operands[1]] != index)
-            {
-                expandStoreVector<Instruction>(source, index, target);
-                return;
-            }
-            const unsigned width = bil::bitWidth(operation.DataType);
-            const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(width / 8), target);
-            target.Out.host(codeOf(Code::StoreEntryFloatToMemory), static_cast<std::uint8_t>(width), { hostOperand(FloatStack, Access::ReadWrite), memoryOperand(memory, Access::Write) }, index, landingOf(target));
-            if (marks(operation, target))
-            {
-                markAfter(source, target, index, width / 8);
-            }
-        }
-
-        // The exchange of the top and the other entry the two setstatefromtops name;
-        // the second's is the first's instruction.
-        void expandExchange(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t written = source.Code.Operations[index].Auxiliary;
-            entry(target, Code::ExchangeEntry, written != 0 ? written : entryRead(source, index, 0), index);
-        }
-
-        // What the other value of an entry's arithmetic is: an entry, or what it takes
-        // from memory, an f32 or an f64, or a signed integer.
-        enum class EntryOperand : std::uint8_t
-        {
-            Entry,
-            Float,
-            Integer,
-        };
-
-        constexpr std::size_t EntryOperandCount = 3;
-
-        // The x87's instruction of an entry that computes what a bIL operation does,
-        // by what the other value is, then with the top first or not: the first of
-        // each pair is the entry written as the first operand.
-        struct EntryArithmetic
-        {
-            bil::Opcode Computed;
-            std::array<Code, EntryOperandCount * 2> Codes;
-        };
-
-        constexpr std::array<EntryArithmetic, 4> EntryArithmeticTable = { {
-            { bil::Opcode::FAdd, { Code::AddEntry, Code::AddEntry, Code::AddEntryOfFloat, Code::AddEntryOfFloat, Code::AddEntryOfInteger, Code::AddEntryOfInteger } },
-            { bil::Opcode::FSub, { Code::SubtractEntry, Code::SubtractEntryReversed, Code::SubtractEntryOfFloat, Code::SubtractEntryOfFloatReversed, Code::SubtractEntryOfInteger, Code::SubtractEntryOfIntegerReversed } },
-            { bil::Opcode::FMul, { Code::MultiplyEntry, Code::MultiplyEntry, Code::MultiplyEntryOfFloat, Code::MultiplyEntryOfFloat, Code::MultiplyEntryOfInteger, Code::MultiplyEntryOfInteger } },
-            { bil::Opcode::FDiv, { Code::DivideEntry, Code::DivideEntryReversed, Code::DivideEntryOfFloat, Code::DivideEntryOfFloatReversed, Code::DivideEntryOfInteger, Code::DivideEntryOfIntegerReversed } },
-        } };
-
-        // The x87's instruction that computes on the top what a bIL operation does.
-        struct TopArithmetic
-        {
-            bil::Opcode Computed;
-            Code Instruction;
-        };
-
-        constexpr std::array<TopArithmetic, 4> TopArithmeticTable = { {
-            { bil::Opcode::FNeg, Code::NegateEntry },
-            { bil::Opcode::FAbs, Code::AbsoluteEntry },
-            { bil::Opcode::FSqrt, Code::SquareRootEntry },
-            { bil::Opcode::FRound, Code::RoundEntry },
-        } };
-
-        // The value the setstatefromtop at index writes, which is computed on the entry.
-        const bil::Operation& computedAt(const CoverSource& source, std::uint32_t index)
-        {
-            return source.Code.Operations[source.Code.Operations[index].Operands[0]];
-        }
-
-        // Whether the computation rounds as the guest's control word as it is at
-        // index says: its environment, the last operand, is that word.
-        template <StackRole Role>
-        bool computesOnEntry(const CoverSource& source, std::uint32_t index)
-        {
-            if (!hasRole<Role>(source, index))
-            {
-                return false;
-            }
-            const bil::Operation& computed = computedAt(source, index);
-            return isControlAt(source, source.Target.FloatControl.Register, computed.Operands[2], index);
-        }
-
-        // Whether an FRound rounds by the RC of the guest's control word as it is at
-        // index: its mode, operand 1, is those bits of it, as roundsFloatByControl's.
-        bool roundsByControlAt(const CoverSource& source, const bil::Operation& rounded, std::uint32_t index)
-        {
-            constexpr std::uint64_t RoundingBit = 10;
-            constexpr std::uint32_t RoundingBits = 2;
-            const bil::Operation& mode = source.Code.Operations[rounded.Operands[1]];
-            return mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, source.Target.FloatControl.Register, mode.Operands[0], index);
-        }
-
-        // Whether it computes on the top by the guest's control word as it is at
-        // index: a sign's change and clearing need none, a square root rounds by the
-        // word, and a rounding to an integer by its RC.
-        bool computesOnTop(const CoverSource& source, std::uint32_t index)
-        {
-            if (!hasRole<roleOf(StackIdiom::ComputeTop)>(source, index))
-            {
-                return false;
-            }
-            const bil::Operation& computed = computedAt(source, index);
-            if (computed.Code == bil::Opcode::FSqrt)
-            {
-                return isControlAt(source, source.Target.FloatControl.Register, computed.Operands[1], index);
-            }
-            if (computed.Code == bil::Opcode::FRound)
-            {
-                return roundsByControlAt(source, computed, index);
-            }
-            return true;
-        }
-
-        // Whether it makes an integer of the top rounded by the guest's control word's
-        // RC as it is at index: fist and fistp round so.
-        template <StackRole Role>
-        bool convertsTop(const CoverSource& source, std::uint32_t index)
-        {
-            return hasRole<Role>(source, index) && roundsByControlAt(source, source.Code.Operations[source.Code.Operations[index].Operands[0]], index);
-        }
-
-        // Whether it makes an integer of the top truncated, by fisttp: only where the
-        // processor has it, HostFeatures::SSE3; else the block is stored.
-        bool truncatesTop(const CoverSource& source, std::uint32_t index)
-        {
-            static const bool Truncates = HostFeatures::detect().SSE3;
-            return Truncates && hasRole<roleOf(StackIdiom::TruncateTopPopped)>(source, index);
-        }
-
-        // The integer, in its register, by Stored: fist, fistp, or fisttp, which
-        // truncates and has no need of the control word.
-        template <Code Stored, bool Rounds>
-        void expandConvertTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            if constexpr (Rounds)
-            {
-                controlHome(source, target, source.Target.FloatControl.Register, index);
-            }
-            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
-            const std::uint32_t result = define(source, index, target);
-            entry(target, Stored, width, virtualOperand(result, Access::Write), index);
-        }
-
-        // A pop whose first entry the instruction of an ftoi before it popped: the
-        // others, if any.
-        void expandPopped(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            for (std::uint32_t popped = 1; popped < source.Code.Operations[index].Auxiliary; popped++)
-            {
-                entry(target, Code::DropEntry, index);
-            }
-        }
-
-        void expandComputeTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const bil::Operation& computed = computedAt(source, index);
-            const auto found = std::ranges::find(TopArithmeticTable, computed.Code, &TopArithmetic::Computed);
-            if (computed.Code == bil::Opcode::FSqrt || computed.Code == bil::Opcode::FRound)
-            {
-                controlHome(source, target, source.Target.FloatControl.Register, index);
-            }
-            entry(target, found->Instruction, index);
-        }
-
-        // Whether the top's function the x87 computes rounds as the guest's control word
-        // as it is at index says, where the bIL has it rounded: f2xm1's subtraction, and
-        // fyl2x's and fyl2xp1's product and fyl2xp1's sum.
-        bool computesFunction(const CoverSource& source, std::uint32_t index)
-        {
-            const bil::Operation& computed = computedAt(source, index);
-            const HostRegister control = source.Target.FloatControl.Register;
-            if (computed.Code == bil::Opcode::FSub || computed.Code == bil::Opcode::FMul)
-            {
-                if (!isControlAt(source, control, computed.Operands[2], index))
-                {
-                    return false;
-                }
-            }
-            if (computed.Code == bil::Opcode::FMul)
-            {
-                const bil::Operation& argument = source.Code.Operations[source.Code.Operations[computed.Operands[1]].Operands[0]];
-                return argument.Code != bil::Opcode::FAdd || isControlAt(source, control, argument.Operands[2], index);
-            }
-            return true;
-        }
-
-        template <StackRole Role>
-        bool computesFunctionAs(const CoverSource& source, std::uint32_t index)
-        {
-            return hasRole<Role>(source, index) && computesFunction(source, index);
-        }
-
-        // The x87's instruction of the function, by what is computed: of the top, or of
-        // the top and entry 1.
-        Code functionOf(const CoverSource& source, std::uint32_t index)
-        {
-            const bil::Operation& computed = computedAt(source, index);
-            switch (computed.Code)
-            {
-            case bil::Opcode::FScale:
-                return Code::ScaleEntry;
-            case bil::Opcode::FSin:
-                return hasRole<roleOf(StackIdiom::SineCosinePushing)>(source, index) ? Code::SineCosineEntry : Code::SineEntry;
-            case bil::Opcode::FCos:
-                return Code::CosineEntry;
-            case bil::Opcode::FTan:
-                return Code::TangentEntry;
-            case bil::Opcode::FSub:
-                return Code::ExponentEntry;
-            case bil::Opcode::FAtan2:
-                return Code::ArctangentEntry;
-            default:
-                break;
-            }
-            const bil::Operation& logarithm = source.Code.Operations[computed.Operands[1]];
-            return source.Code.Operations[logarithm.Operands[0]].Code == bil::Opcode::FAdd ? Code::LogarithmPlusOneEntry : Code::LogarithmEntry;
-        }
-
-        // The function computed in place, under the guest's control word, the host's.
-        void expandFunction(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            controlHome(source, target, source.Target.FloatControl.Register, index);
-            entry(target, functionOf(source, index), index);
-        }
-
-        // The instruction of the entry written that computes the value with the other
-        // operand as Other is, Reversed where the top is first and not written, or
-        // written and second.
-        template <EntryOperand Other, bool Reversed>
-        void expandComputeEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t written = source.Code.Operations[index].Auxiliary;
-            const bil::Operation& computed = computedAt(source, index);
-            const auto found = std::ranges::find(EntryArithmeticTable, computed.Code, &EntryArithmetic::Computed);
-            const Code code = found->Codes[static_cast<std::size_t>(Other) * 2 + (Reversed ? 1 : 0)];
-            controlHome(source, target, source.Target.FloatControl.Register, index);
-            const std::uint32_t other = computed.Operands[Reversed ? 0 : 1];
-            if constexpr (Other == EntryOperand::Entry)
-            {
-                const std::uint32_t read = source.Code.Operations[other].Auxiliary;
-                const std::uint32_t destination = written;
-                const std::uint32_t operand = written == 0 ? read : 0;
-                target.Out.host(codeOf(code), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(destination), immediateOperand(operand) }, index);
-            }
-            else
-            {
-                const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, other, 0)));
-                entry(target, code, width, operandOf(source, other, 0, target), index);
-            }
-        }
-
-        // The flags of the top against the other entry the comparison reads: fucomi
-        // leaves them as ucomiss does.
-        std::uint32_t compareEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target, bool topFirst)
-        {
-            const std::uint32_t flags = target.Out.flags();
-            const std::uint32_t other = source.Code.Operations[index].Operands[topFirst ? 1 : 0];
-            target.Out.leaving(flags, codeOf(Code::CompareEntry), FloatWidth, { hostOperand(FloatStack, Access::ReadWrite), immediateOperand(source.Code.Operations[other].Auxiliary) }, index);
-            return flags;
-        }
-
-        // A comparison that one condition of those flags is, which no NaN holds where
-        // it is false of one: with the top second, less is above, less or equal not
-        // below; and either way, unordered is parity.
-        template <Condition Holds, bool TopFirst>
-        void expandCompareEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t result = zeroed(source, index, target);
-            const std::uint32_t flags = compareEntry(source, index, target, TopFirst);
-            setWhere(target, flags, Holds, result, index);
-            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Holds) };
-        }
-
-        // One that is a condition and no parity, two of the flags: with the top first,
-        // less is below, less or equal below or equal; and either way, equal is equal.
-        template <Condition Holds, bool TopFirst>
-        void expandOrderedEntry(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t result = define(source, index, target);
-            const std::uint32_t ordered = target.Out.add(bil::Type::I1);
-            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
-            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(ordered, Access::Write), immediateOperand(0) }, index);
-            const std::uint32_t flags = compareEntry(source, index, target, TopFirst);
-            target.Out.conditional(codeOf(Code::Set), conditionOf(Holds), ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index, flags);
-            target.Out.conditional(codeOf(Code::Set), conditionOf(Condition::NotParity), ByteWidth, { virtualOperand(ordered, Access::ReadWrite) }, index, flags);
-            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(ordered, Access::Read) }, index);
-        }
-
-        constexpr Form CompareTopFirstForm(std::string_view name, void (*expand)(const CoverSource&, std::uint32_t, CoverTarget&), ConditionLeft left)
-        {
-            return { .Name = name, .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareTopFirst)>, .Expand = expand, .ConditionsRead = NoConditionRead, .Left = left, .InPlace = true };
-        }
-
-        constexpr Form CompareTopSecondForm(std::string_view name, void (*expand)(const CoverSource&, std::uint32_t, CoverTarget&), ConditionLeft left)
-        {
-            return { .Name = name, .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareTopSecond)>, .Expand = expand, .ConditionsRead = NoConditionRead, .Left = left, .InPlace = true };
-        }
-
-        // The bits of the status word, which StoreEntryStatus reads.
-        constexpr std::uint8_t StatusWidth = 16;
-
-        // The status word's condition bits a comparison leaves, C3, C2 and C0: none of
-        // them greater, C0 less, C3 equal, all three unordered.
-        constexpr std::int64_t ComparedConditions = 0x4500;
-
-        // What those bits are where a comparison holds: they, less Subtracted, compared
-        // with Compared, as Holds says. Unordered is all three, less C0 alone, equal C3
-        // alone; less or equal is either, which less one are below C3 alone, where
-        // none less one is all ones and all three less one above it.
-        struct StatusCondition
-        {
-            std::int64_t Subtracted;
-            std::int64_t Compared;
-            Condition Holds;
-        };
-
-        constexpr StatusCondition UnorderedStatus{ 0, 0x4500, Condition::Equal };
-        constexpr StatusCondition LessStatus{ 0, 0x0100, Condition::Equal };
-        constexpr StatusCondition EqualStatus{ 0, 0x4000, Condition::Equal };
-        constexpr StatusCondition LessEqualStatus{ 1, 0x4000, Condition::Below };
-
-        // The top compared with what Compared takes from memory, operand 1 made of it,
-        // and its condition bits read from the status word: the x87 compares with
-        // memory only so.
-        template <Code Compared, StatusCondition Status>
-        void expandCompareMemory(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            const std::uint32_t other = source.Code.Operations[index].Operands[1];
-            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, other, 0)));
-            entry(target, Compared, width, operandOf(source, other, 0, target), index);
-            const std::uint32_t status = target.Out.add(bil::Type::I32);
-            entry(target, Code::StoreEntryStatus, StatusWidth, virtualOperand(status, Access::Write), index);
-            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(status, Access::ReadWrite), immediateOperand(ComparedConditions) }, index);
-            if constexpr (Status.Subtracted != 0)
-            {
-                target.Out.host(codeOf(Code::Sub), HalfWidth, { virtualOperand(status, Access::ReadWrite), immediateOperand(Status.Subtracted) }, index);
-            }
-            const std::uint32_t flags = target.Out.flags();
-            const std::uint32_t result = zeroed(source, index, target);
-            target.Out.leaving(flags, codeOf(Code::Compare), HalfWidth, { virtualOperand(status, Access::Read), immediateOperand(Status.Compared) }, index);
-            setWhere(target, flags, Status.Holds, result, index);
-            target.ConditionOf[index] = { .Flags = flags, .Condition = conditionOf(Status.Holds) };
-        }
-
-        template <StatusCondition Status>
-        constexpr std::array<Form, 2> CompareMemoryForms = { {
-            { .Name = "fcom m, fnstsw, cmp", .Cost = SevenInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareFloat)>, .Expand = &expandCompareMemory<Code::CompareEntryOfFloat, Status>, .ConditionsRead = NoConditionRead, .Left = ConditionLeft::Own, .InPlace = true },
-            { .Name = "ficom m, fnstsw, cmp", .Cost = SevenInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareInteger)>, .Expand = &expandCompareMemory<Code::CompareEntryOfInteger, Status>, .ConditionsRead = NoConditionRead, .Left = ConditionLeft::Own, .InPlace = true },
-        } };
-
-        // The stack's top, the status word's bits 11 to 13.
-        void expandReadTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
-        {
-            constexpr std::int64_t TopBit = 11;
-            constexpr std::int64_t TopMask = 7;
-            const std::uint32_t result = define(source, index, target);
-            entry(target, Code::StoreEntryStatus, StatusWidth, virtualOperand(result, Access::Write), index);
-            target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopBit) }, index);
-            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopMask) }, index);
-        }
-
-        constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
-        // Of an x87 computation whose operand Control is the guest's control word, or a
-        // field of it: what takes it in place computes under the host's, which is the
-        // guest's, see controlHome, and reads no value of it.
-        template <std::uint32_t Control>
-        constexpr Form TakenUnderControl{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true, .Unread = 1u << Control };
-
-        constexpr Form GetStateFromTopFormTable[] = { TakenForm };
-        constexpr Form PopStateFormTable[] = {
-            { .Name = "fstp st0", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Drop)>, .Expand = &expandDropEntries, .InPlace = true },
-            { .Name = "fistp'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Popped)>, .Expand = &expandPopped, .InPlace = true }
-        };
-        constexpr Form HoldStateFormTable[] = {
-            { .Name = "ffree st", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::FreeEntries)>, .Expand = &expandFreeEntries, .InPlace = true }
-        };
-        constexpr Form PushStateFormTable[] = {
-            { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
-            { .Name = "fld of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushWidened)>, .Expand = &expandPushMade<Code::PushEntryFloat>, .InPlace = true, .FoldsMadeLoad = true },
-            { .Name = "fild of", .Cost = TwoInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConverted)>, .Expand = &expandPushMade<Code::PushEntryInteger>, .InPlace = true, .FoldsMadeLoad = true },
-            { .Name = "fld of bits", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::PushConstant)>, .Expand = &expandPushConstant, .InPlace = true },
-            { .Name = "fptan'd, fsincos'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Pushed)>, .Expand = &expandTaken, .InPlace = true }
-        };
-        constexpr Form SetStateFromTopFormTable[] = {
-            { .Name = "fst st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::StoreTop)>, .Expand = &expandStoreTop, .InPlace = true },
-            { .Name = "fxch st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Exchange)>, .Expand = &expandExchange, .InPlace = true },
-            { .Name = "fxch'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Exchanged)>, .Expand = &expandTaken, .InPlace = true },
-            { .Name = "fop on top", .Cost = OneInstruction, .Matches = &computesOnTop, .Expand = &expandComputeTop, .InPlace = true },
-            { .Name = "fop st", .Cost = OneInstruction, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeEntry)>, .Expand = &expandComputeEntry<EntryOperand::Entry, false>, .InPlace = true },
-            { .Name = "fopr st", .Cost = OneInstruction, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeEntryReversed)>, .Expand = &expandComputeEntry<EntryOperand::Entry, true>, .InPlace = true },
-            { .Name = "fop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloat)>, .Expand = &expandComputeEntry<EntryOperand::Float, false>, .InPlace = true },
-            { .Name = "fopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeFloatReversed)>, .Expand = &expandComputeEntry<EntryOperand::Float, true>, .InPlace = true },
-            { .Name = "fiop m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeInteger)>, .Expand = &expandComputeEntry<EntryOperand::Integer, false>, .InPlace = true },
-            { .Name = "fiopr m", .Cost = TwoInstructions, .Matches = &computesOnEntry<roleOf(StackIdiom::ComputeIntegerReversed)>, .Expand = &expandComputeEntry<EntryOperand::Integer, true>, .InPlace = true },
-            { .Name = "fscale", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::ScaleTop)>, .Expand = &expandFunction, .InPlace = true },
-            { .Name = "fsin, fcos, f2xm1", .Cost = OneInstruction, .Matches = &computesFunctionAs<roleOf(StackIdiom::TranscendentalTop)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
-            { .Name = "fptan", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::TangentPushing)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
-            { .Name = "fsincos", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::SineCosinePushing)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true },
-            { .Name = "fyl2x, fyl2xp1, fpatan", .Cost = OneInstruction, .Matches = &computesFunctionAs<roleOf(StackIdiom::IntoSecondPopping)>, .Expand = &expandFunction, .InPlace = true, .Vendor = true }
-        };
-        // Of what the x87's functions compute, taken where their roots compute it.
-        constexpr Form FunctionFormTable[] = { TakenForm };
         constexpr Form BitcastFormTable[] = { { "movd, movq", OneInstruction, &movesBits, &expandMoveBits } };
         constexpr Form RoundPrecisionFormTable[] = { { "movq, bt, adc, and, test, cmovz, movq", SevenInstructions, &roundsPrecision, &expandRoundPrecision } };
 
@@ -3603,14 +3071,12 @@ namespace bjit::lower::amd64
             { "pxor", OneInstruction, &makesScalarZero, &expandZeroVector },
             { "mov, movq", TwoInstructions, &makesScalarConstant, &expandScalarConstant },
             { "f80 bits", SixInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandConstantFloat },
-            TakenForm
         };
         constexpr Form GetStateFormTable[] = {
             { "mov from home", OneInstruction, &accessesInteger, &expandGetState },
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
             { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector },
             { "status flags", OneInstruction, &accessesStatus, &expandGetStatus },
-            { .Name = "fnstsw top", .Cost = FourInstructions, .Matches = &hasRole<roleOf(StackIdiom::ReadTop)>, .Expand = &expandReadTop, .InPlace = true }
         };
         constexpr Form ExtractLaneFormTable[] = {
             { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle },
@@ -3633,31 +3099,26 @@ namespace bjit::lower::amd64
             { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "addsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::AddDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 add", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::AddFloat>, .Unread = 4 },
-            TakenUnderControl<2>
         };
         constexpr Form FSubFormTable[] = {
             { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "subsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::SubtractDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 sub", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::SubtractFloat>, .Unread = 4 },
-            TakenUnderControl<2>
         };
         constexpr Form FMulFormTable[] = {
             { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "mulsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::MultiplyDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 mul", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::MultiplyFloat>, .Unread = 4 },
-            TakenUnderControl<2>
         };
         constexpr Form FDivFormTable[] = {
             { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "divsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::DivideDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 div", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::DivideFloat>, .Unread = 4 },
-            TakenUnderControl<2>
         };
         constexpr Form FSqrtFormTable[] = {
             { .Name = "sqrtss", .Cost = OneInstruction, .Matches = &roundsSingle<1>, .Expand = &expandSquareRoot<Code::SquareRootSingle>, .Unread = 2 },
             { .Name = "sqrtsd", .Cost = OneInstruction, .Matches = &roundsDouble<1>, .Expand = &expandSquareRoot<Code::SquareRootDouble>, .Unread = 2 },
             { .Name = "x87 sqrt", .Cost = ThreeInstructions, .Matches = &roundsFloat<1>, .Expand = &expandFloatSquareRoot, .Unread = 2 },
-            TakenUnderControl<1>
         };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
@@ -3786,35 +3247,27 @@ namespace bjit::lower::amd64
             { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F32>, .Expand = &expandConvertToScalar<Code::ConvertToSingle>, .Unread = 2 },
             { .Name = "cvtsi2sd", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F64>, .Expand = &expandConvertToScalar<Code::ConvertToDouble>, .Unread = 2 },
             { .Name = "x87 fild", .Cost = ThreeInstructions, .Matches = &convertsToFloat, .Expand = &expandConvertToFloat, .Unread = 2 },
-            TakenUnderControl<1>
         };
         constexpr Form FloatToIntFormTable[] = {
             { "cvttss2si", OneInstruction, &truncatesScalar<bil::Type::F32>, &expandTruncateScalar<Code::TruncateSingle> },
             { "cvttsd2si", OneInstruction, &truncatesScalar<bil::Type::F64>, &expandTruncateScalar<Code::TruncateDouble> },
             { "x87 fisttp", ThreeInstructions, &truncatesFloat, &expandTruncateFloat },
-            { .Name = "fist m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTop)>, .Expand = &expandConvertTop<Code::StoreEntryInteger, true>, .InPlace = true },
-            { .Name = "fistp m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTopPopped)>, .Expand = &expandConvertTop<Code::StoreEntryIntegerPopped, true>, .InPlace = true },
-            { .Name = "fisttp m", .Cost = TwoInstructions, .Matches = &truncatesTop, .Expand = &expandConvertTop<Code::StoreEntryTruncatedPopped, false>, .InPlace = true }
         };
         constexpr Form FNegFormTable[] = {
             { "mov, movq, xorps", FourInstructions, &computes<bil::maskOf(bil::Type::F64)>, &expandSignOfDouble<Code::XorVector, DoubleSign> },
             { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> },
-            TakenForm
         };
         constexpr Form FAbsFormTable[] = {
             { "mov, movq, andps", FourInstructions, &computes<bil::maskOf(bil::Type::F64)>, &expandSignOfDouble<Code::AndVector, ~DoubleSign> },
             { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> },
-            TakenForm
         };
         constexpr Form FConvertFormTable[] = {
             { .Name = "cvtss2sd", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F32, bil::Type::F64>, .Expand = &expandConvertScalar<Code::WidenSingle>, .Unread = 2 },
             { .Name = "cvtsd2ss", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F64, bil::Type::F32>, .Expand = &expandConvertScalar<Code::NarrowDouble>, .Unread = 2 },
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
-            TakenUnderControl<1>,
-            { .Name = "fst to", .Cost = TwoInstructions, .Matches = &narrowsTop, .Expand = &expandNarrowTop, .InPlace = true, .Unread = 2 }
         };
-        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenUnderControl<1> };
+        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 } };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form UnspecifiedFormTable[] = { { "nothing", 0, &unspecifiesFlags, &expandUnspecified } };
@@ -3869,14 +3322,12 @@ namespace bjit::lower::amd64
         constexpr Form CallIndirectFormTable[] = { IndirectCallForm };
         constexpr Form ReturnFormTable[] = { ReturnForm };
         constexpr Form LoadFormTable[] = {
-            { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad, NoConditionRead, ConditionLeft::None, nullptr, false, true },
-            { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle>, NoConditionRead, ConditionLeft::None, nullptr, false, true },
-            { "movsd from guest", OneInstruction, &accessesGuest<bil::Type::F64>, &expandLoadVector<Code::LoadDouble>, NoConditionRead, ConditionLeft::None, nullptr, false, true },
-            { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, false, true }
+            { "mov from guest", OneInstruction, &accessesGuestInteger, &expandLoad, NoConditionRead, ConditionLeft::None, nullptr, true },
+            { "movss from guest", OneInstruction, &accessesGuest<bil::Type::F32>, &expandLoadVector<Code::LoadSingle>, NoConditionRead, ConditionLeft::None, nullptr, true },
+            { "movsd from guest", OneInstruction, &accessesGuest<bil::Type::F64>, &expandLoadVector<Code::LoadDouble>, NoConditionRead, ConditionLeft::None, nullptr, true },
+            { "movups from guest", OneInstruction, &accessesGuest<bil::Type::V128>, &expandLoadVector<Code::LoadVector>, NoConditionRead, ConditionLeft::None, nullptr, true }
         };
         constexpr Form StoreFormTable[] = {
-            { .Name = "fst to guest, marks", .Cost = TwelveInstructions, .Matches = &storesTop<bil::Type::F32>, .Expand = &expandStoreNarrowed<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsTop = true },
-            { .Name = "fst to guest, marks", .Cost = TwelveInstructions, .Matches = &storesTop<bil::Type::F64>, .Expand = &expandStoreNarrowed<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsTop = true },
             { .Name = "mov to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuestInteger, .Expand = &expandStore, .ImmediatesRead = &storeImmediates, .FoldsUnmarkedAddress = true, .SharesMarks = true, .FoldsLowBits = SecondOperand },
             { .Name = "movss to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F32>, .Expand = &expandStoreVector<Code::StoreSingle>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
             { .Name = "movsd to guest, marks", .Cost = ThirteenInstructions, .Matches = &accessesGuest<bil::Type::F64>, .Expand = &expandStoreVector<Code::StoreDouble>, .FoldsUnmarkedAddress = true, .SharesMarks = true },
@@ -3938,37 +3389,21 @@ namespace bjit::lower::amd64
             { "ucomiss, sete, setnp, and", SixInstructions, &comparesScalars<bil::Type::F32>, &expandEqualFloats<Code::CompareSingles, VectorWidth> },
             { "ucomisd, sete, setnp, and", SixInstructions, &comparesScalars<bil::Type::F64>, &expandEqualFloats<Code::CompareDoubles, VectorWidth> },
             { "x87 fucomip, sete, setnp, and", SevenInstructions, &comparesFloats, &expandEqualFloats<Code::CompareFloats, FloatWidth> },
-            CompareTopFirstForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, true>, ConditionLeft::None),
-            CompareTopSecondForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, false>, ConditionLeft::None),
-            CompareMemoryForms<EqualStatus>[0],
-            CompareMemoryForms<EqualStatus>[1]
         };
         constexpr Form FCmpLessFormTable[] = {
             { "ucomiss, seta", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
             { "ucomisd, seta", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, seta", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
-            CompareTopFirstForm("fucomi, setb, setnp, and", &expandOrderedEntry<Condition::Below, true>, ConditionLeft::None),
-            CompareTopSecondForm("fucomi, seta", &expandCompareEntry<Condition::Above, false>, ConditionLeft::Own),
-            CompareMemoryForms<LessStatus>[0],
-            CompareMemoryForms<LessStatus>[1]
         };
         constexpr Form FCmpLessEqualFormTable[] = {
             { "ucomiss, setae", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
             { "ucomisd, setae", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, setae", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
-            CompareTopFirstForm("fucomi, setbe, setnp, and", &expandOrderedEntry<Condition::BelowEqual, true>, ConditionLeft::None),
-            CompareTopSecondForm("fucomi, setae", &expandCompareEntry<Condition::NotBelow, false>, ConditionLeft::Own),
-            CompareMemoryForms<LessEqualStatus>[0],
-            CompareMemoryForms<LessEqualStatus>[1]
         };
         constexpr Form FCmpUnorderedFormTable[] = {
             { "ucomiss, setp", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
             { "ucomisd, setp", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, setp", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
-            CompareTopFirstForm("fucomi, setp", &expandCompareEntry<Condition::Parity, true>, ConditionLeft::Own),
-            CompareTopSecondForm("fucomi, setp", &expandCompareEntry<Condition::Parity, false>, ConditionLeft::Own),
-            CompareMemoryForms<UnorderedStatus>[0],
-            CompareMemoryForms<UnorderedStatus>[1]
         };
         constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect, ConditionRead, ConditionLeft::None } };
         // imul has no form of 8 bits: the product's low half is the same computed in more.
@@ -4081,24 +3516,12 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FNeg) = FNegFormTable;
             at(bil::Opcode::FAbs) = FAbsFormTable;
             at(bil::Opcode::FRound) = FRoundFormTable;
-            at(bil::Opcode::FSin) = FunctionFormTable;
-            at(bil::Opcode::FCos) = FunctionFormTable;
-            at(bil::Opcode::FTan) = FunctionFormTable;
-            at(bil::Opcode::FExp2) = FunctionFormTable;
-            at(bil::Opcode::FLog2) = FunctionFormTable;
-            at(bil::Opcode::FAtan2) = FunctionFormTable;
-            at(bil::Opcode::FScale) = FunctionFormTable;
             at(bil::Opcode::FConvert) = FConvertFormTable;
             at(bil::Opcode::Bitcast) = BitcastFormTable;
             at(bil::Opcode::FRoundPrecision) = RoundPrecisionFormTable;
             at(bil::Opcode::Unspecified) = UnspecifiedFormTable;
             at(bil::Opcode::GetStateAt) = GetStateAtFormTable;
             at(bil::Opcode::SetStateAt) = SetStateAtFormTable;
-            at(bil::Opcode::GetStateFromTop) = GetStateFromTopFormTable;
-            at(bil::Opcode::SetStateFromTop) = SetStateFromTopFormTable;
-            at(bil::Opcode::PushState) = PushStateFormTable;
-            at(bil::Opcode::PopState) = PopStateFormTable;
-            at(bil::Opcode::HoldState) = HoldStateFormTable;
             at(bil::Opcode::IntToFloat) = IntToFloatFormTable;
             at(bil::Opcode::FloatToInt) = FloatToIntFormTable;
             at(bil::Opcode::FCmpEqual) = FCmpEqualFormTable;

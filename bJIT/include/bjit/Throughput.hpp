@@ -21,8 +21,6 @@ namespace bjit
         Optimize,
         // Prepared for the interpreter, which a lowered block's generic forms call.
         Prepare,
-        // Whether the block computes on the guest's x87 stack in the host's.
-        Residence,
         // Operations expanded for a host without their instructions.
         Expand,
         // The lowering's stages; see docs/lowering.md.

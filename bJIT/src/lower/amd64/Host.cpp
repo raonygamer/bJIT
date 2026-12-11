@@ -3,7 +3,6 @@
 #include "execute/ThreadContext.hpp"
 #include "execute/amd64/HostCall.hpp"
 #include "lower/amd64/Instruction.hpp"
-#include "lower/amd64/StackCover.hpp"
 #include "lower/amd64/Stacking.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 
@@ -502,7 +501,6 @@ namespace bjit::lower::amd64
                 .Opposite = &opposite,
                 .Stack = &stack,
                 .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
-                .CoverStack = nullptr,
                 .Temporaries = { std::span<const HostRegister>(based ? BasedGeneralTemporaryTable : GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
                 .Context = Context,
                 .ExitTarget = ExitTarget,

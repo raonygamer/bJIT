@@ -491,7 +491,7 @@ namespace
     void describe(std::ostream& out, const bjit::BlockSurvey& block, double weight)
     {
         const bjit::SurveyedLowering& lowered = block.Lowered;
-        std::println(out, "block 0x{:08X}: weight {:.2f}, lowered {} B (entry {}, frame {}, after {}), direct {} B (entry {}), {}{}", block.Entry, weight, lowered.Bytes, lowered.EntryBytes, lowered.FrameBytes, lowered.LeaveBytes, block.Direct.Bytes, block.Direct.EntryBytes, lowered.Residence, lowered.Refusal.empty() ? "" : std::format(", {}", lowered.Refusal));
+        std::println(out, "block 0x{:08X}: weight {:.2f}, lowered {} B (entry {}, frame {}, after {}), direct {} B (entry {})", block.Entry, weight, lowered.Bytes, lowered.EntryBytes, lowered.FrameBytes, lowered.LeaveBytes, block.Direct.Bytes, block.Direct.EntryBytes);
         if (std::optional<std::string> verdict = verdictOf(block))
         {
             std::println(out, "  fails: {}", *verdict);
@@ -527,7 +527,6 @@ namespace
     std::size_t write(const Census& census, const std::filesystem::path& folder, bool weighted, std::span<const bjit::Address> shown)
     {
         std::filesystem::create_directories(folder);
-        TallyMap stored;
         TallyMap forms;
         TallyMap generic;
         TallyMap edges;
@@ -538,7 +537,6 @@ namespace
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> blockers;
         std::map<std::string, bjit::Address> blockerExamples;
         std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> blockerBytes;
-        std::map<std::string, std::pair<std::uint64_t, double>> residence;
         std::uint64_t loweredBytes = 0;
         std::uint64_t directBytes = 0;
         double weightedLowered = 0;
@@ -578,16 +576,6 @@ namespace
             }
             compared++;
             vendor += lowered.Vendor ? 1 : 0;
-            auto& [residenceCount, residenceWeight] = residence[std::string(lowered.Residence)];
-            residenceCount++;
-            residenceWeight += weight;
-            if (!lowered.Refusal.empty())
-            {
-                const std::string_view refusal = lowered.Refusal;
-                const std::size_t colon = refusal.find(": ");
-                const std::string key = std::format("{}: {}", opcodeOf(refusal.substr(0, colon)), colon == std::string_view::npos ? std::string_view() : refusal.substr(colon + 2));
-                stored[key].add(weight, block.Entry);
-            }
             loweredBytes += lowered.Bytes;
             directBytes += block.Direct.Bytes;
             weightedLowered += weight * lowered.Bytes;
@@ -744,12 +732,6 @@ namespace
                     std::println(out, "| {} | {:.0f} | {:.0f} | {} |", bjit::translationStageName(static_cast<bjit::TranslationStage>(stage)), lowered / 1e3, direct / 1e3, change(lowered, direct));
                 }
             }
-            std::println(out, "\n| residence | blocks | {} |", weightName);
-            std::println(out, "| --- | ---: | ---: |");
-            for (const auto& [name, tally] : residence)
-            {
-                std::println(out, "| {} | {} | {:.2f} |", name, tally.first, tally.second);
-            }
             std::println(out, "\nvendor forms in {} blocks", vendor);
         }
         const auto table = [&](const std::filesystem::path& name, const TallyMap& tallies, std::string_view title, bool bytes, bool direct, std::string_view detail)
@@ -780,7 +762,6 @@ namespace
                 std::println(out, " 0x{:08X} |{}", tally.Example, detail.empty() ? "" : std::format(" {} |", joined(tally.Detail, 8)));
             }
         };
-        table("stored.md", stored, "what keeps the x87 stack from residing", false, false, "");
         table("forms.md", forms, "form", true, false, "opcodes");
         table("generic.md", generic, "opcode taken by the generic form", false, false, "");
         table("edges.md", edges, "host instruction of no operation", true, false, "");
@@ -815,8 +796,8 @@ namespace
             return weightA > weightB;
         });
         std::ofstream blocks(folder / "blocks.md");
-        std::println(blocks, "| block | {} | instructions | lowered B | direct B | change | of no operation B | lowered entry B | direct entry B | residence | lowered µs | direct µs | fails |", weightName);
-        std::println(blocks, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |");
+        std::println(blocks, "| block | {} | instructions | lowered B | direct B | change | of no operation B | lowered entry B | direct entry B | lowered µs | direct µs | fails |", weightName);
+        std::println(blocks, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
         for (const std::size_t index : order)
         {
             const bjit::BlockSurvey& block = census.Blocks[index];
@@ -826,7 +807,7 @@ namespace
                 edge += host.Operation == bjit::NoSurveyedOperation ? host.Bytes : 0;
             }
             const std::optional<std::string> verdict = verdictOf(block);
-            std::println(blocks, "| 0x{:08X} | {:.2f} | {} | {} | {} | {} | {} | {} | {} | {} | {:.1f} | {:.1f} | {} |", block.Entry, census.Weights[index], block.Instructions.size(), block.Lowered.Bytes, block.Direct.Bytes, change(block.Lowered.Bytes, block.Direct.Bytes), edge, block.Lowered.EntryBytes, block.Direct.EntryBytes, block.Lowered.Residence, block.Lowered.Time.Nanoseconds / 1e3, block.Direct.Time.Nanoseconds / 1e3, verdict ? verdict->substr(0, verdict->find(':')) : "");
+            std::println(blocks, "| 0x{:08X} | {:.2f} | {} | {} | {} | {} | {} | {} | {} | {:.1f} | {:.1f} | {} |", block.Entry, census.Weights[index], block.Instructions.size(), block.Lowered.Bytes, block.Direct.Bytes, change(block.Lowered.Bytes, block.Direct.Bytes), edge, block.Lowered.EntryBytes, block.Direct.EntryBytes, block.Lowered.Time.Nanoseconds / 1e3, block.Direct.Time.Nanoseconds / 1e3, verdict ? verdict->substr(0, verdict->find(':')) : "");
         }
         std::ofstream heaviest(folder / "heaviest.txt");
         for (std::size_t rank = 0; rank < std::min<std::size_t>(order.size(), 40); rank++)

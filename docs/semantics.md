@@ -448,7 +448,7 @@ operations whole, as the host's instructions.
 
 Being replaced: the x87 as f64 on every host, ST(0) in XMM8 on amd64, the host's x87 left
 to host code. docs/x87.md has the definition, what it changes and its order; what follows
-is the model it replaces.
+is the model it replaced, which its stage 4 deleted: none of it is in the code.
 
 ### Where it stands
 
