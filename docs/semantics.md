@@ -446,6 +446,10 @@ The explicit stack operations (push, pop, entries from the top, tags), precision
 rounding from the control word, the C0 to C3 condition state, f80, and the transcendental
 operations whole, as the host's instructions.
 
+Being replaced: the x87 as f64 on every host, ST(0) in XMM8 on amd64, the host's x87 left
+to host code. docs/x87.md has the definition, what it changes and its order; what follows
+is the model it replaces.
+
 ### Where it stands
 
 The lifter's x87 is a stack already (push, pop, entries from the top), and the lowering
