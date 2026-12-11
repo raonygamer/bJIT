@@ -102,7 +102,7 @@ namespace bjit
         std::atomic<LoweringCheck> s_LoweringCheck = LoweringCheck::Result;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 33> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "landings", "borrowed", "exitflags", "remade", "narrowed", "updates", "merged", "reused", "through", "shape", "advanced", "divided" };
+        constexpr std::array<std::string_view, 34> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "landings", "borrowed", "exitflags", "remade", "narrowed", "updates", "merged", "reused", "through", "shape", "advanced", "divided", "imaged" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept

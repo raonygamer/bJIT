@@ -1,6 +1,7 @@
 #include "lower/Demand.hpp"
 
 #include "lower/Division.hpp"
+#include "lower/Gathering.hpp"
 
 #include "lower/Form.hpp"
 
@@ -619,6 +620,64 @@ namespace bjit::lower
             }
         }
 
+        // Of Demand::Imaged: each tree that a form gathers from the image of its flags, its
+        // inner operations folded, from the last, as a tree inside another is the
+        // other's; then each store of an i1 slot of a bit of flags that are imaged, or
+        // that two or more such stores have, reads the image, where its form takes it,
+        // Form::TakesImage.
+        void foldImaged(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::span<const bil::Operation> operations = source.Code.Operations;
+            for (std::uint32_t index = static_cast<std::uint32_t>(operations.size()); index-- > 0;)
+            {
+                if (!chosen[index]->Gathers || demanded.Folded[index])
+                {
+                    continue;
+                }
+                const GatheredBits gathered = gatheredBitsOf(source.Code, index);
+                if (!gathered.Found)
+                {
+                    continue;
+                }
+                demanded.Imaged[gathered.Flags] = true;
+                for (std::uint32_t inner = 0; inner < gathered.InnerCount; inner++)
+                {
+                    demanded.Folded[gathered.Inner[inner]] = true;
+                }
+            }
+            // The flags whose bit a store of an i1 slot has, and how many such stores.
+            const auto storedBit = [&](std::uint32_t index) -> std::uint32_t
+            {
+                const bil::Operation& operation = operations[index];
+                if (operation.Code != bil::Opcode::SetState || !chosen[index]->TakesImage || demanded.Folded[index] || source.Code.Layout->slot(static_cast<std::uint32_t>(operation.Immediate)).DataType != bil::Type::I1)
+                {
+                    return Demand::NoFold;
+                }
+                const bil::Operation& bit = operations[operation.Operands[0]];
+                return bit.Code == bil::Opcode::FlagBit ? bit.Operands[0] : Demand::NoFold;
+            };
+            thread_local std::vector<std::uint8_t> s_Stored;
+            std::vector<std::uint8_t>& stored = s_Stored;
+            stored.assign(operations.size(), 0);
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                if (const std::uint32_t flags = storedBit(index); flags != Demand::NoFold && stored[flags] < 2)
+                {
+                    stored[flags]++;
+                }
+            }
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                const std::uint32_t flags = storedBit(index);
+                if (flags == Demand::NoFold || (!demanded.Imaged[flags] && stored[flags] < 2))
+                {
+                    continue;
+                }
+                demanded.Imaged[flags] = true;
+                demanded.ImageRead[index] = flags;
+            }
+        }
+
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
         // access's folded address reading what it folds to, an operand its form takes
@@ -654,6 +713,12 @@ namespace bjit::lower
                 {
                     read[address.Register] = true;
                     read[address.Added] = true;
+                    continue;
+                }
+                // A store of a bit of an image reads the image, which is the flags'.
+                if (const std::uint32_t flags = demanded.ImageRead[index]; flags != Demand::NoFold)
+                {
+                    read[flags] = true;
                     continue;
                 }
                 // What the form reads in place of its operands, which it then does not read.
@@ -1003,10 +1068,12 @@ namespace bjit::lower
         UpdateAt.assign(count, NoFold);
         Advanced.assign(count, { NoFold, NoFold });
         Divided.assign(count, Division{});
+        Imaged.assign(count, false);
+        ImageRead.assign(count, NoFold);
         Unplanned = false;
     }
 
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged, bool advanced, bool divided)
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged, bool advanced, bool divided, bool imaged)
     {
         const std::size_t count = source.Code.Operations.size();
         demanded.start(count, plain);
@@ -1077,6 +1144,10 @@ namespace bjit::lower
             {
                 foldDivided(source, chosen, demanded);
             }
+            if (imaged && source.Target.ImageFlags != nullptr)
+            {
+                foldImaged(source, chosen, demanded);
+            }
             foldLowBits(source, chosen, demanded);
             foldUnread(source, chosen, immediates, demanded);
         }
@@ -1095,6 +1166,11 @@ namespace bjit::lower
             {
                 demanded.Registered[sum.Register] = true;
                 demanded.Registered[sum.Added] = true;
+                continue;
+            }
+            // A store of a bit of an image reads the image, no register of the bit's.
+            if (demanded.ImageRead[index] != Demand::NoFold)
+            {
                 continue;
             }
             // What the form reads in place of its operands, in registers; it reads none of

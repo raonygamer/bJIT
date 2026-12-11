@@ -52,6 +52,8 @@ namespace bjit::lower
     // may be chosen; else none is. With advanced, a copy or a fill whose form advances
     // its addresses gives the additions that compute them, Demand::Advanced. With
     // divided, a division whose form divides gives its remainder and makes the check of
-    // its quotient, Demand::Divided.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false, bool advanced = false, bool divided = false);
+    // its quotient, Demand::Divided. With imaged, of a host with images, flags whose bits
+    // are packed are read whole once, Demand::Imaged, and a form that gathers may be
+    // chosen, Form::Gathers; else none is.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false, bool advanced = false, bool divided = false, bool imaged = false);
 }

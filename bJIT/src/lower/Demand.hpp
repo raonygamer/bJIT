@@ -130,6 +130,14 @@ namespace bjit::lower
         };
 
         std::vector<Division> Divided;
+        // Of each flags value, whether it is read whole once where it is made, its image,
+        // Host::ImageFlags: where a tree of ors gathers two or more of its bits, a form
+        // that gathers taking it, Form::Gathers, or two or more of its bits are stored to
+        // i1 slots. Of each store of an i1 slot whose value is a bit of an imaged flags
+        // value, that value: the store takes the bit from the image, and reads no
+        // register of the bit's. NoFold of the others.
+        std::vector<bool> Imaged;
+        std::vector<std::uint32_t> ImageRead;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
@@ -163,6 +171,8 @@ namespace bjit::lower
     // additions that compute them, Demand::Advanced; else none does, the plain version.
     // With divided, a division whose form divides gives the remainder of its operands
     // and has the check of its quotient made, Demand::Divided; else each is its own.
+    // With imaged, of a host with images, flags values whose bits are packed are imaged,
+    // Demand::Imaged; else none is.
     // Made into demanded, started anew.
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false, bool advanced = false, bool divided = false);
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false, bool advanced = false, bool divided = false, bool imaged = false);
 }

@@ -91,6 +91,9 @@ namespace bjit::lower
         Builder& Out;
         std::vector<std::uint32_t>& RegisterOf;
         std::vector<FlagRead>& ConditionOf;
+        // Of each flags value that is imaged, Demand::Imaged, the general register of its
+        // image from where it is read, NoRegister before; see imageFlags.
+        std::vector<std::uint32_t>& ImageOf;
         const Demand& Wanted;
         // The block's landings so far: one for each way guest state is at an access.
         std::vector<Landing>& Landings;
@@ -144,11 +147,15 @@ namespace bjit::lower
     // The context has the guest's status flags from here: stored where they are stale.
     void storeStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation);
 
-    // Has the bit of the context's byte at offset hold the i1 in value, from where the
-    // block next has that byte read, leaves or runs what may see it: with the byte's
-    // other bits written so, in one write. False where nothing is deferred, or the byte is
-    // of a part of guest state that has a home: the form writes the bit itself.
-    bool deferBit(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint8_t bit, std::uint32_t value);
+    // The general register of the image of the flags value at flags, Demand::Imaged,
+    // Host::ImageFlags: read where they are made, or here where they were not yet.
+    std::uint32_t imageFlags(const CoverSource& source, CoverTarget& target, std::uint32_t flags, std::uint32_t operation);
+
+    // Has the bit of the context's byte at its offset hold its value, StateBit's, from
+    // where the block next has that byte read, leaves or runs what may see it: with the
+    // byte's other bits written so, in one write. False where nothing is deferred, or the
+    // byte is of a part of guest state that has a home: the form writes the bit itself.
+    bool deferBit(const CoverSource& source, CoverTarget& target, const StateBit& written);
 
     // The deferred bits of the size bytes at offset in the context, written; and every
     // deferred bit.
@@ -269,6 +276,14 @@ namespace bjit::lower
         // not fit, and the form gives the remainder of the same operands its value and
         // has the check of the quotient made, Demand::Divided.
         bool Divides = false;
+        // Of an or's: whether it is a tree that gathers bits of one flags value,
+        // lower/Gathering.hpp, and the form packs them from the flags' image,
+        // Demand::Imaged, the tree's inner operations folded. Chosen only with Cover's
+        // imaged, of a host with images, Host::ImageFlags.
+        bool Gathers = false;
+        // Of a store of an i1 slot's: whether it takes the bit from the image of its
+        // flags where Demand::ImageRead has it, reading no register of the bit's.
+        bool TakesImage = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

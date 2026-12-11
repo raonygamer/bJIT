@@ -135,12 +135,12 @@ namespace bjit::lower
         // The cheapest of its opcode's forms that takes the operation at index, or else the
         // generic form: of those that read a value in an operand's place,
         // Form::ReadsInstead, only with through.
-        const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms, bool through)
+        const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms, bool through, bool imaged)
         {
             const Form* chosen = nullptr;
             for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
-                if ((through || form.ReadsInstead == nullptr) && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
+                if ((through || form.ReadsInstead == nullptr) && (imaged || !form.Gathers) && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
                     chosen = &form;
                 }
@@ -320,8 +320,19 @@ namespace bjit::lower
         return true;
     }
 
-    bool deferBit(const CoverSource& source, CoverTarget& target, std::uint32_t offset, std::uint8_t bit, std::uint32_t value)
+    std::uint32_t imageFlags(const CoverSource& source, CoverTarget& target, std::uint32_t flags, std::uint32_t operation)
     {
+        if (target.ImageOf[flags] == NoRegister)
+        {
+            target.ImageOf[flags] = target.Out.add(bil::Type::I64);
+            source.Target.ImageFlags(target.Out, target.ImageOf[flags], target.RegisterOf[flags], operation);
+        }
+        return target.ImageOf[flags];
+    }
+
+    bool deferBit(const CoverSource& source, CoverTarget& target, const StateBit& written)
+    {
+        const std::uint32_t offset = written.Offset;
         if (!target.Defers)
         {
             return false;
@@ -337,13 +348,13 @@ namespace bjit::lower
         // A bit written twice with nothing between that may see it: the later value.
         for (StateBit& deferred : target.Deferred)
         {
-            if (deferred.Offset == offset && deferred.Bit == bit)
+            if (deferred.Offset == offset && deferred.Bit == written.Bit)
             {
-                deferred.Value = value;
+                deferred = written;
                 return true;
             }
         }
-        target.Deferred.push_back({ .Offset = offset, .Bit = bit, .Value = value });
+        target.Deferred.push_back(written);
         return true;
     }
 
@@ -551,7 +562,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided, bool imaged)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -574,16 +585,19 @@ namespace bjit::lower
         // Kept from block to block, as the controls are.
         thread_local std::vector<std::uint32_t> s_RegisterOf;
         thread_local std::vector<FlagRead> s_ConditionOf;
+        thread_local std::vector<std::uint32_t> s_ImageOf;
         std::vector<std::uint32_t>& registerOf = s_RegisterOf;
         std::vector<FlagRead>& conditionOf = s_ConditionOf;
+        std::vector<std::uint32_t>& imageOf = s_ImageOf;
         registerOf.assign(count, NoRegister);
         conditionOf.assign(count, FlagRead{});
+        imageOf.assign(count, NoRegister);
         // Every operation's form, then what the forms need of one another's values: a
         // form is chosen by the source alone, so the demand is of forms that stand.
         std::vector<const Form*> chosen(count, nullptr);
         for (std::uint32_t index = 0; index < count; index++)
         {
-            chosen[index] = choose(source, index, forms, through);
+            chosen[index] = choose(source, index, forms, through, imaged && source.Target.ImageFlags != nullptr);
             if (chosen[index] == nullptr)
             {
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
@@ -591,7 +605,7 @@ namespace bjit::lower
         }
         // Kept from block to block, as the controls are.
         thread_local Demand s_Wanted;
-        demand(source, chosen, s_Wanted, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged, advanced, divided);
+        demand(source, chosen, s_Wanted, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged, advanced, divided, imaged);
         const Demand& wanted = s_Wanted;
         if (wanted.Unplanned)
         {
@@ -615,7 +629,7 @@ namespace bjit::lower
                 status = { .Flags = entered, .Stale = true };
             }
         }
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Reuses = reused, .Fuses = fused, .Calls = calls, .Found = found, .Marks = marks, .Status = status, .StatusOffset = statusOffset };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .ImageOf = imageOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Reuses = reused, .Fuses = fused, .Calls = calls, .Found = found, .Marks = marks, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
@@ -689,6 +703,11 @@ namespace bjit::lower
                 continue;
             }
             form->Expand(source, index, target);
+            // Flags whose bits are packed, read whole where they are made.
+            if (wanted.Imaged[index] && registerOf[index] != NoRegister)
+            {
+                imageFlags(source, target, index, index);
+            }
             if (index == lastBit)
             {
                 writeDeferred(source, target, index);

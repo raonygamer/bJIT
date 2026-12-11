@@ -536,6 +536,12 @@ itself; written at the branch, the two clobbered them, and the condition was a `
 tested again (−15.9 KB in 245 blocks of BLACK). Without the switch each form writes its
 bit where it is, the plain version.
 
+A flags value whose bits are packed, stored to i1 slots or gathered by a tree of ors, is
+read whole once where it is made, its image (`LoweringOptimization::Imaged`,
+`Host::ImageFlags`, PUSHFQ and POP on amd64), and the bits are masked and shifted from it
+once (`StateBit::Image`, the or's form that gathers, lower/Gathering.hpp); a constant bit
+is the byte's immediate. [x87.md](x87.md) has the x87 condition codes this is for.
+
 What is left after that is a flag written at a block's end that the next block writes
 again before anything reads it. Where every way a block leaves by goes on at code that
 writes all the status flags before it reads one, as `Translator::flagsWrittenFrom`

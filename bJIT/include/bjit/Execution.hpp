@@ -290,11 +290,16 @@ namespace bjit
         // quotient fits are folded into it, one division. Without it, the remainder
         // divides again and the check is computed.
         Divided = std::uint64_t{ 1 } << 32,
+        // Of Demand: a flags value with two or more of its bits packed, by a tree of ors
+        // that gathers them or by stores of i1 state, read whole once where it is made,
+        // its image, and those bits packed from it, masked and shifted once. Without it,
+        // each bit is its own instruction's, and each is shifted into place.
+        Imaged = std::uint64_t{ 1 } << 33,
     };
 
     using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 33) - 1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 34) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

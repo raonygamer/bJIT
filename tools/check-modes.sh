@@ -59,7 +59,7 @@ declare -A modes=(
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --without=reused --coherence"
     [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --without=shape --coherence"
-    [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --without=advanced --without=divided --coherence"
+    [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --without=advanced --without=divided --without=imaged --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --without=narrowed --coherence"
     [expanded]="--lowered --expand-all --coherence"
 )

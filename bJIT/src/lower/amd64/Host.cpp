@@ -366,6 +366,7 @@ namespace bjit::lower::amd64
             { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },
             { "enterflags", 0, {}, {}, Writes, {} },
             { "leaveflags", 0, {}, {}, Reads, {} },
+            { "imageflags", 1, { W }, { 64 }, Reads, { Reg } },
         } };
 
         // In Condition's order.
@@ -425,36 +426,97 @@ namespace bjit::lower::amd64
 
         // The values gathered in one register, each shifted to its bit, then the byte's
         // bits cleared by an and and set by an or: two instructions on the byte, however
-        // many bits.
+        // many bits. The bits of one flags image, each as far from its bit there, are
+        // masked and shifted once; constant ones are the or's immediate, or no more than
+        // the and.
         void writeBits(Builder& out, std::uint32_t offset, std::span<const StateBit> bits, std::uint32_t operation)
         {
             const Memory byte = hostMemory(Context, static_cast<std::int32_t>(offset), 1);
             std::uint32_t gathered = NoRegister;
             std::int64_t others = 0xFF;
-            for (const StateBit& bit : bits)
+            std::int64_t set = 0;
+            const auto gather = [&](std::uint32_t placed)
             {
-                const std::uint32_t placed = out.add(bil::Type::I8);
-                out.copy(virtualOperand(placed, Access::Write), virtualOperand(bit.Value, Access::Read), operation);
-                if (bit.Bit != 0)
-                {
-                    out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(bit.Bit) }, operation);
-                }
                 if (gathered == NoRegister)
                 {
                     gathered = placed;
+                    return;
                 }
-                else
-                {
-                    out.host(codeOf(Code::Or), 32, { virtualOperand(gathered, Access::ReadWrite), virtualOperand(placed, Access::Read) }, operation);
-                }
-                others &= ~(std::int64_t{ 1 } << bit.Bit);
-            }
-            if (gathered == NoRegister)
+                out.host(codeOf(Code::Or), 32, { virtualOperand(gathered, Access::ReadWrite), virtualOperand(placed, Access::Read) }, operation);
+            };
+            std::array<bool, 8> taken{};
+            for (std::size_t at = 0; at < bits.size(); at++)
             {
-                return;
+                const StateBit& bit = bits[at];
+                others &= ~(std::int64_t{ 1 } << bit.Bit);
+                if (bit.Value == NoRegister && bit.Image == NoRegister)
+                {
+                    set |= bit.Constant ? std::int64_t{ 1 } << bit.Bit : 0;
+                    continue;
+                }
+                if (bit.Value != NoRegister)
+                {
+                    const std::uint32_t placed = out.add(bil::Type::I8);
+                    out.copy(virtualOperand(placed, Access::Write), virtualOperand(bit.Value, Access::Read), operation);
+                    if (bit.Bit != 0)
+                    {
+                        out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(bit.Bit) }, operation);
+                    }
+                    gather(placed);
+                    continue;
+                }
+                if (at < taken.size() && taken[at])
+                {
+                    continue;
+                }
+                // Every bit of the image as far from its own.
+                const std::int32_t distance = static_cast<std::int32_t>(bit.Bit) - static_cast<std::int32_t>(bit.ImageBit);
+                std::int64_t mask = 0;
+                for (std::size_t other = at; other < bits.size(); other++)
+                {
+                    const StateBit& same = bits[other];
+                    if (same.Value == NoRegister && same.Image == bit.Image && static_cast<std::int32_t>(same.Bit) - static_cast<std::int32_t>(same.ImageBit) == distance)
+                    {
+                        mask |= std::int64_t{ 1 } << same.ImageBit;
+                        if (other < taken.size())
+                        {
+                            taken[other] = true;
+                        }
+                    }
+                }
+                const std::uint32_t placed = out.add(bil::Type::I32);
+                out.copy(virtualOperand(placed, Access::Write), virtualOperand(bit.Image, Access::Read), operation);
+                out.host(codeOf(Code::And), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(mask) }, operation);
+                if (distance > 0)
+                {
+                    out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(distance) }, operation);
+                }
+                else if (distance < 0)
+                {
+                    out.host(codeOf(Code::ShiftRight), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(-distance) }, operation);
+                }
+                gather(placed);
             }
             out.host(codeOf(Code::And), 8, { memoryOperand(byte, Access::ReadWrite), immediateOperand(others) }, operation);
+            if (gathered == NoRegister)
+            {
+                if (set != 0)
+                {
+                    out.host(codeOf(Code::Or), 8, { memoryOperand(byte, Access::ReadWrite), immediateOperand(set) }, operation);
+                }
+                return;
+            }
+            if (set != 0)
+            {
+                out.host(codeOf(Code::Or), 32, { virtualOperand(gathered, Access::ReadWrite), immediateOperand(set) }, operation);
+            }
             out.host(codeOf(Code::Or), 8, { memoryOperand(byte, Access::ReadWrite), virtualOperand(gathered, Access::Read) }, operation);
+        }
+
+        // PUSHFQ and POP: the flags register's bits where the host's flags have them.
+        void imageFlags(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation)
+        {
+            out.needing(flags, codeOf(Code::ImageFlags), 64, { virtualOperand(value, Access::Write) }, operation);
         }
 
         std::uint8_t opposite(std::uint8_t condition)
@@ -505,6 +567,7 @@ namespace bjit::lower::amd64
                 .ValueSet = conditionOf(Condition::NotEqual),
                 .MakeFlags = &makeFlags,
                 .RestoreFlags = &restoreFlags,
+                .ImageFlags = &imageFlags,
                 .LoadStatus = &loadStatus,
                 .StoreStatus = &storeStatus,
                 .EnterFlags = codeOf(Code::EnterFlags),

@@ -1,6 +1,7 @@
 #include "lower/amd64/Form.hpp"
 
 #include "lower/Division.hpp"
+#include "lower/Gathering.hpp"
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "memory/WriteWatch.hpp"
@@ -1350,20 +1351,62 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(1) }, index);
         }
 
+        // The bit of a flags image, Host::ImageFlags, at bit, in a register of its own as
+        // an i1's value.
+        std::uint32_t imageBit(CoverTarget& target, std::uint32_t image, std::uint8_t bit, std::uint32_t index)
+        {
+            const std::uint32_t taken = target.Out.add(bil::Type::I32);
+            target.Out.copy(virtualOperand(taken, Access::Write), virtualOperand(image, Access::Read), index);
+            if (bit != 0)
+            {
+                target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(taken, Access::ReadWrite), immediateOperand(bit) }, index);
+            }
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(taken, Access::ReadWrite), immediateOperand(1) }, index);
+            return taken;
+        }
+
+        // Of Form::ImmediatesRead: an i1 slot's constant value, which is no register.
+        std::uint8_t bitImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[source.Code.Operations[index].Operands[0]].Code == bil::Opcode::Const ? FirstOperand : 0;
+        }
+
         // An i1 slot's bit cleared in its byte, then set from the value, which is moved to
-        // the bit's place in a register of its own.
+        // the bit's place in a register of its own: a constant one or'd as it is, and a
+        // bit of a flags image, Demand::ImageRead, taken from the image.
         void expandSetStateBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
+            const bil::Operation& value = source.Code.Operations[source.Code.Operations[index].Operands[0]];
+            const bool constant = target.Immediates && value.Code == bil::Opcode::Const;
+            const std::uint32_t imaged = target.Wanted.ImageRead[index];
+            StateBit written{ .Offset = slot.Home.Offset, .Bit = static_cast<std::uint8_t>(slot.Home.Bit), .Value = NoRegister, .Image = NoRegister, .ImageBit = 0, .Constant = constant && value.Immediate != 0 };
+            if (imaged != Demand::NoFold)
+            {
+                written.Image = imageFlags(source, target, imaged, index);
+                written.ImageBit = static_cast<std::uint8_t>(value.Immediate);
+            }
+            else if (!constant)
+            {
+                written.Value = target.RegisterOf[source.Code.Operations[index].Operands[0]];
+            }
             // With the byte's other bits, where the contract has them written at once.
-            if (deferBit(source, target, slot.Home.Offset, static_cast<std::uint8_t>(slot.Home.Bit), target.RegisterOf[source.Code.Operations[index].Operands[0]]))
+            if (deferBit(source, target, written))
             {
                 return;
             }
             const Memory home = homeOf(source, slot, target, true, index);
             const std::int64_t others = 0xFF & ~(1 << slot.Home.Bit);
             target.Out.host(codeOf(Code::And), ByteWidth, { memoryOperand(home, Access::ReadWrite), immediateOperand(others) }, index);
-            Operand bit = operandOf(source, index, 0, target);
+            if (constant)
+            {
+                if (written.Constant)
+                {
+                    target.Out.host(codeOf(Code::Or), ByteWidth, { memoryOperand(home, Access::ReadWrite), immediateOperand(std::int64_t{ 1 } << slot.Home.Bit) }, index);
+                }
+                return;
+            }
+            Operand bit = imaged != Demand::NoFold ? virtualOperand(imageBit(target, written.Image, written.ImageBit, index), Access::Read) : operandOf(source, index, 0, target);
             if (slot.Home.Bit != 0)
             {
                 const std::uint32_t placed = target.Out.add(bil::Type::I8);
@@ -4125,7 +4168,7 @@ namespace bjit::lower::amd64
         constexpr Form SetStateFormTable[] = {
             { .Name = "lahf", .Cost = OneInstruction, .Matches = &storesStatus, .Expand = &expandStatusIntoHigh, .ReadsInstead = &statusInstead },
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState, NoConditionRead, ConditionLeft::None, &setStateImmediates },
-            { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
+            { .Name = "bit to home", .Cost = FourInstructions, .Matches = &accessesBit, .Expand = &expandSetStateBit, .ImmediatesRead = &bitImmediates, .TakesImage = true },
             { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector },
             { "status flags", OneInstruction, &accessesStatus, &expandSetStatus }
         };
@@ -4464,6 +4507,61 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(target.RegisterOf[mask.Number], Access::Read) }, index);
         }
 
+        bool gathers(const CoverSource& source, std::uint32_t index)
+        {
+            return gatheredBitsOf(source.Code, index).Found;
+        }
+
+        // Of Form::ReadsInstead: the flags whose bits the tree gathers, and its other
+        // leaves but constants, which are immediates.
+        std::uint32_t gatheredInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            const GatheredBits gathered = gatheredBitsOf(source.Code, index);
+            std::uint32_t count = 0;
+            values[count++] = gathered.Flags;
+            for (std::uint32_t other = 0; other < gathered.OtherCount; other++)
+            {
+                if (source.Code.Operations[gathered.Others[other]].Code != bil::Opcode::Const)
+                {
+                    values[count++] = gathered.Others[other];
+                }
+            }
+            return count;
+        }
+
+        // The tree's flag bits from the image of their flags, masked and moved once to
+        // their places, then or'd with its other leaves.
+        void expandGathered(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const GatheredBits gathered = gatheredBitsOf(source.Code, index);
+            const std::uint32_t image = imageFlags(source, target, gathered.Flags, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(image, Access::Read), index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(static_cast<std::int64_t>(gathered.Mask)) }, index);
+            if (gathered.Distance > 0)
+            {
+                target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(gathered.Distance) }, index);
+            }
+            else if (gathered.Distance < 0)
+            {
+                target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(-gathered.Distance) }, index);
+            }
+            for (std::uint32_t at = 0; at < gathered.OtherCount; at++)
+            {
+                const std::uint32_t other = gathered.Others[at];
+                const bil::Operation& operation = source.Code.Operations[other];
+                if (operation.Code == bil::Opcode::Const)
+                {
+                    if (operation.Immediate != 0)
+                    {
+                        target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(static_cast<std::int64_t>(operation.Immediate)) }, index);
+                    }
+                    continue;
+                }
+                target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(target.RegisterOf[other], Access::Read) }, index);
+            }
+        }
+
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
         constexpr Form AndFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
@@ -4472,6 +4570,7 @@ namespace bjit::lower::amd64
             { .Name = "copy, btr", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitReset>, .ReadsInstead = &bitInstead }
         };
         constexpr Form OrFormTable[] = {
+            { .Name = "and, shl of the flags' image", .Cost = OneInstruction, .Matches = &gathers, .Expand = &expandGathered, .ReadsInstead = &gatheredInstead, .Gathers = true },
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "or from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
             { .Name = "or", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },

@@ -518,6 +518,9 @@ namespace bjit::lower::amd64
         // and where it leaves to a block linked to it, they are those it leaves with.
         EnterFlags,
         LeaveFlags,
+        // The general register operand 0, all 64 bits, becomes the host's flags whole, as
+        // PUSHFQ has them: read, never made the flags again. PUSHFQ and POP.
+        ImageFlags,
         Count
     };
 

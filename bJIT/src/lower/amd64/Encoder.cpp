@@ -328,6 +328,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
+            x86::Inst::kIdNone,
             x86::Inst::kIdNone
         };
 
@@ -1586,7 +1587,7 @@ namespace bjit::lower::amd64
                 {
                     m_Status = true;
                 }
-                if (code != Code::ReadFlags && code != Code::WriteFlags)
+                if (code != Code::ReadFlags && code != Code::WriteFlags && code != Code::ImageFlags)
                 {
                     return std::nullopt;
                 }
@@ -1596,6 +1597,13 @@ namespace bjit::lower::amd64
                     return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(m_Environment.Based), instruction));
                 }
                 const x86::Gp reg = x86::gpq(operand.Host.Number);
+                // Read only, never written back: PUSHFQ, which is not POPFQ's cost.
+                if (code == Code::ImageFlags)
+                {
+                    m_Assembler.pushfq();
+                    m_Assembler.pop(reg);
+                    return std::nullopt;
+                }
                 if (m_Environment.StatusBytes)
                 {
                     code == Code::ReadFlags ? readStatus(reg) : writeStatus(reg);
