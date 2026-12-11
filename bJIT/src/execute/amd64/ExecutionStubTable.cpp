@@ -339,7 +339,9 @@ namespace bjit
 
         // The guest's state is in the context, ST(0) too, with EIP where it goes on: lowered
         // code's exits put it there, as host code that left did. With EdgeFlags::Status,
-        // leaveStatus is reached with the status flags still in the host's.
+        // leaveStatus is reached with the status flags still in the host's. The host's
+        // control values are loaded here, whatever the code left in the control
+        // registers: the guest's are in the context.
         Label leaveStatus = a.new_label();
         a.bind(leaveStatus);
         if (status)
@@ -347,6 +349,8 @@ namespace bjit
             storeStatus(a, x86::rax);
         }
         a.bind(leave);
+        a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
+        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 

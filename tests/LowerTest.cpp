@@ -2635,8 +2635,10 @@ namespace bjit::tests
             // Through the stages, the address is in a temporary. The linked exit leaves
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
-            // Without LeftStatus, the landing stores the status itself.
-            constexpr LoweringOptimizations Stored = PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftStatus);
+            // Without LeftStatus and LeftControls, the landing stores the status itself and
+            // loads the host's control values.
+            constexpr LoweringOptimizations Unleft = ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftStatus) & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftControls);
+            constexpr LoweringOptimizations Stored = PlainPlaced & Unleft;
             Log log;
             const auto lowered = lower::lower(source, {}, amd64::forms(), Stored & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, LoweringCheck::EveryStage, false);
             BJIT_CHECK(lowered);
@@ -2668,16 +2670,19 @@ namespace bjit::tests
                 BJIT_CHECK(std::ranges::count(std::string_view(text).substr(landing), '\n') == 12);
             }
             // With LeftStatus, the flags still standing are read whole there, for the
-            // stubs' leave to store; found, the host's as the access left them.
+            // stubs' leave to store; found, the host's as the access left them. With
+            // LeftControls, the leave loads the host's control values too.
             const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n  copy fcw, [r15{:+#x}]:2\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)), static_cast<std::int32_t>(offsetof(ThreadContext, HostFPUControl)));
+            const auto leftStatus = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found) & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftControls), log, LoweringCheck::EveryStage, false);
+            BJIT_CHECK(leftStatus && verify(leftStatus->Code, host, BlockStage::Placed) && print(leftStatus->Code, host).ends_with("L0:\n  leaveflags by f0\n" + controls + "  exit stopped with status\n"));
             const auto left = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, LoweringCheck::EveryStage, false);
-            BJIT_CHECK(left && verify(left->Code, host, BlockStage::Placed) && print(left->Code, host).ends_with("L0:\n  leaveflags by f0\n" + controls + "  exit stopped with status\n"));
+            BJIT_CHECK(left && verify(left->Code, host, BlockStage::Placed) && print(left->Code, host).ends_with("L0:\n  leaveflags by f0\n  exit stopped with status\n"));
             const auto foundLeft = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, LoweringCheck::EveryStage, false);
             if (foundLeft)
             {
                 const std::string foundLeftText = print(foundLeft->Code, host);
                 const std::size_t foundLeftLanding = foundLeftText.find("L0:\n");
-                BJIT_CHECK(foundLeftLanding != std::string::npos && foundLeftText.find(" = enterflags\n  leaveflags by ", foundLeftLanding) != std::string::npos && foundLeftText.ends_with(controls + "  exit stopped with status\n"));
+                BJIT_CHECK(foundLeftLanding != std::string::npos && foundLeftText.find(" = enterflags\n  leaveflags by ", foundLeftLanding) != std::string::npos && foundLeftText.ends_with("\n  exit stopped with status\n") && foundLeftText.find("copy mxcsr", foundLeftLanding) == std::string::npos);
             }
             BJIT_CHECK(foundLeft && verify(foundLeft->Code, host, BlockStage::Placed));
         });
@@ -4315,19 +4320,23 @@ namespace bjit::tests
             constexpr std::string_view Faulted = "  exit stop reason 1 fault 2 at 0x00011002\n";
             // They leave by the stubs' leave, with the host's control values, which
             // FloatControl loads before each; with LeftStatus, by the one that stores the
-            // status flags, which the block's read whole before them.
+            // status flags, which the block's read whole before them; with LeftControls,
+            // the leave loads the control values itself.
             const std::string controls = std::format("  copy mxcsr, [r15{:+#x}]:4\n  copy fcw, [r15{:+#x}]:2\n", static_cast<std::int32_t>(offsetof(ThreadContext, HostMXCSR)), static_cast<std::int32_t>(offsetof(ThreadContext, HostFPUControl)));
             const auto withStatus = [](std::string_view exit)
             {
                 return std::string(exit.substr(0, exit.size() - 1)) + " with status\n";
             };
-            constexpr LoweringOptimizations Stored = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftStatus);
+            constexpr LoweringOptimizations Stored = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftStatus) & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftControls);
+            constexpr LoweringOptimizations StatusLeft = PlainBoundary & ~static_cast<LoweringOptimizations>(LoweringOptimization::LeftControls);
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), false).ends_with(Dispatched));
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), true, Stored).ends_with(controls + std::string(Dispatched)));
-            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), true).ends_with("  leaveflags by f0\n" + controls + withStatus(Dispatched)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), true, StatusLeft).ends_with("  leaveflags by f0\n" + controls + withStatus(Dispatched)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[0]), true).ends_with("  leaveflags by f0\n" + withStatus(Dispatched)));
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), false).ends_with(Stopped));
             BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true, Stored).ends_with(controls + std::string(Stopped)));
-            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true).ends_with("  leaveflags by f0\n" + controls + withStatus(Stopped)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true, StatusLeft).ends_with("  leaveflags by f0\n" + controls + withStatus(Stopped)));
+            BJIT_CHECK(textOf(endingBlock(DispatchedEndTable[1]), true).ends_with("  leaveflags by f0\n" + withStatus(Stopped)));
             const std::string faulting = textOf(faultingBlock(), false);
             // The fault reads ZF of the flags the block entered with, and stores them.
             BJIT_CHECK(faulting.find("  jne L0 by f0\n" + statusStored(2, 0) + std::string(Faulted) + "L0:\n  mov.32 v") != std::string::npos);
@@ -4335,7 +4344,7 @@ namespace bjit::tests
             const std::string stored = textOf(faultingBlock(), true, Stored);
             BJIT_CHECK(stored.find("  jne L0 by f0\n") != std::string::npos && stored.find(controls + std::string(Faulted) + "L0:\n") != std::string::npos);
             const std::string lowered = textOf(faultingBlock(), true);
-            BJIT_CHECK(lowered.find("  jne L0 by f0\n  leaveflags by f0\n" + controls + withStatus(Faulted) + "L0:\n") != std::string::npos);
+            BJIT_CHECK(lowered.find("  jne L0 by f0\n  leaveflags by f0\n" + withStatus(Faulted) + "L0:\n") != std::string::npos);
         });
 
         const TestCase s_StopFormsAgree("amd64's exit, stop and faultif forms leave the block as the interpreter does, the stop the thread's", []

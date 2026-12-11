@@ -18,5 +18,8 @@ namespace bjit::lower
     // host's own stays from its load until a copy writes the register, a label, or an
     // instruction a hook or a watch may see. A call leaves the control registers as it
     // found them, by the host's convention.
-    void writeControls(Block& block, const Host& host, bool known = false);
+    //
+    // With left, an exit by the stubs' leave with no call before it, ExitCode::Stopped,
+    // Dispatched and Stop, needs none: the leave loads the host's own.
+    void writeControls(Block& block, const Host& host, bool known = false, bool left = false);
 }

@@ -223,8 +223,11 @@ namespace bjit
         a.ldr(a64::x30, a64::ptr_post(a64::sp, FrameSize));
         a.ret(a64::x30);
 
-        // The guest's state is in the context, with EIP where it goes on.
+        // The guest's state is in the context, with EIP where it goes on; the host's FPCR
+        // is loaded here, whatever the code left.
         a.bind(leave);
+        a.ldr(a64::x16, field(offsetof(ThreadContext, HostFPCR)));
+        a.msr(FPCR, a64::x16);
         a.ldr(a64::x16, field(offsetof(ThreadContext, HostRSP)));
         a.mov(a64::sp, a64::x16);
         a.b(unwind);

@@ -106,8 +106,7 @@ namespace bjit
 
         // Where code goes that has left the guest's state in the context, with EIP where it
         // goes on: the host's state is put back as enter found it, whatever the code left
-        // on the host's stack, and enter returns. The host's control values are loaded
-        // already.
+        // on the host's stack and in the control registers, and enter returns.
         void* leaveAddress() const noexcept
         {
             return m_Leave;

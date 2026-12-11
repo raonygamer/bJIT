@@ -300,11 +300,16 @@ namespace bjit
         // in the host's for the stubs' leave, which stores them: one instruction, the
         // jump. Without it, the block stores them itself before it jumps there.
         LeftStatus = std::uint64_t{ 1 } << 34,
+        // The host's control values, MXCSR's and the x87's control word, where the block
+        // leaves through the dispatcher without a call first (a fault's landing, an exit
+        // the dispatcher takes, a stop), loaded by the stubs' leave, which loads them
+        // anyway. Without it, the block loads them before it jumps there.
+        LeftControls = std::uint64_t{ 1 } << 35,
     };
 
     using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 35) - 1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 36) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

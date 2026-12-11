@@ -131,7 +131,7 @@ namespace bjit::lower
 
         stages.next(TranslationStage::FloatControl);
         const std::size_t covering = lowering.Code.Instructions.size();
-        writeControls(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Transitions));
+        writeControls(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Transitions), has(optimizations, LoweringOptimization::LeftControls));
         stages.next(TranslationStage::Verify);
         if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, everyStage, staged, lowering.Stages))
         {

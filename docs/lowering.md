@@ -482,7 +482,10 @@ where the part is not there yet:
   context, stored the same way;
 - the host's control values are loaded (FloatControl) only for a call whose handler may
   compute by them, `GenericCall::HostControls`: every handler but one with no effects
-  that makes an integer of integers. Only around such a call are the guest's stored;
+  that makes an integer of integers. Only around such a call are the guest's stored.
+  With left controls (`LoweringOptimization::LeftControls`), a way out by the stubs' leave
+  with no call before it (a landing, a dispatched exit, a stop) loads none: the leave loads
+  the host's own itself, once for every way that reaches it;
 - a way out of the block that is jumped over (an `exitif`, a branch's first way, a
   `faultif`) brings the parts on that way alone, and the block goes on as it was;
 - an access that may fault names a landing for where the parts are at that access, one
@@ -740,7 +743,8 @@ fault handler, finding the program counter in one, makes the fault the thread's 
 the guest instruction the code is of, and resumes the thread at the landing. Cover binds
 one landing for the block, after its last instruction, with an exit that leaves by the
 stubs' leave with the stop as it is (`ExitCode::Stopped`). It is an exit always taken like
-any other to the stages: FloatControl gives it the host's control values, and what was
+any other to the stages: the host's control values are the stubs' leave's to load, or
+FloatControl's without left controls, and what was
 stored to the state before the access is there, as it is where the interpreter's handler
 faults. Nowhere else in a lowered block is a fault the guest's: the exit stub that recovers
 directly translated code would read the guest's registers from host registers that do not

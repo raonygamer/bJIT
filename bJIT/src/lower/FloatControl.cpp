@@ -23,22 +23,26 @@ namespace bjit::lower
             return block.Calls[instruction.Detail].HostControls;
         }
 
-        // Whether an exit of each code leaves by the stubs' leave, which takes the host's
-        // control values as they are, in ExitCode's order. A linked one, one to a
-        // computed address, a call, a return and a fault's by the stubs' exit leave with
-        // the guest's in their homes, where the boundary has them.
-        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, true, false, false, true, true, false, false, false, false };
+        // Whether an exit of each code needs the host's control values, in ExitCode's
+        // order: one by the stubs' leave, which loads them itself, but one as recorded,
+        // whose code calls the host's first. A linked one, one to a computed address, a
+        // call, a return and a fault's by the stubs' exit leave with the guest's in their
+        // homes, where the boundary has them. Without left, every one by the stubs' leave.
+        constexpr std::array<bool, ExitCodeCount> LeavesTable = { true, false, false, false, false, false, false, false, false, false };
+        constexpr std::array<bool, ExitCodeCount> UnleftTable = { true, true, false, false, true, true, false, false, false, false };
 
         // An exit taken where a call ended the block has the values the call was given.
+        template <bool Left>
         bool whereLeft(const Block&, const Instruction& instruction)
         {
-            return instruction.Condition == ExitCondition::Always && LeavesTable[static_cast<std::size_t>(instruction.Exit)];
+            return instruction.Condition == ExitCondition::Always && (Left ? LeavesTable : UnleftTable)[static_cast<std::size_t>(instruction.Exit)];
         }
 
         // Whether an instruction of each kind runs host code that needs the host's own
         // control values, in InstructionKind's order. An instruction of the host's that a
         // form expands to does not: the forms so far are of integers.
-        constexpr std::array<bool (*)(const Block&, const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &whereCalled, &whereLeft, &never, &never };
+        constexpr std::array<bool (*)(const Block&, const Instruction&), InstructionKindCount> NeedsHostTable = { &never, &never, &whereCalled, &whereLeft<false>, &never, &never };
+        constexpr std::array<bool (*)(const Block&, const Instruction&), InstructionKindCount> NeedsHostLeftTable = { &never, &never, &whereCalled, &whereLeft<true>, &never, &never };
 
         Operand ownValue(const Host& host, const Home& control)
         {
@@ -46,8 +50,10 @@ namespace bjit::lower
         }
     }
 
-    void writeControls(Block& block, const Host& host, bool known)
+    void writeControls(Block& block, const Host& host, bool known, bool left)
     {
+        const auto& needsHost = left ? NeedsHostLeftTable : NeedsHostTable;
+
         // Where control values are written: before which instruction, and a bit for each
         // control register written there. Found first, so that a block that needs none
         // stays as it is, and one that does is built once at its size.
@@ -74,7 +80,7 @@ namespace bjit::lower
             {
                 own = { false, false };
             }
-            if (NeedsHostTable[static_cast<std::size_t>(instruction.Kind)](block, instruction))
+            if (needsHost[static_cast<std::size_t>(instruction.Kind)](block, instruction))
             {
                 std::uint8_t written = 0;
                 for (std::size_t i = 0; i < controls.size(); i++)
