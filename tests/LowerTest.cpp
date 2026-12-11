@@ -3442,6 +3442,53 @@ namespace bjit::tests
             BJIT_CHECK(has(tested, "  and.32 v5, v4\n") && has(tested, "  f7 = test.8 v5, v5\n"));
         });
 
+        const TestCase s_ChangesBits("An and with the complement of one shifted by a number known below the type's width, an or and a xor with it, are BTR, BTS and BTC of the number, through", []
+        {
+            // A byte's bit, numbered by EAX's low three bits, cleared, set or flipped, as
+            // the lift has the x87's tags.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value number = b.convert(bil::Opcode::Truncate, bil::Type::I8, b.binary(bil::Opcode::And, b.getState(lift::slots::EAX), b.constant(bil::Type::I32, 7)));
+                const bil::Value bit = b.binary(bil::Opcode::ShiftLeft, b.constant(bil::Type::I8, 1), number);
+                const bil::Value mask = code == bil::Opcode::And ? b.unary(bil::Opcode::Not, bit) : bit;
+                const bil::Value byte = b.convert(bil::Opcode::Truncate, bil::Type::I8, b.getState(lift::slots::ECX));
+                b.setState(lift::slots::ECX, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, b.binary(code, byte, mask)));
+                b.jump(0x11002);
+                return block;
+            };
+            const Host& host = amd64::host(false);
+            const auto textOf = [&](const bil::Block& block, bool through) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, through);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            for (const auto& [code, instruction] : { std::pair{ bil::Opcode::And, std::string_view("btr.32") }, std::pair{ bil::Opcode::Or, std::string_view("bts.32") }, std::pair{ bil::Opcode::Xor, std::string_view("btc.32") } })
+            {
+                // Of the and's value, the number: no shift, complement nor truncation of it;
+                // the byte's alone.
+                const std::string through = textOf(blockOf(code), true);
+                const std::size_t first = through.find("movzx.8");
+                BJIT_CHECK(has(through, instruction) && !has(through, "shl") && !has(through, "not") && first != std::string::npos && through.find("movzx.8", first + 1) == std::string::npos);
+                // Without, each its own.
+                const std::string plain = textOf(blockOf(code), false);
+                BJIT_CHECK(!has(plain, instruction) && has(plain, "shlx"));
+            }
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host(false);

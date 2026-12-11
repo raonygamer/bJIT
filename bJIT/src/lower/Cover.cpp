@@ -133,13 +133,14 @@ namespace bjit::lower
         }
 
         // The cheapest of its opcode's forms that takes the operation at index, or else the
-        // generic form.
-        const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms)
+        // generic form: of those that read a value in an operand's place,
+        // Form::ReadsThrough, only with through.
+        const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms, bool through)
         {
             const Form* chosen = nullptr;
             for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
-                if ((chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
+                if ((through || form.ReadsThrough == nullptr) && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
                     chosen = &form;
                 }
@@ -550,7 +551,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -571,7 +572,7 @@ namespace bjit::lower
         std::vector<const Form*> chosen(count, nullptr);
         for (std::uint32_t index = 0; index < count; index++)
         {
-            chosen[index] = choose(source, index, forms);
+            chosen[index] = choose(source, index, forms, through);
             if (chosen[index] == nullptr)
             {
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });

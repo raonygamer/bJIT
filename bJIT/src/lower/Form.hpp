@@ -249,6 +249,11 @@ namespace bjit::lower
         // or the logical operation of a load from the same address that it stores,
         // Demand::Updates.
         bool FoldsUpdate = false;
+        // Of an operand, the value the form reads in its place, one it is computed from,
+        // where it reads one so: as bts reads the number of the bit a shift of one sets.
+        // What computes the operand is then read by none but others. NoOperation where it
+        // reads the operand itself. Such a form is chosen only with Cover's through.
+        std::uint32_t (*ReadsThrough)(const CoverSource&, std::uint32_t, std::uint32_t) = nullptr;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

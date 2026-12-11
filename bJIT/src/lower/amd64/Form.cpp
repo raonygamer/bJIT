@@ -3474,21 +3474,153 @@ namespace bjit::lower::amd64
             { .Name = "sub from guest", .Cost = TwoInstructions, .Matches = &computesLoaded<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Sub, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLoad = SecondOperand },
             { .Name = "sub", .Cost = ThreeInstructions, .Matches = &computes<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Sub, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLowBits = FirstOperand | SecondOperand }
         };
+
+        // The value a bit's number is, as an instruction may read it, of the value an
+        // operation reads as one: through truncations and zero extensions, an and with a
+        // constant below width, whose value is below width too whatever truncates or
+        // extends it. NoOperation where its value is not known below width so.
+        std::uint32_t bitNumberOf(const bil::Block& code, std::uint32_t value, unsigned width)
+        {
+            constexpr std::uint32_t Reach = 4;
+            for (std::uint32_t step = 0; step < Reach; step++)
+            {
+                const bil::Operation& operation = code.Operations[value];
+                if (operation.Code == bil::Opcode::Truncate || operation.Code == bil::Opcode::ZeroExtend)
+                {
+                    value = operation.Operands[0];
+                    continue;
+                }
+                if (operation.Code != bil::Opcode::And || !bil::isIn(operation.DataType, bil::IntegerTypeMask))
+                {
+                    return NoOperation;
+                }
+                for (std::uint32_t side = 0; side < 2; side++)
+                {
+                    const bil::Operation& constant = code.Operations[operation.Operands[side]];
+                    if (constant.Code == bil::Opcode::Const && constant.Immediate < width)
+                    {
+                        return value;
+                    }
+                }
+                return NoOperation;
+            }
+            return NoOperation;
+        }
+
+        // Whether nothing after the value reads it but the operation at user.
+        bool readOnlyBy(const bil::Block& code, std::uint32_t value, std::uint32_t user)
+        {
+            for (std::uint32_t later = value + 1; later < code.Operations.size(); later++)
+            {
+                const bil::Operation& operation = code.Operations[later];
+                const std::uint32_t operands = bil::operandCount(operation);
+                for (std::uint32_t operand = 0; later != user && operand < operands; operand++)
+                {
+                    if (operation.Operands[operand] == value)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Of an and, an or or a xor of 8, 16 or 32 bits: the operand that is a mask of one
+        // bit, a left shift of one by a number bitNumberOf knows below the type's width,
+        // complemented for an and, read by nothing else, so that what computes it goes;
+        // and the value that numbers the bit. Number is NoOperation where neither operand
+        // is one.
+        struct BitMask
+        {
+            std::uint32_t Operand = 0;
+            std::uint32_t Number = NoOperation;
+        };
+
+        BitMask bitMaskOf(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& operation = operations[index];
+            const bil::Type type = operation.DataType;
+            if (type != bil::Type::I8 && type != bil::Type::I16 && type != bil::Type::I32)
+            {
+                return {};
+            }
+            for (std::uint32_t operand = 0; operand < 2; operand++)
+            {
+                std::uint32_t mask = operation.Operands[operand];
+                std::uint32_t user = index;
+                if (operation.Code == bil::Opcode::And)
+                {
+                    const bil::Operation& complement = operations[mask];
+                    if (complement.Code != bil::Opcode::Not || complement.DataType != type || !readOnlyBy(source.Code, mask, index))
+                    {
+                        continue;
+                    }
+                    user = mask;
+                    mask = complement.Operands[0];
+                }
+                const bil::Operation& shift = operations[mask];
+                if (shift.Code != bil::Opcode::ShiftLeft || shift.DataType != type || !readOnlyBy(source.Code, mask, user))
+                {
+                    continue;
+                }
+                const bil::Operation& one = operations[shift.Operands[0]];
+                if (one.Code != bil::Opcode::Const || one.Immediate != 1)
+                {
+                    continue;
+                }
+                if (const std::uint32_t number = bitNumberOf(source.Code, shift.Operands[1], bil::bitWidth(type)); number != NoOperation)
+                {
+                    return { .Operand = operand, .Number = number };
+                }
+            }
+            return {};
+        }
+
+        // Whether the operation is an and, an or or a xor of a value and a mask of one bit,
+        // as bitMaskOf finds one.
+        bool changesBit(const CoverSource& source, std::uint32_t index)
+        {
+            return bitMaskOf(source, index).Number != NoOperation;
+        }
+
+        // Of Form::ReadsThrough: in the mask's place, the bit's number.
+        std::uint32_t bitThrough(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
+        {
+            const BitMask mask = bitMaskOf(source, index);
+            return mask.Number != NoOperation && mask.Operand == operand ? mask.Number : NoOperation;
+        }
+
+        // The result becomes the operand other than the mask, then Instruction clears,
+        // sets or flips the bit its number's register numbers, below the type's width:
+        // the bits above the type's stay clear.
+        template <Code Instruction>
+        void expandBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const BitMask mask = bitMaskOf(source, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 1 - mask.Operand, target), index);
+            target.Out.host(codeOf(Instruction), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(target.RegisterOf[mask.Number], Access::Read) }, index);
+        }
+
         // Of values zero-extended, and of i1s, these leave no bit above the type's.
         constexpr Form AndFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "and from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
-            { .Name = "and", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
+            { .Name = "and", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
+            { .Name = "copy, btr", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitReset>, .ReadsThrough = &bitThrough }
         };
         constexpr Form OrFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "or from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
-            { .Name = "or", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
+            { .Name = "or", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
+            { .Name = "copy, bts", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitSet>, .ReadsThrough = &bitThrough }
         };
         constexpr Form XorFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "xor from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
-            { .Name = "xor", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand }
+            { .Name = "xor", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
+            { .Name = "copy, btc", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitComplement>, .ReadsThrough = &bitThrough }
         };
         constexpr Form NotFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .Unread = FirstOperand },

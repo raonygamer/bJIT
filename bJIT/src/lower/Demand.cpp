@@ -576,6 +576,11 @@ namespace bjit::lower
                     {
                         continue;
                     }
+                    if (const std::uint32_t through = form.ReadsThrough != nullptr ? form.ReadsThrough(source, static_cast<std::uint32_t>(index), operand) : Demand::NoFold; through != Demand::NoFold)
+                    {
+                        read[through] = true;
+                        continue;
+                    }
                     if (operand < 2 && demanded.Narrowed[index][operand] != Demand::NoFold)
                     {
                         read[demanded.Narrowed[index][operand]] = true;
@@ -967,6 +972,12 @@ namespace bjit::lower
                 std::uint32_t value = operation.Operands[operand];
                 if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
+                    continue;
+                }
+                // What the form reads in an operand's place, in a register.
+                if (const std::uint32_t through = form.ReadsThrough != nullptr ? form.ReadsThrough(source, static_cast<std::uint32_t>(index), operand) : Demand::NoFold; through != Demand::NoFold)
+                {
+                    demanded.Registered[through] = true;
                     continue;
                 }
                 // An update's value is its operation's, which reads its other operand here.

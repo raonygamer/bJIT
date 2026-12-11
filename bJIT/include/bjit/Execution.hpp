@@ -266,11 +266,16 @@ namespace bjit
         // in no bytes, and an immediate in as many as it stores. Without it, such a
         // constant is the store's immediate.
         Reused = 1u << 28,
+        // Of Forms: a form that reads, in an operand's place, a value the operand is
+        // computed from, as BTR, BTS and BTC read the number of the bit a shift of one
+        // clears, sets or flips, Form::ReadsThrough; what computes the operand, then read
+        // by none, is folded. Without it, no such form is chosen.
+        Through = 1u << 29,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

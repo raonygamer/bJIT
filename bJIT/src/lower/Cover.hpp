@@ -47,6 +47,8 @@ namespace bjit::lower
     // instruction on the memory, Demand::Updates; else each is its own. With merged, a
     // load an insert into a register's low bits takes, read by others too, is read from
     // those bits by them; else it is its own. With reused, a store of a constant another
-    // form made a register of stores that register; else the constant, the plain version.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false);
+    // form made a register of stores that register; else the constant, the plain version. With
+    // through, a form that reads a value in an operand's place, Form::ReadsThrough, may
+    // be chosen; else none is.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false);
 }
