@@ -659,9 +659,9 @@ namespace bjit
         case magnum::Mode::Off:
             break;
         }
-        // Lowered, the stack's shape as the thread has it, which a block that assumes it
+        // Lowered, the x87's state as the thread has it, which a block that assumes it
         // checks where it is entered.
-        const StackShape shape{ .Top = m_Context->FPUTop, .Tags = m_Context->FPUTags };
+        const X87State shape{ .Top = m_Context->FPUTop, .Tags = m_Context->FPUTags, .Control = m_Context->FPUControl };
         auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass, nullptr, shape) : m_Environment.BlockTranslator.translate(address, options);
         if (!translated)
         {

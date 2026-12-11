@@ -1,6 +1,7 @@
 #include "translate/BlockSurvey.hpp"
 
 #include "bil/Block.hpp"
+#include "execute/ThreadContext.hpp"
 #include "translate/Translator.hpp"
 
 #include <bjit/Throughput.hpp>
@@ -88,8 +89,9 @@ namespace bjit
         survey.Successors = successorsOf(kept);
 
         TranslationThroughput before = translationThroughput();
-        // Assuming the stack empty where the block is entered, as a thread starts.
-        auto lowered = translator.lower(entry, false, &survey.Lowered, StackShape{});
+        // Assuming the x87 as a thread starts where the block is entered: the stack empty,
+        // the control word the initial one.
+        auto lowered = translator.lower(entry, false, &survey.Lowered, X87State{ .Top = 0, .Tags = 0, .Control = InitialFPUControl });
         survey.Lowered.Time = since(before);
         if (!lowered || !*lowered)
         {

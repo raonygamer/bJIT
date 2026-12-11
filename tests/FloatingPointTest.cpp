@@ -1034,6 +1034,33 @@ namespace bjit::tests
             }, { 0x00000000, 0x3FF00000, 0x00000000, 0x40100000, 0x00000000, 0x40000000, 1, 1 });
         });
 
+        const TestCase s_X87ControlAssumed("a function entered with another x87 control word than its translation assumed rounds at the precision that word sets", []
+        {
+            expect("x87 control", join({ bits(1.0), bits(3.0) }), [](A& a)
+            {
+                asmjit::Label function = a.new_label();
+                asmjit::Label over = a.new_label();
+                a.jmp(over);
+                // A third, rounded at the control word's precision.
+                a.bind(function);
+                a.fld(in(0, 8));
+                a.fdiv(in(2, 8));
+                a.ret();
+                a.bind(over);
+                a.call(function);
+                a.fstp(out(0, 8));
+                // Single precision: its block, translated at double, is entered where the
+                // control word sets single.
+                a.push(0x007F);
+                a.fldcw(x86::word_ptr(x86::esp));
+                a.call(function);
+                a.fstp(out(2, 8));
+                a.mov(x86::dword_ptr(x86::esp), 0x027F);
+                a.fldcw(x86::word_ptr(x86::esp));
+                a.add(x86::esp, 4);
+            }, { 0x55555555, 0x3FD55555, 0x60000000, 0x3FD55555 });
+        });
+
         const TestCase s_X87ShapeReturned("a function that returns a float on the x87 stack returns it where the code after its call goes on, the flags it set read or not", []
         {
             expect("x87 shape returned", join({ bits(2.0), bits(3.0) }), [](A& a)

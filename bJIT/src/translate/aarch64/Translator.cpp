@@ -157,7 +157,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool, SurveyedLowering*, std::optional<StackShape>) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool, SurveyedLowering*, std::optional<X87State>) const
     {
         return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: aarch64 has no lowering", entry));
     }

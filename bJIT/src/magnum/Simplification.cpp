@@ -512,6 +512,19 @@ namespace bjit::magnum
             rewritten.Operands[1] = *right;
         }
 
+        // froundprecision(x, c) of a constant control word c whose PC, its bits 8 and 9,
+        // is not 00: x, which it leaves as it is.
+        std::uint32_t precision(bil::Block& block, std::uint32_t at)
+        {
+            constexpr std::uint32_t PrecisionShift = 8;
+            const Operation& operation = block.Operations[at];
+            if (!isConstant(block, operation.Operands[1]) || ((constantOf(block, operation.Operands[1]) >> PrecisionShift) & 3) == 0)
+            {
+                return Unchanged;
+            }
+            return operation.Operands[0];
+        }
+
         struct RuleEntry
         {
             Opcode Code;
@@ -534,6 +547,7 @@ namespace bjit::magnum
             { Opcode::UnpackF80, unpack, true },
             { Opcode::ExtractLane, extractLane, true },
             { Opcode::InsertLane, insertLane, true },
+            { Opcode::FRoundPrecision, precision, true },
         };
 
         Rule ruleOf(Opcode code, bool described)

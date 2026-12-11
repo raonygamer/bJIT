@@ -15,6 +15,10 @@ namespace bjit
         ReadTimeStampCounter
     };
 
+    // The x87 control word a thread starts with: double precision, rounding to nearest,
+    // every exception masked.
+    constexpr std::uint16_t InitialFPUControl = 0x027F;
+
     // The state of one guest thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on amd64
     // and X27 on aarch64, so its layout is part of their ABI. EFLAGS is in the i386's form also

@@ -55,12 +55,24 @@ namespace bjit
         bool Bypass = false;
     };
 
-    // The x87 stack's shape where a block is entered: the register at its top and the bits
-    // of those that hold a value, as ThreadContext's FPUTop and FPUTags. See docs/x87.md.
-    struct StackShape
+    // The x87's state where a block is entered that a lowered translation assumes: the
+    // register at the stack's top and the bits of those that hold a value, as
+    // ThreadContext's FPUTop and FPUTags, and its control word, as FPUControl, where that
+    // is known. See docs/x87.md.
+    struct X87State
     {
         std::uint32_t Top = 0;
         std::uint8_t Tags = 0;
+        std::optional<std::uint16_t> Control;
+    };
+
+    // What a function does to the x87's state from where it is called to where it
+    // returns: how many values more it leaves on the stack, and whether it leaves the
+    // control word as it found it, no code of it writing that.
+    struct X87Effect
+    {
+        std::int32_t Count = 0;
+        bool ControlKept = true;
     };
 
     // Translates blocks of the guest's i386 code into the host's code with i386 semantics:
@@ -105,21 +117,22 @@ namespace bjit
         // TranslatedBlock::Assumed, and checks it there: where it differs, it leaves for the
         // dispatcher at entry, having run nothing, for it to put a translation that
         // assumes nothing in its place. See docs/x87.md.
-        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr, std::optional<StackShape> shape = std::nullopt) const;
+        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr, std::optional<X87State> shape = std::nullopt) const;
 
-        // That lower assumes no stack shape at entry from now on. Whether it did until now.
+        // That lower assumes no x87 state at entry from now on. Whether it did until now.
         bool unassume(Address entry) const;
 
-        // How many values more the function at entry leaves on the x87 stack where it
-        // returns than it was called with: one where it returns a float there, less one
-        // where it takes one off, as the C runtime's conversion to an integer does; none
-        // where that is not known. Its blocks are followed, lifted, from entry to every
+        // What the function at entry does to the x87's state: how many values more it
+        // leaves on the stack where it returns than it was called with, one where it
+        // returns a float there, less one where it takes one off, as the C runtime's
+        // conversion to an integer does; and whether any code of it writes the control
+        // word. None where that is not known. Its blocks are followed, lifted, from entry to every
         // return, through its branches and the functions it calls, up to a bound: the
         // same count everywhere, or not known. Adds to read the guest bytes it was
         // decided by, each from the first to past the last, for a translation that counts
         // on it to be invalidated with them. Kept for each function while those bytes
         // stay as they were.
-        std::optional<std::int32_t> stackEffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const;
+        std::optional<X87Effect> x87EffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
@@ -238,7 +251,7 @@ namespace bjit
         // every way it leaves by goes on at code that writes them before it reads them.
         // Where shape is given, the block's reads of the stack's top and tags where it is
         // entered are of that shape, as magnum::assumeEntryState makes them.
-        Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<StackShape> shape = std::nullopt) const;
+        Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<X87State> shape = std::nullopt) const;
 
         // Before lifted's terminator, its status flags unspecified, where every way it
         // leaves by goes on at code that writes them before it reads them; and that code
@@ -291,26 +304,26 @@ namespace bjit
         std::atomic<bool> m_RecordSpans = false;
         std::atomic<TranslationDump*> m_Dump = nullptr;
 
-        // What stackEffectOf finds of a function, and the bytes it was decided by, with
+        // What x87EffectOf finds of a function, and the bytes it was decided by, with
         // their hash where it was found.
-        struct StackEffect
+        struct FoundEffect
         {
-            std::optional<std::int32_t> Count;
+            std::optional<X87Effect> Effect;
             std::vector<std::pair<Address, Address>> Read;
             std::uint64_t Hash = 0;
         };
 
-        // stackEffectOf, followed calls deep; bounded set where the bound on calls cut it
+        // x87EffectOf, followed calls deep; bounded set where the bound on calls cut it
         // short.
-        std::optional<std::int32_t> followStackEffect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const;
+        std::optional<X87Effect> followX87Effect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const;
         // The FNV-1a hash of the guest's bytes in ranges; none where one is not readable.
         std::optional<std::uint64_t> hashOf(std::span<const std::pair<Address, Address>> ranges) const noexcept;
 
         // The entries whose translations assume no stack shape: see unassume.
         mutable std::mutex m_UnassumedLock;
         mutable std::unordered_set<Address> m_Unassumed;
-        // What stackEffectOf found of each function.
-        mutable std::mutex m_StackEffectLock;
-        mutable std::unordered_map<Address, StackEffect> m_StackEffect;
+        // What x87EffectOf found of each function.
+        mutable std::mutex m_X87EffectLock;
+        mutable std::unordered_map<Address, FoundEffect> m_X87Effect;
     };
 }

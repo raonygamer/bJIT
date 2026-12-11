@@ -11,7 +11,6 @@ namespace bjit
     {
         constexpr std::uint32_t s_InitialEFLAGS = 0x202;
         constexpr std::uint32_t s_InitialMXCSR = 0x1F80;
-        constexpr std::uint16_t s_InitialFPUControl = 0x027F;
 
         thread_local ThreadID s_CurrentThread = 0;
 
@@ -131,7 +130,7 @@ namespace bjit
         context->EIP = start.EntryPoint;
         context->EFLAGS = s_InitialEFLAGS;
         context->MXCSR = s_InitialMXCSR;
-        context->FPUControl = s_InitialFPUControl;
+        context->FPUControl = InitialFPUControl;
         context->KPCR = start.FSBase;
 
         std::scoped_lock lock(m_Mutex);
@@ -315,7 +314,7 @@ namespace bjit
         thread->StackPointer = start.StackPointer;
         thread->Context.EFLAGS = s_InitialEFLAGS;
         thread->Context.MXCSR = s_InitialMXCSR;
-        thread->Context.FPUControl = s_InitialFPUControl;
+        thread->Context.FPUControl = InitialFPUControl;
         thread->Context.KPCR = start.FSBase;
         thread->Runner = std::make_unique<Dispatcher>(environment, id);
 

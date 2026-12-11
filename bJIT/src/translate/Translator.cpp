@@ -316,7 +316,7 @@ namespace bjit
         lifted.Decided = std::move(decided);
     }
 
-    Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<StackShape> shape) const
+    Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<X87State> shape) const
     {
         Throughput::Stages stages(TranslationStage::Lift);
         LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0, .Decided = {} };
@@ -366,7 +366,12 @@ namespace bjit
                 magnum::expandStackOperations(block);
             }
             const bil::StateLayout& layout = *block.Layout;
-            for (const auto [slot, value] : { std::pair{ lift::slots::FPUTop, shape->Top }, std::pair{ lift::slots::FPUTags, std::uint32_t{ shape->Tags } } })
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> known{ { lift::slots::FPUTop, shape->Top }, { lift::slots::FPUTags, std::uint32_t{ shape->Tags } } };
+            if (shape->Control)
+            {
+                known.emplace_back(lift::slots::FPUControl, *shape->Control);
+            }
+            for (const auto [slot, value] : known)
             {
                 if (magnum::assumeEntryState(block, slot, value))
                 {
@@ -406,10 +411,10 @@ namespace bjit
         return m_Unassumed.insert(entry).second;
     }
 
-    std::optional<std::int32_t> Translator::stackEffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const
+    std::optional<X87Effect> Translator::x87EffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const
     {
         bool bounded = false;
-        return followStackEffect(entry, 0, bounded, read);
+        return followX87Effect(entry, 0, bounded, read);
     }
 
     std::optional<std::uint64_t> Translator::hashOf(std::span<const std::pair<Address, Address>> ranges) const noexcept
@@ -429,26 +434,27 @@ namespace bjit
         return hash;
     }
 
-    std::optional<std::int32_t> Translator::followStackEffect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const
+    std::optional<X87Effect> Translator::followX87Effect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const
     {
         // Bound functions are the host's, which leave the x87 alone.
         if (m_Bindings.contains(entry))
         {
-            return 0;
+            return X87Effect{};
         }
         {
-            const std::scoped_lock locked(m_StackEffectLock);
-            if (const auto found = m_StackEffect.find(entry); found != m_StackEffect.end() && hashOf(found->second.Read) == std::optional(found->second.Hash))
+            const std::scoped_lock locked(m_X87EffectLock);
+            if (const auto found = m_X87Effect.find(entry); found != m_X87Effect.end() && hashOf(found->second.Read) == std::optional(found->second.Hash))
             {
                 read.insert(read.end(), found->second.Read.begin(), found->second.Read.end());
-                return found->second.Count;
+                return found->second.Effect;
             }
         }
         // Calls followed deep, and blocks followed in one function, at most.
         constexpr std::uint32_t MaxDepth = 4;
         constexpr std::uint32_t MaxBlocks = 256;
         std::vector<std::pair<Address, Address>> ranges;
-        const auto found = [&]() -> std::optional<std::int32_t>
+        bool controlKept = true;
+        const auto found = [&]() -> std::optional<X87Effect>
         {
             if (depth == MaxDepth)
             {
@@ -515,6 +521,7 @@ namespace bjit
                         {
                             return std::nullopt;
                         }
+                        controlKept = controlKept && operation.Immediate != lift::slots::FPUControl;
                         break;
                     case bil::Opcode::ExitIf:
                     case bil::Opcode::Jump:
@@ -527,12 +534,13 @@ namespace bjit
                         break;
                     case bil::Opcode::Call: {
                         const auto called = static_cast<Address>(operation.Immediate);
-                        const std::optional<std::int32_t> effect = called == operation.Auxiliary ? std::optional<std::int32_t>(0) : followStackEffect(called, depth + 1, bounded, ranges);
+                        const std::optional<X87Effect> effect = called == operation.Auxiliary ? std::optional(X87Effect{}) : followX87Effect(called, depth + 1, bounded, ranges);
                         if (!effect)
                         {
                             return std::nullopt;
                         }
-                        pending.push_back({ .At = operation.Auxiliary, .Count = count + *effect });
+                        controlKept = controlKept && effect->ControlKept;
+                        pending.push_back({ .At = operation.Auxiliary, .Count = count + effect->Count });
                         break;
                     }
                     case bil::Opcode::Return:
@@ -551,16 +559,20 @@ namespace bjit
                     }
                 }
             }
-            return returned;
+            if (!returned)
+            {
+                return std::nullopt;
+            }
+            return X87Effect{ .Count = *returned, .ControlKept = controlKept };
         }();
         read.insert(read.end(), ranges.begin(), ranges.end());
         // What the bound on calls cut short may be known from a call less deep.
         if (!bounded)
         {
-            const std::scoped_lock locked(m_StackEffectLock);
+            const std::scoped_lock locked(m_X87EffectLock);
             if (const std::optional<std::uint64_t> hash = hashOf(ranges))
             {
-                m_StackEffect.insert_or_assign(entry, StackEffect{ .Count = found, .Read = ranges, .Hash = *hash });
+                m_X87Effect.insert_or_assign(entry, FoundEffect{ .Effect = found, .Read = ranges, .Hash = *hash });
             }
         }
         return found;

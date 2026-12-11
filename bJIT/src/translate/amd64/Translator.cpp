@@ -1955,32 +1955,71 @@ namespace bjit
         // found them. A problem where it cannot check what is assumed.
         std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, const Label& mismatch)
         {
-            if (assumed.empty() || assumed.size() > 2 || (assumed.size() == 2 && assumed[0].Value >= 8))
-            {
-                return std::format("{} assumptions, the first {}, which the check does not take", assumed.size(), assumed.empty() ? 0 : assumed[0].Value);
-            }
             const auto field = [](const EntryAssumption& assumption)
             {
                 return x86::ptr(s_Context, static_cast<std::int32_t>(assumption.Offset), assumption.Size);
             };
             const auto load = [&](const x86::Gp& to, const EntryAssumption& assumption)
             {
-                assumption.Size == 1 ? assembler.movzx(to, field(assumption)) : assembler.mov(to, field(assumption));
+                assumption.Size < 4 ? assembler.movzx(to, field(assumption)) : assembler.mov(to, field(assumption));
             };
+
+            // Compared by twos where the first is below 8: ECX, the first, plus the
+            // second times 8, less what they are assumed to be, is zero only where both
+            // are.
+            struct Group
+            {
+                const EntryAssumption* First;
+                const EntryAssumption* Second;
+            };
+
+            std::vector<Group> groups;
+            for (std::size_t i = 0; i < assumed.size(); i++)
+            {
+                if (assumed[i].Value >= (1u << 28))
+                {
+                    return std::format("an assumption of {:#x}, which the check does not take", assumed[i].Value);
+                }
+                if (i + 1 < assumed.size() && assumed[i].Value < 8 && assumed[i + 1].Value < (1u << 28))
+                {
+                    groups.push_back({ .First = &assumed[i], .Second = &assumed[i + 1] });
+                    i++;
+                    continue;
+                }
+                groups.push_back({ .First = &assumed[i], .Second = nullptr });
+            }
+            if (groups.empty())
+            {
+                return "no assumptions to check";
+            }
             assembler.mov(x86::r13, x86::rcx);
-            load(x86::ecx, assumed[0]);
-            if (assumed.size() == 1)
-            {
-                assembler.lea(x86::ecx, x86::ptr(x86::rcx, -static_cast<std::int32_t>(assumed[0].Value)));
-            }
-            else
-            {
-                load(x86::r14d, assumed[1]);
-                const auto sum = static_cast<std::int64_t>(assumed[0].Value) + static_cast<std::int64_t>(assumed[1].Value) * 8;
-                assembler.lea(x86::ecx, x86::ptr(x86::rcx, x86::r14, 3, static_cast<std::int32_t>(-sum)));
-            }
+            Label differs = assembler.new_label();
             Label held = assembler.new_label();
-            assembler.short_().jecxz(x86::rcx, held);
+            for (std::size_t i = 0; i < groups.size(); i++)
+            {
+                const Group& group = groups[i];
+                load(x86::ecx, *group.First);
+                if (group.Second == nullptr)
+                {
+                    assembler.lea(x86::ecx, x86::ptr(x86::rcx, -static_cast<std::int32_t>(group.First->Value)));
+                }
+                else
+                {
+                    load(x86::r14d, *group.Second);
+                    const auto sum = static_cast<std::int64_t>(group.First->Value) + static_cast<std::int64_t>(group.Second->Value) * 8;
+                    assembler.lea(x86::ecx, x86::ptr(x86::rcx, x86::r14, 3, static_cast<std::int32_t>(-sum)));
+                }
+                if (i + 1 == groups.size())
+                {
+                    assembler.short_().jecxz(x86::rcx, held);
+                    break;
+                }
+                Label next = assembler.new_label();
+                assembler.short_().jecxz(x86::rcx, next);
+                assembler.short_().jmp(differs);
+                assembler.bind(next);
+            }
+            assembler.bind(differs);
             assembler.mov(x86::rcx, x86::r13);
             assembler.jmp(mismatch);
             assembler.bind(held);
@@ -2183,7 +2222,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey, std::optional<StackShape> shape) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey, std::optional<X87State> shape) const
     {
         if (!bypass && m_Bindings.contains(entry))
         {
@@ -2223,7 +2262,7 @@ namespace bjit
             }
         };
 
-        // The stack's shape assumed where the first segment is entered, and each later
+        // The x87's state assumed where the first segment is entered, and each later
         // one, predicted, where its call returns. Not where the dispatcher has the thread go to a
         // bound address's own code, which a check that leaves for it would not find again;
         // nor without a stub that stores the status flags, which only lowered code has.
@@ -2286,34 +2325,36 @@ namespace bjit
             }
             segment.Continuation = decoded[next].Address;
             first = next;
-            // Where the call returns, the shape it was made with, changed by what the
-            // function called leaves on the stack, where its code tells that: each value
-            // it leaves pushed, as a float it returns, a register more that holds one;
-            // each it takes off, one less. Nothing checks it there: the translation is
-            // invalidated with the code that tells it, see stackEffectOf.
+            // Where the call returns, the x87's state it was made with, changed by what
+            // the function called does to it, where its code tells that: each value it
+            // leaves pushed, as a float it returns, a register more that holds one; each
+            // it takes off, one less; the control word as it was, where no code of it
+            // writes that. Nothing checks it there: the translation is invalidated with
+            // the code that tells it, see x87EffectOf.
             if (shape)
             {
                 const bil::Block& code = segment.Lifted.Code;
                 const std::optional<std::uint64_t> top = magnum::stateAtExit(code, lift::slots::FPUTop, shape->Top);
                 const std::optional<std::uint64_t> tags = magnum::stateAtExit(code, lift::slots::FPUTags, shape->Tags);
+                const std::optional<std::uint64_t> control = magnum::stateAtExit(code, lift::slots::FPUControl, shape->Control);
                 std::vector<std::pair<Address, Address>> read;
-                const std::optional<std::int32_t> effect = operations.back().Code == bil::Opcode::Call ? stackEffectOf(static_cast<Address>(operations.back().Immediate), read) : std::nullopt;
+                const std::optional<X87Effect> effect = operations.back().Code == bil::Opcode::Call ? x87EffectOf(static_cast<Address>(operations.back().Immediate), read) : std::nullopt;
                 shape.reset();
-                if (top && tags && effect && *effect >= -8 && *effect <= 8)
+                if (top && tags && effect && effect->Count >= -8 && effect->Count <= 8)
                 {
                     auto at = static_cast<std::uint32_t>(*top);
                     auto held = static_cast<std::uint32_t>(*tags);
-                    for (std::int32_t i = 0; i < *effect; i++)
+                    for (std::int32_t i = 0; i < effect->Count; i++)
                     {
                         at = (at - 1) & 7;
                         held |= 1u << at;
                     }
-                    for (std::int32_t i = 0; i < -*effect; i++)
+                    for (std::int32_t i = 0; i < -effect->Count; i++)
                     {
                         held &= ~(1u << at);
                         at = (at + 1) & 7;
                     }
-                    shape = StackShape{ .Top = at, .Tags = static_cast<std::uint8_t>(held) };
+                    shape = X87State{ .Top = at, .Tags = static_cast<std::uint8_t>(held), .Control = control && effect->ControlKept ? std::optional(static_cast<std::uint16_t>(*control)) : std::nullopt };
                     segment.Lifted.Decided.insert(segment.Lifted.Decided.end(), read.begin(), read.end());
                 }
             }
