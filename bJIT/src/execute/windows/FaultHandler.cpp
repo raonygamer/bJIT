@@ -189,6 +189,13 @@ namespace bjit
             {
                 context->FaultAddress = static_cast<Address>(exception->ExceptionRecord->ExceptionInformation[1]);
             }
+            // The direction flag, which a lowered block's REP MOVS or REP STOS sets to go
+            // downward, cleared: the block's landing and what it calls have it clear.
+            if (site->How == FaultSite::Resume::Landing)
+            {
+                constexpr DWORD Direction = 0x400;
+                registers->EFlags &= ~Direction;
+            }
             registers->Rip = static_cast<DWORD64>(resumeAt(*site));
             return EXCEPTION_CONTINUE_EXECUTION;
         }

@@ -739,6 +739,17 @@ the page of its first byte and of its last, the stack's stores too. The last byt
 is computed in 64 bits, so a store that runs past the guest's 4 GB marks the map's trailing
 byte, no page's, where `store` marks nothing. A store that faults marks nothing.
 
+Copies and fills, `copymemory` and `fillmemory`, are `rep movs` and `rep stos` on amd64
+where the guest's addresses are flat: with 32-bit addressing, EDI, ESI and ECX, which wrap at
+4 GB as the i386's do. RDI, RCX and RAX or RSI are fixed, the guest state homed in them in
+the context while they are. A count is negative for a downward run: the encoder's own
+branch sets DF and negates RCX for it, and CLD follows, so DF is clear wherever the block
+goes on. A fault inside the run resumes at the landing, where the fault handler clears DF
+too: nothing after a landing sees it set. The pages written are marked after the run, from
+the lower of where it started and an element past where it stopped to the higher of where
+it started and an element before where it stopped, by a loop of the encoder's that marks
+nothing for a count of zero. Based addressing has the generic form.
+
 ## Host calls and hooks
 
 A host call is an instruction with a clobber mask: allocation saves only live values in

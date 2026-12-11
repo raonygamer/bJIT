@@ -1949,6 +1949,70 @@ namespace bjit::lower::amd64
             settle(target.Out, source.Target, target.Edge, target.Held, index);
         }
 
+        // RDI, RCX, and RSI or RAX, which REP MOVS and REP STOS address, count and store
+        // from: the guest's EDI's, ECX's, ESI's and EAX's homes, moved as division's are.
+        constexpr HostRegister StringValueRegister{ RegisterClass::General, 0 };
+        constexpr HostRegister StringCountRegister{ RegisterClass::General, 1 };
+        constexpr HostRegister StringSourceRegister{ RegisterClass::General, 6 };
+        constexpr HostRegister StringDestinationRegister{ RegisterClass::General, 7 };
+
+        // Whether the host's REP MOVS or REP STOS does it: of elements of 8, 16 or 32
+        // bits, where the guest's addresses are the host's, without based addressing.
+        bool repeatsString(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            return &source.Target == &amd64::host(false) && (type == bil::Type::I8 || type == bil::Type::I16 || type == bil::Type::I32);
+        }
+
+        // REP STOS of operand 1, or REP MOVS from operand 1, at operand 0, as many
+        // elements as operand 2 counts: downward where it is negative; none where it is
+        // zero. A fault goes on at the block's landing, with the direction flag cleared
+        // there (see FaultHandler) and nothing marked, as the handler's. Then the marks
+        // of the pages it wrote: from the lower of where it started and an element past
+        // where it stopped, to the higher of where it started and an element before
+        // where it stopped, and that element's last byte. The branches are the
+        // encoder's, within an instruction: a label here would have allocation store
+        // what is live at it.
+        template <bool Copies>
+        void expandString(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            Builder& out = target.Out;
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
+            const std::int32_t size = width / 8;
+            const Operand destination = operandOf(source, index, 0, target);
+            const Operand from = operandOf(source, index, 1, target);
+            const Operand count = operandOf(source, index, 2, target);
+            const HostRegister fromRegister = Copies ? StringSourceRegister : StringValueRegister;
+            freeHomes(source, target, { StringDestinationRegister, StringCountRegister, fromRegister }, index);
+            out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(StringDestinationRegister, Access::Write), destination }, index);
+            out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(fromRegister, Access::Write), from }, index);
+            out.host(codeOf(Code::Mov), FullWidth, { hostOperand(StringCountRegister, Access::Write), count }, index);
+            Memory written = hostMemory(StringDestinationRegister, 0, static_cast<std::uint8_t>(size));
+            written.Guest = true;
+            out.host(codeOf(Copies ? Code::MoveString : Code::StoreString), width, { hostOperand(StringDestinationRegister, Access::ReadWrite), hostOperand(StringCountRegister, Access::ReadWrite), hostOperand(fromRegister, Copies ? Access::ReadWrite : Access::Read), memoryOperand(written, Access::Write) }, index, landingOf(target));
+            const auto bound = [&](std::int32_t past, std::uint8_t condition)
+            {
+                const std::uint32_t at = out.add(bil::Type::I32);
+                const std::uint32_t other = out.add(bil::Type::I32);
+                out.copy(virtualOperand(at, Access::Write), destination, index);
+                out.host(codeOf(Code::AddAddressImmediate), HalfWidth, { virtualOperand(other, Access::Write), hostOperand(StringDestinationRegister, Access::Read), immediateOperand(past) }, index);
+                out.host(codeOf(Code::Compare), HalfWidth, { virtualOperand(at, Access::Read), virtualOperand(other, Access::Read) }, index);
+                out.conditional(codeOf(Code::MoveIf), condition, HalfWidth, { virtualOperand(at, Access::ReadWrite), virtualOperand(other, Access::Read) }, index, NoRegister);
+                return at;
+            };
+            const std::uint32_t low = bound(size, conditionOf(Condition::Above));
+            const std::uint32_t high = bound(-size, conditionOf(Condition::Below));
+            const MarkMap with = markMapOf(source, target, index);
+            const std::uint32_t firstPage = pageOf(out, with, low, 0, HalfWidth, index);
+            const std::uint32_t lastPage = pageOf(out, with, high, size - 1, HalfWidth, index);
+            Memory mark = hostMemory({}, 0, 1);
+            mark.Base = with.Map;
+            mark.Adds = true;
+            mark.Added = { .Virtual = true, .Host = {}, .Number = firstPage };
+            out.host(codeOf(Code::MarkPages), HalfWidth, { virtualOperand(firstPage, Access::ReadWrite), virtualOperand(lastPage, Access::Read), count, memoryOperand(mark, Access::Write) }, index);
+            settle(target.Out, source.Target, target.Edge, target.Held, index);
+        }
+
         // BT of a bit a register numbers: the flags before, operand 2, read as its own.
         bool testsBitByRegister(const CoverSource& source, std::uint32_t index)
         {
@@ -3792,6 +3856,8 @@ namespace bjit::lower::amd64
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
         };
+        constexpr Form FillMemoryFormTable[] = { { "rep stos", SixInstructions, &repeatsString, &expandString<false> } };
+        constexpr Form CopyMemoryFormTable[] = { { "rep movs", SixInstructions, &repeatsString, &expandString<true> } };
         constexpr Form FRoundFormTable[] = {
             { .Name = "roundsd", .Cost = OneInstruction, .Matches = &roundsDoubleBy, .Expand = &expandRoundDouble, .Unread = 2 },
             { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 },
@@ -4271,6 +4337,8 @@ namespace bjit::lower::amd64
             at(bil::Opcode::Return) = ReturnFormTable;
             at(bil::Opcode::Load) = LoadFormTable;
             at(bil::Opcode::Store) = StoreFormTable;
+            at(bil::Opcode::FillMemory) = FillMemoryFormTable;
+            at(bil::Opcode::CopyMemory) = CopyMemoryFormTable;
             at(bil::Opcode::Extract) = ExtractFormTable;
             at(bil::Opcode::Insert) = InsertFormTable;
             at(bil::Opcode::ExtractLane) = ExtractLaneFormTable;

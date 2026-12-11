@@ -52,6 +52,11 @@ namespace bjit
             return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.regs[0]);
         }
 
+        // aarch64 has no direction flag.
+        void clearDirection(ucontext_t&)
+        {
+        }
+
         // Where a function the handler resumes in starts: aligned, as a call leaves it.
         constexpr std::uintptr_t CallAlignment = 0;
 #else
@@ -77,6 +82,14 @@ namespace bjit
         std::uintptr_t& argumentRegister(ucontext_t& machine)
         {
             return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RDI]);
+        }
+
+        // The direction flag, which a lowered block's REP MOVS or REP STOS sets to go
+        // downward, cleared: the block's landing and what it calls have it clear.
+        void clearDirection(ucontext_t& machine)
+        {
+            constexpr greg_t Direction = 0x400;
+            machine.uc_mcontext.gregs[REG_EFL] &= ~Direction;
         }
 
         // Where a function the handler resumes in starts: 8 below a 16-byte boundary, as a
@@ -168,6 +181,10 @@ namespace bjit
                 context->Stop = StopReason::Fault;
                 context->Fault = faultKind(signal);
                 context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
+                if (site->How == FaultSite::Resume::Landing)
+                {
+                    clearDirection(machine);
+                }
                 programCounter(machine) = resumeAt(*site);
                 return;
             }

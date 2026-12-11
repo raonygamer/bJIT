@@ -3004,6 +3004,91 @@ namespace bjit::tests
             BJIT_CHECK(failures == 0);
         });
 
+        const TestCase s_StringFormsAgree("amd64's forms of filling and copying the guest's memory leave what the interpreter leaves, memory and marks too, in either direction and of none", []
+        {
+            // The forms are of flat addressing, whose 32-bit addresses wrap as the i386's
+            // do; based addressing has the generic lowering.
+            if (guestAddressing() == GuestAddressing::Based)
+            {
+                return;
+            }
+            Recompiler recompiler;
+            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            constexpr Address Base = 0x40000000;
+            constexpr std::uint32_t Size = 0x4000;
+            BJIT_CHECK(recompiler.reserveGuestMemoryAt(Base, 0x10000));
+            BJIT_CHECK(recompiler.commitGuestMemory(Base, Size));
+            BJIT_CHECK(recompiler.trackGuestWrites(Base, Size));
+            std::vector<std::byte> initial(Size);
+            for (std::uint32_t at = 0; at < Size; at++)
+            {
+                initial[at] = static_cast<std::byte>(at * 7 + 3);
+            }
+            std::memcpy(toPointer<void>(Base), initial.data(), Size);
+            BothWays both;
+            std::vector<AddressRange> written;
+            both.observe([&]
+            {
+                BothWays::Left left{ .Memory = std::vector<std::byte>(Size), .Marked = {} };
+                std::memcpy(left.Memory.data(), toPointer<const void>(Base), Size);
+                written.clear();
+                BJIT_CHECK(recompiler.takeGuestWrites(Base, Size, written));
+                left.Marked = markedPages(written, Base, Size);
+                std::memcpy(toPointer<void>(Base), initial.data(), Size);
+                return left;
+            });
+            ThreadContext start = startingState();
+            // Where each fill and copy stays in the memory placed, 0x1400 bytes either way.
+            start.GPR[lift::slots::EDI] = Base + 0x1800;
+            start.GPR[lift::slots::EAX] = 0x8899AABB;
+            // Within a page, from a page's last bytes on, and over its first bytes.
+            constexpr std::array<std::uint32_t, 3> OffsetTable = { 0x10, 0xFF9, 0x1003 };
+            // None, one, a page's worth and more, upward and downward.
+            constexpr std::array<std::int64_t, 6> CountTable = { 0, 1, 3, -3, 0x500, -0x500 };
+            std::uint32_t failures = 0;
+            for (const bil::Type type : { bil::Type::I8, bil::Type::I16, bil::Type::I32 })
+            {
+                for (const std::uint32_t offset : OffsetTable)
+                {
+                    for (const std::int64_t count : CountTable)
+                    {
+                        // A constant count.
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            const bil::Value at = b.binary(bil::Opcode::Add, b.getState(lift::slots::EDI), b.constant(bil::Type::I32, offset));
+                            const bil::Value value = type == bil::Type::I32 ? b.getState(lift::slots::EAX) : b.convert(bil::Opcode::Truncate, type, b.getState(lift::slots::EAX));
+                            b.fillMemory(at, value, b.constant(bil::Type::I64, static_cast<std::uint64_t>(count)), bil::Ordering::Shared);
+                        })
+                                        ? 0
+                                        : 1;
+                        // The count as the lifter has it, of ECX, negative where DF is set.
+                        ThreadContext counted = start;
+                        counted.GPR[lift::slots::ECX] = static_cast<std::uint32_t>(count < 0 ? -count : count);
+                        counted.EFLAGS = count < 0 ? 0x602 : 0x202;
+                        failures += formed(both, counted, [&](bil::Builder& b)
+                        {
+                            const bil::Value at = b.binary(bil::Opcode::Add, b.getState(lift::slots::EDI), b.constant(bil::Type::I32, offset));
+                            const bil::Value value = type == bil::Type::I32 ? b.getState(lift::slots::EAX) : b.convert(bil::Opcode::Truncate, type, b.getState(lift::slots::EAX));
+                            const bil::Value wide = b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, b.getState(lift::slots::ECX));
+                            b.fillMemory(at, value, b.select(b.getState(lift::slots::DF), b.unary(bil::Opcode::Neg, wide), wide), bil::Ordering::Shared);
+                        })
+                                        ? 0
+                                        : 1;
+                        // Overlapping where the source is just below.
+                        failures += formed(both, start, [&](bil::Builder& b)
+                        {
+                            const bil::Value at = b.binary(bil::Opcode::Add, b.getState(lift::slots::EDI), b.constant(bil::Type::I32, offset));
+                            const bil::Value from = b.binary(bil::Opcode::Add, b.getState(lift::slots::EDI), b.constant(bil::Type::I32, offset - 3));
+                            b.copyMemory(type, at, from, b.constant(bil::Type::I64, static_cast<std::uint64_t>(count)), bil::Ordering::Local);
+                        })
+                                        ? 0
+                                        : 1;
+                    }
+                }
+            }
+            BJIT_CHECK(failures == 0);
+        });
+
         // edx = 1, then a branch on ZF: to 0x12000 where it is set, to 0x11002 otherwise.
         bil::Block branchingBlock()
         {

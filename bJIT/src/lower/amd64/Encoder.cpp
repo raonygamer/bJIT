@@ -322,6 +322,9 @@ namespace bjit::lower::amd64
             x86::Inst::kIdBtr,
             x86::Inst::kIdBts,
             x86::Inst::kIdBtc,
+            x86::Inst::kIdStos,
+            x86::Inst::kIdMovs,
+            x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
@@ -1678,6 +1681,14 @@ namespace bjit::lower::amd64
                 {
                     return flags(instruction);
                 }
+                if (instruction.Code == codeOf(Code::StoreString) || instruction.Code == codeOf(Code::MoveString))
+                {
+                    return repeated(instruction);
+                }
+                if (instruction.Code == codeOf(Code::MarkPages))
+                {
+                    return markPages(instruction);
+                }
                 // LAHF, whose encoding names AH alone.
                 if (instruction.Code == codeOf(Code::StatusIntoHigh))
                 {
@@ -1815,6 +1826,97 @@ namespace bjit::lower::amd64
                 {
                     return landed(instruction, start);
                 }
+                return std::nullopt;
+            }
+
+            // REP STOS or REP MOVS of Width bits, in RDI, RCX and RAX or RSI, with 32-bit
+            // addressing: EDI, ESI and ECX, which wrap at 4 GB as the guest's addresses
+            // do. Downward where RCX is negative, with STD and NEG before and CLD after,
+            // branches of the encoder's own; a fault goes on at its landing.
+            Problem repeated(const Instruction& instruction)
+            {
+                const lower::Host& description = amd64::host(m_Environment.Based);
+                const bool stores = instruction.Code == codeOf(Code::StoreString);
+                const auto in = [&](std::uint32_t i, std::uint8_t number)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    return operand.Kind == OperandKind::Host && operand.Host == HostRegister{ RegisterClass::General, number };
+                };
+                const std::uint32_t bytes = instruction.Width / 8;
+                if (instruction.OperandCount != 4 || !in(0, 7) || !in(1, 1) || !in(2, stores ? 0 : 6) || (bytes != 1 && bytes != 2 && bytes != 4) || m_Environment.Based)
+                {
+                    return std::format("{} is not of RDI, RCX and {} in 32-bit addressing", nameOf(description, instruction), stores ? "RAX" : "RSI");
+                }
+                const std::uint32_t start = offset();
+                const Label upward = m_Assembler.new_label();
+                m_Assembler.test(x86::rcx, x86::rcx);
+                m_Assembler.short_().jns(upward);
+                m_Assembler.std();
+                m_Assembler.neg(x86::rcx);
+                m_Assembler.bind(upward);
+                const x86::Mem to = x86::ptr(x86::edi, 0, bytes);
+                const asmjit::Operand from = stores ? asmjit::Operand(bytes == 1 ? x86::Gp(x86::al) : bytes == 2 ? x86::Gp(x86::ax)
+                                                                                                                 : x86::Gp(x86::eax))
+                                                    : asmjit::Operand(x86::ptr(x86::esi, 0, bytes));
+                m_Assembler.rep();
+                if (m_Assembler.emit(stores ? x86::Inst::kIdStos : x86::Inst::kIdMovs, to, from) != asmjit::Error::kOk)
+                {
+                    return std::format("{} has no encoding", nameOf(description, instruction));
+                }
+                m_Assembler.cld();
+                if (instruction.Landing == NoLabel)
+                {
+                    return std::format("{} names no landing", nameOf(description, instruction));
+                }
+                return landed(instruction, start);
+            }
+
+            // The marks' bytes from the page in operand 0 to that in operand 1, where the
+            // count in operand 2 is not zero: a loop that leaves operand 0 one past
+            // operand 1.
+            Problem markPages(const Instruction& instruction)
+            {
+                const lower::Host& description = amd64::host(m_Environment.Based);
+                std::array<asmjit::Operand, 4> operands{};
+                for (std::uint32_t i = 0; i < 4; i++)
+                {
+                    const Operand& operand = instruction.Operands[i];
+                    const std::uint8_t width = i == 3 ? 8 : i == 2 ? 64
+                                                                   : 32;
+                    const OperandKind kind = i == 3 ? OperandKind::Memory : i == 2 && operand.Kind == OperandKind::Immediate ? OperandKind::Immediate
+                                                                                                                             : OperandKind::Host;
+                    if (i >= instruction.OperandCount || operand.Kind != kind)
+                    {
+                        return std::format("{}'s operand {} is not placed", nameOf(description, instruction), i);
+                    }
+                    if (Problem problem = (this->*OperandTable[static_cast<std::size_t>(operand.Kind)])(operand, width, operands[i]))
+                    {
+                        return std::format("{}'s operand {}: {}", nameOf(description, instruction), i, *problem);
+                    }
+                }
+                const x86::Gp page = operands[0].as<x86::Gp>();
+                const x86::Gp last = operands[1].as<x86::Gp>();
+                const Label next = m_Assembler.new_label();
+                const Label none = m_Assembler.new_label();
+                if (operands[2].is_imm())
+                {
+                    if (operands[2].as<asmjit::Imm>().value() == 0)
+                    {
+                        return std::nullopt;
+                    }
+                }
+                else
+                {
+                    const x86::Gp count = operands[2].as<x86::Gp>();
+                    m_Assembler.test(count, count);
+                    m_Assembler.short_().jz(none);
+                }
+                m_Assembler.bind(next);
+                m_Assembler.mov(operands[3].as<x86::Mem>(), GuestWrites::Written);
+                m_Assembler.inc(page);
+                m_Assembler.cmp(page, last);
+                m_Assembler.short_().jbe(next);
+                m_Assembler.bind(none);
                 return std::nullopt;
             }
 

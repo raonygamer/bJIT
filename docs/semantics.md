@@ -498,8 +498,10 @@ whole, never a load and a store.
   negative where DF is set, after which ESI, EDI and ECX are set from the count: the
   instruction no longer ends its block. Each element reads what the ones before it
   wrote, as the i386's do over themselves; the handler copies whole runs with memmove
-  where none does, and marks their pages once. They lower to the generic form for now.
-  REP CMPS, SCAS and LODS stay one element a pass.
+  where none does, and marks their pages once. On amd64 they lower to `rep stos` and
+  `rep movs` with 32-bit addressing, which wraps as the i386's does, where the guest's
+  addresses are flat (see "Copies and fills" in lowering.md). REP CMPS, SCAS and LODS
+  stay one element a pass.
 - rep movsd 256 B, lowered: 115 to 9.0 ns (-92%), direct 10.9.
 - Partial registers were already inserts that keep the other bits. A part at a value's
   low 8 or 16 bits now lowers to a mov of that width into its register (MovMerge), and
@@ -520,9 +522,10 @@ whole, never a load and a store.
   rotates by a register count are the host's by CL, RCX's guest state in the context
   while it holds the count, and IMUL's the host's imul on the status flags all clear,
   as the interpreter runs both; the macro program 13.60 to 12.98 ms a pass (-4.6%).
-  Copies and fills stay the handler's: the host's `rep` forms need DF set for a
-  downward one, which a fault would carry into the landing and the dispatcher, and a
-  loop to mark the pages; the handler is faster than the direct translator already.
+  Copies and fills are now the host's `rep` forms, DF set around a downward one and
+  cleared by the fault handler where a fault resumes at a landing, and a loop of the
+  encoder's marks the pages: census, 692 generic forms gone, -87.1 KB in 441 blocks,
+  +0.9 KB in 21.
   BT of a bit a register numbers is
   `bt r, r` on the flags before; none of the 69 at boot were one.
 - An expansion of the other flag kinds into bIL cannot leave the unspecified flags the

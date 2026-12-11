@@ -489,6 +489,20 @@ namespace bjit::lower::amd64
         BitReset,
         BitSet,
         BitComplement,
+        // RDI, operand 0, and RCX, operand 1, as EDI and ECX: as many elements of Width
+        // bits as RCX's 64 bits count stored at EDI on, of RAX, operand 2, by REP STOS;
+        // or copied there from ESI, operand 2, by REP MOVS. Upward where the count is
+        // positive, downward where it is negative, the direction flag set for it alone.
+        // With 32-bit addressing, which wraps at 4 GB as the i386's does. Operand 3 is
+        // the guest's memory at RDI, which it writes, and a fault there goes on at its
+        // landing. The flags written.
+        StoreString,
+        MoveString,
+        // The bytes of the write marks' map, memory operand 3, at the pages from operand
+        // 0's to operand 1's, both general registers, become GuestWrites::Written, where
+        // operand 2, a general register or an immediate, is not zero: a loop of the encoder's, which leaves operand 0 past
+        // operand 1. The flags written.
+        MarkPages,
         // The general register operand 0, all 64 bits, becomes the host's flags whole,
         // their status bits where PUSHFQ has them; and the status flags become its. Of
         // LAHF and SAHF, EncoderEnvironment::StatusBytes, or of PUSHFQ and POPFQ,
