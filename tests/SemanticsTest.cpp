@@ -717,6 +717,15 @@ namespace bjit::tests
                 a.sbb(x86::eax, 0);
                 a.sbb(x86::edx, 0);
             }, { { 0xFFFFFFFF, 0, 0, 0xFFFFFFFF }, 0x95, AllFlags, 0 });
+            // Shifts by a count computed in the block, of which only CL's low 5 bits count.
+            expect("add ecx; shl, shr, sar by cl", { 1, 0x23, 0, 0xFF }, 0, [](A& a)
+            {
+                a.mov(x86::ecx, x86::ebx);
+                a.add(x86::ecx, x86::edx);
+                a.shl(x86::eax, x86::cl);
+                a.shr(x86::edx, x86::cl);
+                a.sar(x86::ebx, x86::cl);
+            }, { { 4, 8, 0x122, 0x3F }, 0x01, 0xC5, 0 });
             // A carry into ADCs of a byte and of a register.
             expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
             {

@@ -3533,6 +3533,55 @@ namespace bjit::tests
             BJIT_CHECK(has(plain, "writeflags") && has(plain, "setp"));
         });
 
+        const TestCase s_ShiftsByCountRegister("An i32 shifted by an i32's low byte masked to 5 bits is shlx, shrx or sarx by that i32, through", []
+        {
+            // A shift by CL, as the lift has the count, of a sum that is not ECX's, so
+            // that no form shifts by CL itself.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value counted = b.binary(bil::Opcode::Add, b.getState(lift::slots::EBX), b.getState(lift::slots::EDX));
+                b.setSource(0x11002);
+                const bil::Value low = b.extract(bil::Type::I8, counted, 0, 8);
+                const bil::Value count = b.binary(bil::Opcode::And, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, low), b.constant(bil::Type::I32, 31));
+                b.setState(lift::slots::EAX, b.binary(code, b.getState(lift::slots::EAX), count));
+                b.jump(0x11004);
+                return block;
+            };
+            const Host& host = amd64::host(false);
+            const auto textOf = [&](const bil::Block& block, bool through) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, false, false, through);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            if (!HostFeatures::detect().BMI2)
+            {
+                return;
+            }
+            for (const auto& [code, instruction] : { std::pair{ bil::Opcode::ShiftLeft, std::string_view("shlx") }, std::pair{ bil::Opcode::ShiftRight, std::string_view("shrx") }, std::pair{ bil::Opcode::ShiftRightArithmetic, std::string_view("sarx") } })
+            {
+                // Through, the count is the sum's register: no byte of it made, nor masked.
+                const std::string through = textOf(blockOf(code), true);
+                BJIT_CHECK(has(through, instruction) && !has(through, "movzx") && !has(through, "and."));
+                // Without, the byte and the mask each their own.
+                const std::string plain = textOf(blockOf(code), false);
+                BJIT_CHECK(has(plain, instruction) && has(plain, "movzx") && has(plain, "and."));
+            }
+        });
+
         const TestCase s_CarriesInFlags("A subtraction of CF from a subtraction is SBB, an addition of it to an addition ADC, of the flags before, its flagsof the flags it leaves, through", []
         {
             // ADD ECX, EAX; SBB EDX, 0 (ADC EDX, EBX) as the lift has them: the flags of
