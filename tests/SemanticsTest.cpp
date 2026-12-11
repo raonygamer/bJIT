@@ -699,6 +699,17 @@ namespace bjit::tests
                     a.bind(taken);
                 }, { { value, value == 5 ? 1u : 0u, 0, 0 }, 0, Carry | 0x800, 0 });
             }
+            // SBB of a register from itself, of the carry the block is entered with, then
+            // SBB of -1 on its borrow.
+            expect("stc; sbb ecx, ecx; sbb ecx, -1", { 0, 0, 5, 0 }, 0, [](A& a)
+            {
+                asmjit::Label entered = a.new_label();
+                a.stc();
+                a.jmp(entered);
+                a.bind(entered);
+                a.sbb(x86::ecx, x86::ecx);
+                a.sbb(x86::ecx, -1);
+            }, { { 0, 0, 0xFFFFFFFF, 0 }, 0x85, AllFlags, 0 });
             // SETcc into a register's low byte, its other bits kept.
             expect("test; setnz dl; setz cl", { 5, 0, 0xAABBCCFF, 0x12345600 }, 0, [](A& a)
             {

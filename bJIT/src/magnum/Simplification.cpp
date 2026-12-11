@@ -286,18 +286,18 @@ namespace bjit::magnum
             return constantOf(block, operation.Operands[0]) != 0 ? operation.Operands[1] : operation.Operands[2];
         }
 
-        // sub(x, x): zero, rewritten in place. sub(0, zext(b)) of an i1 b: sext(b), all ones
-        // where b is set; i386's SBB of a register from itself is sub(sub(x, x), zext(CF)).
-        std::uint32_t difference(bil::Block& block, std::uint32_t at)
+        // sub(0, zext(b)) of an i1 b: sext(b), all ones where b is set, rewritten in place;
+        // i386's SBB of a register from itself is sub(sub(x, x), zext(CF)), whose sub(x, x)
+        // is zero too where it stays, which the SBB's flags describe. Of a value a flag's
+        // computation reads too: its value is the same, and the lowering's SBB of the
+        // result from itself, with the flags of it, is of sext(CF).
+        std::uint32_t borrow(bil::Block& block, std::uint32_t at)
         {
             Operation& operation = block.Operations[at];
-            if (operation.Operands[0] == operation.Operands[1])
-            {
-                operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = operation.Source };
-                return Unchanged;
-            }
+            const Operation& minuend = block.Operations[operation.Operands[0]];
             const Operation& subtracted = block.Operations[operation.Operands[1]];
-            const bool zero = isConstant(block, operation.Operands[0]) && constantOf(block, operation.Operands[0]) == 0;
+            const bool itself = minuend.Code == Opcode::Sub && minuend.Operands[0] == minuend.Operands[1];
+            const bool zero = itself || (isConstant(block, operation.Operands[0]) && constantOf(block, operation.Operands[0]) == 0);
             if (zero && subtracted.Code == Opcode::ZeroExtend && block.Operations[subtracted.Operands[0]].DataType == Type::I1)
             {
                 const std::uint32_t bit = subtracted.Operands[0];
@@ -306,6 +306,18 @@ namespace bjit::magnum
                 operation.Operands[0] = bit;
             }
             return Unchanged;
+        }
+
+        // sub(x, x): zero, rewritten in place; else as borrow.
+        std::uint32_t difference(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            if (operation.Operands[0] == operation.Operands[1])
+            {
+                operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = operation.Source };
+                return Unchanged;
+            }
+            return borrow(block, at);
         }
 
         // and(and(x, a), b) where b keeps every bit of a: and(x, a). The x87's register
@@ -518,6 +530,7 @@ namespace bjit::magnum
             { Opcode::And, conjunction, false },
             { Opcode::Or, disjunction, false },
             { Opcode::Sub, difference, false },
+            { Opcode::Sub, borrow, true },
             { Opcode::UnpackF80, unpack, true },
             { Opcode::ExtractLane, extractLane, true },
             { Opcode::InsertLane, insertLane, true },
