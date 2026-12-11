@@ -28,6 +28,8 @@ Use lowercase `snake_case` for project-defined JSON property names, including ac
 
 The root `CMakeLists.txt` is the solution. Each project has its own directory: `bJIT/` for the library and `runner/` for the executable. Shared CMake modules and toolchains live in `cmake/`, third-party submodules in `vendor/`, scripts in `tools/`.
 
+Executables follow the platform: lowercase words joined by hyphens on Linux, as `bjit-tests`, and the project's casing on Windows, as `bJITTests.exe`. Libraries keep the project's casing on every platform: `libbJIT.so`, `bJIT.dll`.
+
 Design around objects with clear responsibilities and ownership. Keep invariants, resource lifetimes and cleanup with the class that owns the state. Group related types in feature subfolders. Split independently changing responsibilities such as image loading, decoding, translation, code caching and address space reservation into separate files.
 
 Name a class for its role. A class that owns or manages things of a kind is named for what it does with them, as `HookManager` or `BindingTable`, not as their plural (`Hooks`, `Bindings`). Plural names suit a bundle of values that together describe one thing, as `Settings`, `Statistics` or `TranslationOptions`. A namespace that groups things of a kind may be their plural, as `handlers` or `slots`.
