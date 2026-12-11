@@ -519,6 +519,57 @@ namespace bjit::tests
             BJIT_CHECK(!narrowed(blockOf(Opcode::ShiftRight, Opcode::ZeroExtend, Opcode::ZeroExtend, std::nullopt)));
         });
 
+        const TestCase s_FoldsFlagsOfConstants("Magnum folds a condition of the flags of constants and a branch on it, but not one of a flag left unspecified or taken from before", []
+        {
+            const TestLayout& l = layout();
+            // test of 1 and 3, a branch on the condition; and the flag read, into R2.
+            const auto blockOf = [&](FlagsKind kind, std::uint32_t code, bool bit, std::optional<std::uint32_t> constant)
+            {
+                Block block{ .Layout = &l.Layout, .Start = 0x1000 };
+                Builder b(block);
+                b.setSource(0x1000);
+                const Value left = constant ? b.constant(Type::I32, *constant) : b.getState(l.R[0]);
+                // Before an inc, flags of a value not constant.
+                const Value flags = kind == FlagsKind::Increment ? b.flagsOf(kind, { left }, b.flagsOf(FlagsKind::Logic, { b.getState(l.R[1]) })) : b.flagsOf(kind, { b.binary(Opcode::And, left, b.constant(Type::I32, 3)) });
+                const Value holds = bit ? b.flagBit(flags, Flag::AF) : b.condition(code, flags);
+                b.setState(l.R[2], b.convert(Opcode::ZeroExtend, Type::I32, holds));
+                b.branch(holds, 0x2000, 0x3000);
+                return block;
+            };
+            // Whether simplified the block branches no more, and it leaves what it did.
+            const auto folded = [&](const Block& block)
+            {
+                Block simplified = block;
+                magnum::simplify(simplified);
+                BJIT_CHECK(verify(simplified));
+                for (const std::uint32_t other : { 0u, 0x80000000u })
+                {
+                    State entered{};
+                    entered.R[0] = 1;
+                    entered.R[1] = other;
+                    BJIT_CHECK(leftBy(block, entered).R[2] == leftBy(simplified, entered).R[2]);
+                }
+                return std::ranges::none_of(simplified.Operations, [](const Operation& operation)
+                {
+                    return operation.Code == Opcode::Branch;
+                });
+            };
+            // ZF and SF of 1 & 3, PF too; a jump where the branch was, to where it went.
+            for (const std::uint32_t code : { 4u, 5u, 8u, 10u, 11u })
+            {
+                BJIT_CHECK(folded(blockOf(FlagsKind::Logic, code, false, 1)));
+            }
+            Block jumped = blockOf(FlagsKind::Logic, 4, false, 1);
+            magnum::simplify(jumped);
+            BJIT_CHECK(jumped.Operations.back().Code == Opcode::Jump && jumped.Operations.back().Immediate == 0x3000);
+            // Of a value not constant; AF, which logic leaves unspecified; CF, which inc takes
+            // from the flags before.
+            BJIT_CHECK(!folded(blockOf(FlagsKind::Logic, 4, false, std::nullopt)));
+            BJIT_CHECK(!folded(blockOf(FlagsKind::Logic, 0, true, 1)));
+            BJIT_CHECK(!folded(blockOf(FlagsKind::Increment, 2, false, 1)));
+            BJIT_CHECK(folded(blockOf(FlagsKind::Increment, 4, false, 0xFFFFFFFF)));
+        });
+
         const TestCase s_SimplifiesLanes("Magnum reads a lane where it was inserted, and an insertion over one of the same lane replaces it", []
         {
             namespace slots = lift::slots;

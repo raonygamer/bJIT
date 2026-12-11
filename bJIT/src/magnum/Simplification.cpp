@@ -1,10 +1,12 @@
 #include "magnum/BlockPass.hpp"
 
+#include "bil/Flags.hpp"
 #include "bil/ValueForm.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace bjit::magnum
@@ -233,8 +235,7 @@ namespace bjit::magnum
         } },
         };
 
-        // An integer operation of constants as the constant it computes, in place, where nothing
-        // that describes a flag reads it: flag idioms name the operation whose flags they are.
+        // An integer operation of constants as the constant it computes, in place.
         void fold(bil::Block& block, std::uint32_t at)
         {
             Operation& operation = block.Operations[at];
@@ -279,6 +280,71 @@ namespace bjit::magnum
                 result = found->second(left, operandCount > 1 ? constantOf(block, operation.Operands[1]) : 0, widthOf(operation));
             }
             operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = result & maskOf(operation), .Auxiliary = 0, .Source = operation.Source };
+        }
+
+        // A condition or a flag of the flags an operation of constants leaves, as the i1
+        // constant it is, in place, where no flag it reads is one the operation leaves
+        // unspecified or takes from the flags before it.
+        void foldFlags(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            if (operation.Code != Opcode::Condition && operation.Code != Opcode::FlagBit)
+            {
+                return;
+            }
+            const Operation& flags = block.Operations[operation.Operands[0]];
+            if (flags.Code != Opcode::FlagsOf)
+            {
+                return;
+            }
+            const bil::FlagsDefinition& definition = bil::definitionOf(bil::kindOf(flags.Auxiliary));
+            const Type width = bil::widthOf(flags.Auxiliary);
+            if (!bil::isIn(width, bil::IntegerTypeMask))
+            {
+                return;
+            }
+            for (std::uint32_t i = 0; i < definition.DataOperands; i++)
+            {
+                if (!isConstant(block, flags.Operands[i]))
+                {
+                    return;
+                }
+            }
+            const std::uint64_t a = constantOf(block, flags.Operands[0]);
+            const std::uint64_t b = definition.DataOperands > 1 ? constantOf(block, flags.Operands[1]) : 0;
+            const bil::FlagsValue left = bil::flagsOf(definition.Kind, width, a, b, bil::FlagsValue{ .Flags = 0, .Undefined = bil::StatusMask });
+            const auto condition = static_cast<std::uint32_t>(operation.Immediate);
+            const std::uint32_t read = operation.Code == Opcode::Condition ? bil::conditionFlags(condition) : std::uint32_t{ 1 } << operation.Immediate;
+            if ((read & left.Undefined) != 0)
+            {
+                return;
+            }
+            const bool holds = operation.Code == Opcode::Condition ? bil::conditionHolds(condition, left.Flags) : (left.Flags & read) != 0;
+            operation = { .Code = Opcode::Const, .DataType = Type::I1, .Operands = {}, .Immediate = holds ? 1u : 0u, .Auxiliary = 0, .Source = operation.Source };
+        }
+
+        // A constant as the second operand of a logical operation, where forms take it as an
+        // immediate: its flags are of its result, which the order does not change.
+        void orderConstant(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            const bool logical = operation.Code == Opcode::And || operation.Code == Opcode::Or || operation.Code == Opcode::Xor;
+            if (logical && isConstant(block, operation.Operands[0]) && !isConstant(block, operation.Operands[1]))
+            {
+                std::swap(operation.Operands[0], operation.Operands[1]);
+            }
+        }
+
+        // A branch on a constant as a jump to where it goes.
+        void foldBranch(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            if (operation.Code != Opcode::Branch || !isConstant(block, operation.Operands[0]))
+            {
+                return;
+            }
+            const std::uint64_t target = constantOf(block, operation.Operands[0]) != 0 ? operation.Immediate : operation.Auxiliary;
+            operation = { .Code = Opcode::Jump, .DataType = operation.DataType, .Operands = {}, .Immediate = target, .Auxiliary = 0, .Source = operation.Source };
         }
 
         // select(c, a, b) of a constant c: a or b.
@@ -611,9 +677,12 @@ namespace bjit::magnum
             {
                 operation.Operands[i] = replacement[operation.Operands[i]];
             }
-            if (!described[at] && operation.Code != Opcode::Store && operation.Code != Opcode::SetState)
+            if (operation.Code != Opcode::Store && operation.Code != Opcode::SetState)
             {
                 fold(block, at);
+                orderConstant(block, at);
+                foldFlags(block, at);
+                foldBranch(block, at);
             }
             if (const Rule rule = ruleOf(operation.Code, described[at]))
             {
