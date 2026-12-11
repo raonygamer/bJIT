@@ -224,27 +224,20 @@ namespace bjit::lift
 
     void Lifter::compareStatus(Value left, Value right)
     {
-        // C3, C2 and C0: 000 greater, 001 less, 100 equal, 111 unordered; C1 clear.
-        const Value unordered = b().compare(Opcode::FCmpUnordered, left, right);
-        setStatusBit(slots::C0, b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered));
+        // C3, C2 and C0: 000 greater, 001 less, 100 equal, 111 unordered; C1 clear. They are
+        // ZF, PF and CF of the comparison COMISS makes, one comparison.
+        const Value compared = b().flagsOf(bil::FlagsKind::FloatCompare, { left, right }, std::nullopt);
+        setStatusBit(slots::C0, b().flagBit(compared, bil::Flag::CF));
         setStatusBit(slots::C1, false);
-        setStatusBit(slots::C2, unordered);
-        setStatusBit(slots::C3, b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered));
+        setStatusBit(slots::C2, b().flagBit(compared, bil::Flag::PF));
+        setStatusBit(slots::C3, b().flagBit(compared, bil::Flag::ZF));
     }
 
     void Lifter::compareFlags(Value left, Value right)
     {
         // As COMISS sets them: ZF, PF and CF 111 unordered, 100 equal, 001 less; the other
         // arithmetic flags clear.
-        const Value unordered = b().compare(Opcode::FCmpUnordered, left, right);
-        const Value zero = b().binary(Opcode::Or, b().compare(Opcode::FCmpEqual, left, right), unordered);
-        const Value carry = b().binary(Opcode::Or, b().compare(Opcode::FCmpLess, left, right), unordered);
-        Value bits = constant(32, 0);
-        for (const auto& [value, flag] : { std::pair{ zero, bil::Flag::ZF }, std::pair{ unordered, bil::Flag::PF }, std::pair{ carry, bil::Flag::CF } })
-        {
-            bits = b().insert(bits, fromBit(value, 32), static_cast<std::uint32_t>(flag), 1);
-        }
-        setFlags(b().emit(Opcode::FlagsFrom, Type::Flags, { bits }));
+        setFlagsOf(bil::FlagsKind::FloatCompare, { left, right });
     }
 
     Value Lifter::statusWord()

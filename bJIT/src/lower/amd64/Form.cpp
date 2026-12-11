@@ -1585,16 +1585,20 @@ namespace bjit::lower::amd64
             }
         }
 
-        // Whether it is the flags of two f32s compared.
-        bool comparesSingleFlags(const CoverSource& source, std::uint32_t index)
+        // Whether it is the flags of two floats of the type compared.
+        template <bil::Type Compared>
+        bool comparesFloatFlags(const CoverSource& source, std::uint32_t index)
         {
-            return computesFlags<bil::FlagsKind::FloatCompare>(source, index) && bil::widthOf(source.Code.Operations[index].Auxiliary) == bil::Type::F32;
+            return computesFlags<bil::FlagsKind::FloatCompare>(source, index) && bil::widthOf(source.Code.Operations[index].Auxiliary) == Compared;
         }
 
-        // ucomiss of the operands, which leaves the flags COMISS and UCOMISS do; of the
-        // load of operand 1 where Demand folds it in.
-        void expandSingleCompareFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        // ucomiss or ucomisd of the operands, which leaves the flags COMISS and UCOMISS do;
+        // of the load of operand 1 where Demand folds it in.
+        template <bil::Type Compared>
+        void expandFloatCompareFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
+            constexpr bool Single = Compared == bil::Type::F32;
+            constexpr Code Comparison = Single ? Code::CompareSingles : Code::CompareDoubles;
             const std::uint32_t flags = flagsDefined(source, index, target);
             if (flags == NoRegister)
             {
@@ -1603,11 +1607,11 @@ namespace bjit::lower::amd64
             const std::uint32_t load = target.Wanted.Loads[index];
             if (load != Demand::NoFold)
             {
-                const Memory memory = accessedMemory(source, load, 4, target);
-                target.Out.leaving(flags, codeOf(Code::CompareSingles), HalfWidth, { operandOf(source, index, 0, target), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                const Memory memory = accessedMemory(source, load, Single ? 4 : 8, target);
+                target.Out.leaving(flags, codeOf(Comparison), Single ? HalfWidth : FullWidth, { operandOf(source, index, 0, target), memoryOperand(memory, Access::Read) }, index, landingOf(target));
                 return;
             }
-            target.Out.leaving(flags, codeOf(Code::CompareSingles), VectorWidth, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
+            target.Out.leaving(flags, codeOf(Comparison), VectorWidth, { operandOf(source, index, 0, target), operandOf(source, index, 1, target) }, index);
         }
 
         void expandTestFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -4051,7 +4055,8 @@ namespace bjit::lower::amd64
             { .Name = "cmp", .Cost = OneInstruction, .Matches = &computesFlags<bil::FlagsKind::Sub>, .Expand = &expandCompareFlags, .ImmediatesRead = &flagsImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = FirstOperand | SecondOperand },
             { .Name = "test of a high byte", .Cost = OneInstruction, .Matches = &testsHighByte, .Expand = &expandTestHighByte, .Unread = FirstOperand },
             { "test", OneInstruction, &computesFlags<bil::FlagsKind::Logic>, &expandTestFlags },
-            { .Name = "ucomiss", .Cost = OneInstruction, .Matches = &comparesSingleFlags, .Expand = &expandSingleCompareFlags, .FoldsLoad = SecondOperand },
+            { .Name = "ucomiss", .Cost = OneInstruction, .Matches = &comparesFloatFlags<bil::Type::F32>, .Expand = &expandFloatCompareFlags<bil::Type::F32>, .FoldsLoad = SecondOperand },
+            { .Name = "ucomisd", .Cost = OneInstruction, .Matches = &comparesFloatFlags<bil::Type::F64>, .Expand = &expandFloatCompareFlags<bil::Type::F64>, .FoldsLoad = SecondOperand },
             { .Name = "copy, add", .Cost = TwoInstructions, .Matches = &computesFlags<bil::FlagsKind::Add>, .Expand = &expandComputedFlags<Code::Add, 2, false>, .ImmediatesRead = &flagsImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
             { "copy, adc", TwoInstructions, &computesFlags<bil::FlagsKind::AddWithCarry>, &expandComputedFlags<Code::AddCarry, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
             { "copy, sbb", TwoInstructions, &computesFlags<bil::FlagsKind::SubWithBorrow>, &expandComputedFlags<Code::SubBorrow, 2, true>, NoConditionRead, ConditionLeft::None, &flagsImmediates },
