@@ -86,6 +86,32 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.patchPointsOf(s_Watched + 1).empty());
         });
 
+        const TranslationTestCase s_PatchPointChecked("A watched instruction's patch point is where it is in a block whose entry checks the x87's state", []
+        {
+            // FNSTSW reads the x87's stack top, which a lowered block assumes and checks
+            // as it is entered, ahead of its code.
+            static constexpr std::uint8_t code[] = {
+                0xDF, 0xE0,                   // fnstsw ax
+                0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+                0x83, 0xC0, 0x02,             // add eax, 2 (watched)
+                0x89, 0xC3,                   // mov ebx, eax
+                0xC3,                         // ret
+            };
+            constexpr Address watched = SyntheticXBE::TextAddress + 7;
+            Recompiler recompiler = loadCode(code);
+            static constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
+            int told = 0;
+            recompiler.watchInstruction(watched, [&](Address, void* point)
+            {
+                BJIT_CHECK(std::memcmp(point, s_NoOp, sizeof(s_NoOp)) == 0);
+                patch(point, hook);
+                told++;
+            });
+            const auto stop = run(recompiler);
+            BJIT_CHECK(told == 1);
+            BJIT_CHECK(stop && stop->Registers.EBX == 13);
+        });
+
         const TranslationTestCase s_Hook("Code written over a patch point sees and changes the guest's registers", []
         {
             Recompiler recompiler = loadCode(s_Code);

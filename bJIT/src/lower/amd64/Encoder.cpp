@@ -2053,7 +2053,7 @@ namespace bjit::lower::amd64
         };
     }
 
-    std::optional<Failure> encode(x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out)
+    std::optional<Failure> encode(x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out, std::optional<std::size_t> origin)
     {
         // The code points at them, so they must not move as they are added.
         std::size_t calls = 0;
@@ -2062,7 +2062,7 @@ namespace bjit::lower::amd64
             calls += segment.Code->Code.Calls.size();
         }
         out.Operations.reserve(out.Operations.size() + calls);
-        const std::size_t origin = assembler.offset();
+        const std::size_t start = origin.value_or(assembler.offset());
         // A segment's each, kept from translation to translation; grown before any
         // encoder holds one.
         thread_local std::vector<EncoderScratch> s_Scratch;
@@ -2075,7 +2075,7 @@ namespace bjit::lower::amd64
         for (std::size_t index = 0; index < segments.size(); index++)
         {
             const EncodedSegment& segment = segments[index];
-            encoders.emplace_back(assembler, *segment.Code, segment.Environment, out, origin, index + 1 == segments.size(), s_Scratch[index]);
+            encoders.emplace_back(assembler, *segment.Code, segment.Environment, out, start, index + 1 == segments.size(), s_Scratch[index]);
             if (std::optional<Failure> failure = encoders.back().hot())
             {
                 return failure;

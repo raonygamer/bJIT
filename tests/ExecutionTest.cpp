@@ -309,6 +309,54 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
+        // A fault stops its thread with the state as found (semantics.md): the registers
+        // the fill would change and the flags are not checked, and one element faults
+        // where any run of it would. The thread comes back to the host with the
+        // direction flag the host's code needs clear.
+        const TestCase s_StringFault("A downward fill that faults stops at its instruction", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
+                0xBF, 0x10, 0x00, 0x00, 0x80, // mov edi, 0x80000010
+                0xB9, 0x01, 0x00, 0x00, 0x00, // mov ecx, 1
+                0xFD,                         // std
+                0xF3, 0xAB,                   // rep stosd
+                0xC3,                         // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::Fault);
+            BJIT_CHECK(stop->Fault == FaultKind::AccessViolation);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 16);
+            BJIT_CHECK(stop->Registers.EBX == 1);
+            BJIT_CHECK(stop->Instruction.starts_with("rep stos"));
+            BJIT_CHECK(stop->FaultAddress == 0x80000010);
+            const auto after = run(code);
+            BJIT_CHECK(after && after->Reason == StopReason::Fault && after->Registers.EIP == stop->Registers.EIP);
+        });
+
+        const TestCase s_CheckedFault("A load that faults in a block whose entry checks the x87's state stops at it", []
+        {
+            // FNSTSW reads the x87's stack top, which a lowered block assumes and checks
+            // as it is entered, ahead of its code.
+            constexpr std::uint8_t code[] = {
+                0xDF, 0xE0,                         // fnstsw ax
+                0x8B, 0x0D, 0x04, 0x00, 0x00, 0x80, // mov ecx, [0x80000004]
+                0xC3,                               // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::Fault);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 2);
+            BJIT_CHECK(stop->FaultAddress == 0x80000004);
+        });
+
         const TestCase s_Unsupported("Unsupported instructions stop before they run", []
         {
             constexpr std::uint8_t code[] = {

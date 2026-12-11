@@ -131,7 +131,11 @@ namespace bjit::lower::amd64
     // A marker stores its instruction's address in EIP, for a fault in a handler to be
     // told at; a hooked one then goes to the hook stub and a watched one has a patch
     // point, as in the direct translator's code.
-    std::optional<Failure> encode(asmjit::x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out);
+    //
+    // Encoding's offsets are from origin, the assembler's offset where the block's code
+    // starts: before an entry check emitted ahead of the segments, where the code cache
+    // counts them from. The assembler's offset as encoding begins, by default.
+    std::optional<Failure> encode(asmjit::x86::Assembler& assembler, std::span<const EncodedSegment> segments, Encoding& out, std::optional<std::size_t> origin = std::nullopt);
 
     // The optimizations a block encoded for based guest addressing, or not, may be lowered
     // with: based, without Addresses, whose folded addresses its base leaves no room for.
