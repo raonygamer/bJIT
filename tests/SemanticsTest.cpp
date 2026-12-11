@@ -775,6 +775,22 @@ namespace bjit::tests
                 a.test(x86::dh, 0x04);
                 a.setnz(x86::bl);
             }, { { 0, 1, 0, 0x0400 }, 0, 0x8C5, 0x0400 });
+            // LAHF into AH, the rest of EAX kept, and TEST of it: ZF and PF of an equal
+            // compare, 0x46; then SF, AF, PF and CF of 5 less 6, 0x97.
+            expect("cmp; lahf; test ah, i; setnz", { 0x12340000, 5, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ebx, 5);
+                a.lahf();
+                a.test(x86::ah, 0x44);
+                a.setnz(x86::cl);
+            }, { { 0x12344600, 5, 1, 0 }, 0x04, 0x8C5, 0 });
+            expect("sub; lahf; test ah, i; setnz", { 0x12340000, 5, 0, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::ebx, 6);
+                a.lahf();
+                a.test(x86::ah, 0x01);
+                a.setnz(x86::cl);
+            }, { { 0x12349700, 0xFFFFFFFF, 1, 0 }, 0, 0x8C5, 0 });
             // A carry into ADCs of a byte and of a register.
             expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
             {

@@ -32,6 +32,9 @@ namespace bjit::lower::amd64
         // The flags become those of bits 8 to 15 of operand 0, a host register that has
         // them as one, RAX to RBX, anded with the immediate operand 1: of 8 bits.
         TestHigh,
+        // Bits 8 to 15 of operand 0, RAX, become the status flags as LAHF has them: SF,
+        // ZF, AF, PF and CF where PUSHFQ has them, bit 1 set and the others clear.
+        StatusIntoHigh,
         // Operand 0's low 8 bits become 1 where the flags say the instruction's condition,
         // 0 otherwise.
         Set,

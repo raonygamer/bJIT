@@ -3665,6 +3665,47 @@ namespace bjit::tests
             BJIT_CHECK(context.find("test.8") != std::string::npos && context.find("shl") == std::string::npos && context.find("test high byte") == std::string::npos);
         });
 
+        const TestCase s_StoresStatusInHigh("The status byte of the flags as EAX's bits 8 to 15 is LAHF where EAX is in its home, its test of AH, through", []
+        {
+            // CMP EBX, 5; LAHF; TEST AH, 0x44 as the lift has them.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const bil::Value flags = b.flagsOf(bil::FlagsKind::Sub, { b.getState(lift::slots::EBX), b.constant(bil::Type::I32, 5) });
+            b.setSource(0x11003);
+            const bil::Value status = b.binary(bil::Opcode::Or, b.convert(bil::Opcode::Truncate, bil::Type::I8, b.emit(bil::Opcode::FlagsBits, bil::Type::I32, { flags })), b.constant(bil::Type::I8, 2));
+            b.setState(lift::slots::EAX, b.insert(b.getState(lift::slots::EAX), status, 8, 8));
+            b.setSource(0x11004);
+            b.setState(lift::slots::Status, b.flagsOf(bil::FlagsKind::Logic, { b.binary(bil::Opcode::And, status, b.constant(bil::Type::I8, 0x44)) }));
+            b.jump(0x11007);
+            const Host& host = amd64::host(false);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const auto textOf = [&](bool resident, bool through) -> std::string
+            {
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host, resident), amd64::forms(), true, false, true, true, false, false, false, false, false, false, false, false, false, false, through);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            // In its home, LAHF into it and AH tested: no flags read whole, nor byte
+            // inserted.
+            const std::string resident = textOf(true, true);
+            BJIT_CHECK(has(resident, "lahf") && has(resident, "test high byte") && !has(resident, "readflags") && !has(resident, "shl"));
+            // In the context, the byte stored to its place there.
+            const std::string context = textOf(false, true);
+            BJIT_CHECK(!has(context, "lahf") && has(context, "readflags") && !has(context, "shl"));
+            // Without through, the flags read whole and the byte inserted.
+            BJIT_CHECK(!has(textOf(true, false), "lahf"));
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host(false);

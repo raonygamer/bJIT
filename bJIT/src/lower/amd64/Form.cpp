@@ -1638,9 +1638,16 @@ namespace bjit::lower::amd64
             return false;
         }
 
+        // Whether the value is an i32 or an i16 with the byte as its bits 8 to 15.
+        bool insertsHighByte(const bil::Operation& operation, std::uint32_t byte)
+        {
+            return operation.Code == bil::Opcode::Insert && operation.Operands[1] == byte && operation.Immediate == 8 && operation.Auxiliary == 8;
+        }
+
         // Of the flags of an i8's logic: the getstate or the setstate of the part whose
         // value's bits 8 to 15 it is of, anded with a constant, where the part has a home
-        // that names those bits as one and holds the value still; else NoOperation.
+        // that names those bits as one and holds the value still; else NoOperation. The
+        // byte is extracted from the value, or inserted into the one set.
         std::uint32_t highByteTested(const CoverSource& source, std::uint32_t index)
         {
             const std::vector<bil::Operation>& operations = source.Code.Operations;
@@ -1654,23 +1661,112 @@ namespace bjit::lower::amd64
             {
                 return NoOperation;
             }
-            const bil::Operation& extracted = operations[anded.Operands[0]];
-            if (extracted.Code != bil::Opcode::Extract || extracted.Immediate != 8 || extracted.Auxiliary != 8)
-            {
-                return NoOperation;
-            }
+            const std::uint32_t byte = anded.Operands[0];
+            const bil::Operation& extracted = operations[byte];
+            const bool extracts = extracted.Code == bil::Opcode::Extract && extracted.Immediate == 8 && extracted.Auxiliary == 8;
             // The part it was last written to, or read from.
-            const std::uint32_t value = extracted.Operands[0];
+            const std::uint32_t value = extracts ? extracted.Operands[0] : byte;
             for (std::uint32_t at = index; at-- > value;)
             {
                 const bil::Operation& operation = operations[at];
-                const bool part = (operation.Code == bil::Opcode::SetState && operation.Operands[0] == value) || (at == value && operation.Code == bil::Opcode::GetState);
+                const bool set = operation.Code == bil::Opcode::SetState && (extracts ? operation.Operands[0] == value : insertsHighByte(operations[operation.Operands[0]], byte));
+                const bool part = set || (extracts && at == value && operation.Code == bil::Opcode::GetState);
                 if (part && namesHighByte(source, slotOf(source, at)) && !writtenBetween(source, slotOf(source, at), at, index))
                 {
                     return at;
                 }
             }
             return NoOperation;
+        }
+
+        // The general register LAHF writes bits 8 to 15 of.
+        constexpr HostRegister StatusByteRegister{ RegisterClass::General, 0 };
+
+        // Of the status byte as LAHF makes it of the flags, the i8 of their bits ored with
+        // bit 1: the flags; else NoOperation.
+        std::uint32_t statusByteOf(const CoverSource& source, std::uint32_t value)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& ored = operations[value];
+            if (ored.Code != bil::Opcode::Or || ored.DataType != bil::Type::I8 || operations[ored.Operands[1]].Code != bil::Opcode::Const || operations[ored.Operands[1]].Immediate != 2)
+            {
+                return NoOperation;
+            }
+            const bil::Operation& truncated = operations[ored.Operands[0]];
+            if (truncated.Code != bil::Opcode::Truncate || operations[truncated.Operands[0]].Code != bil::Opcode::FlagsBits)
+            {
+                return NoOperation;
+            }
+            return operations[truncated.Operands[0]].Operands[0];
+        }
+
+        // Of a setstate of a part whose home is RAX: the flags whose status byte becomes
+        // bits 8 to 15 of the value the part holds; else NoOperation.
+        std::uint32_t statusStored(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Slot& slot = slotOf(source, index);
+            const auto home = [&](const Home& part)
+            {
+                return part.Register == StatusByteRegister && part.Whole && part.Offset == slot.Home.Offset && part.Size == sizeOf(slot);
+            };
+            const bil::Operation& insert = operations[operations[index].Operands[0]];
+            if (!std::ranges::any_of(source.Target.Homes, home) || insert.Code != bil::Opcode::Insert || insert.Immediate != 8 || insert.Auxiliary != 8)
+            {
+                return NoOperation;
+            }
+            // The value it is inserted into: the part's, set or read last.
+            const std::uint32_t value = insert.Operands[0];
+            const auto same = [&](std::uint32_t at)
+            {
+                return slotOf(source, at).Home.Offset == slot.Home.Offset && sizeOf(slotOf(source, at)) == sizeOf(slot);
+            };
+            for (std::uint32_t at = index; at-- > value;)
+            {
+                const bil::Operation& operation = operations[at];
+                const bool part = (operation.Code == bil::Opcode::SetState && operation.Operands[0] == value) || (at == value && operation.Code == bil::Opcode::GetState);
+                if (part && same(at) && !writtenBetween(source, slot, at, index))
+                {
+                    return statusByteOf(source, insert.Operands[1]);
+                }
+            }
+            return NoOperation;
+        }
+
+        bool storesStatus(const CoverSource& source, std::uint32_t index)
+        {
+            return accessesInteger(source, index) && statusStored(source, index) != NoOperation;
+        }
+
+        // Of Form::ReadsInstead: the flags.
+        std::uint32_t statusInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            values = { statusStored(source, index), NoOperation, NoOperation };
+            return 1;
+        }
+
+        // LAHF, into the part's home, RAX, where the part is in it: its other bits stay.
+        // With residence off, Boundary has the part in the context: the byte made of the
+        // flags, stored to its place there.
+        void expandStatusIntoHigh(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            const std::uint32_t flags = target.RegisterOf[statusStored(source, index)];
+            if (residentOf(source, slot, target, false, index))
+            {
+                const std::optional<HostRegister> resident = residentOf(source, slot, target, true, index);
+                target.Out.needing(flags, codeOf(Code::StatusIntoHigh), 64, { hostOperand(*resident, Access::ReadWrite) }, index);
+                return;
+            }
+            const std::uint32_t bits = target.Out.add(bil::Type::I64);
+            source.Target.MakeFlags(target.Out, bits, flags, index);
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(bits, Access::ReadWrite), immediateOperand(bil::StatusMask & 0xFF) }, index);
+            target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(bits, Access::ReadWrite), immediateOperand(2) }, index);
+            homeOf(source, slot, target, false, index);
+            Memory home = homeOf(source, slot, target, true, index);
+            home.Displacement += 1;
+            home.Size = 1;
+            target.Out.host(codeOf(Code::Mov), 8, { memoryOperand(home, Access::Write), virtualOperand(bits, Access::Read) }, index);
         }
 
         bool testsHighByte(const CoverSource& source, std::uint32_t index)
@@ -3664,6 +3760,7 @@ namespace bjit::lower::amd64
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form UnspecifiedFormTable[] = { { "nothing", 0, &unspecifiesFlags, &expandUnspecified } };
         constexpr Form SetStateFormTable[] = {
+            { .Name = "lahf", .Cost = OneInstruction, .Matches = &storesStatus, .Expand = &expandStatusIntoHigh, .ReadsInstead = &statusInstead },
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
             { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector },

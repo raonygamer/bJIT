@@ -80,6 +80,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdCmp,
             x86::Inst::kIdTest,
             x86::Inst::kIdTest,
+            x86::Inst::kIdLahf,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdShl,
@@ -1651,6 +1652,17 @@ namespace bjit::lower::amd64
                 if (instruction.Code >= codeOf(Code::ReadFlags))
                 {
                     return flags(instruction);
+                }
+                // LAHF, whose encoding names AH alone.
+                if (instruction.Code == codeOf(Code::StatusIntoHigh))
+                {
+                    const Operand& operand = instruction.Operands[0];
+                    if (instruction.OperandCount != 1 || operand.Kind != OperandKind::Host || operand.Host != HostRegister{ RegisterClass::General, 0 })
+                    {
+                        return std::format("{}'s operand is not RAX", nameOf(description, instruction));
+                    }
+                    m_Assembler.lahf();
+                    return std::nullopt;
                 }
                 std::array<asmjit::Operand, MaxOperandCount> operands{};
                 for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
