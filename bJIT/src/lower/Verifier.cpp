@@ -14,6 +14,30 @@ namespace bjit::lower
     {
         using Problem = std::optional<std::string>;
 
+        // A host instruction's name, as nameOf gives it, made only where a problem is
+        // written of it.
+        struct InstructionName
+        {
+            const Host& Target;
+            const Instruction& Named;
+        };
+    }
+}
+
+template <>
+struct std::formatter<bjit::lower::InstructionName> : std::formatter<std::string_view>
+{
+    auto format(const bjit::lower::InstructionName& name, std::format_context& context) const
+    {
+        return std::formatter<std::string_view>::format(bjit::lower::nameOf(name.Target, name.Named), context);
+    }
+};
+
+namespace bjit::lower
+{
+    namespace
+    {
+
         // Whether the flags are as a host instruction left them, and the flags register
         // they are, where it named one.
         struct HeldFlags
@@ -247,7 +271,7 @@ namespace bjit::lower
 
         // The bits an instruction is of: those of its operands, none where it has only
         // labels.
-        Problem checkWidth(const Instruction& instruction, std::string_view name)
+        Problem checkWidth(const Instruction& instruction, const InstructionName& name)
         {
             const auto isLabel = [](const Operand& operand)
             {
@@ -276,7 +300,7 @@ namespace bjit::lower
         // register it names, which an instruction before it left, and once the block is
         // settled, which the host's flags still are; or with none named, whatever the
         // instruction before it left. The flags register it leaves is left once.
-        Problem checkFlags(const Block& block, const Instruction& instruction, const HostInstruction& known, std::string_view name, const Progress& progress)
+        Problem checkFlags(const Block& block, const Instruction& instruction, const HostInstruction& known, const InstructionName& name, const Progress& progress)
         {
             const std::uint32_t read = instruction.FlagsRead;
             const std::uint32_t written = instruction.FlagsWritten;
@@ -339,7 +363,7 @@ namespace bjit::lower
             {
                 return std::format("{} has a condition, and reads the flags by none", known.Name);
             }
-            const std::string name = nameOf(host, instruction);
+            const InstructionName name{ .Target = host, .Named = instruction };
             if (instruction.OperandCount != known.OperandCount)
             {
                 return std::format("{} has {} operands, not {}", name, instruction.OperandCount, known.OperandCount);
