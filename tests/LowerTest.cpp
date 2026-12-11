@@ -3468,7 +3468,7 @@ namespace bjit::tests
                 {
                     return {};
                 }
-                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, through);
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, false, false, through);
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
                 return covered ? print(covered->Code, host) : std::string();
             };
@@ -3517,7 +3517,7 @@ namespace bjit::tests
             }
             const auto textOf = [&](bool through) -> std::string
             {
-                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, through);
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, false, false, through);
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
                 return covered ? print(covered->Code, host) : std::string();
             };
