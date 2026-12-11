@@ -45,7 +45,7 @@ namespace bjit::lower
         m_Block.Calls.push_back(call);
     }
 
-    void Builder::exit(ExitCode code, ExitCondition condition, std::uint32_t operation, Address target, Address returns)
+    void Builder::exit(ExitCode code, ExitCondition condition, std::uint32_t operation, Address target, Address returns, bool statusLeft)
     {
         Instruction& instruction = m_Block.Instructions.emplace_back();
         instruction.Kind = InstructionKind::Exit;
@@ -54,9 +54,10 @@ namespace bjit::lower
         instruction.Detail = target;
         instruction.Returns = returns;
         instruction.Operation = operation;
+        instruction.StatusLeft = statusLeft;
     }
 
-    void Builder::stop(const StopRecord& record, std::uint32_t operation)
+    void Builder::stop(const StopRecord& record, std::uint32_t operation, bool statusLeft)
     {
         Instruction& instruction = m_Block.Instructions.emplace_back();
         instruction.Kind = InstructionKind::Exit;
@@ -64,6 +65,7 @@ namespace bjit::lower
         instruction.Condition = ExitCondition::Always;
         instruction.Detail = static_cast<std::uint32_t>(m_Block.Stops.size());
         instruction.Operation = operation;
+        instruction.StatusLeft = statusLeft;
         m_Block.Stops.push_back(record);
     }
 

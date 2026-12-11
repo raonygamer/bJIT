@@ -113,6 +113,14 @@ namespace bjit
             return m_Leave;
         }
 
+        // With EdgeFlags::Status: as leaveAddress, but with the status flags still in the
+        // host's, which it stores into the context's EFLAGS first, its other bits kept.
+        // Null otherwise.
+        void* leaveStatusAddress() const noexcept
+        {
+            return m_LeaveStatus;
+        }
+
         // A part of the stubs' code, for profilers.
         struct Part
         {
@@ -132,6 +140,7 @@ namespace bjit
         void* m_Hook = nullptr;
         void* m_Call = nullptr;
         void* m_Leave = nullptr;
+        void* m_LeaveStatus = nullptr;
         void* m_Sentinel = nullptr;
         // Where the stubs' code ends.
         void* m_End = nullptr;

@@ -97,10 +97,11 @@ namespace bjit
     public:
         // based translates for based guest addressing; see ExecutionStubTable.
         // Hooked instructions' translations go to hookStub first, and lowered blocks leave
-        // through leaveStub; see ExecutionStubTable.
+        // through leaveStub, or leaveStatusStub with the status flags in the host's; see
+        // ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
         // optimizations are the lowering's; see LoweringOptimization.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion, LoweringCheck check);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* leaveStatusStub, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion, LoweringCheck check);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -304,6 +305,7 @@ namespace bjit
         void* m_HookStub;
         void* m_CallStub;
         void* m_LeaveStub;
+        void* m_LeaveStatusStub;
         bool m_Based;
         LoweringOptimizations m_Optimizations;
         LoweringExpansion m_Expansion;

@@ -121,6 +121,10 @@ namespace bjit::lower
         // Whether a fault's landing stores the host's flags as it finds them, where the
         // context's status is stale, LoweringOptimization::Found; else the status there.
         bool Found = false;
+        // Whether a way out through the dispatcher where the context's status is stale
+        // leaves it in the host's flags for the stubs' leave to store,
+        // LoweringOptimization::LeftStatus; else the block stores it first.
+        bool LeftStatus = false;
         // Whether write marks are as the direct translator makes them,
         // LoweringOptimization::Marks: none for stores through the guest's stack pointer,
         // and what makes them, a host's registers, made once in the block, at its first

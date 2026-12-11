@@ -163,7 +163,7 @@ namespace bjit::tests
         };
         // As the translator gives the encoder its environment, but for ReturnFlagsDead: a
         // block alone has no call's return after it.
-        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
+        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .LeaveStatusStub = stubs.leaveStatusAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
         amd64::Encoding encoding;
         if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {

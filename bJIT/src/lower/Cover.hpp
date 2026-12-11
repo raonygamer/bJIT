@@ -55,5 +55,5 @@ namespace bjit::lower
     // its quotient, Demand::Divided. With imaged, of a host with images, flags whose bits
     // are packed are read whole once, Demand::Imaged, and a form that gathers may be
     // chosen, Form::Gathers; else none is.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false, bool advanced = false, bool divided = false, bool imaged = false);
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false, bool advanced = false, bool divided = false, bool imaged = false, bool leftStatus = false);
 }

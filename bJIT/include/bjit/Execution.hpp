@@ -295,11 +295,16 @@ namespace bjit
         // its image, and those bits packed from it, masked and shifted once. Without it,
         // each bit is its own instruction's, and each is shifted into place.
         Imaged = std::uint64_t{ 1 } << 33,
+        // The guest's status flags, stale in the context where the block leaves through
+        // the dispatcher (a fault's landing, an exit the dispatcher takes, a stop), left
+        // in the host's for the stubs' leave, which stores them: one instruction, the
+        // jump. Without it, the block stores them itself before it jumps there.
+        LeftStatus = std::uint64_t{ 1 } << 34,
     };
 
     using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 34) - 1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 35) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

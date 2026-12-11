@@ -371,6 +371,9 @@ namespace bjit::lower
         // Of a host instruction that reads the flags by a condition: which of the host's,
         // by its number there.
         std::uint8_t FlagCondition = 0;
+        // Of an exit through the dispatcher, Stopped, Dispatched and Stop: the guest's
+        // status flags are in the host's, which the stubs' leave stores.
+        bool StatusLeft = false;
         std::uint16_t Code = 0;
         std::array<Operand, MaxOperandCount> Operands{};
         std::uint32_t Detail = 0;

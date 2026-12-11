@@ -24,6 +24,9 @@ namespace bjit::lower::amd64
     {
         // Where code leaves for the dispatcher with the guest's state in the context.
         void* LeaveStub = nullptr;
+        // As LeaveStub, with the status flags in the host's, which it stores first; null
+        // where the stubs have none.
+        void* LeaveStatusStub = nullptr;
         // Where it leaves with the state at its homes, as directly translated code does:
         // from a linked exit's jump, until the dispatcher links it.
         void* ExitStub = nullptr;

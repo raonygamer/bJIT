@@ -338,7 +338,14 @@ namespace bjit
         a.ret();
 
         // The guest's state is in the context, ST(0) too, with EIP where it goes on: lowered
-        // code's exits put it there, as host code that left did.
+        // code's exits put it there, as host code that left did. With EdgeFlags::Status,
+        // leaveStatus is reached with the status flags still in the host's.
+        Label leaveStatus = a.new_label();
+        a.bind(leaveStatus);
+        if (status)
+        {
+            storeStatus(a, x86::rax);
+        }
         a.bind(leave);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
@@ -361,6 +368,7 @@ namespace bjit
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
         stubs.m_Leave = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(leave);
+        stubs.m_LeaveStatus = status ? static_cast<std::uint8_t*>(base) + code.label_offset_from_base(leaveStatus) : nullptr;
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
@@ -380,8 +388,8 @@ namespace bjit
             part("bjit_indirect_miss", m_Miss, m_Sentinel),
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
-            part("bjit_call_stub", m_Call, m_Leave),
-            part("bjit_leave", m_Leave, m_End),
+            part("bjit_call_stub", m_Call, m_LeaveStatus != nullptr ? m_LeaveStatus : m_Leave),
+            part("bjit_leave", m_LeaveStatus != nullptr ? m_LeaveStatus : m_Leave, m_End),
         };
     }
 }

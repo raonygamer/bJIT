@@ -1013,15 +1013,27 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // The stop is the thread's already, and the frame the stubs' leave drops.
+            // The stubs' leave, which drops the frame: the one that stores the status flags
+            // from the host's first, where the exit left them there.
+            Problem jumpToLeave(const Instruction& instruction)
+            {
+                void* const stub = instruction.StatusLeft ? m_Environment.LeaveStatusStub : m_Environment.LeaveStub;
+                if (stub == nullptr)
+                {
+                    return "the stubs have no leave that stores the status flags";
+                }
+                m_Assembler.jmp(imm(stub));
+                return std::nullopt;
+            }
+
+            // The stop is the thread's already.
             Problem exitStopped(const Instruction& instruction)
             {
                 if (instruction.Condition != ExitCondition::Always)
                 {
                     return "an exit with the stop the thread's is not always taken";
                 }
-                m_Assembler.jmp(imm(m_Environment.LeaveStub));
-                return std::nullopt;
+                return jumpToLeave(instruction);
             }
 
             // The frame is dropped, by an LEA, which leaves the flags the boundary's copies
@@ -1297,8 +1309,7 @@ namespace bjit::lower::amd64
                     return "an exit through the dispatcher is not always taken";
                 }
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), instruction.Detail);
-                m_Assembler.jmp(imm(m_Environment.LeaveStub));
-                return std::nullopt;
+                return jumpToLeave(instruction);
             }
 
             // The stop made the thread's, as leaveAsRecorded makes one a handler recorded.
@@ -1318,8 +1329,7 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(contextField(offsetof(ThreadContext, Fault), 4), static_cast<std::uint32_t>(record.Fault));
                 m_Assembler.mov(contextField(offsetof(ThreadContext, FaultAddress), 4), 0);
                 m_Assembler.mov(contextField(offsetof(ThreadContext, Stop), 4), static_cast<std::uint32_t>(record.Reason));
-                m_Assembler.jmp(imm(m_Environment.LeaveStub));
-                return std::nullopt;
+                return jumpToLeave(instruction);
             }
 
             Problem exit(const Instruction& instruction)

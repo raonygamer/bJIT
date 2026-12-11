@@ -144,7 +144,7 @@ namespace bjit::lower
         std::string printExit(const Block& block, const Instruction& instruction, const Host&)
         {
             const auto code = static_cast<std::size_t>(instruction.Exit);
-            return std::format("exit {}{}{}", ExitNameTable[code], ExitDetailTable[code](block, instruction), instruction.Condition == ExitCondition::Ended ? " if ended" : "");
+            return std::format("exit {}{}{}{}", ExitNameTable[code], ExitDetailTable[code](block, instruction), instruction.StatusLeft ? " with status" : "", instruction.Condition == ExitCondition::Ended ? " if ended" : "");
         }
 
         std::string printHostInstruction(const Block&, const Instruction& instruction, const Host& host)

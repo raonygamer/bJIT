@@ -2522,7 +2522,7 @@ namespace bjit
                     }
                 }
             }
-            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
+            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .LeaveStatusStub = m_LeaveStatusStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
         }
         lower::amd64::Encoding encoding;
         // Offsets from where the block's code starts, HostStart, the entry check included.

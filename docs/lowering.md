@@ -752,6 +752,13 @@ bringing it all to the context would: a form that took homes for its own registe
 string forms do, left their values in the context, and the landing loads them back rather
 than storing every other home and the status flags.
 
+With left status (`LoweringOptimization::LeftStatus`), a way out through the dispatcher
+where the context's status is stale (a landing, a dispatched exit, a stop) leaves it in the
+host's flags, read whole after the moves to the context, which leave the flags, and leaves
+by the stubs' second leave, which stores it first (`Instruction::StatusLeft`,
+`ExecutionStubTable::leaveStatusAddress`): one jump where the block's own reading, masking
+and merging of the flags was 36 B on amd64.
+
 A store's form marks the pages it wrote in `GuestWrites`' map, as the host's `store` does
 for the interpreter: after the store, so that whoever sees a mark sees what was written,
 the page of its first byte and of its last, the stack's stores too. The last byte's address

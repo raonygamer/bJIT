@@ -537,22 +537,42 @@ namespace bjit::lower
         exitComputed(source, index, target, target.Calls ? ExitCode::Return : ExitCode::Indirect, 0);
     }
 
+    namespace
+    {
+        // Before a way out through the dispatcher: the status stored, or with
+        // LeftStatus, where it is stale, left in the host's flags for the stubs' leave,
+        // read whole after the moves to the context, which leave the flags. Whether it
+        // is left.
+        bool leaveForDispatcher(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
+        {
+            const bool left = target.LeftStatus && target.StatusOffset != bil::NoSlot && target.Status.Stale;
+            if (!left)
+            {
+                storeStatus(source, target, operation);
+            }
+            bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, operation);
+            if (left)
+            {
+                target.Out.needing(target.Status.Flags, source.Target.LeaveFlags, 0, {}, operation);
+            }
+            return left;
+        }
+    }
+
     void expandDispatchedExit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
     {
-        storeStatus(source, target, index);
-        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
-        target.Out.exit(ExitCode::Dispatched, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate));
+        const bool left = leaveForDispatcher(source, target, index);
+        target.Out.exit(ExitCode::Dispatched, ExitCondition::Always, index, static_cast<Address>(source.Code.Operations[index].Immediate), 0, left);
     }
 
     void exitStopping(const CoverSource& source, std::uint32_t index, CoverTarget& target, StopReason reason, FaultKind fault)
     {
         const Residence before = target.Held;
         const StatusHeld status = target.Status;
-        storeStatus(source, target, index);
-        bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Dispatched, index);
+        const bool left = leaveForDispatcher(source, target, index);
         target.Held = before;
         target.Status = status;
-        target.Out.stop({ .Reason = reason, .Fault = fault, .Source = source.Code.Operations[index].Source }, index);
+        target.Out.stop({ .Reason = reason, .Fault = fault, .Source = source.Code.Operations[index].Source }, index, left);
     }
 
     void expandStop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
@@ -562,7 +582,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided, bool imaged)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided, bool imaged, bool leftStatus)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -629,7 +649,7 @@ namespace bjit::lower
                 status = { .Flags = entered, .Stale = true };
             }
         }
-        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .ImageOf = imageOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Reuses = reused, .Fuses = fused, .Calls = calls, .Found = found, .Marks = marks, .Status = status, .StatusOffset = statusOffset };
+        CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .ImageOf = imageOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Reuses = reused, .Fuses = fused, .Calls = calls, .Found = found, .LeftStatus = leftStatus, .Marks = marks, .Status = status, .StatusOffset = statusOffset };
         settle(out, host, boundary, held);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
@@ -779,19 +799,26 @@ namespace bjit::lower
             }
             // The status flags are the landing's own: where every access that goes there
             // has them standing, the host's flags are them, and Settle restores them
-            // where one has not. Found, the host's flags as the access left them.
-            if (landing.Status.Stale)
+            // where one has not. Found, the host's flags as the access left them. Left,
+            // they stay there for the stubs' leave, read whole after the moves, which
+            // leave the flags.
+            const bool left = landing.Status.Stale && leftStatus;
+            std::uint32_t flags = landing.Status.Flags;
+            if (landing.Status.Stale && found)
             {
-                std::uint32_t flags = landing.Status.Flags;
-                if (found)
-                {
-                    flags = out.add(bil::Type::Flags);
-                    out.leaving(flags, host.EnterFlags, 0, {});
-                }
+                flags = out.add(bil::Type::Flags);
+                out.leaving(flags, host.EnterFlags, 0, {});
+            }
+            if (landing.Status.Stale && !left)
+            {
                 host.StoreStatus(out, statusOffset, flags, NoOperation);
             }
             bring(out, host, boundary, landing.Held, boundary.Dispatched);
-            out.exit(ExitCode::Stopped, ExitCondition::Always);
+            if (left)
+            {
+                out.needing(flags, host.LeaveFlags, 0, {});
+            }
+            out.exit(ExitCode::Stopped, ExitCondition::Always, NoOperation, 0, 0, left);
         }
         return covered;
     }

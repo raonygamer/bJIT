@@ -102,7 +102,7 @@ namespace bjit
         std::atomic<LoweringCheck> s_LoweringCheck = LoweringCheck::Result;
 
         // In the order of LoweringOptimization's bits.
-        constexpr std::array<std::string_view, 34> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "landings", "borrowed", "exitflags", "remade", "narrowed", "updates", "merged", "reused", "through", "shape", "advanced", "divided", "imaged" };
+        constexpr std::array<std::string_view, 35> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "landings", "borrowed", "exitflags", "remade", "narrowed", "updates", "merged", "reused", "through", "shape", "advanced", "divided", "imaged", "leftstatus" };
     }
 
     std::string_view loweringOptimizationName(LoweringOptimization optimization) noexcept
@@ -286,7 +286,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), GuestArena::based(), optimizations, loweringExpansion(), loweringCheck());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->leaveStatusAddress(), GuestArena::based(), optimizations, loweringExpansion(), loweringCheck());
         if (Cache.describing())
         {
             describeCode();
