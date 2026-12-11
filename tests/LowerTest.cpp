@@ -1648,6 +1648,21 @@ namespace bjit::tests
                     failures += difference ? 1 : 0;
                 }
             }
+            // f64s at a store's edges: the least normal and the greatest denormal, the
+            // least denormal and negative ones, the greatest normal, an infinity and the
+            // least signaling NaN.
+            constexpr std::array<std::uint64_t, 8> StoredTable = { 0x0010000000000000, 0x000FFFFFFFFFFFFF, 0x0000000000000001, 0x8008000000000001, 0x800FFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF, 0x7FF0000000000000, 0x7FF0000000000001 };
+            start.MXCSR = ControlTable[0];
+            for (const std::uint64_t stored : StoredTable)
+            {
+                setDouble(start, 0, stored);
+                const std::optional<std::string> difference = both.difference(block, start, amd64::forms(), Packings);
+                if (difference && failures == 0)
+                {
+                    std::fputs(std::format("{:016X}: {}\n", stored, *difference).c_str(), stderr);
+                }
+                failures += difference ? 1 : 0;
+            }
             BJIT_CHECK(failures == 0);
         });
 

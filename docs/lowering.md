@@ -860,7 +860,8 @@ constant, and a store is `ToExtendedLow` and `ToExtendedHigh` of the f64, exact.
 
 No host computes in the 80-bit format, and emitted code has no x87 or MMX instruction. The
 amd64 forms compute a normal value in line and leave the rest to the operation's handler,
-jumped over; the expansion (lower/Expansion.cpp, in the expanded mode) makes each the
+jumped over, except a store's, whose rest is in line too where the processor has LZCNT
+and BMI2; the expansion (lower/Expansion.cpp, in the expanded mode) makes each the
 integer operations on the bits that `Float80::toBinary` and `fromBinary` are, the baseline.
 An f80 at cover fails the lowering.
 

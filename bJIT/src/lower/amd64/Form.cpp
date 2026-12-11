@@ -1368,6 +1368,14 @@ namespace bjit::lower::amd64
             return true;
         }
 
+        // Whether the processor counts leading zeros and shifts by a register: the rest of
+        // f64's values are then in line too.
+        bool convertsAllToExtended(const CoverSource&, std::uint32_t)
+        {
+            static const HostFeatures Features = HostFeatures::detect();
+            return Features.LZCNT && Features.BMI2;
+        }
+
         // An f80 whose integer bit is set and whose exponent, less 15361, is at most 2045:
         // f64's normal range. Its fraction is the significand's bits 62 to 11, the
         // exponent rebiased, and one more where bits 10 to 0 are past the half or at it
@@ -1412,7 +1420,14 @@ namespace bjit::lower::amd64
         }
 
         // A normal f64's: its fraction shifted left 11 with the integer bit set, and its
-        // sign over its exponent rebiased by 15360.
+        // sign over its exponent rebiased by 15360. Every f64 is an f80 exactly, so the
+        // rest need no rounding: with All they are in line too, and otherwise the handler's.
+        // An infinity or a NaN has the same significand, a NaN's made quiet, and an
+        // exponent of all ones. A
+        // zero's and a denormal's significand is the fraction shifted left 11 and then by
+        // its leading zeros, and the exponent 15361 less those: a zero has 64 of them, and
+        // shlx shifts by the count modulo 64, which leaves it zero, and its exponent zero.
+        template <bool All>
         void expandToExtended(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const std::uint32_t bits = bitsOf(source, index, target);
@@ -1442,7 +1457,51 @@ namespace bjit::lower::amd64
             byImmediate(target, Code::Sub, HalfWidth, exponent, 1, index);
             byImmediate(target, Code::Compare, HalfWidth, exponent, 2045, index);
             target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::BelowEqual), NoWidth, { labelOperand(done) }, index, NoRegister);
-            handleRest(source, index, target, result, done);
+            if constexpr (!All)
+            {
+                handleRest(source, index, target, result, done);
+                return;
+            }
+            const bool low = source.Code.Operations[index].Code == bil::Opcode::ToExtendedLow;
+            if (low)
+            {
+                // A NaN's, made quiet as the x87 holds it: bit 62 set where the fraction is
+                // not zero. A denormal's is made again below.
+                const std::uint32_t quiet = target.Out.add(bil::Type::I64);
+                target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(quiet, Access::Write), immediateOperand(std::int64_t{ 1 } << 62) }, index);
+                target.Out.host(codeOf(Code::Or), FullWidth, { virtualOperand(quiet, Access::ReadWrite), virtualOperand(result, Access::Read) }, index);
+                const std::uint32_t nonzero = copied(target, virtualOperand(bits, Access::Read), index);
+                byImmediate(target, Code::ShiftLeft, FullWidth, nonzero, 12, index);
+                target.Out.host(codeOf(Code::Test), FullWidth, { virtualOperand(nonzero, Access::Read), virtualOperand(nonzero, Access::Read) }, index);
+                target.Out.conditional(codeOf(Code::MoveIf), conditionOf(Condition::NotEqual), FullWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(quiet, Access::Read) }, index, NoRegister);
+            }
+            else
+            {
+                // An infinity's or a NaN's: all ones over the sign.
+                byImmediate(target, Code::Or, HalfWidth, result, 0x7FFF, index);
+            }
+            // The exponent, less 1, is 2046 for those.
+            byImmediate(target, Code::Compare, HalfWidth, exponent, 2046, index);
+            target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::Equal), NoWidth, { labelOperand(done) }, index, NoRegister);
+            const std::uint32_t fraction = copied(target, virtualOperand(bits, Access::Read), index);
+            byImmediate(target, Code::ShiftLeft, FullWidth, fraction, 11, index);
+            const std::uint32_t zeros = target.Out.add(bil::Type::I64);
+            target.Out.host(codeOf(Code::CountLeadingZeros), FullWidth, { virtualOperand(zeros, Access::Write), virtualOperand(fraction, Access::Read) }, index);
+            if (low)
+            {
+                target.Out.host(codeOf(Code::ShiftLeftBy), FullWidth, { virtualOperand(result, Access::Write), virtualOperand(fraction, Access::Read), virtualOperand(zeros, Access::Read) }, index);
+            }
+            else
+            {
+                // The sign alone, a zero's; and over 15361 less the zeros, a denormal's.
+                target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(field, Access::Read), index);
+                target.Out.host(codeOf(Code::Test), FullWidth, { virtualOperand(fraction, Access::Read), virtualOperand(fraction, Access::Read) }, index);
+                target.Out.conditional(codeOf(Code::JumpIf), conditionOf(Condition::Equal), NoWidth, { labelOperand(done) }, index, NoRegister);
+                target.Out.host(codeOf(Code::Neg), HalfWidth, { virtualOperand(zeros, Access::ReadWrite) }, index);
+                byImmediate(target, Code::Add, HalfWidth, zeros, 15361, index);
+                target.Out.host(codeOf(Code::Or), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(zeros, Access::Read) }, index);
+            }
+            target.Out.bind(done);
         }
 
         // An i1's complement: its one bit, flipped. Of a value the flags are in, it is in
@@ -4640,7 +4699,10 @@ namespace bjit::lower::amd64
         constexpr Form PopCountFormTable[] = { { "popcnt", OneInstruction, &countsSet, &expandCountSet } };
         constexpr Form LeadingZerosFormTable[] = { { "lzcnt", OneInstruction, &countsLeadingZeros, &expandCountLeadingZeros } };
         constexpr Form FromExtendedFormTable[] = { { "normal f80 in line", SixInstructions, &convertsFromExtended, &expandFromExtended } };
-        constexpr Form ToExtendedFormTable[] = { { "normal f64 in line", SixInstructions, &convertsToExtended, &expandToExtended } };
+        constexpr Form ToExtendedFormTable[] = {
+            { "f64 in line", SixInstructions, &convertsAllToExtended, &expandToExtended<true> },
+            { "normal f64 in line", SixInstructions, &convertsToExtended, &expandToExtended<false> }
+        };
         // By a count the block does not have known, where the processor shifts by a
         // register's: the rotates have no such instruction, and are the handler's.
         constexpr Form ShiftLeftFormTable[] = {
