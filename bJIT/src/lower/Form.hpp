@@ -21,6 +21,9 @@ namespace bjit::lower
     // What Cover covers: the bIL block, and its operations as the interpreter prepares
     // them, one for each; and the block's markers, of the guest instructions a hook or a
     // watch may see, which may change guest state there.
+    // The values a form reads in place of its operands, Form::ReadsInstead.
+    using ReadInstead = std::array<std::uint32_t, 2>;
+
     struct CoverSource
     {
         const bil::Block& Code;
@@ -249,11 +252,12 @@ namespace bjit::lower
         // or the logical operation of a load from the same address that it stores,
         // Demand::Updates.
         bool FoldsUpdate = false;
-        // Of an operand, the value the form reads in its place, one it is computed from,
-        // where it reads one so: as bts reads the number of the bit a shift of one sets.
-        // What computes the operand is then read by none but others. NoOperation where it
-        // reads the operand itself. Such a form is chosen only with Cover's through.
-        std::uint32_t (*ReadsThrough)(const CoverSource&, std::uint32_t, std::uint32_t) = nullptr;
+        // The values the form reads in place of its operands, values they are computed
+        // from, where it reads such, and how many: as bts reads the number of the bit a
+        // shift of one sets, and the value it sets it in. What computes the operands is
+        // then read by none but others. None where it reads its operands themselves. Such
+        // a form is chosen only with Cover's through.
+        std::uint32_t (*ReadsInstead)(const CoverSource&, std::uint32_t, ReadInstead&) = nullptr;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

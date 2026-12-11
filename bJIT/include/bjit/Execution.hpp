@@ -266,10 +266,11 @@ namespace bjit
         // in no bytes, and an immediate in as many as it stores. Without it, such a
         // constant is the store's immediate.
         Reused = 1u << 28,
-        // Of Forms: a form that reads, in an operand's place, a value the operand is
-        // computed from, as BTR, BTS and BTC read the number of the bit a shift of one
-        // clears, sets or flips, Form::ReadsThrough; what computes the operand, then read
-        // by none, is folded. Without it, no such form is chosen.
+        // Of Forms: a form that reads, in place of its operands, values they are computed
+        // from, as BTR, BTS and BTC read the number of the bit a shift of one clears, sets
+        // or flips, and ucomisd the two floats whose comparisons the guest's flags are made
+        // of, Form::ReadsInstead; what computes the operands, then read by none, is
+        // folded. Without it, no such form is chosen.
         Through = 1u << 29,
     };
 

@@ -3489,6 +3489,50 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_ComparesInFlags("A flagsfrom of the bits ucomisd leaves for two f64s is ucomisd of them, through", []
+        {
+            // The flags fcomi makes of ST(0) and ST(1), as the lifter builds them: ZF, PF and
+            // CF inserted into zeros, each widened from its i1.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const bil::Value left = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 0));
+            const bil::Value right = b.getStateAt(lift::slots::FPR, b.constant(bil::Type::I32, 1));
+            const bil::Value unordered = b.compare(bil::Opcode::FCmpUnordered, left, right);
+            const bil::Value zero = b.binary(bil::Opcode::Or, b.compare(bil::Opcode::FCmpEqual, left, right), unordered);
+            const bil::Value carry = b.binary(bil::Opcode::Or, b.compare(bil::Opcode::FCmpLess, left, right), unordered);
+            bil::Value bits = b.constant(bil::Type::I32, 0);
+            for (const auto& [value, flag] : { std::pair{ zero, bil::Flag::ZF }, std::pair{ unordered, bil::Flag::PF }, std::pair{ carry, bil::Flag::CF } })
+            {
+                bits = b.insert(bits, b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, value), static_cast<std::uint32_t>(flag), 1);
+            }
+            b.setState(lift::slots::Status, b.emit(bil::Opcode::FlagsFrom, bil::Type::Flags, { bits }));
+            b.jump(0x11002);
+            const Host& host = amd64::host(false);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const auto textOf = [&](bool through) -> std::string
+            {
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, through);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            // Through, the comparison's flags are the host's: no bits made nor written.
+            const std::string through = textOf(true);
+            BJIT_CHECK(has(through, "ucomisd") && !has(through, "writeflags") && !has(through, "shl") && !has(through, "setp"));
+            // Without, the bits are made and written as the flags.
+            const std::string plain = textOf(false);
+            BJIT_CHECK(has(plain, "writeflags") && has(plain, "setp"));
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host(false);

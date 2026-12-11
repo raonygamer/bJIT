@@ -568,17 +568,19 @@ namespace bjit::lower
                     read[address.Added] = true;
                     continue;
                 }
-                const std::uint32_t operands = bil::operandCount(operation);
+                // What the form reads in place of its operands, which it then does not read.
+                ReadInstead instead{};
+                const std::uint32_t replaced = form.ReadsInstead != nullptr ? form.ReadsInstead(source, static_cast<std::uint32_t>(index), instead) : 0;
+                for (std::uint32_t value = 0; value < replaced; value++)
+                {
+                    read[instead[value]] = true;
+                }
+                const std::uint32_t operands = replaced != 0 ? 0 : bil::operandCount(operation);
                 const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
                 for (std::uint32_t operand = 0; operand < operands; operand++)
                 {
                     if ((immediate & (1u << operand)) != 0 || (form.Unread & (1u << operand)) != 0)
                     {
-                        continue;
-                    }
-                    if (const std::uint32_t through = form.ReadsThrough != nullptr ? form.ReadsThrough(source, static_cast<std::uint32_t>(index), operand) : Demand::NoFold; through != Demand::NoFold)
-                    {
-                        read[through] = true;
                         continue;
                     }
                     if (operand < 2 && demanded.Narrowed[index][operand] != Demand::NoFold)
@@ -964,7 +966,15 @@ namespace bjit::lower
                 demanded.Registered[sum.Added] = true;
                 continue;
             }
-            const std::uint32_t operands = bil::operandCount(operation);
+            // What the form reads in place of its operands, in registers; it reads none of
+            // those then.
+            ReadInstead instead{};
+            const std::uint32_t replaced = form.ReadsInstead != nullptr ? form.ReadsInstead(source, static_cast<std::uint32_t>(index), instead) : 0;
+            for (std::uint32_t value = 0; value < replaced; value++)
+            {
+                demanded.Registered[instead[value]] = true;
+            }
+            const std::uint32_t operands = replaced != 0 ? 0 : bil::operandCount(operation);
             const std::uint8_t immediate = immediates && form.ImmediatesRead != nullptr ? form.ImmediatesRead(source, static_cast<std::uint32_t>(index)) : std::uint8_t{ 0 };
             const Demand::Update& update = demanded.Updates[index];
             for (std::uint32_t operand = 0; operand < operands; operand++)
@@ -972,12 +982,6 @@ namespace bjit::lower
                 std::uint32_t value = operation.Operands[operand];
                 if ((operand == 0 && demanded.Addresses[index].Absolute) || value == demanded.Loads[index])
                 {
-                    continue;
-                }
-                // What the form reads in an operand's place, in a register.
-                if (const std::uint32_t through = form.ReadsThrough != nullptr ? form.ReadsThrough(source, static_cast<std::uint32_t>(index), operand) : Demand::NoFold; through != Demand::NoFold)
-                {
-                    demanded.Registered[through] = true;
                     continue;
                 }
                 // An update's value is its operation's, which reads its other operand here.

@@ -134,13 +134,13 @@ namespace bjit::lower
 
         // The cheapest of its opcode's forms that takes the operation at index, or else the
         // generic form: of those that read a value in an operand's place,
-        // Form::ReadsThrough, only with through.
+        // Form::ReadsInstead, only with through.
         const Form* choose(const CoverSource& source, std::uint32_t index, const FormTable& forms, bool through)
         {
             const Form* chosen = nullptr;
             for (const Form& form : forms[static_cast<std::size_t>(source.Code.Operations[index].Code)])
             {
-                if ((through || form.ReadsThrough == nullptr) && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
+                if ((through || form.ReadsInstead == nullptr) && (chosen == nullptr || form.Cost < chosen->Cost) && form.Matches(source, index))
                 {
                     chosen = &form;
                 }

@@ -3198,6 +3198,114 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(doubles ? Code::StoreDouble : Code::StoreFloat), doubles ? FullWidth : FloatWidth, { memoryOperand(element, Access::Write), operandOf(source, index, 1, target) }, index);
         }
 
+        // Of a flagsfrom: the two floats, f32s or f64s, whose comparison it is the flags
+        // of, as ucomiss and ucomisd leave them: of bits zero but CF, PF and ZF, each
+        // inserted, an i1 or one zero extended, PF the two's unordered comparison, ZF their equality or that, and CF
+        // the first less than the second or that; OF, SF and AF clear. Compared is false
+        // where it is no such flagsfrom.
+        struct Comparison
+        {
+            bool Compared = false;
+            std::uint32_t First = 0;
+            std::uint32_t Second = 0;
+        };
+
+        Comparison comparisonOf(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            // CF's, PF's and ZF's, by their bits.
+            constexpr std::array<std::uint64_t, 3> FlagBitTable = { 0, 2, 6 };
+            std::array<std::uint32_t, 3> inserted = { NoOperation, NoOperation, NoOperation };
+            std::uint32_t value = operations[index].Operands[0];
+            for (std::size_t step = 0; step <= FlagBitTable.size(); step++)
+            {
+                const bil::Operation& insert = operations[value];
+                if (insert.Code == bil::Opcode::Const)
+                {
+                    if (insert.Immediate != 0 || std::ranges::find(inserted, NoOperation) != inserted.end())
+                    {
+                        return {};
+                    }
+                    break;
+                }
+                const auto bit = std::ranges::find(FlagBitTable, insert.Immediate);
+                if (insert.Code != bil::Opcode::Insert || insert.Auxiliary != 1 || bit == FlagBitTable.end())
+                {
+                    return {};
+                }
+                std::uint32_t& slot = inserted[static_cast<std::size_t>(bit - FlagBitTable.begin())];
+                if (slot != NoOperation)
+                {
+                    return {};
+                }
+                // The bit, widened to the insert's type.
+                slot = insert.Operands[1];
+                const bil::Operation& widened = operations[slot];
+                if (widened.Code == bil::Opcode::ZeroExtend && operations[widened.Operands[0]].DataType == bil::Type::I1)
+                {
+                    slot = widened.Operands[0];
+                }
+                value = insert.Operands[0];
+            }
+            if (operations[value].Code != bil::Opcode::Const)
+            {
+                return {};
+            }
+            const bil::Operation& unordered = operations[inserted[1]];
+            if (unordered.Code != bil::Opcode::FCmpUnordered)
+            {
+                return {};
+            }
+            const std::uint32_t first = unordered.Operands[0];
+            const std::uint32_t second = unordered.Operands[1];
+            const bil::Type type = operations[first].DataType;
+            if (type != bil::Type::F32 && type != bil::Type::F64)
+            {
+                return {};
+            }
+            // The comparison by code of the two, or their unordered comparison.
+            const auto orUnordered = [&](std::uint32_t either, bil::Opcode code)
+            {
+                const bil::Operation& operation = operations[either];
+                for (std::uint32_t side = 0; operation.Code == bil::Opcode::Or && side < 2; side++)
+                {
+                    const bil::Operation& compared = operations[operation.Operands[1 - side]];
+                    if (operation.Operands[side] == inserted[1] && compared.Code == code && compared.Operands[0] == first && compared.Operands[1] == second)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (!orUnordered(inserted[2], bil::Opcode::FCmpEqual) || !orUnordered(inserted[0], bil::Opcode::FCmpLess))
+            {
+                return {};
+            }
+            return { .Compared = true, .First = first, .Second = second };
+        }
+
+        bool comparesInFlags(const CoverSource& source, std::uint32_t index)
+        {
+            return comparisonOf(source, index).Compared;
+        }
+
+        // Of Form::ReadsInstead: the two compared.
+        std::uint32_t comparisonInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            const Comparison comparison = comparisonOf(source, index);
+            values = { comparison.First, comparison.Second };
+            return 2;
+        }
+
+        // ucomiss or ucomisd of the two, which leaves the flags the flagsfrom makes.
+        void expandComparisonFlags(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const Comparison comparison = comparisonOf(source, index);
+            const bool single = source.Code.Operations[comparison.First].DataType == bil::Type::F32;
+            const std::uint32_t flags = define(source, index, target);
+            target.Out.leaving(flags, codeOf(single ? Code::CompareSingles : Code::CompareDoubles), VectorWidth, { virtualOperand(target.RegisterOf[comparison.First], Access::Read), virtualOperand(target.RegisterOf[comparison.Second], Access::Read) }, index);
+        }
+
         constexpr Form BitcastFormTable[] = { { "movd, movq", OneInstruction, &movesBits, &expandMoveBits } };
         constexpr Form RoundPrecisionFormTable[] = { { "movq, bt, adc, and, test, cmovz, movq", SevenInstructions, &roundsPrecision, &expandRoundPrecision } };
 
@@ -3442,7 +3550,10 @@ namespace bjit::lower::amd64
         constexpr Form ConditionFormTable[] = { { "setcc", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandCondition, NoConditionRead, ConditionLeft::Own } };
         constexpr Form FlagBitFormTable[] = { { "setcc", TwoInstructions, &readsConditionFlag, &expandFlagBit, NoConditionRead, ConditionLeft::Own } };
         constexpr Form FlagsBitsFormTable[] = { { "pushfq, pop, and", ThreeInstructions, &computes<bil::maskOf(bil::Type::I32)>, &expandFlagsBits } };
-        constexpr Form FlagsFromFormTable[] = { { "and, push, popfq", FourInstructions, &computes<bil::maskOf(bil::Type::Flags)>, &expandFlagsFrom } };
+        constexpr Form FlagsFromFormTable[] = {
+            { "and, push, popfq", FourInstructions, &computes<bil::maskOf(bil::Type::Flags)>, &expandFlagsFrom },
+            { .Name = "ucomisd", .Cost = OneInstruction, .Matches = &comparesInFlags, .Expand = &expandComparisonFlags, .ReadsInstead = &comparisonInstead }
+        };
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf, ConditionRead, ConditionLeft::None } };
@@ -3594,11 +3705,12 @@ namespace bjit::lower::amd64
             return bitMaskOf(source, index).Number != NoOperation;
         }
 
-        // Of Form::ReadsThrough: in the mask's place, the bit's number.
-        std::uint32_t bitThrough(const CoverSource& source, std::uint32_t index, std::uint32_t operand)
+        // Of Form::ReadsInstead: the operand other than the mask, and the bit's number.
+        std::uint32_t bitInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
         {
             const BitMask mask = bitMaskOf(source, index);
-            return mask.Number != NoOperation && mask.Operand == operand ? mask.Number : NoOperation;
+            values = { source.Code.Operations[index].Operands[1 - mask.Operand], mask.Number };
+            return 2;
         }
 
         // The result becomes the operand other than the mask, then Instruction clears,
@@ -3618,19 +3730,19 @@ namespace bjit::lower::amd64
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "and from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
             { .Name = "and", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::And, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
-            { .Name = "copy, btr", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitReset>, .ReadsThrough = &bitThrough }
+            { .Name = "copy, btr", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitReset>, .ReadsInstead = &bitInstead }
         };
         constexpr Form OrFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "or from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
             { .Name = "or", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Or, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
-            { .Name = "copy, bts", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitSet>, .ReadsThrough = &bitThrough }
+            { .Name = "copy, bts", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitSet>, .ReadsInstead = &bitInstead }
         };
         constexpr Form XorFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "xor from guest", .Cost = OneInstruction, .Matches = &computesLoaded<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLoad = SecondOperand },
             { .Name = "xor", .Cost = TwoInstructions, .Matches = &computes<bil::BitTypeMask>, .Expand = &expandBinary<Code::Xor, false, true>, .ImmediatesRead = &binaryImmediates, .FoldsLowBits = FirstOperand | SecondOperand },
-            { .Name = "copy, btc", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitComplement>, .ReadsThrough = &bitThrough }
+            { .Name = "copy, btc", .Cost = OneInstruction, .Matches = &changesBit, .Expand = &expandBit<Code::BitComplement>, .ReadsInstead = &bitInstead }
         };
         constexpr Form NotFormTable[] = {
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .Unread = FirstOperand },
