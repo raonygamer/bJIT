@@ -619,7 +619,7 @@ namespace bjit::tests
             {
                 const std::uint32_t value = builder.add(bil::Type::I32);
                 builder.host(mov, 32, { virtualOperand(value, Access::Write), immediateOperand(4) }, NoOperation, landing);
-            }, stops) == "mov names a landing and accesses none of the guest's memory");
+            }, stops) == "mov names a landing, and neither accesses the guest's memory nor faults of its own");
             BJIT_CHECK(violationWith(bil::Type::I32, [&](Builder& builder, std::uint32_t address, std::uint32_t)
             {
                 load(builder, address, 7);

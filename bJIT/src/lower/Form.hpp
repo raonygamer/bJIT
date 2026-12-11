@@ -264,6 +264,11 @@ namespace bjit::lower
         // EDI, and the form gives the additions that compute them those registers' values,
         // Demand::Advanced.
         bool Advances = false;
+        // Of a division's: whether its host instruction divides a dividend twice the
+        // divisor's width and leaves the remainder too, faulting where the quotient does
+        // not fit, and the form gives the remainder of the same operands its value and
+        // has the check of the quotient made, Demand::Divided.
+        bool Divides = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

@@ -53,6 +53,7 @@ set(BJIT_SOURCES
     src/lower/Cover.cpp
     src/lower/Demand.cpp
     src/lower/Dependence.cpp
+    src/lower/Division.cpp
     src/lower/Expansion.cpp
     src/lower/Liveness.cpp
     src/lower/Allocation.cpp

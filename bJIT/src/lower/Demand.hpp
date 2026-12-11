@@ -114,6 +114,18 @@ namespace bjit::lower
         // address one past the last element where it is upward. The form gives them
         // their values, and they are folded. NoFold where there is none.
         std::vector<std::array<std::uint32_t, 2>> Advanced;
+
+        // For each division whose form divides, Form::Divides: the remainder after it of
+        // the same operands, and the fault after both where the quotient does not fit in
+        // the divisor's width, which the host's division raises itself. The form gives the
+        // remainder its value; both are folded. NoFold where there is none.
+        struct Division
+        {
+            std::uint32_t Remainder = UINT32_MAX;
+            std::uint32_t Check = UINT32_MAX;
+        };
+
+        std::vector<Division> Divided;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
@@ -145,6 +157,8 @@ namespace bjit::lower
     // Demand::Narrowed, where its form reads only those; else it is the insert's only.
     // With advanced, a copy or a fill whose form advances its addresses gives the
     // additions that compute them, Demand::Advanced; else none does, the plain version.
+    // With divided, a division whose form divides gives the remainder of its operands
+    // and has the check of its quotient made, Demand::Divided; else each is its own.
     // Made into demanded, started anew.
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false, bool advanced = false);
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false, bool advanced = false, bool divided = false);
 }

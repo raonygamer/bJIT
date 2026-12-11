@@ -73,6 +73,14 @@ namespace bjit::tests
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = tests::run(recompiler);
+            if (!stop)
+            {
+                std::println(stderr, "{}: {}", name, stop.error().Message);
+            }
+            else if (stop->Reason != StopReason::ThreadExit)
+            {
+                std::println(stderr, "{}: stopped for {} at {:#x}, fault {}", name, static_cast<std::uint32_t>(stop->Reason), stop->Registers.EIP, static_cast<std::uint32_t>(stop->Fault));
+            }
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop)
             {
@@ -89,7 +97,10 @@ namespace bjit::tests
         }
 
         // Expects a stop at the case's instruction with fault.
-        void expectFault(std::string_view name, Registers in, const std::function<void(x86::Assembler&)>& code)
+        // The code faults with a divide error at its first instruction, the registers as
+        // given. With before, which runs first, at the code's first instruction still, the
+        // registers as found there.
+        void expectFault(std::string_view name, Registers in, const std::function<void(x86::Assembler&)>& code, const std::function<void(x86::Assembler&)>& before = {})
         {
             asmjit::CodeHolder holder;
             holder.init(asmjit::Environment(asmjit::Arch::kX86));
@@ -98,6 +109,10 @@ namespace bjit::tests
             a.mov(x86::ebx, in.EBX);
             a.mov(x86::ecx, in.ECX);
             a.mov(x86::edx, in.EDX);
+            if (before)
+            {
+                before(a);
+            }
             const std::size_t at = holder.text_section()->buffer().size();
             code(a);
             a.ret();
@@ -107,7 +122,8 @@ namespace bjit::tests
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = tests::run(recompiler);
-            const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
+            const bool kept = before || (stop && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX);
+            const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && kept;
             if (!matches)
             {
                 std::println(stderr, "{}: no divide error at {:#x}", name, SyntheticXBE::TextAddress + at);
@@ -116,6 +132,14 @@ namespace bjit::tests
         }
 
         using A = x86::Assembler;
+
+        // Ends the block here, so that the next knows nothing the one before computed.
+        void newBlock(A& a)
+        {
+            const asmjit::Label next = a.new_label();
+            a.jmp(next);
+            a.bind(next);
+        }
 
         const TestCase s_AddSubtract("ADD, ADC, SUB, SBB, NEG and CMP leave i386 results and flags", []
         {
@@ -506,6 +530,82 @@ namespace bjit::tests
             expectFault("idiv ecx of the least i64", { 0, 0, 0xFFFFFFFF, 0x80000000 }, [](A& a)
             {
                 a.idiv(x86::ecx);
+            });
+            expect("idiv cx", { 0x1234FFF9, 0, 2, 0x5678FFFF }, 0, [](A& a)
+            {
+                a.idiv(x86::cx);
+            }, { { 0x1234FFFD, 0, 2, 0x5678FFFF }, 0, 0, 0 });
+            expectFault("div cx by zero", { 1, 0, 0x12340000, 0 }, [](A& a)
+            {
+                a.div(x86::cx);
+            });
+            // The compilers' signed division by a constant: CDQ, then IDIV of a register
+            // the constant was moved to.
+            expect("cdq, idiv by a constant", { 0xFFFFFFF0, 0, 0, 0x12345678 }, 0, [](A& a)
+            {
+                a.mov(x86::ecx, -4);
+                a.cdq();
+                a.idiv(x86::ecx);
+            }, { { 4, 0, 0xFFFFFFFC, 0 }, 0, 0, 0 });
+            // A dividend loaded in a block after the one that stored it, which cannot
+            // divide it ahead: the host's division of the halves, and its fault the guest's.
+            expect("div ecx of a loaded dividend", { 0, Buffer, 7, 1 }, 5, [](A& a)
+            {
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.div(x86::ecx);
+            }, { { 0x24924925, Buffer, 7, 2 }, 0, 0, 5 });
+            expect("cdq, idiv ecx of a loaded dividend", { 0, Buffer, 2, 0 }, 0xFFFFFFF9, [](A& a)
+            {
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.cdq();
+                a.idiv(x86::ecx);
+            }, { { 0xFFFFFFFD, Buffer, 2, 0xFFFFFFFF }, 0, 0, 0xFFFFFFF9 });
+            expect("cdq, idiv of a loaded dividend by a constant", { 0, Buffer, 0, 0 }, 0xFFFFFFF0, [](A& a)
+            {
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.mov(x86::ecx, -4);
+                a.cdq();
+                a.idiv(x86::ecx);
+            }, { { 4, Buffer, 0xFFFFFFFC, 0 }, 0, 0, 0xFFFFFFF0 });
+            expect("cwd, idiv cx of a loaded dividend", { 0, Buffer, 2, 0x56780000 }, 0x1234FFF9, [](A& a)
+            {
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.cwd();
+                a.idiv(x86::cx);
+            }, { { 0x1234FFFD, Buffer, 2, 0x5678FFFF }, 0, 0, 0x1234FFF9 });
+            expectFault("div ecx of a loaded dividend, overflowing", { 0, Buffer, 1, 1 }, [](A& a)
+            {
+                a.div(x86::ecx);
+            }, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer), 5);
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+            });
+            expectFault("idiv ecx of a loaded dividend, by zero", { 0, Buffer, 0, 0 }, [](A& a)
+            {
+                a.idiv(x86::ecx);
+            }, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer), 0xFFFFFFF9);
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.cdq();
+            });
+            // The least i32 by -1 of a loaded dividend: the quotient alone overflows.
+            expectFault("cdq, idiv ecx of a loaded least i32 by -1", { 0, Buffer, 0xFFFFFFFF, 0 }, [](A& a)
+            {
+                a.idiv(x86::ecx);
+            }, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer), 0x80000000);
+                newBlock(a);
+                a.mov(x86::eax, x86::dword_ptr(x86::ebx));
+                a.cdq();
             });
             // A divisor in the registers the division writes.
             expect("div eax", { 7, 0, 0, 0 }, 0, [](A& a)

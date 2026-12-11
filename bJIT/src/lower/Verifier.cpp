@@ -548,16 +548,22 @@ namespace bjit::lower
             {
                 return std::format("{} may go on elsewhere, with {} values on the x87 stack", name, progress.Depth);
             }
-            // An access to the guest's memory may fault, and goes on at a label after it.
-            if (guarded != (instruction.Landing != NoLabel))
+            // An access to the guest's memory may fault, and goes on at a label after it;
+            // an instruction that faults of its own, a division, may.
+            const bool landed = instruction.Landing != NoLabel;
+            if (guarded && !landed)
             {
-                return guarded ? std::format("{} accesses the guest's memory and names no landing", name) : std::format("{} names a landing and accesses none of the guest's memory", name);
+                return std::format("{} accesses the guest's memory and names no landing", name);
             }
-            if (guarded && instruction.Landing >= block.LabelCount)
+            if (landed && !guarded && !known.Faults)
+            {
+                return std::format("{} names a landing, and neither accesses the guest's memory nor faults of its own", name);
+            }
+            if (landed && instruction.Landing >= block.LabelCount)
             {
                 return std::format("L{} is not in the block", instruction.Landing);
             }
-            if (guarded && progress.Bound[instruction.Landing])
+            if (landed && progress.Bound[instruction.Landing])
             {
                 return std::format("{}'s landing L{} is before it", name, instruction.Landing);
             }

@@ -107,6 +107,10 @@ namespace bjit::lower
         // takes off the top, and how many it leaves there after.
         std::uint8_t Popped = 0;
         std::uint8_t Pushed = 0;
+        // Whether it may fault of its own, as a division does at a zero divisor or a
+        // quotient past its width: it may name a landing, as an access to the guest's
+        // memory must.
+        bool Faults = false;
 
         constexpr std::uint8_t widthOf(std::uint32_t operand, std::uint8_t width) const noexcept
         {

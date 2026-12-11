@@ -1,5 +1,7 @@
 #include "lower/Demand.hpp"
 
+#include "lower/Division.hpp"
+
 #include "lower/Form.hpp"
 
 #include <bjit/Memory.hpp>
@@ -588,6 +590,32 @@ namespace bjit::lower
             }
         }
 
+        // Of each division whose form divides, Form::Divides, the remainder of the same
+        // operands and the check of its quotient, Demand::Divided: each folded, the
+        // remainder given its value by the form, the check the host division's own fault.
+        void foldDivided(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::span<const bil::Operation> operations = source.Code.Operations;
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                if (!chosen[index]->Divides || demanded.Folded[index])
+                {
+                    continue;
+                }
+                const NarrowDivision division = narrowDivisionOf(source.Code, index);
+                if (!division.Found || division.Quotient != index)
+                {
+                    continue;
+                }
+                demanded.Divided[index] = { .Remainder = division.Remainder, .Check = division.Check };
+                if (division.Remainder != NoNarrow)
+                {
+                    demanded.Folded[division.Remainder] = true;
+                }
+                demanded.Folded[division.Check] = true;
+            }
+        }
+
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
         // access's folded address reading what it folds to, an operand its form takes
@@ -971,10 +999,11 @@ namespace bjit::lower
         Updates.assign(count, Update{});
         UpdateAt.assign(count, NoFold);
         Advanced.assign(count, { NoFold, NoFold });
+        Divided.assign(count, Division{});
         Unplanned = false;
     }
 
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged, bool advanced)
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged, bool advanced, bool divided)
     {
         const std::size_t count = source.Code.Operations.size();
         demanded.start(count, plain);
@@ -1040,6 +1069,10 @@ namespace bjit::lower
             if (advanced)
             {
                 foldAdvanced(source, chosen, demanded);
+            }
+            if (divided)
+            {
+                foldDivided(source, chosen, demanded);
             }
             foldLowBits(source, chosen, demanded);
             foldUnread(source, chosen, immediates, demanded);

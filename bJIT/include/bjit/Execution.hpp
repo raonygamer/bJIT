@@ -127,65 +127,65 @@ namespace bjit
     // LoweringOptimizations mask. Without one, lowered code is as right and slower: each
     // has under it what runs without it, for telling which of them a difference comes
     // from.
-    enum class LoweringOptimization : std::uint32_t
+    enum class LoweringOptimization : std::uint64_t
     {
         // The host's own instructions for the bIL operations it has forms of. Without it,
         // every operation is a call of its interpreter handler.
-        Forms = 1u << 0,
+        Forms = std::uint64_t{ 1 } << 0,
         // A condition read from the host's flags where they still hold it. Without it,
         // every condition is made a value in a register, and read from that.
-        Flags = 1u << 1,
+        Flags = std::uint64_t{ 1 } << 1,
         // A value its form leaves in the host's flags made in a register only where
         // something reads it from one. Without it, every such value has its register.
-        Demand = 1u << 2,
+        Demand = std::uint64_t{ 1 } << 2,
         // Instructions reordered where what orders them allows: what leaves a condition
         // in the host's flags right before what reads it, and a block's status flags
         // computed, in bIL, right before what reads them or may see them. Without it,
         // they stay in bIL's order.
-        Schedule = 1u << 3,
+        Schedule = std::uint64_t{ 1 } << 3,
         // The guest's general registers kept in the host's that are their homes through a
         // block, and stored to the context only where something reads them there.
         // Without it, each is in the context between a block's edges.
-        Homes = 1u << 4,
+        Homes = std::uint64_t{ 1 } << 4,
         // A block's values kept in the host's registers from one instruction to the
         // next, and stored to the frame only where a register is needed for another or
         // the block's ways meet. Without it, each is in the frame between instructions.
-        Registers = 1u << 5,
+        Registers = std::uint64_t{ 1 } << 5,
         // Guest state brought between the host's registers and the context only where
         // something needs it on the other side, and the host's control values loaded
         // only for a call that computes by them. Without it, every part is brought to
         // where the block has it as soon as it is elsewhere.
-        Transitions = 1u << 6,
+        Transitions = std::uint64_t{ 1 } << 6,
         // The bits of one byte of guest state that a block writes with nothing between
         // that may see them, the flags above all, written at once. Without it, each bit
         // is written where its operation is.
-        Writes = 1u << 7,
+        Writes = std::uint64_t{ 1 } << 7,
         // A value that ends in a guest register computed in the host's register that is
         // its home, where the home holds nothing needed meanwhile. Without it, every
         // value is computed in a temporary and copied to the home.
-        Targets = 1u << 8,
+        Targets = std::uint64_t{ 1 } << 8,
         // A block's value kept across a call of the host's functions in a register the
         // host's convention keeps. Without it, every value is in the frame across a call.
-        Kept = 1u << 9,
+        Kept = std::uint64_t{ 1 } << 9,
         // A constant taken as the immediate of the instruction that reads it, where the
         // host's instruction holds one. Without it, every constant is loaded into a
         // register and read from there.
-        Immediates = 1u << 10,
+        Immediates = std::uint64_t{ 1 } << 10,
         // A carry, an overflow or a comparison with zero read from the flags of the
         // instruction that computed the value it is of. Without it, each is computed by
         // instructions of its own.
-        Fused = 1u << 11,
+        Fused = std::uint64_t{ 1 } << 11,
         // The guest's status flags moved from the host's flags to a register and back
         // by LAHF and SAHF, with SETO and an addition for the overflow flag, where the
         // flags must be kept whole: a fraction of PUSHFQ's and POPFQ's time. Without
         // it, by PUSHFQ and POPFQ.
-        Status = 1u << 12,
+        Status = std::uint64_t{ 1 } << 12,
         // A guest call a call of the host's, and its return the host's return, which
         // the processor predicts: the return comes back to the code after the call,
         // where the translation goes on as the direct translator's does, the bIL block
         // after the call lowered too, its code right there. Without it, a call is a
         // linked jump, and a return finds its block as any computed address's is found.
-        Calls = 1u << 13,
+        Calls = std::uint64_t{ 1 } << 13,
         // A fault stops its thread with the guest's state as it is found: where the
         // status flags the context has are stale there, they become the host's flags as
         // the access found them, so no access needs the guest's own standing, nor the
@@ -196,99 +196,105 @@ namespace bjit
         // dead may hold another the block computes (Borrowed). Without it, an access has the
         // status standing in the host's flags, restored where needed, and every home the
         // guest's value there.
-        Found = 1u << 14,
+        Found = std::uint64_t{ 1 } << 14,
         // An access's address, a register plus constants or a register shifted left by
         // 1 to 3 bits plus constants, folded into its addressing, which wraps at 4 GB as
         // the guest's: one instruction. Not with based guest addressing, whose base is
         // the address's 64-bit part. Without it, the address is computed first.
-        Addresses = 1u << 15,
+        Addresses = std::uint64_t{ 1 } << 15,
         // Write marks as the direct translator makes them: none for stores through the
         // guest's stack pointer, as the stack is not tracked; stores at constants from
         // one value within a page marked once, after the last of them; and the map's
         // address, whose low half is the page shift, kept in the register the direct
         // translator keeps it in, or where the host keeps none, loaded once in a block.
         // Without it, every store marks, loading both.
-        Marks = 1u << 16,
+        Marks = std::uint64_t{ 1 } << 16,
         // Of Addresses: an addition of two values under the constants, one of them
         // shifted left by 1 to 3 bits or neither, folded too, [ebx+ecx*4+8] one memory
         // operand. Without it, the addition is computed first.
-        Indexed = 1u << 17,
+        Indexed = std::uint64_t{ 1 } << 17,
         // Of Addresses: a constant address below 2 GB, with the constants added to it,
         // the access's memory operand alone, no register holding it. Without it, the
         // address is a register's.
-        Absolute = 1u << 18,
+        Absolute = std::uint64_t{ 1 } << 18,
         // A frame on the host's stack only for a block that puts something in it: spill
         // slots, calls of handlers, exits as recorded; a value moved between the x87 and
         // another register goes through the thread's context. Without it, every block
         // makes one, and such a value goes through a slot of it.
-        Frames = 1u << 19,
+        Frames = std::uint64_t{ 1 } << 19,
         // An x87 entry computed with the top, the top dropped right after, the x87's
         // popping form: fmulp st(i), st0. Without it, the computation and fstp st0.
-        Popped = 1u << 20,
+        Popped = std::uint64_t{ 1 } << 20,
         // A fault's landing where guest state is at the access as at a linked exit: no
         // code of the block's, the fault handler having the thread go on at the stubs'
         // exit, which stores it, as a directly translated block's fault does. Without
         // it, each such landing is the block's own code that stores it.
-        Landings = 1u << 21,
+        Landings = std::uint64_t{ 1 } << 21,
         // A value in a home rather than a temporary, where the home's guest value is
         // needed by nothing over the value's life, nothing else names the home then, and
         // no value made then ends in it: the direct translator's scratch registers are
         // so the guest's own, whose instructions the host encodes shorter. Without it,
         // a value is in a home only where it ends there.
-        Borrowed = 1u << 22,
+        Borrowed = std::uint64_t{ 1 } << 22,
         // The guest's status flags left unspecified where a block leaves for code that
         // writes them all before it reads one, as the direct translator decides it there:
         // what computes them only for that way out is not translated, and the way out
         // keeps none. Each such block is invalidated with the code it was decided by.
         // Without it, every way out keeps the flags the block left.
-        ExitFlags = 1u << 23,
+        ExitFlags = std::uint64_t{ 1 } << 23,
         // A spilled value that one instruction made of a constant alone made again where
         // it is read, rather than stored and loaded: the constant is no slot's. Without
         // it, every spilled value is stored.
-        Remade = 1u << 24,
+        Remade = std::uint64_t{ 1 } << 24,
         // A copy between general registers of a value of 32 bits or fewer of those bits
         // alone, which the host encodes shorter, as the direct translator does: the
         // rest is zero either way. Without it, a copy is of the register whole.
-        Narrowed = 1u << 25,
+        Narrowed = std::uint64_t{ 1 } << 25,
         // Of Addresses: a store of an addition, a subtraction or a logical operation of
         // a load from the same address, all three of one guest instruction, which
         // nothing else reads, an instruction on the memory itself, as the guest's
         // DEC [EBP+0x10] is. Without it, the load, the operation and the store are each
         // their own.
-        Updates = 1u << 26,
+        Updates = std::uint64_t{ 1 } << 26,
         // Of Addresses: a load that an insert of it into a register's low bits takes as its
         // memory operand, as the guest's MOV CL, [EBP-0x19] is, where others read it too:
         // each reads the insert's low bits in its place, where its form reads only those.
         // Without it, such a load is its own, in a register of its own.
-        Merged = 1u << 27,
+        Merged = std::uint64_t{ 1 } << 27,
         // Of Immediates: a store of a constant another form has made a register of is of
         // that register, as the guest's MOV [EAX+0x08], EDX is, which mov to memory holds
         // in no bytes, and an immediate in as many as it stores. Without it, such a
         // constant is the store's immediate.
-        Reused = 1u << 28,
+        Reused = std::uint64_t{ 1 } << 28,
         // Of Forms: a form that reads, in place of its operands, values they are computed
         // from, as BTR, BTS and BTC read the number of the bit a shift of one clears, sets
         // or flips, and ucomisd the two floats whose comparisons the guest's flags are made
         // of, Form::ReadsInstead; what computes the operands, then read by none, is
         // folded. Without it, no such form is chosen.
-        Through = 1u << 29,
+        Through = std::uint64_t{ 1 } << 29,
         // A translation assumes the x87 stack's top and tags the thread has where it is
         // translated, where its first bIL block reads them as it is entered, and checks
         // them there: its pushes and pops are of fixed registers, and it stores the top and
         // tags it leaves as constants. Where they differ, the address is translated again
         // assuming nothing, for good. See docs/x87.md. Without it, the code computes them
         // as it runs.
-        Shape = 1u << 30,
+        Shape = std::uint64_t{ 1 } << 30,
         // Of Demand: the additions after a copy or a fill that advance its addresses past
         // it, as the guest's REP MOVS sets ESI and EDI, the registers the host's own
         // instruction leaves so, with no instruction of their own. Without it, each
         // addition is computed.
-        Advanced = 1u << 31,
+        Advanced = std::uint64_t{ 1 } << 31,
+        // Of Demand: a division of a dividend twice its divisor's width, as the guest's
+        // DIV and IDIV are lifted, that the host's own division of that width makes, its
+        // fault the guest's: the remainder of the same operands and the check that the
+        // quotient fits are folded into it, one division. Without it, the remainder
+        // divides again and the check is computed.
+        Divided = std::uint64_t{ 1 } << 32,
     };
 
-    using LoweringOptimizations = std::uint32_t;
+    using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 33) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

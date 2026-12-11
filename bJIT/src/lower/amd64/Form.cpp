@@ -1,5 +1,6 @@
 #include "lower/amd64/Form.hpp"
 
+#include "lower/Division.hpp"
 #include "lower/amd64/Host.hpp"
 #include "lower/amd64/Instruction.hpp"
 #include "memory/WriteWatch.hpp"
@@ -1903,13 +1904,20 @@ namespace bjit::lower::amd64
 
         // Whether the block sets the part whole after the operation at index, before
         // anything reads the part, leaves, or is a guest instruction a hook or a watch
-        // sees: its value there is no one's.
-        bool overwritten(const CoverSource& source, std::uint32_t index, const Home& part)
+        // sees: its value there is no one's. What the operation's form folds that leaves,
+        // a division's remainder and the check of its quotient, Demand::Divided, leaves by
+        // the form's own fault, and is passed.
+        bool overwritten(const CoverSource& source, std::uint32_t index, const Home& part, const Demand& wanted)
         {
             const std::span<const bil::Operation> operations = source.Code.Operations;
+            const Demand::Division folded = index < wanted.Divided.size() ? wanted.Divided[index] : Demand::Division{};
             for (std::size_t at = index + 1; at < operations.size(); at++)
             {
                 const bil::Operation& operation = operations[at];
+                if (at == folded.Remainder || at == folded.Check)
+                {
+                    continue;
+                }
                 if (operation.Source != operations[at - 1].Source)
                 {
                     const auto marker = std::ranges::find(source.Markers, operation.Source, &Marker::At);
@@ -1956,7 +1964,7 @@ namespace bjit::lower::amd64
                 {
                     continue;
                 }
-                if (target.Found && target.Held.Home[part] && overwritten(source, index, host.Homes[part]))
+                if (target.Found && target.Held.Home[part] && overwritten(source, index, host.Homes[part], target.Wanted))
                 {
                     target.Held.Slot[part] = false;
                     continue;
@@ -2013,6 +2021,67 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Signed ? Code::DivideSigned : Code::DivideUnsigned), width, { hostOperand(RemainderRegister, Access::ReadWrite), hostOperand(QuotientRegister, Access::ReadWrite), divisor }, index);
             const std::uint32_t result = define(source, index, target);
             target.Out.host(codeOf(Code::Mov), width, { virtualOperand(result, Access::Write), hostOperand(Remainder ? RemainderRegister : QuotientRegister, Access::Read) }, index);
+            settle(target.Out, source.Target, target.Edge, target.Held, index);
+        }
+
+        // Whether it is a narrow division's quotient or remainder, of the signedness, as
+        // lower/Division.hpp has one.
+        template <bool Signed>
+        bool dividesNarrow(const CoverSource& source, std::uint32_t index)
+        {
+            const NarrowDivision division = narrowDivisionOf(source.Code, index);
+            return division.Found && division.Signed == Signed;
+        }
+
+        // Of Form::ReadsInstead: the dividend's high and low halves and the divisor.
+        std::uint32_t narrowInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            const NarrowDivision division = narrowDivisionOf(source.Code, index);
+            values = { division.High, division.Low, division.Divisor };
+            return 3;
+        }
+
+        // div or idiv of the divisor's width, of the dividend's halves in RDX and RAX:
+        // where the guest's DIV or IDIV faults, at a zero divisor or a quotient past that
+        // width, the host's does, the fault the access landings take. The quotient or the
+        // remainder, extended to the operation's type; with Demand::Divided, the other
+        // too, the remainder's to its operation, and the check of the quotient is the
+        // fault's own.
+        template <bool Signed, bool Remainder>
+        void expandNarrowDivision(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const NarrowDivision division = narrowDivisionOf(source.Code, index);
+            const auto width = static_cast<std::uint8_t>(division.Width);
+            freeHomes(source, target, { QuotientRegister, RemainderRegister }, index);
+            // Moved whole: a narrower write would keep the registers' other bits, which a
+            // division of 16 bits does not read.
+            const std::uint8_t moved = std::max(width, HalfWidth);
+            target.Out.host(codeOf(Code::Mov), moved, { hostOperand(QuotientRegister, Access::Write), virtualOperand(target.RegisterOf[division.Low], Access::Read) }, index);
+            target.Out.host(codeOf(Code::Mov), moved, { hostOperand(RemainderRegister, Access::Write), virtualOperand(target.RegisterOf[division.High], Access::Read) }, index);
+            target.Out.host(codeOf(Signed ? Code::DivideSigned : Code::DivideUnsigned), width, { hostOperand(RemainderRegister, Access::ReadWrite), hostOperand(QuotientRegister, Access::ReadWrite), virtualOperand(target.RegisterOf[division.Divisor], Access::Read) }, index, landingOf(target));
+            // The value in the register, of width bits, extended to the operation's type.
+            const auto give = [&](std::uint32_t operation, HostRegister from)
+            {
+                const std::uint32_t result = define(source, operation, target);
+                Code extension = Code::Mov;
+                if (Signed)
+                {
+                    extension = width == HalfWidth ? Code::MovSignExtendHalf : Code::MovSignExtend;
+                }
+                else if (width < HalfWidth)
+                {
+                    extension = Code::MovZeroExtend;
+                }
+                target.Out.host(codeOf(extension), width, { virtualOperand(result, Access::Write), hostOperand(from, Access::Read) }, index);
+            };
+            give(index, Remainder ? RemainderRegister : QuotientRegister);
+            if constexpr (!Remainder)
+            {
+                if (const std::uint32_t remainder = target.Wanted.Divided[index].Remainder; remainder != Demand::NoFold)
+                {
+                    give(remainder, RemainderRegister);
+                }
+            }
             settle(target.Out, source.Target, target.Edge, target.Held, index);
         }
 
@@ -4087,10 +4156,23 @@ namespace bjit::lower::amd64
         constexpr Form JumpFormTable[] = { LinkedJumpForm };
         constexpr Form BranchFormTable[] = { { "test, je, linked exits", FourInstructions, &matchesExit, &expandBranch, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitIfFormTable[] = { { "test, je, linked exit", ThreeInstructions, &matchesExit, &expandExitIf, ConditionRead, ConditionLeft::None } };
-        constexpr Form DivUnsignedFormTable[] = { { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, false> } };
-        constexpr Form DivSignedFormTable[] = { { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, false> } };
-        constexpr Form RemUnsignedFormTable[] = { { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, true> } };
-        constexpr Form RemSignedFormTable[] = { { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, true> } };
+        // A narrow division first, the guest's DIV and IDIV as the lifter makes them.
+        constexpr Form DivUnsignedFormTable[] = {
+            { .Name = "div of halves", .Cost = FourInstructions, .Matches = &dividesNarrow<false>, .Expand = &expandNarrowDivision<false, false>, .ReadsInstead = &narrowInstead, .Divides = true },
+            { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, false> },
+        };
+        constexpr Form DivSignedFormTable[] = {
+            { .Name = "idiv of halves", .Cost = FourInstructions, .Matches = &dividesNarrow<true>, .Expand = &expandNarrowDivision<true, false>, .ReadsInstead = &narrowInstead, .Divides = true },
+            { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, false> },
+        };
+        constexpr Form RemUnsignedFormTable[] = {
+            { .Name = "div of halves", .Cost = FourInstructions, .Matches = &dividesNarrow<false>, .Expand = &expandNarrowDivision<false, true>, .ReadsInstead = &narrowInstead },
+            { "test, div", SevenInstructions, &dividesWhole<false>, &expandDivide<false, true> },
+        };
+        constexpr Form RemSignedFormTable[] = {
+            { .Name = "idiv of halves", .Cost = FourInstructions, .Matches = &dividesNarrow<true>, .Expand = &expandNarrowDivision<true, true>, .ReadsInstead = &narrowInstead },
+            { "test, cmp, neg, idiv", ThirteenInstructions, &dividesWhole<true>, &expandDivide<true, true> },
+        };
         constexpr Form FaultIfFormTable[] = { { "test, je, stop", ThreeInstructions, &matchesExit, &expandFaultIf, ConditionRead, ConditionLeft::None } };
         constexpr Form ExitFormTable[] = { DispatchedExitForm };
         constexpr Form StopFormTable[] = { StopForm };

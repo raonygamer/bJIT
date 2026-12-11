@@ -769,6 +769,22 @@ RSI's and RDI's values after it (`advanced`, Demand::Advanced): copies of the re
 which allocation has be them, so that the guest's ESI and EDI are where the run left them
 and nothing computes them again.
 
+**Division.** The lifter has DIV and IDIV of 16 and 32 bits divide a dividend twice the
+divisor's width, `or(shl(zext(EDX), w), zext(EAX))` by the divisor extended, then check
+that the quotient fits in w bits: a fault after both where its low bits extended are not
+it. bIL keeps that whole, and a division of twice the width has no #DE of its own past
+a zero divisor and the least value by -1. Where the block has that shape, a division and
+its remainder of the same operands, the check after them and nothing between with an
+effect, the host's own division of w bits is the guest's, its fault included: `div` or
+`idiv` of EDX:EAX or DX:AX, whose #DE, at a zero divisor or a quotient past w bits, goes
+to a landing as a faulting access does (`HostInstruction::Faults`), the thread stopped
+with `FaultKind::Arithmetic` at the instruction (lower/Division.hpp). The form reads the
+halves and the divisor, or a constant divisor that is such an extension, in place of the
+operands (`through`). With `divided` (Demand::Divided), the remainder takes RDX's value
+from the same division and the check is folded, its fault the division's; EAX and EDX,
+which the instruction overwrites, stay unstored before it as REP MOVS's registers do.
+Without it, the remainder divides again and the check is computed, as right.
+
 ## Host calls and hooks
 
 A host call is an instruction with a clobber mask: allocation saves only live values in
