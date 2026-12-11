@@ -148,6 +148,9 @@ namespace bjit
         // Clears what translated code left pending, for the loop to go on at EIP.
         std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
+        // A translation that assumes nothing in place of old, whose assumptions the context
+        // does not hold where it is entered; see Translator::lower.
+        Result<const TranslatedBlock*> translateUnassumed(const TranslatedBlock& old);
         Result<const TranslatedBlock*> blockAt(Address address, bool bypass);
         // Interpreted: runs what is bound at address, its hooks and its block, with recovery
         // armed around the block. Returns whether the thread goes on.

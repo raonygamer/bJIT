@@ -1,5 +1,6 @@
 #include "translate/Translator.hpp"
 
+#include "bil/Flags.hpp"
 #include "bil/Printer.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
@@ -1852,16 +1853,32 @@ namespace bjit
             return Outcome::Continue;
         }
 
+        // Where the check of what a translation assumes finds it otherwise: on to the
+        // dispatcher at entry, as a dispatched exit, the guest's state as the translation
+        // was entered with it, its status flags in the host's, which the exit stub stores.
+        void emitAssumptionMismatch(x86::Assembler& assembler, Address entry, const Label& mismatch, void* exitStatusStub)
+        {
+            assembler.bind(mismatch);
+            assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
+            assembler.jmp(imm(exitStatusStub));
+        }
+
         // The code before the block's own, IndirectEntrySize bytes long: the indirect entry,
         // which falls through to the block's code where R14D is entry, after the code that
         // leaves through the context's IndirectMiss where it is not. Returns the entry's
         // offset, or nothing where they do not fit, which no encoding should make. Where the
         // flags the block is entered with matter, the check leaves them as they are, at the
         // cost of a taken branch and of borrowing RCX meanwhile, in R13; elsewhere it
-        // compares. Bytes not run are INT3.
-        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags)
+        // compares, and leaves room before the miss for where the check of what the
+        // translation assumes finds it otherwise, which it puts there where mismatch is
+        // given, see emitAssumptionMismatch. Bytes not run are INT3.
+        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags, const Label* mismatch = nullptr, void* exitStatusStub = nullptr)
         {
             const std::size_t start = assembler.offset();
+            if (mismatch != nullptr && !keepFlags)
+            {
+                emitAssumptionMismatch(assembler, entry, *mismatch, exitStatusStub);
+            }
             const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
             const auto padTo = [&](std::size_t offset)
             {
@@ -1923,6 +1940,58 @@ namespace bjit
                 return std::nullopt;
             }
             return check;
+        }
+
+        // The check of what a translation assumes the context holds where it is entered,
+        // one or two values, at its start: falls through where it holds them, and goes to
+        // mismatch where not, RCX as it was. Where the flags the block is entered with
+        // matter, it leaves them as they are, as the indirect entry does: LEA takes off
+        // what is assumed from the value, or of two, from the first added to eight times
+        // the second, the first being less than eight, in RCX, borrowed meanwhile in R13,
+        // which is zero only where they are as assumed; and JRCXZ takes it. Elsewhere it
+        // compares each.
+        std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, bool keepFlags, const Label& mismatch)
+        {
+            if (assumed.empty() || assumed.size() > 2 || (assumed.size() == 2 && assumed[0].Value >= 8))
+            {
+                return std::format("{} assumptions, the first {}, which the check does not take", assumed.size(), assumed.empty() ? 0 : assumed[0].Value);
+            }
+            const auto field = [](const EntryAssumption& assumption)
+            {
+                return x86::ptr(s_Context, static_cast<std::int32_t>(assumption.Offset), assumption.Size);
+            };
+            if (!keepFlags)
+            {
+                for (const EntryAssumption& assumption : assumed)
+                {
+                    assembler.cmp(field(assumption), static_cast<std::int32_t>(assumption.Value));
+                    assembler.jne(mismatch);
+                }
+                return std::nullopt;
+            }
+            const auto load = [&](const x86::Gp& to, const EntryAssumption& assumption)
+            {
+                assumption.Size == 1 ? assembler.movzx(to, field(assumption)) : assembler.mov(to, field(assumption));
+            };
+            assembler.mov(x86::r13, x86::rcx);
+            load(x86::ecx, assumed[0]);
+            if (assumed.size() == 1)
+            {
+                assembler.lea(x86::ecx, x86::ptr(x86::rcx, -static_cast<std::int32_t>(assumed[0].Value)));
+            }
+            else
+            {
+                load(x86::r14d, assumed[1]);
+                const auto sum = static_cast<std::int64_t>(assumed[0].Value) + static_cast<std::int64_t>(assumed[1].Value) * 8;
+                assembler.lea(x86::ecx, x86::ptr(x86::rcx, x86::r14, 3, static_cast<std::int32_t>(-sum)));
+            }
+            Label held = assembler.new_label();
+            assembler.short_().jecxz(x86::rcx, held);
+            assembler.mov(x86::rcx, x86::r13);
+            assembler.jmp(mismatch);
+            assembler.bind(held);
+            assembler.mov(x86::rcx, x86::r13);
+            return std::nullopt;
         }
 
         // The block's instructions, decoded, reused by each thread's translations.
@@ -2120,7 +2189,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey, std::optional<StackShape> shape) const
     {
         if (!bypass && m_Bindings.contains(entry))
         {
@@ -2160,6 +2229,23 @@ namespace bjit
             }
         };
 
+        // The stack's shape assumed where the first segment is entered: a later one is
+        // entered with what its call left. Not where the dispatcher has the thread go to a
+        // bound address's own code, which a check that leaves for it would not find again;
+        // nor without a stub that stores the status flags, which only lowered code has.
+        if ((m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Shape)) == 0 || bypass || m_ExitStatusStub == nullptr)
+        {
+            shape.reset();
+        }
+        else if (shape)
+        {
+            const std::scoped_lock locked(m_UnassumedLock);
+            if (m_Unassumed.contains(entry))
+            {
+                shape.reset();
+            }
+        }
+
         std::deque<Segment> segments;
         const bool continues = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Calls)) != 0;
         const bool dumped = dumping();
@@ -2187,7 +2273,7 @@ namespace bjit
             };
             // With the operations from the stack's top expanded, for the passes to follow
             // what they are made of.
-            auto lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded);
+            auto lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded, first == 0 ? shape : std::nullopt);
             if (!lifted)
             {
                 return std::unexpected(std::move(lifted.error()));
@@ -2297,10 +2383,20 @@ namespace bjit
         x86::Assembler assembler(&code);
         // The check leaves the flags as they are where code entered here may read them
         // before it writes them, as the direct translator's does.
-        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(instructions));
+        const bool flagsLive = flagsLiveAtEntry(instructions);
+        std::vector<EntryAssumption>& assumed = segments.front().Lifted.Assumed;
+        Label mismatch = assembler.new_label();
+        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLive, assumed.empty() ? nullptr : &mismatch, m_ExitStatusStub);
         if (!check)
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
+        }
+        if (!assumed.empty())
+        {
+            if (const std::optional<std::string> problem = emitAssumptionCheck(assembler, assumed, flagsLive, mismatch))
+            {
+                return fail(ErrorCode::Unsupported, std::format("cannot check what the block at {:#x} assumes: {}", entry, *problem));
+            }
         }
         std::vector<lower::amd64::EncodedSegment> encoded;
         encoded.reserve(segments.size());
@@ -2339,6 +2435,11 @@ namespace bjit
             m_Log.print(LogCategory::Lowering, "{} 0x{:08X}: failed{}: {}", failure->Stage, entry, operation, failure->Reason);
             return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: {}{}: {}", entry, failure->Stage, operation, failure->Reason));
         }
+        // Where the indirect entry has no room for it, after the code.
+        if (!assumed.empty() && flagsLive)
+        {
+            emitAssumptionMismatch(assembler, entry, mismatch, m_ExitStatusStub);
+        }
         if (errors.Failed)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot encode the lowering of {:#x}: {}", entry, errors.Message));
@@ -2356,7 +2457,7 @@ namespace bjit
         {
             vendor = vendor || segment.Lowering->Vendor;
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = std::move(decided), .Vendor = vendor };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = std::move(decided), .Vendor = vendor, .Assumed = std::move(assumed) };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;

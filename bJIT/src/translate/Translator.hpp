@@ -18,9 +18,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace bjit
@@ -50,6 +52,14 @@ namespace bjit
         std::optional<magnum::EntryCounter> Counter;
         // The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;
+    };
+
+    // The x87 stack's shape where a block is entered: the register at its top and the bits
+    // of those that hold a value, as ThreadContext's FPUTop and FPUTags. See docs/x87.md.
+    struct StackShape
+    {
+        std::uint32_t Top = 0;
+        std::uint8_t Tags = 0;
     };
 
     // Translates blocks of the guest's i386 code into the host's code with i386 semantics:
@@ -88,7 +98,16 @@ namespace bjit
         // lowering fails on fails here: nothing translates it in another way. Unsupported
         // where the host has no lowering; see lowers. Where survey is given, it has what
         // the lowering made of the block, as far as it got; see Recompiler::survey.
-        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr) const;
+        //
+        // With LoweringOptimization::Shape, where shape is given and bypass is not, the
+        // translation assumes the x87 stack has that shape where it is entered, in
+        // TranslatedBlock::Assumed, and checks it there: where it differs, it leaves for the
+        // dispatcher at entry, having run nothing, for it to put a translation that
+        // assumes nothing in its place. See docs/x87.md.
+        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr, std::optional<StackShape> shape = std::nullopt) const;
+
+        // That lower assumes no stack shape at entry from now on. Whether it did until now.
+        bool unassume(Address entry) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
@@ -191,6 +210,8 @@ namespace bjit
             // whose instructions write the flags before they read them,
             // LoweringOptimization::ExitFlags.
             std::vector<std::pair<Address, Address>> Decided;
+            // What the block assumes the context holds where it is entered.
+            std::vector<EntryAssumption> Assumed;
         };
 
         // Decodes the block at entry into decoded and lifts it, the rules' bIL in place of
@@ -203,7 +224,9 @@ namespace bjit
         // decoded them: up to the first that ends a bIL block. With
         // LoweringOptimization::ExitFlags, its status flags are unspecified at its end where
         // every way it leaves by goes on at code that writes them before it reads them.
-        Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const;
+        // Where shape is given, the block's reads of the stack's top and tags where it is
+        // entered are of that shape, as magnum::assumeEntryState makes them.
+        Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<StackShape> shape = std::nullopt) const;
 
         // Before lifted's terminator, its status flags unspecified, where every way it
         // leaves by goes on at code that writes them before it reads them; and that code
@@ -255,5 +278,8 @@ namespace bjit
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;
         std::atomic<TranslationDump*> m_Dump = nullptr;
+        // The entries whose translations assume no stack shape: see unassume.
+        mutable std::mutex m_UnassumedLock;
+        mutable std::unordered_set<Address> m_Unassumed;
     };
 }

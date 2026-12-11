@@ -1001,6 +1001,39 @@ namespace bjit::tests
             }, { 0x3ef57744, 0x3f60a940, 0x3f60a940, 0x3ef57744, 0x3f800000, 0x3f0bda7b, 0x3fb3ec43, 0x3f4ae00d, 0x3ed413cd, 0x3fc00000, 0xbfe00000, 0x00003800, 0x3f800000, 0x3f800000, 0xc0000000 });
         });
 
+        const TestCase s_X87ShapeAssumed("a function entered with another x87 stack shape than its translation assumed runs as the i386 does, with the flags it was entered with", []
+        {
+            expect("x87 shape", join({ bits(2.0), bits(3.0) }), [](A& a)
+            {
+                asmjit::Label function = a.new_label();
+                asmjit::Label over = a.new_label();
+                a.jmp(over);
+                // Reads the carry before it writes a flag, and ST(1).
+                a.bind(function);
+                a.setc(x86::cl);
+                a.fld1();
+                a.faddp(x86::st1);
+                a.ret();
+                a.bind(over);
+                a.fldz();
+                a.stc();
+                a.call(function);
+                a.movzx(x86::eax, x86::cl);
+                a.mov(out(6), x86::eax);
+                a.fstp(out(0, 8));
+                // Two deeper: its block, translated where the stack held one, is entered
+                // where it holds two.
+                a.fld(in(0, 8));
+                a.fld(in(2, 8));
+                a.stc();
+                a.call(function);
+                a.movzx(x86::eax, x86::cl);
+                a.mov(out(7), x86::eax);
+                a.fstp(out(2, 8));
+                a.fstp(out(4, 8));
+            }, { 0x00000000, 0x3FF00000, 0x00000000, 0x40100000, 0x00000000, 0x40000000, 1, 1 });
+        });
+
         const TestCase s_X87Memory("x87 extended loads and stores, and FNSTENV, FNSAVE and FRSTOR, keep the i386's formats", []
         {
             expect("x87 memory", join({ { 0, 0xC0000000, 0x3FFF }, bits(0.1), bits(-3.0) }), [](A& a)

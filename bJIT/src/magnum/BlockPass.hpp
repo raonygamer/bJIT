@@ -23,7 +23,8 @@ namespace bjit::magnum
 
     // A getstate after a setstate or a getstate of its slot is the value seen there, up to a
     // barrier, a setstateat of its array at an index that is not constant, or a call; a
-    // getstateat or setstateat at a constant index is a getstate or setstate of its slot.
+    // getstateat or setstateat at a constant index, or one bil::indexOf finds computed from
+    // a constant, is a getstate or setstate of its slot.
     // A getstateat after a setstateat or getstateat of its array at an index of the same
     // form, as bil::indexOf gives it, is that value, up to a write the index may name: one
     // of another base, a setstate of a slot of the array, a barrier, or a call. What
@@ -61,6 +62,17 @@ namespace bjit::magnum
     // Removes operations whose value is unused and that do nothing else, and numbers the rest
     // again in order.
     void eliminateDeadOperations(bil::Block& block);
+
+    // The block entered with value in slot, as whoever runs it checks where it is entered:
+    // the getstates of slot that read what the block was entered with are that constant,
+    // up to a setstate of slot, an operation that writes slots it does not name, or a
+    // barrier. Whether it found any.
+    bool assumeEntryState(bil::Block& block, std::uint32_t slot, std::uint64_t value);
+
+    // The block entered with value in slot, as for assumeEntryState: the setstates of slot
+    // that store the constant it holds there are removed, up to an operation that writes
+    // slots it does not name, or a barrier.
+    void eliminateUnchangedState(bil::Block& block, std::uint32_t slot, std::uint64_t value);
 
     // Whether the block has an operation from a stack's top.
     bool hasStackOperations(const bil::Block& block);

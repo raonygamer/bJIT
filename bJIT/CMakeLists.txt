@@ -68,6 +68,7 @@ set(BJIT_SOURCES
     src/magnum/BlockPass.cpp
     src/magnum/DeadOperationElimination.cpp
     src/magnum/DeadStateElimination.cpp
+    src/magnum/EntryAssumption.cpp
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/MemoryForwarding.cpp

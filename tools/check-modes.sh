@@ -14,8 +14,8 @@
 #   plain-registers                modes, so that a stage's switches go together: generic is
 #   plain-writes                   without forms; conditions without flags, demand,
 #                                  immediates, fused, schedule, status and reused; boundary
-#                                  without homes, transitions, calls, found, landings and
-#                                  exitflags; registers without registers, frames, popped,
+#                                  without homes, transitions, calls, found, landings,
+#                                  exitflags and shape; registers without registers, frames, popped,
 #                                  addresses, indexed, absolute, updates, merged and
 #                                  through; writes
 #                                  without writes, targets, kept, marks, borrowed, remade and
@@ -58,7 +58,7 @@ declare -A modes=(
     [lowered-based]="--lowered --based"
     [generic]="--lowered --without=forms --coherence"
     [plain-conditions]="--lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --without=reused --coherence"
-    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --coherence"
+    [plain-boundary]="--lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --without=shape --coherence"
     [plain-registers]="--lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --coherence"
     [plain-writes]="--lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --without=narrowed --coherence"
     [expanded]="--lowered --expand-all --coherence"

@@ -272,11 +272,18 @@ namespace bjit
         // of, Form::ReadsInstead; what computes the operands, then read by none, is
         // folded. Without it, no such form is chosen.
         Through = 1u << 29,
+        // A translation assumes the x87 stack's top and tags the thread has where it is
+        // translated, where its first bIL block reads them as it is entered, and checks
+        // them there: its pushes and pops are of fixed registers, and it stores the top and
+        // tags it leaves as constants. Where they differ, the address is translated again
+        // assuming nothing, for good. See docs/x87.md. Without it, the code computes them
+        // as it runs.
+        Shape = 1u << 30,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <format>
 #include <span>
+#include <utility>
 #include <vector>
 
 // What translation does whatever the host: decoding blocks and following the flags through
@@ -315,7 +316,7 @@ namespace bjit
         lifted.Decided = std::move(decided);
     }
 
-    Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const
+    Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack, std::optional<StackShape> shape) const
     {
         Throughput::Stages stages(TranslationStage::Lift);
         LiftedBlock lifted{ .Code = { .Layout = &lift::guestLayout(), .Start = entry, .Operations = {} }, .Prepared = {}, .Unoptimized = {}, .InstructionCount = 0, .LiftedOperationCount = 0, .Decided = {} };
@@ -354,7 +355,38 @@ namespace bjit
             lifted.Unoptimized = block;
         }
         stages.next(TranslationStage::Optimize);
+        // The slots of what lifted.Assumed has, in its order.
+        std::vector<std::uint32_t> assumedSlots;
+        if (shape)
+        {
+            // The stack's operations as the reads of its top and tags they are made of,
+            // which then read the shape assumed.
+            if (stack == magnum::StackOperations::Expanded)
+            {
+                magnum::expandStackOperations(block);
+            }
+            const bil::StateLayout& layout = *block.Layout;
+            for (const auto [slot, value] : { std::pair{ lift::slots::FPUTop, shape->Top }, std::pair{ lift::slots::FPUTags, std::uint32_t{ shape->Tags } } })
+            {
+                if (magnum::assumeEntryState(block, slot, value))
+                {
+                    const bil::Slot& assumed = layout.slot(slot);
+                    lifted.Assumed.push_back({ .Offset = assumed.Home.Offset, .Size = static_cast<std::uint8_t>(bil::bitWidth(assumed.DataType) / 8), .Value = value });
+                    assumedSlots.push_back(slot);
+                }
+            }
+        }
         magnum::optimize(block, stack);
+        if (!assumedSlots.empty())
+        {
+            // What the block leaves of what it assumed where it was entered is the
+            // context's already.
+            for (std::size_t i = 0; i < assumedSlots.size(); i++)
+            {
+                magnum::eliminateUnchangedState(block, assumedSlots[i], lifted.Assumed[i].Value);
+            }
+            magnum::eliminateDeadOperations(block);
+        }
         stages.next(TranslationStage::Prepare);
         auto prepared = bil::Interpreter::prepare(block);
         stages.stop();
@@ -366,6 +398,12 @@ namespace bjit
         m_Log.print(LogCategory::Translation, "lifted 0x{:08X}: {} instructions, {} operations", entry, lifted.InstructionCount, lifted.LiftedOperationCount);
         m_Log.print(LogCategory::Optimization, "0x{:08X}: {} operations, {} after", entry, lifted.LiftedOperationCount, block.Operations.size());
         return lifted;
+    }
+
+    bool Translator::unassume(Address entry) const
+    {
+        const std::scoped_lock locked(m_UnassumedLock);
+        return m_Unassumed.insert(entry).second;
     }
 
     Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass, bil::Block* kept) const

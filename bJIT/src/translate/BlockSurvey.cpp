@@ -88,7 +88,8 @@ namespace bjit
         survey.Successors = successorsOf(kept);
 
         TranslationThroughput before = translationThroughput();
-        auto lowered = translator.lower(entry, false, &survey.Lowered);
+        // Assuming the stack empty where the block is entered, as a thread starts.
+        auto lowered = translator.lower(entry, false, &survey.Lowered, StackShape{});
         survey.Lowered.Time = since(before);
         if (!lowered || !*lowered)
         {

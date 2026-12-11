@@ -5,6 +5,7 @@
 #include <bjit/Magnum.hpp>
 
 #include <algorithm>
+#include <array>
 #include <csetjmp>
 #include <cstring>
 #include <format>
@@ -596,11 +597,46 @@ namespace bjit
         return 0;
     }
 
+    Result<const TranslatedBlock*> Dispatcher::translateUnassumed(const TranslatedBlock& old)
+    {
+        static_cast<void>(m_Environment.BlockTranslator.unassume(old.Entry));
+        auto translated = m_Environment.BlockTranslator.lower(old.Entry, old.Bypass);
+        if (!translated)
+        {
+            return std::unexpected(std::move(translated.error()));
+        }
+        if (!*translated)
+        {
+            return nullptr;
+        }
+        const std::uintptr_t hostStart = (*translated)->HostStart;
+        const TranslatedBlock* replacing = m_Environment.Cache.replace(old, std::move(**translated), m_Environment.Watches);
+        if (!replacing)
+        {
+            // Replaced by another thread, or dropped: the cache has what goes on.
+            m_Environment.BlockTranslator.discard(hostStart);
+            return blockAt(old.Entry, old.Bypass);
+        }
+        const std::array<const TranslatedBlock*, 1> replaced{ &old };
+        m_Environment.Links.forget(replaced);
+        m_Environment.Diagnostics.print(LogCategory::Translation, "unassumed 0x{:08X}: stack top {}, tags {:#04x}", old.Entry, m_Context->FPUTop, m_Context->FPUTags);
+        return replacing;
+    }
+
     Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass)
     {
         if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
         {
-            return cached;
+            // One that assumes what the context does not hold would leave at its entry, as
+            // where a jump linked to it enters it.
+            const auto* bytes = reinterpret_cast<const std::byte*>(m_Context);
+            const bool holds = std::ranges::all_of(cached->Assumed, [&](const EntryAssumption& assumption)
+            {
+                std::uint32_t value = 0;
+                std::memcpy(&value, bytes + assumption.Offset, assumption.Size);
+                return value == assumption.Value;
+            });
+            return holds ? cached : translateUnassumed(*cached);
         }
         TranslationOptions options;
         options.Bypass = bypass;
@@ -623,7 +659,10 @@ namespace bjit
         case magnum::Mode::Off:
             break;
         }
-        auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass) : m_Environment.BlockTranslator.translate(address, options);
+        // Lowered, the stack's shape as the thread has it, which a block that assumes it
+        // checks where it is entered.
+        const StackShape shape{ .Top = m_Context->FPUTop, .Tags = m_Context->FPUTags };
+        auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass, nullptr, shape) : m_Environment.BlockTranslator.translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));

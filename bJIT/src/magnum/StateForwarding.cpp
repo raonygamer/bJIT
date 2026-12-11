@@ -39,16 +39,33 @@ namespace bjit::magnum
         }
 
         // A getstateat or setstateat at a constant index, as the getstate or setstate of
-        // the slot it indexes; setstateat's value becomes its only operand.
+        // the slot it indexes; setstateat's value becomes its only operand. Into an array
+        // whose length is a power of two, an index computed from a constant by the adds,
+        // subtracts and masks bil::indexOf follows is one, as a stack's are where its top
+        // is.
         void resolveIndex(Operation& operation, const bil::Block& block)
         {
+            const bil::SlotArray* array = block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
             const Operation& index = block.Operations[operation.Operands[0]];
-            if (index.Code != Opcode::Const)
+            std::uint32_t at = 0;
+            if (index.Code == Opcode::Const)
+            {
+                at = static_cast<std::uint32_t>(index.Immediate) % array->Length;
+            }
+            else if (std::has_single_bit(array->Length))
+            {
+                const bil::Offset form = bil::indexOf(block, operation.Operands[0], array->Length);
+                if (form.Base != bil::Offset::Absolute)
+                {
+                    return;
+                }
+                at = form.Constant;
+            }
+            else
             {
                 return;
             }
-            const bil::SlotArray* array = block.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
-            const std::uint32_t slot = array->First + static_cast<std::uint32_t>(index.Immediate) % array->Length;
+            const std::uint32_t slot = array->First + at;
             if (operation.Code == Opcode::GetStateAt)
             {
                 operation = { .Code = Opcode::GetState, .DataType = operation.DataType, .Operands = {}, .Immediate = slot, .Auxiliary = 0, .Source = operation.Source };

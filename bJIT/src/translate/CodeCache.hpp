@@ -91,6 +91,15 @@ namespace bjit
 
     // The translation of one block of guest code, entered at its first instruction: host
     // code, or where guest code is interpreted, bIL, without host code.
+    // A value a lowered translation assumes a part of the context holds where it is
+    // entered, which its entry checks: Size bytes at Offset.
+    struct EntryAssumption
+    {
+        std::uint32_t Offset = 0;
+        std::uint8_t Size = 0;
+        std::uint32_t Value = 0;
+    };
+
     struct TranslatedBlock
     {
         Address Entry;
@@ -133,6 +142,9 @@ namespace bjit
         // host's whose result is the vendor's in its last bits, Form::Vendor: the
         // coherence check counts what differs in it apart.
         bool Vendor = false;
+        // Where it is lowered, what it assumes the context holds where it is entered, which
+        // its entry checks; see Translator::lower.
+        std::vector<EntryAssumption> Assumed;
     };
 
     // What the host code at a program counter is to the fault handler: the guest
