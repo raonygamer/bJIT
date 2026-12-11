@@ -1107,13 +1107,18 @@ namespace bjit::lower
                     {
                         return std::format("v{} is read, and is nowhere", reg);
                     }
-                    // The call takes it from its slot: one made again is made there first.
+                    // The call takes it from its slot: one made again is made there first,
+                    // in a register it leaves again before the call, which may change it:
+                    // the homes the call changes were vacated before this.
                     if (isMade(reg) && !m_Slotted[reg] && m_Places[reg].In == Holder::None)
                     {
                         if (Problem problem = own(reg, true))
                         {
                             return problem;
                         }
+                        store(reg, true);
+                        release(reg);
+                        continue;
                     }
                     store(reg, true);
                 }
