@@ -1,5 +1,6 @@
 #include "translate/aarch64/BlockBuilder.hpp"
 
+#include "translate/X87Helper.hpp"
 #include "translate/aarch64/Flags.hpp"
 
 #include <algorithm>
@@ -10,351 +11,19 @@
 #include <limits>
 #include <numbers>
 
-// x87: its registers are the context's DoubleFPR, ST(i) being DoubleFPR[(FPUTop + i) % 8], and
-// its status word's C0 to C3 the context's FPUStatus. The control word's precision control is
-// not followed, everything being computed in double precision; its rounding control is, where
-// it gives integers, by FRNDINT and FIST. Exceptions are masked. Tags are not kept: no
-// register is ever empty. What aarch64 has no instruction for, and the 80-bit formats, are host
-// functions on the context.
+// x87, as translate/X87Helper.hpp keeps it: ST(i) in DoubleFPR, binary64s. The control
+// word's precision control is followed where it is 24 bits, rounding the significand in its
+// integer bits; its rounding control where it gives integers, by FRNDINT and FIST.
+// Exceptions are masked. What aarch64 has no instruction for, and the 80-bit formats, are
+// the host functions there.
 //
 // Nothing here touches NZCV but FCOMI and the others that write EFLAGS, as the guest's flags
 // may be live across the rest.
 namespace bjit::aarch64translation
 {
     using namespace aarch64regs;
+    using namespace x87helpers;
     using a64::Vec;
-
-    namespace
-    {
-        constexpr std::uint16_t C0 = 0x0100;
-        constexpr std::uint16_t C1 = 0x0200;
-        constexpr std::uint16_t C2 = 0x0400;
-        constexpr std::uint16_t C3 = 0x4000;
-        constexpr std::uint16_t ConditionBits = C0 | C1 | C2 | C3;
-        constexpr std::uint16_t InitialControl = 0x037F;
-        // ST(i) is written at TOP plus i; TOP is the status word's bits 11 to 13.
-        constexpr std::uint32_t TopShift = 11;
-
-        double& st(ThreadContext& context, std::uint32_t i)
-        {
-            return context.DoubleFPR[(context.FPUTop + i) & 7];
-        }
-
-        void push(ThreadContext& context, double value)
-        {
-            context.FPUTop = (context.FPUTop - 1) & 7;
-            st(context, 0) = value;
-        }
-
-        void pop(ThreadContext& context)
-        {
-            context.FPUTop = (context.FPUTop + 1) & 7;
-        }
-
-        void setConditions(ThreadContext& context, std::uint16_t bits)
-        {
-            context.FPUStatus = static_cast<std::uint16_t>((context.FPUStatus & ~ConditionBits) | bits);
-        }
-
-        double fromExtended(const std::uint8_t* memory)
-        {
-            std::uint64_t mantissa;
-            std::uint16_t top;
-            std::memcpy(&mantissa, memory, 8);
-            std::memcpy(&top, memory + 8, 2);
-            const bool negative = (top & 0x8000) != 0;
-            const std::int32_t exponent = top & 0x7FFF;
-            double value;
-            if (exponent == 0x7FFF)
-            {
-                value = (mantissa << 1) == 0 ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
-            }
-            else
-            {
-                // The integer bit is explicit: the mantissa is the value times 2^63.
-                value = std::ldexp(static_cast<double>(mantissa), (exponent == 0 ? 1 : exponent) - 16383 - 63);
-            }
-            return negative ? -value : value;
-        }
-
-        void toExtended(double value, std::uint8_t* memory)
-        {
-            std::uint64_t mantissa = 0;
-            std::uint16_t top = std::signbit(value) ? 0x8000 : 0;
-            if (std::isnan(value))
-            {
-                const std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
-                mantissa = (std::uint64_t{ 1 } << 63) | ((bits & 0xFFFFFFFFFFFFFull) << 11);
-                top |= 0x7FFF;
-            }
-            else if (std::isinf(value))
-            {
-                mantissa = std::uint64_t{ 1 } << 63;
-                top |= 0x7FFF;
-            }
-            else if (value != 0)
-            {
-                int exponent = 0;
-                const double fraction = std::frexp(std::fabs(value), &exponent);
-                mantissa = static_cast<std::uint64_t>(std::ldexp(fraction, 64));
-                top |= static_cast<std::uint16_t>(exponent - 1 + 16383);
-            }
-            std::memcpy(memory, &mantissa, 8);
-            std::memcpy(memory + 8, &top, 2);
-        }
-
-        void sine(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 0) = std::sin(st(context, 0));
-            setConditions(context, 0);
-        }
-
-        void cosine(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 0) = std::cos(st(context, 0));
-            setConditions(context, 0);
-        }
-
-        void sineCosine(ThreadContext& context, std::uint8_t*)
-        {
-            const double angle = st(context, 0);
-            st(context, 0) = std::sin(angle);
-            push(context, std::cos(angle));
-            setConditions(context, 0);
-        }
-
-        void tangent(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 0) = std::tan(st(context, 0));
-            push(context, 1.0);
-            setConditions(context, 0);
-        }
-
-        void arcTangent(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 1) = std::atan2(st(context, 1), st(context, 0));
-            pop(context);
-        }
-
-        void logarithm(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 1) = st(context, 1) * std::log2(st(context, 0));
-            pop(context);
-        }
-
-        void logarithmPlusOne(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 1) = st(context, 1) * std::log1p(st(context, 0)) / std::numbers::ln2;
-            pop(context);
-        }
-
-        void exponentMinusOne(ThreadContext& context, std::uint8_t*)
-        {
-            st(context, 0) = std::exp2(st(context, 0)) - 1.0;
-        }
-
-        void scale(ThreadContext& context, std::uint8_t*)
-        {
-            const double by = std::trunc(st(context, 1));
-            const int exponent = std::isnan(by) ? 0 : static_cast<int>(std::clamp(by, -100000.0, 100000.0));
-            st(context, 0) = std::ldexp(st(context, 0), exponent);
-        }
-
-        // FPREM and FPREM1: the remainder, complete, with the quotient's low three bits in C0,
-        // C3 and C1.
-        void remainder(ThreadContext& context, bool nearest)
-        {
-            const double dividend = st(context, 0);
-            const double divisor = st(context, 1);
-            int quotient = 0;
-            double result;
-            if (nearest)
-            {
-                result = std::remquo(dividend, divisor, &quotient);
-            }
-            else
-            {
-                result = std::fmod(dividend, divisor);
-                const double whole = std::trunc(dividend / divisor);
-                quotient = std::isfinite(whole) ? static_cast<int>(std::fmod(std::fabs(whole), 8.0)) : 0;
-            }
-            st(context, 0) = result;
-            const auto q = static_cast<std::uint32_t>(std::abs(quotient));
-            std::uint16_t bits = 0;
-            bits |= (q & 1) != 0 ? C1 : 0;
-            bits |= (q & 2) != 0 ? C3 : 0;
-            bits |= (q & 4) != 0 ? C0 : 0;
-            setConditions(context, bits);
-        }
-
-        void partialRemainder(ThreadContext& context, std::uint8_t*)
-        {
-            remainder(context, false);
-        }
-
-        void partialRemainderNearest(ThreadContext& context, std::uint8_t*)
-        {
-            remainder(context, true);
-        }
-
-        void examine(ThreadContext& context, std::uint8_t*)
-        {
-            const double value = st(context, 0);
-            std::uint16_t bits = std::signbit(value) ? C1 : 0;
-            switch (std::fpclassify(value))
-            {
-            case FP_NAN:
-                bits |= C0;
-                break;
-            case FP_INFINITE:
-                bits |= C2 | C0;
-                break;
-            case FP_ZERO:
-                bits |= C3;
-                break;
-            case FP_SUBNORMAL:
-                bits |= C3 | C2;
-                break;
-            default:
-                bits |= C2;
-                break;
-            }
-            setConditions(context, bits);
-        }
-
-        void loadExtended(ThreadContext& context, std::uint8_t* memory)
-        {
-            push(context, fromExtended(memory));
-        }
-
-        void storeExtended(ThreadContext& context, std::uint8_t* memory)
-        {
-            toExtended(st(context, 0), memory);
-        }
-
-        void storeExtendedPop(ThreadContext& context, std::uint8_t* memory)
-        {
-            toExtended(st(context, 0), memory);
-            pop(context);
-        }
-
-        // FBLD and FBSTP: 18 packed BCD digits, the low ones first, and the sign in the
-        // tenth byte's top bit.
-        void loadDecimal(ThreadContext& context, std::uint8_t* memory)
-        {
-            double value = 0;
-            for (std::int32_t i = 8; i >= 0; i--)
-            {
-                value = value * 100 + (memory[i] >> 4) * 10 + (memory[i] & 0xF);
-            }
-            push(context, (memory[9] & 0x80) != 0 ? -value : value);
-        }
-
-        void storeDecimalPop(ThreadContext& context, std::uint8_t* memory)
-        {
-            const double value = std::nearbyint(st(context, 0));
-            auto magnitude = static_cast<std::uint64_t>(std::fabs(value));
-            for (std::uint32_t i = 0; i < 9; i++)
-            {
-                const auto low = static_cast<std::uint8_t>(magnitude % 10);
-                magnitude /= 10;
-                const auto high = static_cast<std::uint8_t>(magnitude % 10);
-                magnitude /= 10;
-                memory[i] = static_cast<std::uint8_t>((high << 4) | low);
-            }
-            memory[9] = std::signbit(value) ? 0x80 : 0;
-            pop(context);
-        }
-
-        // The 28-byte environment of 32-bit protected mode: control, status and tag words,
-        // each in a doubleword, then the last instruction and operand pointers, kept zero.
-        constexpr std::uint32_t EnvironmentSize = 28;
-        constexpr std::uint32_t SaveSize = EnvironmentSize + 8 * 10;
-
-        void writeEnvironment(ThreadContext& context, std::uint8_t* memory)
-        {
-            std::memset(memory, 0, EnvironmentSize);
-            const auto status = static_cast<std::uint16_t>(context.FPUStatus | (context.FPUTop << TopShift));
-            std::memcpy(memory, &context.FPUControl, 2);
-            std::memcpy(memory + 4, &status, 2);
-        }
-
-        void readEnvironment(ThreadContext& context, const std::uint8_t* memory)
-        {
-            std::uint16_t status;
-            std::memcpy(&context.FPUControl, memory, 2);
-            std::memcpy(&status, memory + 4, 2);
-            context.FPUStatus = static_cast<std::uint16_t>(status & ConditionBits);
-            context.FPUTop = (status >> TopShift) & 7;
-        }
-
-        void initialize(ThreadContext& context)
-        {
-            context.FPUControl = InitialControl;
-            context.FPUStatus = 0;
-            context.FPUTop = 0;
-        }
-
-        // FNSTENV also masks every exception, which they are here already.
-        void storeEnvironment(ThreadContext& context, std::uint8_t* memory)
-        {
-            writeEnvironment(context, memory);
-            context.FPUControl |= 0x3F;
-        }
-
-        void loadEnvironment(ThreadContext& context, std::uint8_t* memory)
-        {
-            readEnvironment(context, memory);
-        }
-
-        void save(ThreadContext& context, std::uint8_t* memory)
-        {
-            writeEnvironment(context, memory);
-            for (std::uint32_t i = 0; i < 8; i++)
-            {
-                toExtended(st(context, i), memory + EnvironmentSize + i * 10);
-            }
-            initialize(context);
-        }
-
-        void restore(ThreadContext& context, std::uint8_t* memory)
-        {
-            readEnvironment(context, memory);
-            for (std::uint32_t i = 0; i < 8; i++)
-            {
-                st(context, i) = fromExtended(memory + EnvironmentSize + i * 10);
-            }
-        }
-
-        // The i386 condition code an FCMOVcc moves on.
-        std::uint32_t moveCondition(ZydisMnemonic mnemonic)
-        {
-            switch (mnemonic)
-            {
-            case ZYDIS_MNEMONIC_FCMOVB:
-                return 0x2;
-            case ZYDIS_MNEMONIC_FCMOVNB:
-                return 0x3;
-            case ZYDIS_MNEMONIC_FCMOVE:
-                return 0x4;
-            case ZYDIS_MNEMONIC_FCMOVNE:
-                return 0x5;
-            case ZYDIS_MNEMONIC_FCMOVBE:
-                return 0x6;
-            case ZYDIS_MNEMONIC_FCMOVNBE:
-                return 0x7;
-            case ZYDIS_MNEMONIC_FCMOVU:
-                return 0xA;
-            default:
-                return 0xB;
-            }
-        }
-
-        std::uint32_t stackIndex(ZydisRegister reg)
-        {
-            return static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_ST0);
-        }
-    }
 
     void BlockBuilder::loadTop()
     {
@@ -378,9 +47,35 @@ namespace bjit::aarch64translation
 
     void BlockBuilder::moveTop(std::int32_t by)
     {
+        if (by > 0)
+        {
+            markTags(0, static_cast<std::uint32_t>(by), false);
+        }
+        shiftTop(by);
+        if (by < 0)
+        {
+            markTags(0, static_cast<std::uint32_t>(-by), true);
+        }
+    }
+
+    void BlockBuilder::shiftTop(std::int32_t by)
+    {
         by < 0 ? m_Assembler.sub(a64::w9, a64::w9, -by) : m_Assembler.add(a64::w9, a64::w9, by);
         m_Assembler.and_(a64::w9, a64::w9, 7);
         m_Assembler.str(a64::w9, contextField(offsetof(ThreadContext, FPUTop)));
+    }
+
+    void BlockBuilder::markTags(std::uint32_t from, std::uint32_t count, bool valid)
+    {
+        // The registers' bits from TOP + from, wrapped around bit 8 into bit 0.
+        m_Assembler.add(a64::w16, a64::w9, from);
+        m_Assembler.and_(a64::w16, a64::w16, 7);
+        m_Assembler.mov(a64::w13, (1u << count) - 1);
+        m_Assembler.lsl(a64::w13, a64::w13, a64::w16);
+        m_Assembler.orr(a64::w13, a64::w13, a64::w13, a64::lsr(8));
+        m_Assembler.ldrb(a64::w16, contextField(offsetof(ThreadContext, FPUTags)));
+        valid ? m_Assembler.orr(a64::w16, a64::w16, a64::w13) : m_Assembler.bic(a64::w16, a64::w16, a64::w13);
+        m_Assembler.strb(a64::w16, contextField(offsetof(ThreadContext, FPUTags)));
     }
 
     void BlockBuilder::loadReal(const ZydisDecodedOperand& operand, const Vec& out)
@@ -489,7 +184,7 @@ namespace bjit::aarch64translation
         m_Assembler.strh(a64::w4, contextField(offsetof(ThreadContext, FPUStatus)));
     }
 
-    void BlockBuilder::callHelper(X87Helper helper, bool memory)
+    void BlockBuilder::callHelper(Helper helper, bool memory)
     {
         // A host call keeps X19 to X28 and V8 to V15's low halves; the rest of the guest's
         // state, the parity register, the write marks, NZCV and the XMM and MMX registers,
@@ -521,7 +216,7 @@ namespace bjit::aarch64translation
         m_Assembler.add(a64::sp, a64::sp, FrameBytes);
     }
 
-    Outcome BlockBuilder::helperOn(X87Helper helper, std::uint32_t writes)
+    Outcome BlockBuilder::helperOn(Helper helper, std::uint32_t writes)
     {
         const ZydisDecodedOperand& operand = m_Operands[0];
         const bool memory = operand.type == ZYDIS_OPERAND_TYPE_MEMORY;
@@ -700,13 +395,17 @@ namespace bjit::aarch64translation
         case ZYDIS_MNEMONIC_FWAIT:
         case ZYDIS_MNEMONIC_FNOP:
         case ZYDIS_MNEMONIC_FNCLEX:
+            return Outcome::Continue;
         case ZYDIS_MNEMONIC_FFREE:
+            loadTop();
+            markTags(stackIndex(first.reg.value), 1, false);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FNINIT:
             m_Assembler.mov(a64::w0, InitialControl);
             m_Assembler.strh(a64::w0, contextField(offsetof(ThreadContext, FPUControl)));
             m_Assembler.strh(a64::wzr, contextField(offsetof(ThreadContext, FPUStatus)));
             m_Assembler.str(a64::wzr, contextField(offsetof(ThreadContext, FPUTop)));
+            m_Assembler.strb(a64::wzr, contextField(offsetof(ThreadContext, FPUTags)));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLD:
             if (memory && first.size == 80)
@@ -910,11 +609,11 @@ namespace bjit::aarch64translation
         }
         case ZYDIS_MNEMONIC_FINCSTP:
             loadTop();
-            moveTop(1);
+            shiftTop(1);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FDECSTP:
             loadTop();
-            moveTop(-1);
+            shiftTop(-1);
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FFREEP:
             loadTop();

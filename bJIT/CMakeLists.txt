@@ -93,6 +93,7 @@ set(BJIT_SOURCES
     src/translate/TranslationDump.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
+    src/translate/X87Helper.cpp
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )

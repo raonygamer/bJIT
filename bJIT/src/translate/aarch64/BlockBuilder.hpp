@@ -4,6 +4,7 @@
 #include "translate/BlockLinker.hpp"
 #include "translate/DecodedInstruction.hpp"
 #include "translate/Translator.hpp"
+#include "translate/X87Helper.hpp"
 #include "translate/aarch64/Registers.hpp"
 
 #include <bjit/Memory.hpp>
@@ -89,10 +90,6 @@ namespace bjit::aarch64translation
 
     // v as a scalar of bytes: B, H, S, D or Q.
     a64::Vec sized(const a64::Vec& v, std::uint32_t bytes);
-
-    // A host function the x87 translation calls for what it has no instruction for, on the
-    // thread's context and the guest memory its operand addresses, if it has one.
-    using X87Helper = void (*)(ThreadContext& context, std::uint8_t* memory);
 
     // The flags an instruction leaves written whatever its operands: a shift or rotate
     // by a count that may be zero leaves them as they were.
@@ -487,8 +484,16 @@ namespace bjit::aarch64translation
         // ST(index), at TOP in W9, through scratch's 64 bits.
         a64::Mem stackRegister(std::uint32_t index, const Gp& scratch);
 
-        // TOP += by, in W9 and the context.
+        // TOP += by, in W9 and the context, as pushes (by < 0) or pops (by > 0) move it: the
+        // registers pushed to hold a value, and those popped are empty. Uses W13 and W16.
         void moveTop(std::int32_t by);
+
+        // TOP += by, the tags left as they are, as FINCSTP and FDECSTP move it.
+        void shiftTop(std::int32_t by);
+
+        // The tags of count registers from ST(from), at TOP in W9: valid or empty. Uses W13
+        // and W16.
+        void markTags(std::uint32_t from, std::uint32_t count, bool valid);
 
         // A memory operand's single or double, as a double in out. Uses W16 and W17.
         void loadReal(const ZydisDecodedOperand& operand, const a64::Vec& out);
@@ -511,11 +516,11 @@ namespace bjit::aarch64translation
 
         // Calls helper, with the guest memory at W17 where memory says, keeping the guest's
         // state that a host call does not.
-        void callHelper(X87Helper helper, bool memory);
+        void callHelper(x87helpers::Helper helper, bool memory);
 
         // An instruction helper does, on its memory operand if it has one, which marks the
         // pages of the writes bytes it writes there.
-        Outcome helperOn(X87Helper helper, std::uint32_t writes);
+        Outcome helperOn(x87helpers::Helper helper, std::uint32_t writes);
 
         // Records the code emitted while it lives as a span of part.
         class SpanScope
