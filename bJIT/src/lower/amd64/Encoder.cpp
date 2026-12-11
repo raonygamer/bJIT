@@ -18,7 +18,6 @@
 #include <cstddef>
 #include <format>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -396,27 +395,52 @@ namespace bjit::lower::amd64
             return x86::qword_ptr(x86::rsp, FrameOffset + static_cast<std::int32_t>(offset));
         }
 
+        // What an encoder keeps of a block, kept from translation to translation, so that
+        // one allocates nothing once the thread has encoded a block as large; see
+        // Encoder's members of the same names.
+        struct EncoderScratch
+        {
+            std::vector<Label> Labels;
+            std::vector<bool> Named;
+            std::vector<std::uint32_t> Landings;
+            std::vector<std::uint32_t> Exits;
+            std::vector<std::pair<std::uint32_t, std::function<void()>>> Cold;
+            std::vector<std::uint32_t> Starts;
+            std::vector<std::uint32_t> Ends;
+            std::vector<std::uint32_t> OffWayBytes;
+        };
+
         class Encoder
         {
         public:
             // final: whether the block is the translation's last segment, whose cold code
             // follows its hot code, see encode.
-            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out, std::size_t origin, bool final) :
+            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out, std::size_t origin, bool final, EncoderScratch& scratch) :
                 m_Assembler(assembler),
                 m_Lowering(lowering),
                 m_Environment(environment),
                 m_Out(out),
                 m_Start(origin),
                 m_Leave(assembler.new_label()),
-                m_Final(final)
+                m_Labels(scratch.Labels),
+                m_Named(scratch.Named),
+                m_Landings(scratch.Landings),
+                m_Exits(scratch.Exits),
+                m_Final(final),
+                m_Cold(scratch.Cold),
+                m_Starts(scratch.Starts),
+                m_Ends(scratch.Ends),
+                m_OffWayBytes(scratch.OffWayBytes)
             {
-                m_Labels.reserve(lowering.Code.LabelCount);
+                m_Labels.clear();
                 for (std::uint32_t label = 0; label < lowering.Code.LabelCount; label++)
                 {
                     m_Labels.push_back(assembler.new_label());
                 }
                 m_Named.assign(lowering.Code.LabelCount, false);
+                m_Landings.clear();
                 m_Exits.assign(lowering.Code.LabelCount, 0);
+                m_Cold.clear();
                 m_Framed = !environment.Frames || lowering.SlotCount != 0 || std::ranges::any_of(lowering.Code.Instructions, [](const Instruction& instruction)
                 {
                     return instruction.Kind == InstructionKind::Call || (instruction.Kind == InstructionKind::Exit && instruction.Exit == ExitCode::Recorded);
@@ -1090,12 +1114,13 @@ namespace bjit::lower::amd64
             }
 
             // Code that goes after every segment's own, where the block goes on at the next
-            // one's: else here.
-            void offWay(std::function<void()> code)
+            // one's: else here, made no function of its own.
+            template <typename Code>
+            void offWay(Code&& code)
             {
                 if (continues())
                 {
-                    m_Cold.emplace_back(static_cast<std::uint32_t>(m_Index), std::move(code));
+                    m_Cold.emplace_back(static_cast<std::uint32_t>(m_Index), std::function<void()>(std::forward<Code>(code)));
                     return;
                 }
                 code();
@@ -1890,12 +1915,12 @@ namespace bjit::lower::amd64
             // The block's labels, by their numbers, whether an instruction encoded so far
             // named each, and for each of the guarded accesses told so far, the number of
             // its landing.
-            std::vector<Label> m_Labels;
-            std::vector<bool> m_Named;
-            std::vector<std::uint32_t> m_Landings;
+            std::vector<Label>& m_Labels;
+            std::vector<bool>& m_Named;
+            std::vector<std::uint32_t>& m_Landings;
             // Of each label, where it is a landing that is the stubs' exit alone: the
             // access's Landing for it, ExitLanding or ExitStatusLanding; else zero.
-            std::vector<std::uint32_t> m_Exits;
+            std::vector<std::uint32_t>& m_Exits;
             // The instruction before the one being encoded, if any, and that one's index.
             const Instruction* m_Before = nullptr;
             std::size_t m_Index = 0;
@@ -1915,13 +1940,13 @@ namespace bjit::lower::amd64
             std::size_t m_Continuing = NoContinuing;
             // What the exits keep off the way the code goes on, to go after every
             // segment's own code.
-            std::vector<std::pair<std::uint32_t, std::function<void()>>> m_Cold;
+            std::vector<std::pair<std::uint32_t, std::function<void()>>>& m_Cold;
             // The first of the block's guarded accesses in Encoding::Accesses.
             std::size_t m_AccessesFrom = 0;
             // Where each instruction's code starts and ends, where offsets are asked for.
-            std::vector<std::uint32_t> m_Starts;
-            std::vector<std::uint32_t> m_Ends;
-            std::vector<std::uint32_t> m_OffWayBytes;
+            std::vector<std::uint32_t>& m_Starts;
+            std::vector<std::uint32_t>& m_Ends;
+            std::vector<std::uint32_t>& m_OffWayBytes;
         };
     }
 
@@ -1935,13 +1960,20 @@ namespace bjit::lower::amd64
         }
         out.Operations.reserve(out.Operations.size() + calls);
         const std::size_t origin = assembler.offset();
-        std::vector<std::unique_ptr<Encoder>> encoders;
+        // A segment's each, kept from translation to translation; grown before any
+        // encoder holds one.
+        thread_local std::vector<EncoderScratch> s_Scratch;
+        if (s_Scratch.size() < segments.size())
+        {
+            s_Scratch.resize(segments.size());
+        }
+        std::vector<Encoder> encoders;
         encoders.reserve(segments.size());
         for (std::size_t index = 0; index < segments.size(); index++)
         {
             const EncodedSegment& segment = segments[index];
-            encoders.push_back(std::make_unique<Encoder>(assembler, *segment.Code, segment.Environment, out, origin, index + 1 == segments.size()));
-            if (std::optional<Failure> failure = encoders.back()->hot())
+            encoders.emplace_back(assembler, *segment.Code, segment.Environment, out, origin, index + 1 == segments.size(), s_Scratch[index]);
+            if (std::optional<Failure> failure = encoders.back().hot())
             {
                 return failure;
             }
@@ -1951,20 +1983,20 @@ namespace bjit::lower::amd64
             return std::nullopt;
         }
         // The last segment's cold code first, after its hot code, which may fall into it.
-        if (std::optional<Failure> failure = encoders.back()->cold())
+        if (std::optional<Failure> failure = encoders.back().cold())
         {
             return failure;
         }
         for (std::size_t index = 0; index + 1 < encoders.size(); index++)
         {
-            if (std::optional<Failure> failure = encoders[index]->cold())
+            if (std::optional<Failure> failure = encoders[index].cold())
             {
                 return failure;
             }
         }
-        for (const std::unique_ptr<Encoder>& encoder : encoders)
+        for (Encoder& encoder : encoders)
         {
-            if (std::optional<Failure> failure = encoder->finish())
+            if (std::optional<Failure> failure = encoder.finish())
             {
                 return failure;
             }
