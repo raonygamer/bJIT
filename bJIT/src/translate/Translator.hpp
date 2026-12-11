@@ -78,7 +78,7 @@ namespace bjit
         // null on a host without them; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
         // optimizations are the lowering's; see LoweringOptimization.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion, LoweringCheck check);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -253,6 +253,7 @@ namespace bjit
         bool m_Based;
         LoweringOptimizations m_Optimizations;
         LoweringExpansion m_Expansion;
+        LoweringCheck m_Check;
         HostFeatures m_Features;
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;

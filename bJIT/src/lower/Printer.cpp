@@ -45,6 +45,11 @@ namespace bjit::lower
                 const std::string displaced = operand.Memory.Displacement != 0 ? std::format("{}{:+#x}", adding, operand.Memory.Displacement) : adding;
                 return std::format("guest[{}]:{}", displaced, operand.Memory.Size);
             }
+            if (operand.Memory.Adds)
+            {
+                const AddressRegister& added = operand.Memory.Added;
+                return std::format("[{}+{}{:+#x}]:{}", name, added.Virtual ? std::format("v{}", added.Number) : std::string(host.RegisterName(added.Host)), operand.Memory.Displacement, operand.Memory.Size);
+            }
             return std::format("[{}{:+#x}]:{}", name, operand.Memory.Displacement, operand.Memory.Size);
         }
 

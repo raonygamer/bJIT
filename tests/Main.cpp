@@ -79,7 +79,12 @@ namespace bjit::tests
         }
         // Each field only where the stop gives it a meaning.
         mixValue(static_cast<std::uint32_t>(stop->Reason));
-        mixValue(stop->Registers);
+        // A fault's registers in no mode: lowered code finds them as its homes hold them
+        // (LoweringOptimization::Found), so the tests check those they define one by one.
+        if (stop->Reason != StopReason::Fault)
+        {
+            mixValue(stop->Registers);
+        }
         if (stop->Reason == StopReason::Fault)
         {
             mixValue(static_cast<std::uint32_t>(stop->Fault));
@@ -145,6 +150,8 @@ int main(int argc, char** argv)
     std::string_view only;
     std::string_view replayed;
     bool checksums = false;
+    // A lowering failure names the stage that broke the rule.
+    bjit::setLoweringCheck(bjit::LoweringCheck::EveryStage);
     for (int i = 1; i < argc; i++)
     {
         const std::string_view argument = argv[i];

@@ -138,21 +138,25 @@ namespace bjit
         {
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             const std::optional<FaultSite> site = s_Cache ? s_Cache->faultSiteAt(programCounter(machine)) : std::nullopt;
-            if (site && site->How != FaultSite::Resume::Nowhere)
+            const std::uintptr_t stack = stackPointer(machine);
+            const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
+            // At a probe, a read of a frame's pages or a write below RSP by code that keeps
+            // nothing on the stack, the stack ran out: any other fault there is not
+            // translated code's to resume, as where it has no site.
+            const bool probed = site && site->How == FaultSite::Resume::Unwind;
+            if (site && site->How != FaultSite::Resume::Nowhere && (!probed || (signal == SIGSEGV && written < stack)))
             {
                 auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
                 // Return frames left by guest code that did not return ran out of host
                 // stack: they are dropped, down to the sentinel, and the write is made
                 // again. See ExecutionStubTable. Lowered code reads the stack first where
-                // its frames and its calls' go, and reads it again so.
-                const std::uintptr_t stack = stackPointer(machine);
-                const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
+                // its frames go, and reads it again so; code without one writes again.
                 if (site->How == FaultSite::Resume::ExitStub && signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                 {
                     stackPointer(machine) = context->HostRSP - SentinelFrame;
                     return;
                 }
-                if (site->How == FaultSite::Resume::Unwind)
+                if (probed)
                 {
                     stackPointer(machine) = context->HostRSP - SentinelFrame - site->Below;
                     return;

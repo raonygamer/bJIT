@@ -17,7 +17,12 @@ namespace bjit::magnum
         // Without the flags' computations nothing reads, which simplify keeps from folding.
         eliminateDeadOperations(block);
         simplify(block);
-        numberValues(block);
+        // Values found the same make shapes simplify knows: or(or(x, m), m) where each of
+        // two x87 pushes computed its m.
+        if (numberValues(block))
+        {
+            simplify(block);
+        }
         eliminateDeadOperations(block);
     }
 }

@@ -232,61 +232,116 @@ namespace bjit::lower
         return false;
     }
 
+    namespace
+    {
+        // Whether an operation accesses the control part's slot by code: the layout has its
+        // bytes in that slot alone, and in no array.
+        bool accessesControl(const bil::Block& code, const Home& control, const bil::Operation& operation, bil::Opcode opcode)
+        {
+            if (operation.Code != opcode)
+            {
+                return false;
+            }
+            const bil::Slot& slot = code.Layout->slot(static_cast<std::uint32_t>(operation.Immediate));
+            return slot.Home.Offset == control.Offset && (bil::bitWidth(slot.DataType) + 7) / 8 == control.Size;
+        }
+
+        // Whether an operation changes the control part, or may: a setstate of its slot,
+        // a stack's own operation where the part is the stack's top or which entries hold
+        // a value, which it writes, and whatever else writes guest state but by a setstate
+        // or a setstateat, which write slots that are not the part's.
+        bool changesControl(const bil::Block& code, const Home& control, const bil::Operation& operation)
+        {
+            constexpr std::array Own = { bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState, bil::Opcode::HoldState };
+            const bool own = std::ranges::find(Own, operation.Code) != Own.end();
+            if (own)
+            {
+                const bil::SlotArray* const array = code.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
+                const auto isPart = [&](std::uint32_t slot)
+                {
+                    return slot != bil::NoSlot && code.Layout->slot(slot).Home.Offset == control.Offset;
+                };
+                return array == nullptr || isPart(array->Top) || isPart(array->Held);
+            }
+            const bool writes = bil::has(bil::effects(operation.Code), bil::Effect::WritesState);
+            return accessesControl(code, control, operation, bil::Opcode::SetState) || (writes && operation.Code != bil::Opcode::SetState && operation.Code != bil::Opcode::SetStateAt);
+        }
+
+        // The number of the host's control register reg is among ControlReach's, or none.
+        std::optional<std::size_t> controlNumber(const Host& host, HostRegister reg)
+        {
+            if (reg == host.VectorControl.Register)
+            {
+                return 0;
+            }
+            if (reg == host.FloatControl.Register)
+            {
+                return 1;
+            }
+            return std::nullopt;
+        }
+    }
+
+    void ControlReach::find(const bil::Block& code, const Host& host, std::span<const Marker> markers)
+    {
+        const std::size_t count = code.Operations.size();
+        const std::array<HostRegister, 2> controls = { host.VectorControl.Register, host.FloatControl.Register };
+        for (std::size_t number = 0; number < controls.size(); number++)
+        {
+            std::vector<std::uint32_t>& changes = Changes[number];
+            changes.assign(count + 1, 0);
+            const auto home = std::ranges::find(host.Homes, controls[number], &Home::Register);
+            for (std::size_t index = 0; index < count; index++)
+            {
+                const bool changed = home != host.Homes.end() && changesControl(code, *home, code.Operations[index]);
+                changes[index + 1] = changes[index] + (changed ? 1 : 0);
+            }
+        }
+        Seen.clear();
+        for (const Marker& marker : markers)
+        {
+            if (marker.Hooked || marker.Watched)
+            {
+                Seen.push_back(marker.At);
+            }
+        }
+        std::ranges::sort(Seen);
+    }
+
     bool isControlAt(const CoverSource& source, HostRegister reg, std::uint32_t value, std::uint32_t index)
     {
         const std::span<const bil::Operation> operations = source.Code.Operations;
-        const auto home = std::ranges::find(source.Target.Homes, reg, &Home::Register);
-        if (home == source.Target.Homes.end())
+        const std::uint8_t number = homeIndex(source.Target, reg);
+        if (number == NoHomeIndex)
         {
             return false;
         }
-        const Home& control = *home;
-        const auto accesses = [&](const bil::Operation& operation, bil::Opcode code)
-        {
-            if (operation.Code != code)
-            {
-                return false;
-            }
-            const bil::Slot& slot = source.Code.Layout->slot(static_cast<std::uint32_t>(operation.Immediate));
-            return slot.Home.Offset == control.Offset && (bil::bitWidth(slot.DataType) + 7) / 8 == control.Size;
-        };
-        if (value >= index || !accesses(operations[value], bil::Opcode::GetState))
+        const Home& control = source.Target.Homes[number];
+        if (value >= index || !accessesControl(source.Code, control, operations[value], bil::Opcode::GetState))
         {
             return false;
         }
-        // A stack's own operation writes its array, its top and which entries hold a
-        // value: the part where one of those two slots is its.
-        const auto isOwn = [](bil::Opcode code)
+        const ControlReach* const reach = source.Controls;
+        if (const std::optional<std::size_t> found = controlNumber(source.Target, reg); reach != nullptr && found)
         {
-            constexpr std::array Own = { bil::Opcode::SetStateFromTop, bil::Opcode::PushState, bil::Opcode::PopState, bil::Opcode::HoldState };
-            return std::ranges::find(Own, code) != Own.end();
-        };
-        const auto movesPart = [&](const bil::Operation& operation)
-        {
-            if (!isOwn(operation.Code))
+            // Nothing changes it after the value, up to the operation; and a marker is
+            // before its instruction's first operation: none after the value's
+            // instruction, up to the operation's own, is between the two, of which there
+            // are none where the operation's instruction is the earlier.
+            const std::vector<std::uint32_t>& changes = reach->Changes[*found];
+            const auto seenBy = [&](Address at)
             {
-                return false;
-            }
-            const bil::SlotArray* const array = source.Code.Layout->arrayAt(static_cast<std::uint32_t>(operation.Immediate));
-            const auto isPart = [&](std::uint32_t slot)
-            {
-                return slot != bil::NoSlot && source.Code.Layout->slot(slot).Home.Offset == control.Offset;
+                return std::ranges::upper_bound(reach->Seen, at) - reach->Seen.begin();
             };
-            return array == nullptr || isPart(array->Top) || isPart(array->Held);
-        };
+            return changes[index] == changes[value + 1] && seenBy(operations[index].Source) <= seenBy(operations[value].Source);
+        }
         for (std::uint32_t between = value + 1; between < index; between++)
         {
-            // A write of the part's bytes is a setstate of its slot: the layout has them
-            // in no other, and in no array. Whatever else writes guest state may.
-            const bil::Opcode code = operations[between].Code;
-            const bool writes = bil::has(bil::effects(code), bil::Effect::WritesState);
-            if (accesses(operations[between], bil::Opcode::SetState) || movesPart(operations[between]) || (writes && !isOwn(code) && code != bil::Opcode::SetState && code != bil::Opcode::SetStateAt))
+            if (changesControl(source.Code, control, operations[between]))
             {
                 return false;
             }
         }
-        // A marker is before its instruction's first operation: one after the value's
-        // instruction, up to the operation's own, is between the two.
         for (const Marker& marker : source.Markers)
         {
             if ((marker.Hooked || marker.Watched) && marker.At > operations[value].Source && marker.At <= operations[index].Source)
@@ -532,7 +587,9 @@ namespace bjit::lower
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
-        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers, .Stack = given.Stack };
+        thread_local ControlReach s_Controls;
+        s_Controls.find(given.Code, given.Target, markers);
+        const CoverSource source{ .Code = given.Code, .Prepared = given.Prepared, .Target = given.Target, .Markers = markers, .Stack = given.Stack, .Controls = &s_Controls };
         const std::size_t count = source.Code.Operations.size();
         if (source.Prepared.Instructions.size() != count)
         {

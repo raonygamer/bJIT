@@ -133,6 +133,16 @@ namespace bjit::lower
         {
             return std::unexpected(Failure{ .Stage = Stage, .Operation = NoOperation, .Form = {}, .Reason = "the order made does not hold by the block's dependence" });
         }
+        // The block's own order: nothing moves, and the block stays as it is.
+        bool unmoved = true;
+        for (std::uint32_t place = 0; unmoved && place < count; place++)
+        {
+            unmoved = chosen[place] == place;
+        }
+        if (unmoved)
+        {
+            return Scheduled{ .Code = std::move(block), .Groups = count, .Moved = 0 };
+        }
         Scheduled scheduled{ .Code = { .Start = block.Start, .Registers = std::move(block.Registers), .Instructions = {}, .Markers = std::move(block.Markers), .Calls = std::move(block.Calls), .Stops = std::move(block.Stops), .Truths = std::move(block.Truths), .LabelCount = block.LabelCount }, .Groups = count, .Moved = 0 };
         scheduled.Code.Instructions.reserve(block.Instructions.size());
         for (std::uint32_t place = 0; place < count; place++)

@@ -1118,7 +1118,19 @@ namespace bjit::lower::amd64
             }
             // A sum or a difference whose flags nothing reads leaves the host's, which may
             // be the guest's: LEA, into the result's own register.
-            if (!fused && conditionCount == 0 && addsAddress<Instruction>(first, second, width))
+            // A register added to the value the constants are folded under: LEA of the two
+            // and the constants' sum, of 32 bits; of others, as an add.
+            const bool displaced = offset && folded.Displacement != 0 && second.Kind != OperandKind::Immediate;
+            if (!fused && conditionCount == 0 && displaced && width == HalfWidth && addsAddress<Instruction>(first, second, width))
+            {
+                target.Out.host(codeOf(Code::IndexAddress), HalfWidth, { virtualOperand(result, Access::Write), first, second, immediateOperand(static_cast<std::uint32_t>(folded.Displacement)) }, index);
+                if (Carries)
+                {
+                    narrow(target.Out, result, type, index);
+                }
+                return;
+            }
+            if (!fused && conditionCount == 0 && !displaced && addsAddress<Instruction>(first, second, width))
             {
                 const bool immediate = second.Kind == OperandKind::Immediate;
                 const std::int64_t added = (Instruction == Code::Sub ? -second.Immediate : second.Immediate) + (offset ? folded.Displacement : 0);

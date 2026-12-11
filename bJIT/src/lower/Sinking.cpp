@@ -9,15 +9,30 @@ namespace bjit::lower
     namespace
     {
         constexpr std::uint32_t Unmoved = UINT32_MAX;
+        constexpr std::uint32_t NoReader = UINT32_MAX;
 
-        // Whether a hooked or watched instruction starts after from, up to to: its
-        // marker is before its first operation.
-        bool seenBetween(std::span<const Marker> markers, Address from, Address to)
+        // A walk's scratch, kept from block to block so that a walk allocates nothing
+        // once the thread has walked a block as large.
+        struct Scratch
         {
-            return std::ranges::any_of(markers, [&](const Marker& marker)
-            {
-                return (marker.Hooked || marker.Watched) && marker.At > from && marker.At <= to;
-            });
+            // The operations by their operand 0, each list in the block's order: the
+            // first of each value's, and the next of each operation's.
+            std::vector<std::uint32_t> FirstReader;
+            std::vector<std::uint32_t> NextReader;
+            // Where hooked and watched instructions start, ascending.
+            std::vector<Address> Seen;
+            std::vector<std::uint32_t> Before;
+            std::vector<std::uint32_t> Arrivals;
+            std::vector<std::uint32_t> Order;
+            std::vector<std::uint32_t> Placed;
+        };
+
+        // Where the first hooked or watched instruction after from starts: its marker is
+        // before its first operation. None, past every address, where there is none.
+        Address seenAfter(std::span<const Address> seen, Address from)
+        {
+            const auto found = std::ranges::upper_bound(seen, from);
+            return found == seen.end() ? ~Address{ 0 } : *found;
         }
 
         bool reads(const bil::Operation& operation, std::uint32_t value)
@@ -36,7 +51,7 @@ namespace bjit::lower
         // Whether an operation before the flagsof at index computes what it is of: over
         // its operands, or the result it is of. A host's instruction for it may leave
         // the flags too, kept from there.
-        bool madeBefore(const bil::Block& code, std::uint32_t index)
+        bool madeBefore(const bil::Block& code, const Scratch& scratch, std::uint32_t index)
         {
             const bil::Operation& flags = code.Operations[index];
             const bil::FlagsKind kind = bil::kindOf(flags.Auxiliary);
@@ -48,19 +63,15 @@ namespace bjit::lower
             // flags before.
             const bool single = kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement || kind == bil::FlagsKind::Negate;
             const std::uint32_t count = single ? 1 : 2;
-            for (std::uint32_t at = 0; at < index; at++)
+            // Among those whose operand 0 is the flags', before them.
+            for (std::uint32_t at = scratch.FirstReader[flags.Operands[0]]; at < index; at = scratch.NextReader[at])
             {
                 const bil::Operation& operation = code.Operations[at];
                 if (operation.Code == bil::Opcode::FlagsOf || bil::operandCount(operation) < count)
                 {
                     continue;
                 }
-                bool same = true;
-                for (std::uint32_t i = 0; i < count; i++)
-                {
-                    same = same && operation.Operands[i] == flags.Operands[i];
-                }
-                if (same)
+                if (count == 1 || operation.Operands[1] == flags.Operands[1])
                 {
                     return true;
                 }
@@ -117,13 +128,36 @@ namespace bjit::lower
     std::optional<bil::Block> sink(const bil::Block& code, std::span<const Marker> markers)
     {
         const std::uint32_t count = static_cast<std::uint32_t>(code.Operations.size());
+        thread_local Scratch s_Scratch;
+        Scratch& scratch = s_Scratch;
+        scratch.FirstReader.assign(count, NoReader);
+        scratch.NextReader.assign(count, NoReader);
+        for (std::uint32_t at = count; at-- > 0;)
+        {
+            const bil::Operation& operation = code.Operations[at];
+            if (bil::operandCount(operation) != 0)
+            {
+                scratch.NextReader[at] = scratch.FirstReader[operation.Operands[0]];
+                scratch.FirstReader[operation.Operands[0]] = at;
+            }
+        }
+        scratch.Seen.clear();
+        for (const Marker& marker : markers)
+        {
+            if (marker.Hooked || marker.Watched)
+            {
+                scratch.Seen.push_back(marker.At);
+            }
+        }
+        std::ranges::sort(scratch.Seen);
         // Where each moved operation goes: before the operation of that index.
-        std::vector<std::uint32_t> before(count, Unmoved);
+        std::vector<std::uint32_t>& before = scratch.Before;
+        before.assign(count, Unmoved);
         bool any = false;
         for (std::uint32_t index = 0; index < count; index++)
         {
             const bil::Operation& operation = code.Operations[index];
-            if (operation.Code != bil::Opcode::FlagsOf || madeBefore(code, index))
+            if (operation.Code != bil::Opcode::FlagsOf || madeBefore(code, scratch, index))
             {
                 continue;
             }
@@ -143,7 +177,8 @@ namespace bjit::lower
             // as they are, and the flags kept by the instruction that computed them.
             std::uint32_t to = last + 1;
             std::uint32_t past = last + 1;
-            while (to < count && passes(code.Operations[to], index, slot) && !seenBetween(markers, operation.Source, code.Operations[to].Source))
+            const Address seen = seenAfter(scratch.Seen, operation.Source);
+            while (to < count && passes(code.Operations[to], index, slot) && code.Operations[to].Source < seen)
             {
                 if (computes(code.Operations[to]))
                 {
@@ -174,29 +209,44 @@ namespace bjit::lower
         {
             return std::nullopt;
         }
-        // The order: at each operation, those moved before it, in the order they were.
-        std::vector<std::uint32_t> order;
-        order.reserve(count);
-        std::vector<std::vector<std::uint32_t>> arriving(count);
+        // The order: at each operation, those moved before it, in the order they were,
+        // then the operation where it stays. By counting each one's arrivals, and where
+        // each one's run starts in the order.
+        std::vector<std::uint32_t>& arrivals = scratch.Arrivals;
+        arrivals.assign(count, 0);
         for (std::uint32_t index = 0; index < count; index++)
         {
             if (before[index] != Unmoved)
             {
-                arriving[before[index]].push_back(index);
+                arrivals[before[index]]++;
+            }
+        }
+        std::vector<std::uint32_t>& placed = scratch.Placed;
+        placed.resize(count);
+        for (std::uint32_t index = 0, next = 0; index < count; index++)
+        {
+            placed[index] = next;
+            next += arrivals[index] + (before[index] == Unmoved ? 1 : 0);
+        }
+        std::vector<std::uint32_t>& order = scratch.Order;
+        order.resize(count);
+        for (std::uint32_t index = 0; index < count; index++)
+        {
+            if (before[index] != Unmoved)
+            {
+                order[placed[before[index]]++] = index;
             }
         }
         for (std::uint32_t index = 0; index < count; index++)
         {
-            order.insert(order.end(), arriving[index].begin(), arriving[index].end());
             if (before[index] == Unmoved)
             {
-                order.push_back(index);
+                order[placed[index]] = index;
             }
         }
         bil::Block out{ .Layout = code.Layout, .Start = code.Start, .Operations = {} };
         out.Operations.reserve(count);
         // Where each of code's values is in the copy.
-        std::vector<std::uint32_t> placed(count);
         for (std::uint32_t at = 0; at < count; at++)
         {
             placed[order[at]] = at;

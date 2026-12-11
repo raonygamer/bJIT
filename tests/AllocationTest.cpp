@@ -40,7 +40,9 @@ namespace bjit::tests
             return memoryOperand(hostMemory(amd64::Context, offset, 4), Access::Write);
         }
 
-        // The block as allocated, which must hold placed, and how many slots it has.
+        // The block as allocated, which must hold placed, and how many slots it has. With
+        // no home borrowed, no constant made again and no copy narrowed, which these cases
+        // are not of: those of the others they are.
         struct Allocated
         {
             std::string Text;
@@ -54,7 +56,7 @@ namespace bjit::tests
             Builder builder(block);
             build(builder);
             BJIT_CHECK(verify(block, host, BlockStage::Settled));
-            const auto placed = allocate(block, host, liveness(block, host), { .Targeted = targeted, .Kept = kept });
+            const auto placed = allocate(block, host, liveness(block, host), { .Targeted = targeted, .Kept = kept, .Borrowed = false, .Remade = false, .Narrowed = false });
             BJIT_CHECK(placed && verify(placed->Code, host, BlockStage::Placed));
             return placed ? Allocated{ print(placed->Code, host), placed->SlotCount } : Allocated{};
         }
@@ -73,8 +75,8 @@ namespace bjit::tests
             });
             BJIT_CHECK(block.SlotCount == 0);
             BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
-                                     "  mov.32 r10, 0x6\n"
-                                     "  add.32 r8, r10\n"
+                                     "  mov.32 r11, 0x6\n"
+                                     "  add.32 r8, r11\n"
                                      "  copy [r15+0x10]:4, r8\n"
                                      "  exit dispatched 0x00012000\n");
         });
@@ -100,25 +102,26 @@ namespace bjit::tests
             // temporary up to the other. A value read for the last time frees its own.
             BJIT_CHECK(block.SlotCount == 2);
             BJIT_CHECK(block.Text == "  mov.32 r8, 0x0\n"
-                                     "  mov.32 r10, 0x1\n"
-                                     "  mov.32 r11, 0x2\n"
+                                     "  mov.32 r11, 0x1\n"
+                                     "  mov.32 r12, 0x2\n"
                                      "  mov.32 r13, 0x3\n"
                                      "  copy s0, r8\n"
                                      "  mov.32 r8, 0x4\n"
                                      "  copy s1, r8\n"
                                      "  copy r8, s0\n"
-                                     "  add.32 r8, r10\n"
                                      "  add.32 r8, r11\n"
+                                     "  add.32 r8, r12\n"
                                      "  add.32 r8, r13\n"
-                                     "  copy r10, s1\n"
-                                     "  add.32 r8, r10\n"
+                                     "  copy r11, s1\n"
+                                     "  add.32 r8, r11\n"
                                      "  copy [r15+0x10]:4, r8\n"
                                      "  exit dispatched 0x00012000\n");
         });
 
         const TestCase s_ReadsHomes("Allocation has a value copied from a home be the home until the home is written, and ESP's home copied where it holds a pointer", []
         {
-            // Read in the home, and written back to it: no copy of the old value.
+            // Read in the home, and written back to it: made in the home, the old value
+            // copied aside first.
             const Allocated read = allocated([](Builder& b)
             {
                 const std::uint32_t old = b.add(bil::Type::I32);
@@ -130,9 +133,9 @@ namespace bjit::tests
                 b.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
             });
             BJIT_CHECK(read.SlotCount == 0);
-            BJIT_CHECK(read.Text == "  mov.32 r8, 0x7\n"
-                                    "  add.32 r8, rax\n"
-                                    "  copy rax, r8\n"
+            BJIT_CHECK(read.Text == "  copy r8, rax\n"
+                                    "  mov.32 rax, 0x7\n"
+                                    "  add.32 rax, r8\n"
                                     "  exit linked 0x00012000\n");
 
             // Still read once the home is written: in a temporary from the write. And a
@@ -151,9 +154,9 @@ namespace bjit::tests
             }, false);
             BJIT_CHECK(kept.SlotCount == 0);
             BJIT_CHECK(kept.Text == "  mov.32 r8, 0x7\n"
-                                    "  copy r10, rax\n"
+                                    "  copy r11, rax\n"
                                     "  copy rax, r8\n"
-                                    "  add.32 r8, r10\n"
+                                    "  add.32 r8, r11\n"
                                     "  copy rbx, r8\n"
                                     "  exit linked 0x00012000\n");
 
@@ -225,8 +228,9 @@ namespace bjit::tests
                                     "  add.32 rbx, rax\n"
                                     "  exit linked 0x00012000\n");
 
-            // The home's old value is read after the write: by a virtual register that
-            // is the home, and by a copy of guest state from it.
+            // The home's old value is read after the write: by a virtual register, copied
+            // aside before the value is made in the home, and by a copy of guest state
+            // from the home.
             const Allocated read = allocated([](Builder& b)
             {
                 const std::uint32_t old = b.add(bil::Type::I32);
@@ -237,9 +241,9 @@ namespace bjit::tests
                 b.copy(hostOperand(Changed, Access::Write), virtualOperand(made, Access::Read));
                 b.exit(ExitCode::Linked, ExitCondition::Always, NoOperation, 0x12000);
             });
-            BJIT_CHECK(read.Text == "  mov.32 r8, 0x7\n"
-                                    "  copy [r15+0x10]:4, rax\n"
-                                    "  copy rax, r8\n"
+            BJIT_CHECK(read.Text == "  copy r8, rax\n"
+                                    "  mov.32 rax, 0x7\n"
+                                    "  copy [r15+0x10]:4, r8\n"
                                     "  exit linked 0x00012000\n");
             const Allocated left = allocated([](Builder& b)
             {
@@ -273,22 +277,22 @@ namespace bjit::tests
                 b.copy(field(0x10), virtualOperand(result, Access::Read));
                 b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
             };
-            // The home the call changes is read after it: in R13 across the call, and in
+            // The home the call changes is read after it: in R12 across the call, and in
             // its slot for the call to read.
             const Allocated across = allocated(calls);
             BJIT_CHECK(across.SlotCount == 3);
             BJIT_CHECK(across.Text == "  mov.32 r8, 0x5\n"
-                                      "  copy r13, rax\n"
+                                      "  copy r12, rax\n"
                                       "  copy s0, r8\n"
-                                      "  copy s1, r13\n"
+                                      "  copy s1, r12\n"
                                       "  s2 = call s0, s1\n"
                                       "  copy r8, s2\n"
                                       "  add.32 r8, rbx\n"
-                                      "  add.32 r8, r13\n"
+                                      "  add.32 r8, r12\n"
                                       "  copy [r15+0x10]:4, r8\n"
                                       "  exit dispatched 0x00012000\n");
 
-            // A value made before a call and read after it takes R13 from the start.
+            // A value made before a call and read after it takes R12 from the start.
             const Allocated made = allocated([](Builder& b)
             {
                 const std::uint32_t early = b.add(bil::Type::I32);
@@ -303,12 +307,12 @@ namespace bjit::tests
                 b.exit(ExitCode::Dispatched, ExitCondition::Always, NoOperation, 0x12000);
             });
             BJIT_CHECK(made.SlotCount == 2);
-            BJIT_CHECK(made.Text == "  mov.32 r13, 0x5\n"
+            BJIT_CHECK(made.Text == "  mov.32 r12, 0x5\n"
                                     "  mov.32 r8, 0x6\n"
                                     "  copy s0, r8\n"
                                     "  s1 = call s0\n"
                                     "  copy r8, s1\n"
-                                    "  add.32 r8, r13\n"
+                                    "  add.32 r8, r12\n"
                                     "  copy [r15+0x10]:4, r8\n"
                                     "  exit dispatched 0x00012000\n");
 
@@ -320,8 +324,8 @@ namespace bjit::tests
                                      "  s2 = call s1, s0\n"
                                      "  copy r8, s2\n"
                                      "  add.32 r8, rbx\n"
-                                     "  copy r10, s0\n"
-                                     "  add.32 r8, r10\n"
+                                     "  copy r11, s0\n"
+                                     "  add.32 r8, r11\n"
                                      "  copy [r15+0x10]:4, r8\n"
                                      "  exit dispatched 0x00012000\n");
         });
@@ -345,12 +349,12 @@ namespace bjit::tests
             // The value tested is not live at the label, and has no slot.
             BJIT_CHECK(block.SlotCount == 1);
             BJIT_CHECK(block.Text == "  mov.32 r8, 0x5\n"
-                                     "  mov.32 r10, 0x6\n"
+                                     "  mov.32 r11, 0x6\n"
                                      "  test.32 r8, r8\n"
-                                     "  copy s0, r10\n"
+                                     "  copy s0, r11\n"
                                      "  je L0\n"
-                                     "  add.32 r10, r8\n"
-                                     "  copy s0, r10\n"
+                                     "  add.32 r11, r8\n"
+                                     "  copy s0, r11\n"
                                      "L0:\n"
                                      "  copy r8, s0\n"
                                      "  copy [r15+0x10]:4, r8\n"
@@ -376,8 +380,8 @@ namespace bjit::tests
                                      "  copy s1, rbx\n"
                                      "; 0x00011000 hooked\n"
                                      "  copy r8, s0\n"
-                                     "  copy r10, s1\n"
-                                     "  add.32 r8, r10\n"
+                                     "  copy r11, s1\n"
+                                     "  add.32 r8, r11\n"
                                      "  copy [r15+0x10]:4, r8\n"
                                      "  exit dispatched 0x00012000\n");
         });

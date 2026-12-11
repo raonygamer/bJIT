@@ -137,8 +137,8 @@ namespace bjit
                 guardStack(reached);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
-            // Lowered code reads the stack first where its frames and its calls' go, and
-            // reads it again so.
+            // Lowered code reads the stack first where its frames go, and reads it again so;
+            // code without one, which keeps nothing on the stack, writes again.
             const bool probed = site && site->How == FaultSite::Resume::Unwind;
             if (probed && (guarded || raised.ExceptionCode == EXCEPTION_STACK_OVERFLOW))
             {

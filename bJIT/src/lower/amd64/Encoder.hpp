@@ -93,8 +93,9 @@ namespace bjit::lower::amd64
 
     // Writes the code of a translation's lowered blocks with assembler, from where it is,
     // into out: each block's in order, up to its exit to the next one's where it has one,
-    // which falls into that, then what each keeps off that way, in the same order, at the
-    // end. A translation goes on after a call as the direct translator's does: its blocks
+    // which falls into that, then what each keeps off that way at the end: the last block's
+    // first, right after its own code, then the others' in order. A translation goes on
+    // after a call as the direct translator's does: its blocks
     // are those its calls end, each the next one's continuation.
     //
     // The code keeps a frame on the host's stack, made where the block starts: the

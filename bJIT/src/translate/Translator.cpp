@@ -62,7 +62,7 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion, LoweringCheck check) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
@@ -81,6 +81,7 @@ namespace bjit
         m_Based(based),
         m_Optimizations(optimizations),
         m_Expansion(expansion),
+        m_Check(check),
         m_Features(HostFeatures::detect())
     {
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
@@ -163,23 +164,38 @@ namespace bjit
         {
             return std::nullopt;
         }
-        thread_local std::vector<DecodedInstruction> s_Block;
-        static_cast<void>(decode(entry, s_Block));
+        // The block's instructions as decode has them, one at a time, up to the first
+        // that tells: without their operands, which the flags they access are not of.
         ZydisAccessedFlagsMask written = 0;
-        for (const DecodedInstruction& decoded : s_Block)
+        Address address = entry;
+        for (std::uint32_t count = 0;; count++)
         {
-            const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
-            if (decoded.barrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0 || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+            const std::size_t readable = m_Mapping.readableBytes(address);
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
+            {
+                return std::nullopt;
+            }
+            ZydisDecodedInstruction instruction;
+            if (m_Watches.contains(address) || m_InstructionHooks.contains(address) || !ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&m_Decoder, nullptr, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction)))
+            {
+                return std::nullopt;
+            }
+            const ZydisAccessedFlags* flags = instruction.cpu_flags;
+            if (flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0 || instruction.meta.category == ZYDIS_CATEGORY_CALL)
             {
                 return std::nullopt;
             }
             written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
+            address += instruction.length;
             if (written == ArithmeticFlags)
             {
-                return decoded.Address + decoded.Instruction.length;
+                return address;
+            }
+            if (endsBlock(instruction))
+            {
+                return std::nullopt;
             }
         }
-        return std::nullopt;
     }
 
     bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const

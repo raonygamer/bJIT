@@ -27,11 +27,21 @@ namespace bjit::tests
     class BothWays
     {
     public:
+        // What a way left besides the guest's state: memory's bytes, and which pages it
+        // marked as written.
+        struct Left
+        {
+            std::vector<std::byte> Memory;
+            std::vector<bool> Marked;
+        };
+
         BothWays();
 
         // What a way left besides the guest's state, asked after each: the blocks must
-        // leave the same of it too. It puts back what the next way must find.
-        void observe(std::function<std::vector<std::byte>()> left);
+        // leave the same of it too, but that with LoweringOptimization::Marks, a store
+        // through the guest's stack pointer marks nothing, as the direct translator's. It
+        // puts back what the next way must find.
+        void observe(std::function<Left()> left);
 
         // What code, from start, leaves that differs between the two ways, or nothing
         // where it leaves the same: every slot of guest state but MXCSR's exception
@@ -48,11 +58,11 @@ namespace bjit::tests
         bool agree(const bil::Block& code, const ThreadContext& start, const lower::FormTable& forms, std::uint32_t generic);
 
     private:
-        // What the interpreter left: the state, and what observe is told.
+        // What the interpreter left: the state, and what observe is told of it.
         struct Reference
         {
             ThreadContext State;
-            std::vector<std::byte> Left;
+            Left Observed;
             // The flags of EFLAGS no definition gave a value: either way's own.
             std::uint32_t UndefinedStatus = 0;
         };
@@ -77,6 +87,6 @@ namespace bjit::tests
         std::optional<Edge> m_Carried;
         bil::Interpreter m_Interpreter;
         Log m_Log;
-        std::function<std::vector<std::byte>()> m_Left;
+        std::function<Left()> m_Left;
     };
 }

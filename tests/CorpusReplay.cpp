@@ -177,16 +177,16 @@ namespace bjit::tests
             }
             both->observe([&]
             {
-                // The pages' bytes, then which of them the way marked as written. Putting
+                // The pages' bytes, and which of them the way marked as written. Putting
                 // the bytes back marks nothing.
-                std::vector<std::byte> left(initial.size());
+                BothWays::Left left{ .Memory = std::vector<std::byte>(initial.size()), .Marked = {} };
                 for (std::size_t i = 0; i < pages->size(); i++)
                 {
-                    std::memcpy(left.data() + i * PageSize, toPointer<const void>((*pages)[i]), PageSize);
+                    std::memcpy(left.Memory.data() + i * PageSize, toPointer<const void>((*pages)[i]), PageSize);
                 }
                 for (const Address page : *pages)
                 {
-                    left.push_back(std::byte{ memory.marked(page) });
+                    left.Marked.push_back(memory.marked(page));
                 }
                 restore();
                 return left;

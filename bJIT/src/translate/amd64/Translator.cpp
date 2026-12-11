@@ -2287,7 +2287,7 @@ namespace bjit
                 }
                 const bil::PreparedBlock& loweredPrepared = segment.Reprepared ? *segment.Reprepared : segment.Lifted.Prepared;
                 timing.stop();
-                auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+                auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, m_Check, dumped);
                 if (!lowering)
                 {
                     lower::Failure failure = std::move(lowering.error());

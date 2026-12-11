@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -47,15 +48,25 @@ namespace bjit::lower
 
     void writeControls(Block& block, const Host& host, bool known)
     {
-        std::vector<Instruction> instructions = std::exchange(block.Instructions, {});
-        block.Instructions.reserve(instructions.size() * 3);
-        Builder out(block);
+        // Where control values are written: before which instruction, and a bit for each
+        // control register written there. Found first, so that a block that needs none
+        // stays as it is, and one that does is built once at its size.
+        struct Write
+        {
+            std::uint32_t Before;
+            std::uint8_t Controls;
+        };
+
+        thread_local std::vector<Write> s_Writes;
+        std::vector<Write>& writes = s_Writes;
+        writes.clear();
         // Whether each control register is known to hold the host's own value here: by
         // the block's order, from the load of it.
         const std::array<const Home*, 2> controls = { &host.VectorControl, &host.FloatControl };
         std::array<bool, 2> own = { false, false };
-        for (const Instruction& instruction : instructions)
+        for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
+            const Instruction& instruction = block.Instructions[index];
             // What may be reached from elsewhere, and what runs code that is not the
             // block's, a hook's or what is written over a patch point: nothing is known
             // after it.
@@ -65,13 +76,18 @@ namespace bjit::lower
             }
             if (NeedsHostTable[static_cast<std::size_t>(instruction.Kind)](block, instruction))
             {
+                std::uint8_t written = 0;
                 for (std::size_t i = 0; i < controls.size(); i++)
                 {
                     if (!known || !own[i])
                     {
-                        out.copy(hostOperand(controls[i]->Register, Access::Write), ownValue(host, *controls[i]), instruction.Operation);
+                        written |= static_cast<std::uint8_t>(1u << i);
                         own[i] = true;
                     }
+                }
+                if (written != 0)
+                {
+                    writes.push_back({ .Before = index, .Controls = written });
                 }
             }
             // A copy that writes one leaves it what the copy says: the guest's, as
@@ -83,6 +99,29 @@ namespace bjit::lower
                 {
                     own[i] = own[i] && instruction.Operands[0].Host != controls[i]->Register;
                 }
+            }
+        }
+        if (writes.empty())
+        {
+            return;
+        }
+        std::vector<Instruction> instructions = std::exchange(block.Instructions, {});
+        block.Instructions.reserve(instructions.size() + writes.size() * controls.size());
+        Builder out(block);
+        auto write = writes.begin();
+        for (std::uint32_t index = 0; index < instructions.size(); index++)
+        {
+            const Instruction& instruction = instructions[index];
+            if (write != writes.end() && write->Before == index)
+            {
+                for (std::size_t i = 0; i < controls.size(); i++)
+                {
+                    if ((write->Controls & (1u << i)) != 0)
+                    {
+                        out.copy(hostOperand(controls[i]->Register, Access::Write), ownValue(host, *controls[i]), instruction.Operation);
+                    }
+                }
+                ++write;
             }
             block.Instructions.push_back(instruction);
         }

@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <unordered_map>
+#include <span>
 #include <vector>
 
 namespace bjit::magnum
@@ -39,6 +40,69 @@ namespace bjit::magnum
             }
         };
 
+        // The first operation of each key since the block's start or its last barrier: by
+        // open addressing, each key at its hash or the first free slot after, in a table
+        // kept from block to block whose slots are of a generation, those of an older
+        // one free. So that a block, or a barrier, frees them all at once.
+        class FirstTable
+        {
+        public:
+            void start(std::size_t operations)
+            {
+                std::size_t capacity = 16;
+                while (capacity < operations * 2)
+                {
+                    capacity *= 2;
+                }
+                if (capacity > m_Slots.size())
+                {
+                    m_Slots.assign(capacity, Slot{});
+                    m_Generation = 0;
+                }
+                forget();
+            }
+
+            // Frees every slot.
+            void forget()
+            {
+                if (++m_Generation == 0)
+                {
+                    std::ranges::fill(m_Slots, Slot{});
+                    m_Generation = 1;
+                }
+            }
+
+            // The first operation of key, which is at where it is the first.
+            std::uint32_t firstOf(const Key& key, std::uint32_t at)
+            {
+                const std::size_t mask = m_Slots.size() - 1;
+                for (std::size_t index = KeyHash{}(key)&mask;; index = (index + 1) & mask)
+                {
+                    Slot& slot = m_Slots[index];
+                    if (slot.Generation != m_Generation)
+                    {
+                        slot = { .Of = key, .First = at, .Generation = m_Generation };
+                        return at;
+                    }
+                    if (slot.Of == key)
+                    {
+                        return slot.First;
+                    }
+                }
+            }
+
+        private:
+            struct Slot
+            {
+                Key Of{};
+                std::uint32_t First = 0;
+                std::uint32_t Generation = 0;
+            };
+
+            std::vector<Slot> m_Slots;
+            std::uint32_t m_Generation = 0;
+        };
+
         // Operations whose value is not theirs alone to compute from their operands: guest state
         // and memory as they are where the operation is, atomic accesses, and divisions, which
         // fault where the guest's instruction does.
@@ -67,16 +131,30 @@ namespace bjit::magnum
             Opcode::Equal,
             Opcode::NotEqual,
         };
+
+        constexpr std::array<bool, bil::OpcodeCount> opcodeSet(std::span<const Opcode> opcodes) noexcept
+        {
+            std::array<bool, bil::OpcodeCount> set{};
+            for (const Opcode code : opcodes)
+            {
+                set[static_cast<std::size_t>(code)] = true;
+            }
+            return set;
+        }
+
+        constexpr std::array<bool, bil::OpcodeCount> IsImpure = opcodeSet(ImpureTable);
+        constexpr std::array<bool, bil::OpcodeCount> IsCommutative = opcodeSet(CommutativeTable);
     }
 
-    void numberValues(bil::Block& block)
+    bool numberValues(bil::Block& block)
     {
-        thread_local std::unordered_map<Key, std::uint32_t, KeyHash> s_First;
+        thread_local FirstTable s_First;
         thread_local std::vector<std::uint32_t> s_Same;
-        std::unordered_map<Key, std::uint32_t, KeyHash>& first = s_First;
+        FirstTable& first = s_First;
         std::vector<std::uint32_t>& same = s_Same;
-        first.clear();
+        first.start(block.Operations.size());
         same.resize(block.Operations.size());
+        bool numbered = false;
         for (std::uint32_t at = 0; at < block.Operations.size(); at++)
         {
             Operation& operation = block.Operations[at];
@@ -88,24 +166,25 @@ namespace bjit::magnum
             // A barrier's operations are run apart from those around them.
             if (operation.Code == Opcode::Barrier)
             {
-                first.clear();
+                first.forget();
                 continue;
             }
-            if (!bil::info(operation.Code).HasResult || std::ranges::find(ImpureTable, operation.Code) != std::end(ImpureTable))
+            if (!bil::info(operation.Code).HasResult || IsImpure[static_cast<std::size_t>(operation.Code)])
             {
                 continue;
             }
             Key key{ .Code = operation.Code, .DataType = operation.DataType, .Immediate = operation.Immediate, .Auxiliary = operation.Auxiliary };
             std::copy_n(operation.Operands.begin(), bil::operandCount(operation), key.Operands.begin());
-            if (std::ranges::find(CommutativeTable, operation.Code) != std::end(CommutativeTable) && key.Operands[0] > key.Operands[1])
+            if (IsCommutative[static_cast<std::size_t>(operation.Code)] && key.Operands[0] > key.Operands[1])
             {
                 std::swap(key.Operands[0], key.Operands[1]);
             }
-            const auto [found, added] = first.try_emplace(key, at);
-            if (!added)
+            if (const std::uint32_t found = first.firstOf(key, at); found != at)
             {
-                same[at] = found->second;
+                same[at] = found;
+                numbered = true;
             }
         }
+        return numbered;
     }
 }

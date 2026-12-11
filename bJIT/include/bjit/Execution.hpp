@@ -208,7 +208,8 @@ namespace bjit
         // block to keep those it was entered with for its accesses; and the guest's
         // registers are what their homes hold, so a value may be in a home before an
         // access the guest's instruction order has it written after, as the direct
-        // translator's PUSH writes ESP before its store. Without it, an access has the
+        // translator's PUSH writes ESP before its store, and a home whose guest value is
+        // dead may hold another the block computes (Borrowed). Without it, an access has the
         // status standing in the host's flags, restored where needed, and every home the
         // guest's value there.
         Found = 1u << 17,
@@ -307,6 +308,22 @@ namespace bjit
     // optimizations. LoweringExpansion::Legal, as it starts.
     BJIT_API void setLoweringExpansion(LoweringExpansion expansion) noexcept;
     BJIT_API LoweringExpansion loweringExpansion() noexcept;
+
+    // Where the lowering's verifier checks a block. A setting, not an optimization: a block
+    // that breaks a rule is refused either way, and translated directly.
+    enum class LoweringCheck : std::uint8_t
+    {
+        // The block the last stage leaves: what the title runs.
+        Result,
+        // The block each stage leaves, so that a failure names the stage that broke the
+        // rule: for the census and the tests, at about a fifth more translation time.
+        EveryStage
+    };
+
+    // Chooses the check, for the whole process, as setLoweringOptimizations does the
+    // optimizations. LoweringCheck::Result, as it starts.
+    BJIT_API void setLoweringCheck(LoweringCheck check) noexcept;
+    BJIT_API LoweringCheck loweringCheck() noexcept;
 
     // The guest's registers at the point execution stopped.
     struct RegisterState

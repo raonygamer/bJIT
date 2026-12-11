@@ -16,6 +16,8 @@
 
 namespace bjit::lower
 {
+    struct ControlReach;
+
     // What Cover covers: the bIL block, and its operations as the interpreter prepares
     // them, one for each; and the block's markers, of the guest instructions a hook or a
     // watch may see, which may change guest state there.
@@ -28,6 +30,21 @@ namespace bjit::lower
         // Where the block computes on the guest's stack in the host's, in place: the
         // role of each operation there. None otherwise.
         const StackCover* Stack = nullptr;
+        // What isControlAt asks of the block, found once for it: none where it is not,
+        // and isControlAt finds it for each question.
+        const ControlReach* Controls = nullptr;
+    };
+
+    // For each of the host's control registers, how many operations before each of the
+    // block's change the part of guest state the register is the home of, or may; and
+    // where the guest instructions a hook or a watch may see start, ascending. So that
+    // whether the part changes between two operations is a difference of two counts.
+    struct ControlReach
+    {
+        std::array<std::vector<std::uint32_t>, 2> Changes;
+        std::vector<Address> Seen;
+
+        void find(const bil::Block& code, const Host& host, std::span<const Marker> markers);
     };
 
     // An i1 value as the host's flags have it: set where the flags register says so by

@@ -43,7 +43,9 @@ namespace bjit::lower
     // With Borrowed, a virtual register that would take a temporary takes a home where
     // nothing needs the home's guest value from where the register is written to where
     // it is last read, nothing else names the home in between, and no virtual register
-    // written in between ends in it: LoweringOptimization::Borrowed.
+    // written in between ends in it: LoweringOptimization::Borrowed. A fault in between
+    // finds the home holding that register's value where LoweringOptimization::Found
+    // lets it: without Found, every landing needs every home's guest value.
     //
     // With Remade, a virtual register written once, by a host instruction that makes it
     // of an immediate alone and leaves the flags, is made again by that instruction where

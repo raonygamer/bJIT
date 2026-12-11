@@ -412,8 +412,8 @@ namespace bjit::lower
                 {
                     return false;
                 }
-                const auto home = std::ranges::find(m_Host.Homes, reg, &Home::Register);
-                return home != m_Host.Homes.end() && home->Whole;
+                const std::uint8_t home = homeIndex(m_Host, reg);
+                return home != NoHomeIndex && m_Host.Homes[home].Whole;
             }
 
             void alias(std::uint32_t reg, HostRegister home)
@@ -634,7 +634,7 @@ namespace bjit::lower
                 {
                     return std::nullopt;
                 }
-                const auto index = static_cast<std::size_t>(std::ranges::find(m_Host.Homes, home, &Home::Register) - m_Host.Homes.begin());
+                const std::size_t index = homeIndex(m_Host, home);
                 if (!m_Liveness.homeFree(index, m_Index, copied - 1))
                 {
                     return std::nullopt;
@@ -816,7 +816,97 @@ namespace bjit::lower
                     lasts[chained++] = toLast;
                     last = toLast;
                 }
-                for (std::size_t index = 0; index < m_Host.Homes.size(); index++)
+                // What the span up to each read of the chain does to the homes, a bit each,
+                // in one walk: those live after an instruction before the read, those an
+                // instruction up to it names, and those that a virtual register not of the
+                // chain ends in, which an instruction before it writes. A register of the
+                // chain beyond a home's own part of it is written no sooner than that part
+                // is read last, so all of the chain are left out.
+                const auto homeBit = [&](HostRegister reg) -> std::uint64_t
+                {
+                    const std::uint8_t home = homeIndex(m_Host, reg);
+                    return home == NoHomeIndex || home >= Liveness::MaskBits ? 0 : std::uint64_t{ 1 } << home;
+                };
+                const auto endsBit = [&](std::uint32_t virtualRegister) -> std::uint64_t
+                {
+                    const std::uint32_t home = m_EndsIn[virtualRegister];
+                    return home == NoHome || home >= Liveness::MaskBits ? 0 : std::uint64_t{ 1 } << home;
+                };
+                const auto ofChain = [&](std::uint32_t other)
+                {
+                    return std::ranges::find(chain.begin(), chain.begin() + static_cast<std::ptrdiff_t>(chained), other) != chain.begin() + static_cast<std::ptrdiff_t>(chained);
+                };
+                std::array<std::uint64_t, MaxChain> busyBy{};
+                std::array<std::uint64_t, MaxChain> namedBy{};
+                std::array<std::uint64_t, MaxChain> endingBy{};
+                std::uint64_t busy = 0;
+                std::uint64_t named = 0;
+                std::uint64_t ending = 0;
+                const std::uint32_t size = static_cast<std::uint32_t>(m_From.Instructions.size());
+                for (std::uint32_t at = m_Index, link = 0; link < chained; at++)
+                {
+                    const std::uint64_t live = at < m_Liveness.HomesAfter.size() ? m_Liveness.HomesAfter[at] : 0;
+                    std::uint64_t names = 0;
+                    std::uint64_t ends = 0;
+                    if (at < size)
+                    {
+                        const Instruction& instruction = m_From.Instructions[at];
+                        for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
+                        {
+                            const Operand& operand = instruction.Operands[i];
+                            if (operand.Kind == OperandKind::Host)
+                            {
+                                names |= homeBit(operand.Host);
+                            }
+                            else if (operand.Kind == OperandKind::Memory)
+                            {
+                                forEachAddressing(operand.Memory, [&](const AddressRegister& address)
+                                {
+                                    names |= address.Virtual ? 0 : homeBit(address.Host);
+                                });
+                            }
+                            else if (operand.Kind == OperandKind::Virtual && writes(operand.Access) && !ofChain(operand.Virtual))
+                            {
+                                ends |= endsBit(operand.Virtual);
+                            }
+                        }
+                    }
+                    // A link read here: its span is what is before, and what this names.
+                    while (link < chained && lasts[link] == at)
+                    {
+                        busyBy[link] = busy;
+                        namedBy[link] = named | names;
+                        endingBy[link] = ending;
+                        link++;
+                    }
+                    busy |= live;
+                    named |= names;
+                    ending |= ends;
+                }
+                // The homes the chain's registers are, where they are among the homes'.
+                std::array<std::uint32_t, MaxChain> placedIn{};
+                placedIn.fill(NoHome);
+                for (const std::uint32_t other : m_Aliases)
+                {
+                    for (std::size_t link = 0; link < chained; link++)
+                    {
+                        if (chain[link] == other)
+                        {
+                            const std::uint8_t home = homeIndex(m_Host, m_Places[other].Register);
+                            placedIn[link] = home == NoHomeIndex ? NoHome : home;
+                        }
+                    }
+                }
+                // The homes another virtual register not of the chain is.
+                std::uint64_t taken = 0;
+                for (const std::uint32_t other : m_Aliases)
+                {
+                    if (!ofChain(other))
+                    {
+                        taken |= homeBit(m_Places[other].Register);
+                    }
+                }
+                for (std::size_t index = 0; index < m_Host.Homes.size() && index < Liveness::MaskBits; index++)
                 {
                     std::size_t held = 1;
                     while (held < chained && m_EndsIn[chain[held]] != index)
@@ -824,37 +914,19 @@ namespace bjit::lower
                         held++;
                     }
                     const std::uint32_t reach = lasts[held - 1];
-                    const auto ofChain = [&](std::uint32_t other)
-                    {
-                        return std::ranges::find(chain.begin(), chain.begin() + static_cast<std::ptrdiff_t>(held), other) != chain.begin() + static_cast<std::ptrdiff_t>(held);
-                    };
+                    const std::uint64_t bit = std::uint64_t{ 1 } << index;
                     const HostRegister home = m_Host.Homes[index].Register;
-                    if (m_NextCall[m_Index] <= reach || !isAlias(home, classOf(reg)) || !m_Liveness.homeFree(index, m_Index, reach - 1) || std::ranges::any_of(m_Aliases, [&](std::uint32_t other)
+                    // A register of the chain past the home's own part of it may be the home.
+                    bool beyond = false;
+                    for (std::size_t link = held; link < chained; link++)
                     {
-                        return !ofChain(other) && m_Places[other].Register == home;
-                    }))
+                        beyond = beyond || placedIn[link] == index;
+                    }
+                    if (m_NextCall[m_Index] <= reach || !isAlias(home, classOf(reg)) || (busyBy[held - 1] & bit) != 0 || (taken & bit) != 0 || beyond)
                     {
                         continue;
                     }
-                    bool named = false;
-                    for (std::uint32_t at = m_Index; at <= reach && at < m_From.Instructions.size() && !named; at++)
-                    {
-                        const Instruction& instruction = m_From.Instructions[at];
-                        for (std::uint32_t i = 0; i < instruction.OperandCount && !named; i++)
-                        {
-                            const Operand& operand = instruction.Operands[i];
-                            named = operand.Kind == OperandKind::Host && operand.Host == home;
-                            named = named || (at < reach && operand.Kind == OperandKind::Virtual && !ofChain(operand.Virtual) && writes(operand.Access) && m_EndsIn[operand.Virtual] == index);
-                            if (operand.Kind == OperandKind::Memory)
-                            {
-                                forEachAddressing(operand.Memory, [&](const AddressRegister& address)
-                                {
-                                    named = named || (!address.Virtual && address.Host == home);
-                                });
-                            }
-                        }
-                    }
-                    if (!named)
+                    if (((namedBy[held - 1] | endingBy[held - 1]) & bit) == 0)
                     {
                         return home;
                     }

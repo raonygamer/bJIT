@@ -48,8 +48,8 @@ namespace bjit::magnum
 
     // An operation that computes what an operation before it computes from the same operands, a pure
     // one, is that operation: its uses become the first's, up to a barrier. Leaves the second for
-    // eliminateDeadOperations.
-    void numberValues(bil::Block& block);
+    // eliminateDeadOperations. Whether it found any.
+    bool numberValues(bil::Block& block);
 
     // Removes setstates whose value nothing reads: those of a slot written again before any
     // read, barrier, side exit or fault raised; and setstateats of an array whose length is

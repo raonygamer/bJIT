@@ -29,6 +29,28 @@ namespace bjit::lower
         bool Whole = true;
     };
 
+    // How many registers of a class a host may number, and the number of no home.
+    constexpr std::size_t HostRegisterLimit = 32;
+    constexpr std::uint8_t NoHomeIndex = 0xFF;
+
+    // Each register's number among homes, by its class and number, NoHomeIndex where it is
+    // none: so that a host's description answers which home a register is at once.
+    using HomeIndexTable = std::array<std::array<std::uint8_t, HostRegisterLimit>, RegisterClassCount>;
+
+    constexpr HomeIndexTable homeIndexTable(std::span<const Home> homes) noexcept
+    {
+        HomeIndexTable table{};
+        for (auto& numbers : table)
+        {
+            numbers.fill(NoHomeIndex);
+        }
+        for (std::size_t index = 0; index < homes.size(); index++)
+        {
+            table[static_cast<std::size_t>(homes[index].Register.Class)][homes[index].Register.Number] = static_cast<std::uint8_t>(index);
+        }
+        return table;
+    }
+
     // What an instruction does with the host's flags: nothing, or it leaves them as its
     // result has them, or it reads them as the instruction before it that writes them left
     // them, or both.
@@ -198,6 +220,8 @@ namespace bjit::lower
         // In the order they are stored to the context, and loaded from it in reverse. The
         // guest's flags are none of them: Cover keeps the status flags, see LoadStatus.
         std::span<const Home> Homes;
+        // Homes' numbers by register, homeIndexTable's of Homes.
+        HomeIndexTable HomeIndex{};
         // The control registers, and where the context has the values host code runs with,
         // rather than the guest's.
         Home VectorControl;
@@ -209,6 +233,12 @@ namespace bjit::lower
         // A register's name, for dumps and logs.
         std::string_view (*RegisterName)(HostRegister reg) = nullptr;
     };
+
+    // The number of the home reg is among the host's, or NoHomeIndex.
+    constexpr std::uint8_t homeIndex(const Host& host, HostRegister reg) noexcept
+    {
+        return reg.Number < HostRegisterLimit ? host.HomeIndex[static_cast<std::size_t>(reg.Class)][reg.Number] : NoHomeIndex;
+    }
 
     // A host instruction's name, for dumps and logs: a conditional one's ends with its
     // condition's. Short of the host's, what it is not is told by number.

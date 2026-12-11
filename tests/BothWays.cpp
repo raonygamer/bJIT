@@ -11,6 +11,7 @@
 
 #include <bjit/Memory.hpp>
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <span>
@@ -98,7 +99,7 @@ namespace bjit::tests
     {
     }
 
-    void BothWays::observe(std::function<std::vector<std::byte>()> left)
+    void BothWays::observe(std::function<Left()> left)
     {
         m_Left = std::move(left);
     }
@@ -114,11 +115,11 @@ namespace bjit::tests
         {
             return std::format("the interpreter does not take the block: {}", prepared.error().Message);
         }
-        Reference reference{ .State = start, .Left = {}, .UndefinedStatus = 0 };
+        Reference reference{ .State = start, .Observed = {}, .UndefinedStatus = 0 };
         const bil::BlockExit exit = m_Interpreter.run(*prepared, &reference.State);
         reference.UndefinedStatus = m_Interpreter.undefinedStatus();
         leaveAsRecorded(&reference.State, &exit);
-        reference.Left = m_Left ? m_Left() : std::vector<std::byte>();
+        reference.Observed = m_Left ? m_Left() : Left{};
         // With every optimization, with those the process starts with, and with none but
         // forms, which the caller chooses by the table: what the others stand on. Each
         // of them off on its own is a mode of the whole suite's.
@@ -141,11 +142,11 @@ namespace bjit::tests
     std::optional<std::string> BothWays::differenceFrom(const Reference& reference, const bil::Block& code, const bil::PreparedBlock& prepared, const ThreadContext& start, const FormTable& forms, std::optional<std::uint32_t> generic, LoweringOptimizations optimizations)
     {
         const ThreadContext& interpreted = reference.State;
-        const std::vector<std::byte>& interpretedLeft = reference.Left;
+        const Left& interpretedLeft = reference.Observed;
         const Edge& edge = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0 ? *m_Carried : *m_Kept;
         const ExecutionStubTable& stubs = edge.Stubs;
         const Marker marker{ .At = code.Start, .Next = code.Start, .Hooked = false, .Watched = false };
-        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, false);
+        const auto lowering = lower::lower({ .Code = code, .Prepared = prepared, .Target = amd64::host(GuestSpace::base() != 0) }, std::span(&marker, 1), forms, amd64::encodable(optimizations, GuestSpace::base() != 0), m_Log, LoweringCheck::EveryStage, false);
         if (!lowering)
         {
             return std::format("{}: {}", lowering.error().Stage, lowering.error().Reason);
@@ -157,7 +158,13 @@ namespace bjit::tests
         asmjit::CodeHolder holder;
         holder.init(m_Runtime.environment());
         asmjit::x86::Assembler assembler(&holder);
-        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0 } };
+        const auto with = [optimizations](LoweringOptimization optimization)
+        {
+            return (optimizations & static_cast<LoweringOptimizations>(optimization)) != 0;
+        };
+        // As the translator gives the encoder its environment, but for ReturnFlagsDead: a
+        // block alone has no call's return after it.
+        const amd64::EncodedSegment segment{ .Code = &*lowering, .Environment = { .LeaveStub = stubs.leaveAddress(), .ExitStub = stubs.exitAddress(), .ExitStatusStub = stubs.exitStatusAddress(), .HookStub = stubs.hookAddress(), .StoreStack = stubs.storeStackAddress(), .LoadStack = stubs.loadStackAddress(), .Based = GuestSpace::base() != 0, .StatusBytes = with(LoweringOptimization::Status), .Frames = with(LoweringOptimization::Frames), .Popped = with(LoweringOptimization::Popped) } };
         amd64::Encoding encoding;
         if (const std::optional<Failure> failure = amd64::encode(assembler, std::span(&segment, 1), encoding))
         {
@@ -178,7 +185,7 @@ namespace bjit::tests
         // As the dispatcher does before anything but the next block.
         stubs.homeStack(lowered);
         m_Runtime._release(host);
-        const std::vector<std::byte> loweredLeft = m_Left ? m_Left() : std::vector<std::byte>();
+        const Left loweredLeft = m_Left ? m_Left() : Left{};
 
         if (std::optional<std::string> slot = slotDifference(*code.Layout, interpreted, lowered, reference.UndefinedStatus))
         {
@@ -192,9 +199,33 @@ namespace bjit::tests
         {
             return std::format("stop lowered {} fault {} at {:08X}, interpreted {} fault {} at {:08X}", static_cast<std::uint32_t>(lowered.Stop), static_cast<std::uint32_t>(lowered.Fault), lowered.FaultAddress, static_cast<std::uint32_t>(interpreted.Stop), static_cast<std::uint32_t>(interpreted.Fault), interpreted.FaultAddress);
         }
-        if (loweredLeft != interpretedLeft)
+        if (loweredLeft.Memory != interpretedLeft.Memory)
         {
-            return "what the block left besides its state";
+            const auto [lowering, interpreting] = std::ranges::mismatch(loweredLeft.Memory, interpretedLeft.Memory);
+            if (lowering == loweredLeft.Memory.end() || interpreting == interpretedLeft.Memory.end())
+            {
+                return std::format("memory: {} bytes lowered, {} interpreted", loweredLeft.Memory.size(), interpretedLeft.Memory.size());
+            }
+            return std::format("memory at {:#x}: {:02X} lowered, {:02X} interpreted", lowering - loweredLeft.Memory.begin(), static_cast<std::uint32_t>(*lowering), static_cast<std::uint32_t>(*interpreting));
+        }
+        if (loweredLeft.Marked.size() != interpretedLeft.Marked.size())
+        {
+            return std::format("marks: {} pages lowered, {} interpreted", loweredLeft.Marked.size(), interpretedLeft.Marked.size());
+        }
+        // With the direct translator's marks, a store through the stack pointer leaves
+        // none: a page only such stores wrote is the interpreter's alone.
+        const bool unmarkedStack = (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Marks)) != 0 && std::ranges::any_of(code.Operations, [](const bil::Operation& operation)
+        {
+            return operation.Code == bil::Opcode::Store && (operation.Auxiliary & bil::ThroughStackPointer) != 0;
+        });
+        for (std::size_t page = 0; page < loweredLeft.Marked.size(); page++)
+        {
+            const bool lowering = loweredLeft.Marked[page];
+            const bool interpreting = interpretedLeft.Marked[page];
+            if (lowering != interpreting && (lowering || !unmarkedStack))
+            {
+                return std::format("marks of page {}: {} lowered, {} interpreted", page, lowering, interpreting);
+            }
         }
         return std::nullopt;
     }

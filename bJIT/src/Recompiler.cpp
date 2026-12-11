@@ -99,6 +99,7 @@ namespace bjit
         std::atomic<BlockComparison> s_BlockComparison = BlockComparison::None;
         std::atomic<LoweringOptimizations> s_LoweringOptimizations = DefaultLoweringOptimizations;
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
+        std::atomic<LoweringCheck> s_LoweringCheck = LoweringCheck::Result;
 
         // In the order of LoweringOptimization's bits.
         constexpr std::array<std::string_view, 30> LoweringOptimizationNameTable = { "forms", "flags", "demand", "schedule", "homes", "registers", "transitions", "writes", "targets", "kept", "immediates", "fused", "stack", "resident", "inplace", "status", "calls", "found", "addresses", "marks", "indexed", "absolute", "frames", "popped", "transcendentals", "landings", "borrowed", "exitflags", "remade", "narrowed" };
@@ -144,6 +145,16 @@ namespace bjit
     LoweringExpansion loweringExpansion() noexcept
     {
         return s_LoweringExpansion.load(std::memory_order_relaxed);
+    }
+
+    void setLoweringCheck(LoweringCheck check) noexcept
+    {
+        s_LoweringCheck.store(check, std::memory_order_relaxed);
+    }
+
+    LoweringCheck loweringCheck() noexcept
+    {
+        return s_LoweringCheck.load(std::memory_order_relaxed);
     }
 
     void setExecutionMode(ExecutionMode mode) noexcept
@@ -277,7 +288,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion(), loweringCheck());
         if (Cache.describing())
         {
             describeCode();

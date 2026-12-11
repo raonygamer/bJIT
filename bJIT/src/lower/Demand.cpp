@@ -18,31 +18,82 @@ namespace bjit::lower
 {
     namespace
     {
-        // Whether a flagsof of the sum or the difference at is of its operands, as an
-        // addition's, a subtraction's, an increment's or a decrement's.
-        bool flagsTaken(const bil::Block& code, std::uint32_t at)
+        // What the operations of a block read each value for, found once for the block:
+        // how many read it; whether a flagsof is of the sum or the difference it is, of its
+        // operands, as an addition's, a subtraction's, an increment's or a decrement's; and
+        // whether one reads it other than to fold it, by an access's address or an
+        // addition or a subtraction of a constant of 32 bits to it.
+        struct Readers
         {
-            const bil::Operation& computed = code.Operations[at];
-            if (computed.Code != bil::Opcode::Add && computed.Code != bil::Opcode::Sub)
+            std::vector<std::uint32_t> Count;
+            std::vector<bool> FlagsTaken;
+            std::vector<bool> Unfolded;
+            // The additions and subtractions by their operand 0: the last of each value's,
+            // and the one before each.
+            std::vector<std::uint32_t> LastSum;
+            std::vector<std::uint32_t> SumBefore;
+
+            void find(const bil::Block& code)
             {
-                return false;
+                constexpr std::uint32_t None = UINT32_MAX;
+                const std::size_t count = code.Operations.size();
+                Count.assign(count, 0);
+                FlagsTaken.assign(count, false);
+                Unfolded.assign(count, false);
+                LastSum.assign(count, None);
+                SumBefore.assign(count, None);
+                for (std::uint32_t at = 0; at < count; at++)
+                {
+                    const bil::Operation& operation = code.Operations[at];
+                    const std::uint32_t operands = bil::operandCount(operation);
+                    for (std::uint32_t operand = 0; operand < operands; operand++)
+                    {
+                        const std::uint32_t read = operation.Operands[operand];
+                        Count[read]++;
+                        const bool addressed = (operation.Code == bil::Opcode::Load || operation.Code == bil::Opcode::Store) && operand == 0;
+                        const bool offset = (operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub) && operand == 0 && operation.DataType == bil::Type::I32 && code.Operations[operation.Operands[1]].Code == bil::Opcode::Const;
+                        if (!addressed && !offset)
+                        {
+                            Unfolded[read] = true;
+                        }
+                    }
+                    if (operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub)
+                    {
+                        SumBefore[at] = LastSum[operation.Operands[0]];
+                        LastSum[operation.Operands[0]] = at;
+                    }
+                    else if (operation.Code == bil::Opcode::FlagsOf)
+                    {
+                        const bil::FlagsKind kind = bil::kindOf(operation.Auxiliary);
+                        const bool stepped = kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement;
+                        const bool summed = kind == bil::FlagsKind::Add || kind == bil::FlagsKind::Sub;
+                        for (std::uint32_t sum = stepped || summed ? LastSum[operation.Operands[0]] : None; sum != None; sum = SumBefore[sum])
+                        {
+                            const bil::Operation& computed = code.Operations[sum];
+                            if (bil::widthOf(operation.Auxiliary) == computed.DataType && (stepped || operation.Operands[1] == computed.Operands[1]))
+                            {
+                                FlagsTaken[sum] = true;
+                            }
+                        }
+                    }
+                }
             }
-            for (std::size_t later = at + 1; later < code.Operations.size(); later++)
+        };
+
+        // The operations an address folds, as foldAddress finds them.
+        struct Interior
+        {
+            std::array<std::uint32_t, 8> Values{};
+            std::size_t Count = 0;
+
+            void commit(std::vector<bool>& folded) const
             {
-                const bil::Operation& operation = code.Operations[later];
-                if (operation.Code != bil::Opcode::FlagsOf || bil::widthOf(operation.Auxiliary) != computed.DataType || operation.Operands[0] != computed.Operands[0])
+                for (std::size_t i = 0; i < Count; i++)
                 {
-                    continue;
-                }
-                const bil::FlagsKind kind = bil::kindOf(operation.Auxiliary);
-                const bool stepped = kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement;
-                if (stepped || ((kind == bil::FlagsKind::Add || kind == bil::FlagsKind::Sub) && operation.Operands[1] == computed.Operands[1]))
-                {
-                    return true;
+                    folded[Values[i]] = true;
                 }
             }
-            return false;
-        }
+        };
 
         // The address the value is, as an access folds it: the constants added to it, an
         // addition of two values under them, and a left shift of 1 to 3 bits of one of
@@ -52,40 +103,25 @@ namespace bjit::lower
         // then marked folded by none, as it reads that. With scales, a left shift folds.
         // None where nothing folds, or where the address is a constant, which needs a
         // register.
-        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded, bool scales = true)
+        // Found here with the operations it would mark folded, none marked: foldAddress
+        // marks them.
+        Demand::Address findAddress(const bil::Block& code, std::span<const Form* const> chosen, const Readers& readers, std::uint32_t value, bool adds, bool absolute, const std::vector<bool>& folded, Interior& found, bool scales = true)
         {
+            const std::vector<std::uint32_t>& uses = readers.Count;
             // But for a sum or a difference whose flags are taken too, which its own
             // instruction leaves with it.
             const auto computes = [&](std::uint32_t at)
             {
                 const bil::Operation& operation = code.Operations[at];
                 const bool folds = operation.Code == bil::Opcode::Add || operation.Code == bil::Opcode::Sub || operation.Code == bil::Opcode::ShiftLeft;
-                return folds && operation.DataType == bil::Type::I32 && chosen[at] != &GenericForm && !flagsTaken(code, at);
+                return folds && operation.DataType == bil::Type::I32 && chosen[at] != &GenericForm && !readers.FlagsTaken[at];
             };
             // Whether every user of the value at is one that folds it: an access, by its
             // address, or an addition or a subtraction of a constant of 32 bits. Folded
             // through, such a value has no user left.
             const auto foldsOnly = [&](std::uint32_t at)
             {
-                for (std::size_t index = at + 1; index < code.Operations.size(); index++)
-                {
-                    const bil::Operation& user = code.Operations[index];
-                    const std::uint32_t operands = bil::operandCount(user);
-                    for (std::uint32_t operand = 0; operand < operands; operand++)
-                    {
-                        if (user.Operands[operand] != at)
-                        {
-                            continue;
-                        }
-                        const bool addressed = (user.Code == bil::Opcode::Load || user.Code == bil::Opcode::Store) && operand == 0;
-                        const bool offset = (user.Code == bil::Opcode::Add || user.Code == bil::Opcode::Sub) && operand == 0 && user.DataType == bil::Type::I32 && code.Operations[user.Operands[1]].Code == bil::Opcode::Const;
-                        if (!addressed && !offset)
-                        {
-                            return false;
-                        }
-                    }
-                }
-                return true;
+                return !readers.Unfolded[at];
             };
             // Whether what is folded through so far is used only by what folds it.
             bool alone = true;
@@ -100,8 +136,9 @@ namespace bjit::lower
             };
             std::uint32_t displacement = 0;
             std::uint8_t scale = 0;
-            std::array<std::uint32_t, 8> interior{};
-            std::size_t interiors = 0;
+            std::array<std::uint32_t, 8>& interior = found.Values;
+            std::size_t& interiors = found.Count;
+            interiors = 0;
             std::size_t links = 0;
             std::uint32_t at = value;
             // Through an addition others use only where those fold it too, so that it goes:
@@ -202,10 +239,6 @@ namespace bjit::lower
                 {
                     return {};
                 }
-                for (std::size_t i = 0; i < interiors; i++)
-                {
-                    folded[interior[i]] = true;
-                }
                 return { .Displacement = static_cast<std::int32_t>(address), .Absolute = true };
             }
             // Folded through an addition others use, it reads what is under it, which
@@ -217,11 +250,25 @@ namespace bjit::lower
             {
                 return {};
             }
-            for (std::size_t i = 0; i < interiors; i++)
-            {
-                folded[interior[i]] = true;
-            }
             return { .Register = at, .Displacement = static_cast<std::int32_t>(displacement), .Scale = scale, .Added = added };
+        }
+
+        // Whether an address folds anything.
+        bool foldsAny(const Demand::Address& address)
+        {
+            return address.Register != Demand::NoFold || address.Absolute;
+        }
+
+        // The address findAddress finds, its operations marked folded where it folds any.
+        Demand::Address foldAddress(const bil::Block& code, std::span<const Form* const> chosen, const Readers& readers, std::uint32_t value, bool adds, bool absolute, std::vector<bool>& folded, bool scales = true)
+        {
+            Interior found;
+            const Demand::Address address = findAddress(code, chosen, readers, value, adds, absolute, folded, found, scales);
+            if (foldsAny(address))
+            {
+                found.commit(folded);
+            }
+            return address;
         }
     }
 
@@ -233,8 +280,9 @@ namespace bjit::lower
         // operand is, folded as an access's with a base; of two values, one a left shift
         // of 1 to 3 bits used only there, the other plus a constant used only there.
         // None otherwise, folded is left as it was.
-        Demand::Address foldSum(const bil::Block& code, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, std::uint32_t at, std::vector<bool>& folded)
+        Demand::Address foldSum(const bil::Block& code, std::span<const Form* const> chosen, const Readers& readers, std::uint32_t at, std::vector<bool>& folded)
         {
+            const std::vector<std::uint32_t>& uses = readers.Count;
             const bil::Operation& sum = code.Operations[at];
             const auto constantOf = [&](std::uint32_t value) -> std::optional<std::uint32_t>
             {
@@ -244,21 +292,21 @@ namespace bjit::lower
             const auto foldable = [&](std::uint32_t value, bil::Opcode opcode)
             {
                 const bil::Operation& operation = code.Operations[value];
-                return operation.Code == opcode && operation.DataType == bil::Type::I32 && uses[value] == 1 && chosen[value] != &GenericForm && !flagsTaken(code, value);
+                return operation.Code == opcode && operation.DataType == bil::Type::I32 && uses[value] == 1 && chosen[value] != &GenericForm && !readers.FlagsTaken[value];
             };
-            if (sum.Code != bil::Opcode::Add || sum.DataType != bil::Type::I32 || flagsTaken(code, at))
+            if (sum.Code != bil::Opcode::Add || sum.DataType != bil::Type::I32 || readers.FlagsTaken[at])
             {
                 return {};
             }
             if (const std::optional<std::uint32_t> added = constantOf(sum.Operands[1]))
             {
-                std::vector<bool> trial = folded;
-                Demand::Address address = foldAddress(code, chosen, uses, sum.Operands[0], true, false, trial);
+                Interior found;
+                Demand::Address address = findAddress(code, chosen, readers, sum.Operands[0], true, false, folded, found);
                 if (address.Register == Demand::NoFold || address.Added == Demand::NoFold)
                 {
                     return {};
                 }
-                folded = std::move(trial);
+                found.commit(folded);
                 address.Displacement = static_cast<std::int32_t>(static_cast<std::uint32_t>(address.Displacement) + *added);
                 address.Sum = true;
                 return address;
@@ -683,15 +731,10 @@ namespace bjit::lower
         }
         if (addresses)
         {
-            std::vector<std::uint32_t> uses(count, 0);
-            for (const bil::Operation& operation : source.Code.Operations)
-            {
-                const std::uint32_t operands = bil::operandCount(operation);
-                for (std::uint32_t operand = 0; operand < operands; operand++)
-                {
-                    uses[operation.Operands[operand]]++;
-                }
-            }
+            thread_local Readers s_Readers;
+            Readers& readers = s_Readers;
+            readers.find(source.Code);
+            std::vector<std::uint32_t>& uses = readers.Count;
             // A span's marks read its base too, which no access folds so.
             for (const Demand::Marked& marked : demanded.Marks)
             {
@@ -708,18 +751,18 @@ namespace bjit::lower
                 const bil::Operation& operation = source.Code.Operations[index];
                 if (form.FoldsAddress || (form.FoldsUnmarkedAddress && (!leavesMarks(operation, marks) || demanded.Marks[index].Mark != Demand::Marked::Kind::Own)))
                 {
-                    demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], indexed, absolute, demanded.Folded);
+                    demanded.Addresses[index] = foldAddress(source.Code, chosen, readers, operation.Operands[0], indexed, absolute, demanded.Folded);
                 }
                 else if (form.FoldsOffset && operation.DataType == bil::Type::I32)
                 {
-                    const Demand::Address sum = indexed ? foldSum(source.Code, chosen, uses, static_cast<std::uint32_t>(index), demanded.Folded) : Demand::Address{};
+                    const Demand::Address sum = indexed ? foldSum(source.Code, chosen, readers, static_cast<std::uint32_t>(index), demanded.Folded) : Demand::Address{};
                     if (sum.Sum)
                     {
                         demanded.Addresses[index] = sum;
                     }
                     else if (source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const)
                     {
-                        demanded.Addresses[index] = foldAddress(source.Code, chosen, uses, operation.Operands[0], false, false, demanded.Folded, false);
+                        demanded.Addresses[index] = foldAddress(source.Code, chosen, readers, operation.Operands[0], false, false, demanded.Folded, false);
                     }
                 }
             }

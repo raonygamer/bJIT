@@ -11,15 +11,8 @@ namespace bjit::lower
         // mask's bits.
         std::uint64_t homeBit(const Host& host, HostRegister reg)
         {
-            const std::size_t count = std::min(host.Homes.size(), Liveness::MaskBits);
-            for (std::size_t index = 0; index < count; index++)
-            {
-                if (host.Homes[index].Register == reg)
-                {
-                    return std::uint64_t{ 1 } << index;
-                }
-            }
-            return 0;
+            const std::uint8_t index = homeIndex(host, reg);
+            return index != NoHomeIndex && index < Liveness::MaskBits ? std::uint64_t{ 1 } << index : 0;
         }
 
         // Every home's bit.

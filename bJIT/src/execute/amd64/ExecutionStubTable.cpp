@@ -382,7 +382,6 @@ namespace bjit
         // the host stack. A call runs where the guest calls a function, with none of them
         // live. ST(0) goes to the context with XMM0 to XMM7, and is loaded from it after.
         Label leave = a.new_label();
-        Label left = a.new_label();
         // With EdgeFlags::Status, a call is reached by a linked or an indirect exit, with the
         // status flags in the host's; lowered code stores them before a hook.
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
@@ -436,7 +435,7 @@ namespace bjit
                 }
             }
             a.test(x86::eax, x86::eax);
-            a.jnz(left);
+            a.jnz(leave);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             for (std::uint32_t i = 0; i < 8; i++)
             {
@@ -479,11 +478,9 @@ namespace bjit
         a.mov(x86::r14d, field(offsetof(ThreadContext, EIP), 4));
         a.ret();
 
-        // The guest's state is in the context, with EIP where it goes on, but ST(0), which
-        // is in XMM8: from host code, which had it there, left.
+        // The guest's state is in the context, ST(0) too, with EIP where it goes on: lowered
+        // code's exits put it there, as host code that left did.
         a.bind(leave);
-        storeTop(a);
-        a.bind(left);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 

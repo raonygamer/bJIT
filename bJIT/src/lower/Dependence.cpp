@@ -8,49 +8,74 @@ namespace bjit::lower
     namespace
     {
         constexpr std::uint32_t NoGroup = UINT32_MAX;
+        constexpr std::uint32_t NoReader = UINT32_MAX;
 
-        // What has touched a place so far: the group that last wrote it, and those that
-        // have read it since.
+        // What has touched a place so far: the group that last wrote it, and the last of
+        // those that have read it since, in the readers' arena.
         struct Use
         {
             std::uint32_t Writer = NoGroup;
-            std::vector<std::uint32_t> Readers;
+            std::uint32_t LastReader = NoReader;
         };
 
-        // Bytes of the thread's context that an instruction named, and their use.
-        struct ContextUse
+        // A group that read a place, and the reader before it of that place.
+        struct Reader
+        {
+            std::uint32_t Group;
+            std::uint32_t Before;
+        };
+
+        // Bytes of the thread's context that an instruction named, and their place.
+        struct ContextSpan
         {
             std::int32_t Offset = 0;
             std::uint8_t Size = 0;
-            Use Touched;
+            std::uint32_t Place = 0;
         };
 
-        // The places the groups touch, as the block is walked.
+        // The places the groups touch, each a Use in Places: all memory but the
+        // context's, the guest's and the host's own; guest state as a fault would leave
+        // it, read by what writes memory and written by an access that may fault; what
+        // an ordering point writes and every group reads; then the virtual registers by
+        // number, the flags registers among them; the homes that are places by number
+        // among the host's; and last the context's spans, as they are named.
+        constexpr std::uint32_t Elsewhere = 0;
+        constexpr std::uint32_t Committed = 1;
+        constexpr std::uint32_t Everything = 2;
+        constexpr std::uint32_t FirstRegister = 3;
+
+        // A walk's scratch, kept from block to block so that a walk allocates nothing
+        // once the thread has walked a block as large.
         struct Progress
         {
-            // By a virtual register's number: the flags registers among them.
-            std::vector<Use> Registers;
-            std::vector<ContextUse> Context;
-            // By a home's number among the host's: the registers that are places.
-            std::vector<Use> Homes;
-            // All memory but the context's: the guest's, and the host's own.
-            Use Elsewhere;
-            // Guest state as a fault would leave it: read by what writes memory, written
-            // by an access that may fault.
-            Use Committed;
-            // Written by an ordering point, read by every group.
-            Use Everything;
+            std::vector<Use> Places;
+            std::vector<Reader> Readers;
+            std::vector<ContextSpan> Context;
+            std::uint32_t FirstHome = 0;
+            // What the group being walked is to do to the places once all of its
+            // instructions have been seen: a group's own instructions do not order one
+            // another.
+            std::vector<std::uint32_t> Read;
+            std::vector<std::uint32_t> Written;
+            // Whether each instruction starts a group, and whether it is an ordering point.
+            std::vector<bool> Starts;
+            std::vector<bool> Ordering;
+
+            void start(std::size_t registers, std::size_t homes)
+            {
+                FirstHome = FirstRegister + static_cast<std::uint32_t>(registers);
+                Places.assign(FirstHome + homes, Use{});
+                Readers.clear();
+                Context.clear();
+            }
         };
 
-        // The dependencies of the group being walked, and what it is to do to the places
-        // once all of its instructions have been seen: a group's own instructions do not
-        // order one another.
+        // The dependencies of the group being walked.
         struct Group
         {
             std::uint32_t Number = 0;
             std::vector<std::uint32_t>& Earlier;
-            std::vector<Use*> Read;
-            std::vector<Use*> Written;
+            Progress& Walk;
         };
 
         void dependOn(Group& group, std::uint32_t earlier)
@@ -61,23 +86,30 @@ namespace bjit::lower
             }
         }
 
-        void read(Group& group, Use& place)
+        // On the writer of a place, and where written, on its readers since.
+        void orderAfter(Group& group, std::uint32_t place, bool writes)
         {
-            dependOn(group, place.Writer);
-            group.Read.push_back(&place);
-        }
-
-        void write(Group& group, Use& place)
-        {
-            dependOn(group, place.Writer);
-            for (const std::uint32_t reader : place.Readers)
+            const Use& use = group.Walk.Places[place];
+            dependOn(group, use.Writer);
+            for (std::uint32_t reader = writes ? use.LastReader : NoReader; reader != NoReader; reader = group.Walk.Readers[reader].Before)
             {
-                dependOn(group, reader);
+                dependOn(group, group.Walk.Readers[reader].Group);
             }
-            group.Written.push_back(&place);
         }
 
-        void touch(Group& group, Use& place, Access access)
+        void read(Group& group, std::uint32_t place)
+        {
+            orderAfter(group, place, false);
+            group.Walk.Read.push_back(place);
+        }
+
+        void write(Group& group, std::uint32_t place)
+        {
+            orderAfter(group, place, true);
+            group.Walk.Written.push_back(place);
+        }
+
+        void touch(Group& group, std::uint32_t place, Access access)
         {
             if (reads(access))
             {
@@ -91,40 +123,31 @@ namespace bjit::lower
 
         // The context's bytes an instruction names, with the use of every span of them
         // named before that shares a byte.
-        void touchContext(Group& group, Progress& progress, const Memory& memory, Access access)
+        void touchContext(Group& group, const Memory& memory, Access access)
         {
+            Progress& walk = group.Walk;
             const std::int64_t first = memory.Displacement;
             const std::int64_t last = first + memory.Size;
-            std::size_t own = progress.Context.size();
-            for (std::size_t index = 0; index < progress.Context.size(); index++)
+            std::uint32_t own = NoReader;
+            for (const ContextSpan& named : walk.Context)
             {
-                ContextUse& named = progress.Context[index];
                 if (named.Offset == memory.Displacement && named.Size == memory.Size)
                 {
-                    own = index;
+                    own = named.Place;
                 }
                 else if (named.Offset < last && first < std::int64_t{ named.Offset } + named.Size)
                 {
                     // Another span's use orders this one, and stays its own.
-                    if (reads(access))
-                    {
-                        dependOn(group, named.Touched.Writer);
-                    }
-                    if (writes(access))
-                    {
-                        dependOn(group, named.Touched.Writer);
-                        for (const std::uint32_t reader : named.Touched.Readers)
-                        {
-                            dependOn(group, reader);
-                        }
-                    }
+                    orderAfter(group, named.Place, writes(access));
                 }
             }
-            if (own == progress.Context.size())
+            if (own == NoReader)
             {
-                progress.Context.push_back({ .Offset = memory.Displacement, .Size = memory.Size, .Touched = {} });
+                own = static_cast<std::uint32_t>(walk.Places.size());
+                walk.Places.push_back(Use{});
+                walk.Context.push_back({ .Offset = memory.Displacement, .Size = memory.Size, .Place = own });
             }
-            touch(group, progress.Context[own].Touched, access);
+            touch(group, own, access);
         }
 
         // Whether a copy of a register of this class does no more than move what the
@@ -139,14 +162,8 @@ namespace bjit::lower
         // homes' count otherwise.
         std::size_t homeOf(const Host& host, HostRegister reg)
         {
-            for (std::size_t index = 0; isStorage(reg.Class) && index < host.Homes.size(); index++)
-            {
-                if (host.Homes[index].Register == reg)
-                {
-                    return index;
-                }
-            }
-            return host.Homes.size();
+            const std::uint8_t index = isStorage(reg.Class) ? homeIndex(host, reg) : NoHomeIndex;
+            return index == NoHomeIndex ? host.Homes.size() : index;
         }
 
         bool isOrderingPoint(const Instruction& instruction, const Host& host)
@@ -178,7 +195,7 @@ namespace bjit::lower
             return false;
         }
 
-        void touchInstruction(Group& group, Progress& progress, const Instruction& instruction, const Host& host)
+        void touchInstruction(Group& group, const Instruction& instruction, const Host& host)
         {
             // Guest state is the context's bytes, the guest's memory and what the homes
             // hold: memory that is neither is not told apart from them.
@@ -188,11 +205,11 @@ namespace bjit::lower
                 const Operand& operand = instruction.Operands[index];
                 if (operand.Kind == OperandKind::Virtual)
                 {
-                    touch(group, progress.Registers[operand.Virtual], operand.Access);
+                    touch(group, FirstRegister + operand.Virtual, operand.Access);
                 }
                 else if (operand.Kind == OperandKind::Host)
                 {
-                    touch(group, progress.Homes[homeOf(host, operand.Host)], operand.Access);
+                    touch(group, group.Walk.FirstHome + static_cast<std::uint32_t>(homeOf(host, operand.Host)), operand.Access);
                     writesMemory = writesMemory || writes(operand.Access);
                 }
                 else if (operand.Kind == OperandKind::Memory)
@@ -204,42 +221,44 @@ namespace bjit::lower
                         {
                             if (address.Virtual)
                             {
-                                read(group, progress.Registers[address.Number]);
+                                read(group, FirstRegister + address.Number);
                             }
                         });
-                        touch(group, progress.Elsewhere, operand.Access);
+                        touch(group, Elsewhere, operand.Access);
                     }
                     else
                     {
-                        touchContext(group, progress, memory, operand.Access);
+                        touchContext(group, memory, operand.Access);
                     }
                     writesMemory = writesMemory || writes(operand.Access);
                 }
             }
             if (instruction.FlagsRead != NoRegister)
             {
-                read(group, progress.Registers[instruction.FlagsRead]);
+                read(group, FirstRegister + instruction.FlagsRead);
             }
             if (instruction.FlagsWritten != NoRegister)
             {
-                write(group, progress.Registers[instruction.FlagsWritten]);
+                write(group, FirstRegister + instruction.FlagsWritten);
             }
             if (instruction.Landing != NoLabel)
             {
-                write(group, progress.Committed);
+                write(group, Committed);
             }
             else if (writesMemory)
             {
-                read(group, progress.Committed);
+                read(group, Committed);
             }
         }
 
         // Whether each instruction starts a group: all but those that stay with the
-        // instruction before them, for the flags it left.
-        std::vector<bool> groupStarts(const Block& block, const Host& target)
+        // instruction before them, for the flags it left. And whether each is an
+        // ordering point, for the walk.
+        void groupStarts(const Block& block, const Host& target, std::vector<bool>& starts, std::vector<bool>& ordering)
         {
             const std::size_t count = block.Instructions.size();
-            std::vector<bool> starts(count, true);
+            starts.assign(count, true);
+            ordering.assign(count, false);
             // The last instruction that wrote the flags, with no ordering point since.
             std::size_t writer = count;
             for (std::size_t index = 0; index < count; index++)
@@ -253,7 +272,8 @@ namespace bjit::lower
                 {
                     std::fill(starts.begin() + static_cast<std::ptrdiff_t>(writer) + 1, starts.begin() + static_cast<std::ptrdiff_t>(index) + 1, false);
                 }
-                if (isOrderingPoint(instruction, target))
+                ordering[index] = isOrderingPoint(instruction, target);
+                if (ordering[index])
                 {
                     writer = count;
                 }
@@ -262,18 +282,22 @@ namespace bjit::lower
                     writer = index;
                 }
             }
-            return starts;
         }
     }
 
     Dependence dependence(const Block& block, const Host& host)
     {
         const std::size_t count = block.Instructions.size();
-        const std::vector<bool> starts = groupStarts(block, host);
+        thread_local Progress s_Progress;
+        Progress& progress = s_Progress;
+        progress.start(block.Registers.size(), host.Homes.size());
+        groupStarts(block, host, progress.Starts, progress.Ordering);
+        const std::vector<bool>& starts = progress.Starts;
         Dependence found;
+        found.Offsets.reserve(count + 1);
+        found.Starts.reserve(count + 1);
         found.Offsets.push_back(0);
-        Progress progress{ .Registers = std::vector<Use>(block.Registers.size()), .Context = {}, .Homes = std::vector<Use>(host.Homes.size()), .Elsewhere = {}, .Committed = {}, .Everything = {} };
-        Group group{ .Number = 0, .Earlier = found.Earlier, .Read = {}, .Written = {} };
+        Group group{ .Number = 0, .Earlier = found.Earlier, .Walk = progress };
         for (std::size_t first = 0; first < count;)
         {
             std::size_t next = first + 1;
@@ -282,8 +306,8 @@ namespace bjit::lower
                 next++;
             }
             group.Number = static_cast<std::uint32_t>(found.Starts.size());
-            group.Read.clear();
-            group.Written.clear();
+            progress.Read.clear();
+            progress.Written.clear();
             found.Starts.push_back(static_cast<std::uint32_t>(first));
             bool ordering = false;
             for (std::size_t index = first; index < next; index++)
@@ -292,22 +316,22 @@ namespace bjit::lower
                 // One that reads flags no instruction since an ordering point wrote is
                 // one itself: what it reads is from before.
                 const bool reader = instruction.Kind == InstructionKind::Host && readsFlags(host.Instructions[instruction.Code].Flags) && instruction.FlagsRead == NoRegister && index == first;
-                if (isOrderingPoint(instruction, host) || reader)
+                if (progress.Ordering[index] || reader)
                 {
                     ordering = true;
                 }
                 else
                 {
-                    touchInstruction(group, progress, instruction, host);
+                    touchInstruction(group, instruction, host);
                 }
             }
             if (ordering)
             {
-                write(group, progress.Everything);
+                write(group, Everything);
             }
             else
             {
-                read(group, progress.Everything);
+                read(group, Everything);
             }
             // The group's own dependencies, ascending and each once.
             const auto own = found.Earlier.begin() + found.Offsets.back();
@@ -315,16 +339,17 @@ namespace bjit::lower
             found.Earlier.erase(std::unique(own, found.Earlier.end()), found.Earlier.end());
             found.Offsets.push_back(static_cast<std::uint32_t>(found.Earlier.size()));
             // What it did to the places, for the groups after it.
-            for (Use* place : group.Written)
+            for (const std::uint32_t place : progress.Written)
             {
-                place->Writer = group.Number;
-                place->Readers.clear();
+                progress.Places[place] = { .Writer = group.Number, .LastReader = NoReader };
             }
-            for (Use* place : group.Read)
+            for (const std::uint32_t place : progress.Read)
             {
-                if (place->Writer != group.Number && (place->Readers.empty() || place->Readers.back() != group.Number))
+                Use& use = progress.Places[place];
+                if (use.Writer != group.Number && (use.LastReader == NoReader || progress.Readers[use.LastReader].Group != group.Number))
                 {
-                    place->Readers.push_back(group.Number);
+                    progress.Readers.push_back({ .Group = group.Number, .Before = use.LastReader });
+                    use.LastReader = static_cast<std::uint32_t>(progress.Readers.size() - 1);
                 }
             }
             first = next;

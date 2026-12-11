@@ -394,13 +394,16 @@ namespace bjit::lower::amd64
         class Encoder
         {
         public:
-            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out, std::size_t origin) :
+            // final: whether the block is the translation's last segment, whose cold code
+            // follows its hot code, see encode.
+            Encoder(x86::Assembler& assembler, const Lowering& lowering, const EncoderEnvironment& environment, Encoding& out, std::size_t origin, bool final) :
                 m_Assembler(assembler),
                 m_Lowering(lowering),
                 m_Environment(environment),
                 m_Out(out),
                 m_Start(origin),
-                m_Leave(assembler.new_label())
+                m_Leave(assembler.new_label()),
+                m_Final(final)
             {
                 m_Labels.reserve(lowering.Code.LabelCount);
                 for (std::uint32_t label = 0; label < lowering.Code.LabelCount; label++)
@@ -452,16 +455,32 @@ namespace bjit::lower::amd64
             std::optional<Failure> hot()
             {
                 m_AccessesFrom = m_Out.Accesses.size();
+                const std::uint32_t start = offset();
                 frame();
-                return encodeInstructions(0, continues() ? m_Continuing + 1 : m_Lowering.Code.Instructions.size());
+                std::optional<Failure> failure = encodeInstructions(0, continues() ? m_Continuing + 1 : m_Lowering.Code.Instructions.size());
+                unframed(start);
+                return failure;
+            }
+
+            // Code of a block without a frame, from start on, which keeps nothing on the
+            // host's stack: where its push or its call's return frame finds the stack run
+            // out, the return frames are dropped and the write made again, as at a frame's
+            // probe.
+            void unframed(std::uint32_t start)
+            {
+                if (!m_Framed && offset() > start)
+                {
+                    m_Out.Probes.push_back({ start, offset(), 0 });
+                }
             }
 
             // After every segment's hot code: what the block's exits keep off the way the
-            // code goes on, the instructions after the exit to the next segment's, the code
-            // that leaves as recorded, and the landings' offsets.
+            // code goes on, the instructions after the exit to the next segment's, and the
+            // code that leaves as recorded.
             std::optional<Failure> cold()
             {
                 const std::vector<Instruction>& instructions = m_Lowering.Code.Instructions;
+                const std::uint32_t coldStart = offset();
                 for (const auto& [index, deferred] : m_Cold)
                 {
                     const std::uint32_t start = offset();
@@ -488,6 +507,14 @@ namespace bjit::lower::amd64
                         m_Out.LeaveBytes += offset() - leaving;
                     }
                 }
+                unframed(coldStart);
+                return std::nullopt;
+            }
+
+            // After every segment's cold code, in the segments' order: the instructions'
+            // offsets, and the landings'.
+            std::optional<Failure> finish()
+            {
                 if (m_Environment.Offsets)
                 {
                     m_Out.Offsets.insert(m_Out.Offsets.end(), m_Starts.begin(), m_Starts.end());
@@ -830,20 +857,25 @@ namespace bjit::lower::amd64
             // translator's code is: what calls the host's code aligns it there, see
             // callAligned. The frame's pages are read on the way down, its last byte the
             // last, so that the host's stack runs out at a read, as the block is entered,
-            // where nothing is lost, see StackProbe.
+            // where nothing is lost, see StackProbe; and what the block's code puts below
+            // it: a host call's alignment, two copies of RSP and its return address, or a
+            // push. A block without one keeps nothing on the host's stack: its code is a
+            // probe whole, see unframed.
             void frame()
             {
+                constexpr std::int32_t BelowFrame = 32;
                 const std::int32_t size = frameSize();
                 if (size == 0)
                 {
                     return;
                 }
+                const std::int32_t reach = size + BelowFrame;
                 const std::uint32_t probing = offset();
-                for (std::int32_t page = PageSize; page < size; page += PageSize)
+                for (std::int32_t page = PageSize; page < reach; page += PageSize)
                 {
                     m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -page));
                 }
-                m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -size));
+                m_Assembler.mov(Scratch.r8(), x86::byte_ptr(x86::rsp, -reach));
                 m_Out.Probes.push_back({ probing, offset(), 0 });
                 if (m_Environment.Offsets)
                 {
@@ -938,8 +970,9 @@ namespace bjit::lower::amd64
                     m_Assembler.test(Returned, Returned);
                     m_Assembler.jz(m_Leave);
                 }
-                // The block's last instruction falls into the code that leaves.
-                else if (!m_Last)
+                // The last segment's last instruction falls into the code that leaves, which
+                // follows it.
+                else if (!m_Last || !m_Final)
                 {
                     m_Assembler.jmp(m_Leave);
                 }
@@ -1844,6 +1877,8 @@ namespace bjit::lower::amd64
             bool m_Last = false;
             // Whether an exit as recorded was encoded.
             bool m_Records = false;
+            // Whether the block is the translation's last segment, see Encoder.
+            bool m_Final = false;
             // Whether the block makes a frame, see frameSize.
             bool m_Framed = true;
             // Whether the block has the guest's status flags in the host's at its edges: it
@@ -1876,21 +1911,41 @@ namespace bjit::lower::amd64
         const std::size_t origin = assembler.offset();
         std::vector<std::unique_ptr<Encoder>> encoders;
         encoders.reserve(segments.size());
-        for (const EncodedSegment& segment : segments)
+        for (std::size_t index = 0; index < segments.size(); index++)
         {
-            encoders.push_back(std::make_unique<Encoder>(assembler, *segment.Code, segment.Environment, out, origin));
+            const EncodedSegment& segment = segments[index];
+            encoders.push_back(std::make_unique<Encoder>(assembler, *segment.Code, segment.Environment, out, origin, index + 1 == segments.size()));
             if (std::optional<Failure> failure = encoders.back()->hot())
+            {
+                return failure;
+            }
+        }
+        if (encoders.empty())
+        {
+            return std::nullopt;
+        }
+        // The last segment's cold code first, after its hot code, which may fall into it.
+        if (std::optional<Failure> failure = encoders.back()->cold())
+        {
+            return failure;
+        }
+        for (std::size_t index = 0; index + 1 < encoders.size(); index++)
+        {
+            if (std::optional<Failure> failure = encoders[index]->cold())
             {
                 return failure;
             }
         }
         for (const std::unique_ptr<Encoder>& encoder : encoders)
         {
-            if (std::optional<Failure> failure = encoder->cold())
+            if (std::optional<Failure> failure = encoder->finish())
             {
                 return failure;
             }
         }
+        // In the code's order, as CodeCache looks them up: a segment's cold code follows
+        // every segment's hot code.
+        std::ranges::sort(out.Probes, {}, &StackProbe::Start);
         return std::nullopt;
     }
 }

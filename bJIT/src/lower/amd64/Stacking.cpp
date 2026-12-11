@@ -53,6 +53,10 @@ namespace bjit::lower::amd64
 
             void run();
 
+            // Whether the instruction is one of x87 values, which both ways of stacking
+            // expand: the same codes as KeptStacking's.
+            static bool expands(const Instruction& instruction);
+
         private:
             void push(std::uint32_t slot, std::uint32_t operation)
             {
@@ -265,6 +269,12 @@ namespace bjit::lower::amd64
             std::uint32_t m_Scratch = NoSlot;
         };
 
+        bool PlainStacking::expands(const Instruction& instruction)
+        {
+            static constexpr std::array<Expansion, CodeCount> ExpansionTable = makeExpansionTable();
+            return instruction.Kind == InstructionKind::Host && instruction.Code < CodeCount && ExpansionTable[instruction.Code] != nullptr;
+        }
+
         void PlainStacking::run()
         {
             static constexpr std::array<Expansion, CodeCount> ExpansionTable = makeExpansionTable();
@@ -461,6 +471,11 @@ namespace bjit::lower::amd64
     void stack(Block& block, std::uint32_t& slots, bool kept, bool exchangedInContext)
     {
         EntryExchange(block, slots, exchangedInContext).run();
+        // A block of no x87 values has nothing to stack, and the stack empty throughout.
+        if (std::ranges::none_of(block.Instructions, &PlainStacking::expands))
+        {
+            return;
+        }
         if (kept && keepOnStack(block, slots))
         {
             return;

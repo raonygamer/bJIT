@@ -406,7 +406,7 @@ namespace bjit::tests
             {
                 lines.emplace_back(line);
             }, static_cast<LogCategories>(LogCategory::Lowering));
-            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, PlainPlaced, log, true);
+            const auto lowered = lower::lower(sample.source(), sample.Markers, {}, PlainPlaced, log, LoweringCheck::EveryStage, true);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -996,9 +996,9 @@ namespace bjit::tests
                 "  copy s1, r8\n"
                 "  mov.32 r8, 0x4\n"
                 "  copy s2, r8\n"
-                "  copy r10, s1\n"
-                "  copy r11, s2\n"
-                "  lea.32 r8, r10, r11\n"
+                "  copy r11, s1\n"
+                "  copy r12, s2\n"
+                "  lea.32 r8, r11, r12\n"
                 "  copy s3, r8\n"
                 "  copy r8, s3\n"
                 "  mov.32 [r15+0x0]:4, r8\n";
@@ -1032,8 +1032,8 @@ namespace bjit::tests
             constexpr std::string_view addressedExpected =
                 "  mov.64 r8, r15\n"
                 "  copy s0, r8\n"
-                "  copy r10, s0\n"
-                "  mov.32 r8, [r10+0x4]:4\n"
+                "  copy r11, s0\n"
+                "  mov.32 r8, [r11+0x4]:4\n"
                 "  copy s1, r8\n"
                 "  copy r8, s0\n"
                 "  mov.64 [r8+0x8]:8, r8\n"
@@ -2564,8 +2564,9 @@ namespace bjit::tests
                 BJIT_CHECK(text.find("  copy v1, rsi\n  mov.32 v2, guest[v1]:4 faults L0\n  copy rax, v2\n") != std::string::npos && text.find(leaving(0) + "  exit linked 0x00012000\n") != std::string::npos);
                 BJIT_CHECK(text.find("L0:\n" + statusStored(3, 0)) != std::string::npos);
                 BJIT_CHECK(generalCopies(loading->Code) == std::pair(general, std::size_t{ 0 }));
-                // The XMM registers after them, which stay in their homes too.
-                BJIT_CHECK(text.find("  copy [r15+0x1c]:4, rdi\n  copy [r15+0xb0]:16, xmm0\n") != std::string::npos && text.ends_with("  copy [r15+0x120]:16, xmm7\n  exit stopped\n"));
+                // The XMM registers after them, which stay in their homes too, and XMM8,
+                // ST(0)'s home.
+                BJIT_CHECK(text.find(std::format("  copy [r15+0x1c]:4, rdi\n  copy [r15+{:#x}]:16, xmm0\n", offsetof(ThreadContext, XMM))) != std::string::npos && text.ends_with(std::format("  copy [r15+{:#x}]:16, xmm7\n  copy [r15+{:#x}]:8, xmm8\n  exit stopped\n", offsetof(ThreadContext, XMM) + 7 * 16, offsetof(ThreadContext, ST0))));
             }
         });
 
@@ -2624,7 +2625,7 @@ namespace bjit::tests
             if (loading)
             {
                 BJIT_CHECK(copies(loading->Code) == std::pair(carriedHomes(host), std::size_t{ 0 }));
-                BJIT_CHECK(print(loading->Code, host).ends_with("  copy [r15+0x30]:2, fcw\n  exit stopped\n"));
+                BJIT_CHECK(print(loading->Code, host).ends_with(std::format("  copy [r15+{:#x}]:4, mxcsr\n  copy [r15+{:#x}]:8, xmm8\n  exit stopped\n", offsetof(ThreadContext, MXCSR), offsetof(ThreadContext, ST0))));
             }
         });
 
@@ -3250,7 +3251,7 @@ namespace bjit::tests
                 if (held)
                 {
                     const CoverSource source{ .Code = block, .Prepared = *prepared, .Target = host };
-                    const auto lowering = lower::lower(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log, false);
+                    const auto lowering = lower::lower(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log, LoweringCheck::EveryStage, false);
                     held = lowering.has_value() && residesInPlace(source, std::span(&marker, 1), amd64::forms(), AllLoweringOptimizations, log) == made.Resident;
                     if (lowering)
                     {
@@ -3266,7 +3267,7 @@ namespace bjit::tests
                         held = held && (!made.Resident || calls || std::ranges::none_of(instructions, movesStack));
                     }
                     // Without the two, and without forms, it is the context's.
-                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log, false);
+                    const auto plain = lower::lower(source, std::span(&marker, 1), amd64::forms(), DefaultLoweringOptimizations & ~static_cast<LoweringOptimizations>(LoweringOptimization::Resident) & ~static_cast<LoweringOptimizations>(LoweringOptimization::InPlace), log, LoweringCheck::EveryStage, false);
                     held = held && plain && plain->Stack == StackResidence::Context;
                     // A vendor's, only with Transcendentals; its last bits are the host's.
                     if (made.Vendor)
@@ -3341,7 +3342,7 @@ namespace bjit::tests
             // with the guest's control values, as the boundary's copies loaded them, and
             // the landing's with the host's, as every exit through the dispatcher has.
             Log log;
-            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, false);
+            const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced & ~static_cast<LoweringOptimizations>(LoweringOptimization::Found), log, LoweringCheck::EveryStage, false);
             BJIT_CHECK(lowered);
             if (!lowered)
             {
@@ -3351,7 +3352,7 @@ namespace bjit::tests
             const std::string text = print(lowered->Code, host);
             // Found, the landing stores the host's flags as it finds them: it restores
             // none, and the block keeps none it was entered with.
-            const auto found = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
+            const auto found = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, LoweringCheck::EveryStage, false);
             BJIT_CHECK(found && verify(found->Code, host, BlockStage::Placed));
             if (found)
             {
@@ -3360,7 +3361,7 @@ namespace bjit::tests
                 BJIT_CHECK(foundLanding != std::string::npos && foundText.find(" = enterflags\n  readflags.64 r8 by ", foundLanding) != std::string::npos);
                 BJIT_CHECK(text.find(" = enterflags\n", text.find("L0:\n")) == std::string::npos);
             }
-            BJIT_CHECK(text.find("  copy r10, s1\n  mov.32 r8, guest[r10]:4 faults L0\n  copy s2, r8\n") != std::string::npos);
+            BJIT_CHECK(text.find("  copy r11, s1\n  mov.32 r8, guest[r11]:4 faults L0\n  copy s2, r8\n") != std::string::npos);
             BJIT_CHECK(text.find(linkedExit(0x12000, leaving(0)) + "L0:\n") != std::string::npos);
             const std::size_t landing = text.find("L0:\n");
             BJIT_CHECK(landing != std::string::npos && text.ends_with("  exit stopped\n"));
@@ -3372,7 +3373,7 @@ namespace bjit::tests
             }
         });
 
-        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages; only an unmarked store folds its address", []
+        const TestCase s_StackStoresUnmarked("A store through the guest's stack pointer marks no page where the marks are the direct translator's, and every other store marks its pages; a store folds its address where it marks nothing, or where its marks are a span's, made after it", []
         {
             const Host& host = amd64::host(false);
             const auto textOf = [&](std::uint32_t facts, bool marks, bool addresses = false)
@@ -3406,7 +3407,8 @@ namespace bjit::tests
             };
             BJIT_CHECK(folded(textOf(bil::ThroughStackPointer, true, true)));
             BJIT_CHECK(!folded(textOf(bil::ThroughStackPointer, false, true)));
-            BJIT_CHECK(!folded(textOf(0, true, true)));
+            // Marked as the direct translator's: its span's marks, from its base after it.
+            BJIT_CHECK(folded(textOf(0, true, true)) && marked(textOf(0, true, true)));
             BJIT_CHECK(!folded(textOf(bil::ThroughStackPointer, true, false)));
         });
 
@@ -3564,29 +3566,43 @@ namespace bjit::tests
             const std::string text = print(covered->Code, host);
             // The map's address is the process's, between the two. The marks' arithmetic
             // leaves the host's flags, the status flags the store's landing stores and the
-            // exit leaves by: LEA, and SHRX where the processor has it, by a count in a
-            // register.
+            // exit leaves by: LEA, SHRX where the processor has it, by a count in a
+            // register, and the page added to the map in the mark's address.
             BJIT_CHECK(text.find("  mov.32 guest[v1]:4, v2 faults L0\n  mov.64 v3, 0x") != std::string::npos);
             const bool shifts = HostFeatures::detect().BMI2;
             const std::string expected = shifts ? "  mov.32 v4, 0xc\n"
                                                   "  shrx.64 v5, v1, v4\n"
-                                                  "  lea.64 v5, v5, v3\n"
-                                                  "  mov.8 [v5+0x0]:1, 0x1\n"
+                                                  "  mov.8 [v3+v5+0x0]:1, 0x1\n"
                                                   "  lea.64 v6, v1, 0x3\n"
                                                   "  shrx.64 v6, v6, v4\n"
-                                                  "  lea.64 v6, v6, v3\n"
-                                                  "  mov.8 [v6+0x0]:1, 0x1\n"
+                                                  "  mov.8 [v3+v6+0x0]:1, 0x1\n"
                                                 : "  copy v4, v1\n"
                                                   "  shr.64 v4, 0xc\n"
-                                                  "  lea.64 v4, v4, v3\n"
-                                                  "  mov.8 [v4+0x0]:1, 0x1\n"
+                                                  "  mov.8 [v3+v4+0x0]:1, 0x1\n"
                                                   "  lea.64 v5, v1, 0x3\n"
                                                   "  shr.64 v5, 0xc\n"
-                                                  "  lea.64 v5, v5, v3\n"
-                                                  "  mov.8 [v5+0x0]:1, 0x1\n";
+                                                  "  mov.8 [v3+v5+0x0]:1, 0x1\n";
             const std::string landed = "L0:\n" + statusStored(shifts ? 7 : 6, 0) + "  exit stopped\n";
             BJIT_CHECK(text.ends_with(std::string(expected) + linkedExit(0x12000, leaving(0)) + landed));
         });
+
+        // Which pages of the size bytes from base the ranges written cover.
+        std::vector<bool> markedPages(const std::vector<AddressRange>& written, Address base, std::uint32_t size)
+        {
+            constexpr std::uint32_t PageSize = 0x1000;
+            std::vector<bool> marked(size / PageSize, false);
+            for (const AddressRange& range : written)
+            {
+                for (std::uint64_t at = range.Start; at < std::uint64_t{ range.Start } + range.Size; at += PageSize)
+                {
+                    if (at >= base && at - base < size)
+                    {
+                        marked[static_cast<std::size_t>((at - base) / PageSize)] = true;
+                    }
+                }
+            }
+            return marked;
+        }
 
         const TestCase s_StoreFormsAgree("amd64's store forms write the guest's memory and mark its pages as the interpreter does, of each integer type", []
         {
@@ -3606,19 +3622,15 @@ namespace bjit::tests
             std::vector<AddressRange> written;
             both.observe([&]
             {
-                // The memory's bytes, then the pages marked since it was last asked. The
+                // The memory's bytes, and the pages marked since it was last asked. The
                 // memory is put back as it was, which marks nothing.
-                std::vector<std::byte> left(Size);
-                std::memcpy(left.data(), toPointer<const void>(Base), Size);
-                changed += left != initial ? 1 : 0;
+                BothWays::Left left{ .Memory = std::vector<std::byte>(Size), .Marked = {} };
+                std::memcpy(left.Memory.data(), toPointer<const void>(Base), Size);
+                changed += left.Memory != initial ? 1 : 0;
                 written.clear();
                 BJIT_CHECK(recompiler.takeGuestWrites(Base, Size, written));
                 marked += written.empty() ? 0 : 1;
-                for (const AddressRange& range : written)
-                {
-                    const auto* bytes = reinterpret_cast<const std::byte*>(&range);
-                    left.insert(left.end(), bytes, bytes + sizeof(range));
-                }
+                left.Marked = markedPages(written, Base, Size);
                 std::memcpy(toPointer<void>(Base), initial.data(), Size);
                 return left;
             });
@@ -3684,15 +3696,11 @@ namespace bjit::tests
             std::vector<AddressRange> written;
             both.observe([&]
             {
-                std::vector<std::byte> left(Size);
-                std::memcpy(left.data(), toPointer<const void>(Base), Size);
+                BothWays::Left left{ .Memory = std::vector<std::byte>(Size), .Marked = {} };
+                std::memcpy(left.Memory.data(), toPointer<const void>(Base), Size);
                 written.clear();
                 BJIT_CHECK(recompiler.takeGuestWrites(Base, Size, written));
-                for (const AddressRange& range : written)
-                {
-                    const auto* bytes = reinterpret_cast<const std::byte*>(&range);
-                    left.insert(left.end(), bytes, bytes + sizeof(range));
-                }
+                left.Marked = markedPages(written, Base, Size);
                 std::memcpy(toPointer<void>(Base), initial.data(), Size);
                 return left;
             });
@@ -3811,7 +3819,7 @@ namespace bjit::tests
                 BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0 && covered->Code.LabelCount == 1);
                 // Through the stages, the block holds placed too.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, LoweringCheck::EveryStage, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 return covered ? print(covered->Code, host) : std::string();
             };
@@ -4317,7 +4325,7 @@ namespace bjit::tests
                         settled = line;
                     }
                 }, static_cast<LogCategories>(LogCategory::Lowering));
-                const auto lowered = lower::lower(source, {}, amd64::forms(), optimizations, log, true);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), optimizations, log, LoweringCheck::EveryStage, true);
                 BJIT_CHECK(lowered && lowered->Stages.size() == 6 && verify(lowered->Code, host, BlockStage::Stacked));
                 return { lowered && lowered->Stages.size() == 6 ? lowered->Stages[1].Text : std::string(), settled };
             };
@@ -4458,11 +4466,14 @@ namespace bjit::tests
                 copies(builder, address);
                 builder.marker({ .Hooked = true });
             }, ExitCondition::Always) == None);
+            // The value written after its copy: the host's register keeps the copy, which
+            // only an instruction that writes that register changes.
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
             {
                 copies(builder, address);
                 builder.host(mov, 32, { virtualOperand(address, Access::Write), immediateOperand(4) });
-            }, ExitCondition::Always) == None);
+            }, ExitCondition::Always)
+                           .empty());
             BJIT_CHECK(violationWith([&](Builder& builder, std::uint32_t address)
             {
                 copies(builder, address);
@@ -4492,7 +4503,7 @@ namespace bjit::tests
                 // Placed, the address goes from its slot to the register, with no
                 // temporary between.
                 Log log;
-                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, false);
+                const auto lowered = lower::lower(source, {}, amd64::forms(), PlainPlaced, log, LoweringCheck::EveryStage, false);
                 BJIT_CHECK(lowered && verify(lowered->Code, host, BlockStage::Placed));
                 // Exits by the host's call and return, which the plain boundary keeps.
                 if (lowered && computed)
@@ -4610,7 +4621,7 @@ namespace bjit::tests
                 if (lowered)
                 {
                     Log log;
-                    const auto all = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, false);
+                    const auto all = lower::lower(source, {}, amd64::forms(), PlainBoundary, log, LoweringCheck::EveryStage, false);
                     BJIT_CHECK(all && verify(all->Code, host, BlockStage::Placed));
                     return all ? print(all->Code, host) : std::string();
                 }
@@ -4698,6 +4709,12 @@ namespace bjit::tests
             for (std::size_t kindNumber = 0; kindNumber < bil::FlagsKindCount; kindNumber++)
             {
                 const auto kind = static_cast<bil::FlagsKind>(kindNumber);
+                // Of floats, not of these widths: COMISS's and UCOMISS's, which
+                // FloatingPointTest checks in every mode, expanded too.
+                if (kind == bil::FlagsKind::FloatCompare)
+                {
+                    continue;
+                }
                 const bil::FlagsDefinition& definition = bil::definitionOf(kind);
                 for (const bil::Type width : Widths)
                 {

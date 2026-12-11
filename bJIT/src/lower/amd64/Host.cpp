@@ -508,6 +508,7 @@ namespace bjit::lower::amd64
                 .ExitTarget = ExitTarget,
                 .MarkMap = based ? std::nullopt : std::optional(MarkMap),
                 .Homes = homes,
+                .HomeIndex = homeIndexTable(homes),
                 .VectorControl = { VectorControl, offsetof(ThreadContext, HostMXCSR), 4, true },
                 .FloatControl = { FloatControl, offsetof(ThreadContext, HostFPUControl), 2, true },
                 .Clobbered = &clobbered,

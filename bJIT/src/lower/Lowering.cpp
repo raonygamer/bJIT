@@ -38,13 +38,17 @@ namespace bjit::lower
             return (optimizations & static_cast<LoweringOptimizations>(optimization)) != 0;
         }
 
-        // Checks the block a stage left, as far as the stages have taken it, and keeps
-        // its text where staged: the failure where it does not hold.
-        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, BlockStage reached, bool staged, std::vector<StageText>& stages)
+        // Keeps the text of the block a stage left where staged, and where checked, checks
+        // it as far as the stages have taken it: the failure where it does not hold.
+        std::optional<Failure> finish(std::string_view stage, const Block& code, const CoverSource& source, BlockStage reached, bool checked, bool staged, std::vector<StageText>& stages)
         {
             if (staged)
             {
                 stages.push_back({ .Stage = stage, .Text = print(code, source.Target, &source.Code) });
+            }
+            if (!checked && !staged)
+            {
+                return std::nullopt;
             }
             const auto verified = verify(code, source.Target, reached);
             if (verified)
@@ -112,9 +116,13 @@ namespace bjit::lower
         return stack.Residence == StackResidence::Resident;
     }
 
-    std::expected<Lowering, Failure> lower(const CoverSource& given, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, bool staged)
+    std::expected<Lowering, Failure> lower(const CoverSource& given, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations, const Log& log, LoweringCheck check, bool staged)
     {
         const Address start = given.Code.Start;
+        const bool everyStage = check == LoweringCheck::EveryStage;
+        // A host with no x87 stack has no instruction of x87 values, and nothing to stack:
+        // placement is its last stage.
+        const bool stacks = given.Target.Stack != nullptr;
         Throughput::Stages stages(TranslationStage::Residence);
         const StackPlace stack = placeStack(given, markers, forms, optimizations);
         stages.next(TranslationStage::Cover);
@@ -128,7 +136,7 @@ namespace bjit::lower
         Lowering lowering{ .Code = std::move(covered->Code), .SlotCount = 0, .GenericForms = covered->GenericForms, .Stack = stack.Residence, .Vendor = covered->Vendor, .Forms = std::move(covered->Forms), .Stages = {} };
         const std::vector<std::uint32_t> generic = std::move(covered->GenericOperations);
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
+        if (auto failure = finish(CoverStage, lowering.Code, source, BlockStage::Covered, everyStage, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
@@ -156,7 +164,7 @@ namespace bjit::lower
         }
         lowering.Code = std::move(scheduled->Code);
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(ScheduleStage, lowering.Code, source, BlockStage::Covered, staged, lowering.Stages))
+        if (auto failure = finish(ScheduleStage, lowering.Code, source, BlockStage::Covered, everyStage, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
@@ -170,7 +178,7 @@ namespace bjit::lower
         }
         lowering.Code = std::move(settled->Code);
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(SettleStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
+        if (auto failure = finish(SettleStage, lowering.Code, source, BlockStage::Settled, everyStage, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
@@ -180,7 +188,7 @@ namespace bjit::lower
         const std::size_t covering = lowering.Code.Instructions.size();
         writeControls(lowering.Code, source.Target, has(optimizations, LoweringOptimization::Transitions));
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, staged, lowering.Stages))
+        if (auto failure = finish(FloatControlStage, lowering.Code, source, BlockStage::Settled, everyStage, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
@@ -197,20 +205,19 @@ namespace bjit::lower
         lowering.Code = std::move(placed->Code);
         lowering.SlotCount = placed->SlotCount;
         stages.next(TranslationStage::Verify);
-        if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, staged, lowering.Stages))
+        if (auto failure = finish(PlacementStage, lowering.Code, source, BlockStage::Placed, everyStage || !stacks, staged, lowering.Stages))
         {
             return std::unexpected(std::move(*failure));
         }
         log.print(LogCategory::Lowering, "{} 0x{:08X}: {} registers, {} slots, {} copies", PlacementStage, start, registers, lowering.SlotCount, static_cast<std::ptrdiff_t>(lowering.Code.Instructions.size()) - unplaced);
 
-        // A host with no x87 stack has no instruction of x87 values, and nothing to stack.
-        if (source.Target.Stack != nullptr)
+        if (stacks)
         {
             stages.next(TranslationStage::Stacking);
             const std::size_t placing = lowering.Code.Instructions.size();
             source.Target.Stack(lowering.Code, lowering.SlotCount, has(optimizations, LoweringOptimization::Stack), has(optimizations, LoweringOptimization::Frames));
             stages.next(TranslationStage::Verify);
-            if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, staged, lowering.Stages))
+            if (auto failure = finish(StackingStage, lowering.Code, source, BlockStage::Stacked, true, staged, lowering.Stages))
             {
                 return std::unexpected(std::move(*failure));
             }

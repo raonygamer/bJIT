@@ -323,6 +323,69 @@ namespace bjit::magnum
             return (kept & constantOf(block, operation.Operands[1])) == kept ? inner : Unchanged;
         }
 
+        // x of or(x, other) or or(other, x); Unchanged where value is no such or.
+        std::uint32_t besideOf(const bil::Block& block, std::uint32_t value, std::uint32_t other)
+        {
+            const Operation& operation = block.Operations[value];
+            if (operation.Code != Opcode::Or)
+            {
+                return Unchanged;
+            }
+            if (operation.Operands[1] == other)
+            {
+                return operation.Operands[0];
+            }
+            if (operation.Operands[0] == other)
+            {
+                return operation.Operands[1];
+            }
+            return Unchanged;
+        }
+
+        // or(x, x): x. or(or(x, m), m): or(x, m), as each x87 push sets the tag of the
+        // register it fills.
+        std::uint32_t disjunction(bil::Block& block, std::uint32_t at)
+        {
+            const Operation& operation = block.Operations[at];
+            if (operation.Operands[0] == operation.Operands[1])
+            {
+                return operation.Operands[0];
+            }
+            for (std::uint32_t i = 0; i < 2; i++)
+            {
+                if (besideOf(block, operation.Operands[i], operation.Operands[1 - i]) != Unchanged)
+                {
+                    return operation.Operands[i];
+                }
+            }
+            return Unchanged;
+        }
+
+        // and(or(x, m), not m): and(x, not m), as an x87 pop clears the tag its push set.
+        // Then and(x, x) and mask's rule.
+        std::uint32_t conjunction(bil::Block& block, std::uint32_t at)
+        {
+            Operation& operation = block.Operations[at];
+            for (std::uint32_t i = 0; i < 2; i++)
+            {
+                const Operation& other = block.Operations[operation.Operands[1 - i]];
+                if (other.Code != Opcode::Not)
+                {
+                    continue;
+                }
+                const std::uint32_t kept = besideOf(block, operation.Operands[i], other.Operands[0]);
+                if (kept != Unchanged)
+                {
+                    operation.Operands[i] = kept;
+                }
+            }
+            if (operation.Operands[0] == operation.Operands[1])
+            {
+                return operation.Operands[0];
+            }
+            return mask(block, at);
+        }
+
         // unpackf80(packf80lo(x), packf80hi(x)): x, as FRSTOR reads what FNSAVE wrote.
         std::uint32_t unpack(bil::Block& block, std::uint32_t at)
         {
@@ -452,7 +515,8 @@ namespace bjit::magnum
             { Opcode::Extract, extract, true },
             { Opcode::ZeroExtend, extend, true },
             { Opcode::SignExtend, extend, true },
-            { Opcode::And, mask, false },
+            { Opcode::And, conjunction, false },
+            { Opcode::Or, disjunction, false },
             { Opcode::Sub, difference, false },
             { Opcode::UnpackF80, unpack, true },
             { Opcode::ExtractLane, extractLane, true },

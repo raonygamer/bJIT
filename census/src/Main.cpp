@@ -887,6 +887,7 @@ int main(int argc, char** argv)
         }
         bjit::setExecutionMode(bjit::ExecutionMode::Lowered);
         bjit::setLoweringOptimizations(bjit::AllLoweringOptimizations & ~options.Without);
+        bjit::setLoweringCheck(bjit::LoweringCheck::EveryStage);
 
         std::vector<bjit::Address> listed;
         for (const std::filesystem::path& path : options.Entries)
