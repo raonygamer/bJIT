@@ -538,7 +538,7 @@ bit where it is, the plain version.
 
 A flags value whose bits are packed, stored to i1 slots or gathered by a tree of ors, is
 read whole once where it is made, its image (`LoweringOptimization::Imaged`,
-`Host::ImageFlags`, PUSHFQ and POP on amd64), and the bits are masked and shifted from it
+`Host::ImageFlags`, LAHF on amd64), and the bits are masked and shifted from it
 once (`StateBit::Image`, the or's form that gathers, lower/Gathering.hpp); a constant bit
 is the byte's immediate. [x87.md](x87.md) has the x87 condition codes this is for.
 

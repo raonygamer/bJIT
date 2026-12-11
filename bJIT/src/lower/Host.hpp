@@ -120,8 +120,8 @@ namespace bjit::lower
 
     // A bit of a byte of the thread's context that is to become a value: the i1 in the
     // general register Value, at Bit of the byte. Or, where Value is NoRegister, the bit
-    // at ImageBit of the flags' image in the general register Image, Host::ImageFlags,
-    // or else the constant Constant.
+    // at ImageBit of the general register Image, a flags image, Host::ImageFlags, or else
+    // the constant Constant.
     struct StateBit
     {
         std::uint32_t Offset = 0;
@@ -175,10 +175,13 @@ namespace bjit::lower
         void (*MakeFlags)(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation) = nullptr;
         void (*RestoreFlags)(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation) = nullptr;
         // And the flags' image: appends the instructions that make the general register
-        // value hold the flags register's bits where the host's flags register has them,
-        // as the flags still are it there, read and never made the flags again. A host
-        // without it has no images, Demand::Imaged.
+        // value hold the flags register's bits at ImageBits, each ImageShift above its
+        // bit in bil::Flag's numbering, its other bits anything, as the flags still are
+        // it there; read and never made the flags again, and the flags left as they are.
+        // A host without it has no images, Demand::Imaged.
         void (*ImageFlags)(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation) = nullptr;
+        std::uint64_t ImageBits = 0;
+        std::uint8_t ImageShift = 0;
         // The guest's status flags, which a slot of bil::Type::Flags is: in the host's
         // flags at the block's edges, as the stubs carry them, and else in the context's
         // bits at the slot's offset, the others there the guest's own too. Appends the

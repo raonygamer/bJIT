@@ -1384,7 +1384,7 @@ namespace bjit::lower::amd64
             if (imaged != Demand::NoFold)
             {
                 written.Image = imageFlags(source, target, imaged, index);
-                written.ImageBit = static_cast<std::uint8_t>(value.Immediate);
+                written.ImageBit = static_cast<std::uint8_t>(value.Immediate + source.Target.ImageShift);
             }
             else if (!constant)
             {
@@ -4507,9 +4507,11 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Instruction), HalfWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(target.RegisterOf[mask.Number], Access::Read) }, index);
         }
 
+        // A tree that gathers bits the image has, Host::ImageBits.
         bool gathers(const CoverSource& source, std::uint32_t index)
         {
-            return gatheredBitsOf(source.Code, index).Found;
+            const GatheredBits gathered = gatheredBitsOf(source.Code, index);
+            return gathered.Found && (gathered.Mask & ~source.Target.ImageBits) == 0;
         }
 
         // Of Form::ReadsInstead: the flags whose bits the tree gathers, and its other
@@ -4529,22 +4531,27 @@ namespace bjit::lower::amd64
             return count;
         }
 
-        // The tree's flag bits from the image of their flags, masked and moved once to
-        // their places, then or'd with its other leaves.
+        // The tree's flag bits from the image of their flags, Host::ImageShift above
+        // their own, masked and moved once to their places, then or'd with its other
+        // leaves.
         void expandGathered(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const GatheredBits gathered = gatheredBitsOf(source.Code, index);
             const std::uint32_t image = imageFlags(source, target, gathered.Flags, index);
             const std::uint32_t result = define(source, index, target);
+            const std::int32_t distance = gathered.Distance - source.Target.ImageShift;
+            const auto mask = static_cast<std::int64_t>(gathered.Mask << source.Target.ImageShift);
             target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(image, Access::Read), index);
-            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(static_cast<std::int64_t>(gathered.Mask)) }, index);
-            if (gathered.Distance > 0)
+            // Shifted down before it is masked, so that the mask is a byte's where the bits
+            // end in one.
+            if (distance < 0)
             {
-                target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(gathered.Distance) }, index);
+                target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(-distance) }, index);
             }
-            else if (gathered.Distance < 0)
+            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(distance < 0 ? mask >> -distance : mask) }, index);
+            if (distance > 0)
             {
-                target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(-gathered.Distance) }, index);
+                target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(distance) }, index);
             }
             for (std::uint32_t at = 0; at < gathered.OtherCount; at++)
             {

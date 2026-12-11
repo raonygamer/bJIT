@@ -518,8 +518,10 @@ namespace bjit::lower::amd64
         // and where it leaves to a block linked to it, they are those it leaves with.
         EnterFlags,
         LeaveFlags,
-        // The general register operand 0, all 64 bits, becomes the host's flags whole, as
-        // PUSHFQ has them: read, never made the flags again. PUSHFQ and POP.
+        // The general register operand 0's bits 8 to 15 become the host's flags' low byte,
+        // as LAHF has them, its other bits anything: read, never made the flags again, and
+        // the flags left. LAHF where it is RAX; else RAX kept on the host's stack below the
+        // frame, and EAX moved to it.
         ImageFlags,
         Count
     };

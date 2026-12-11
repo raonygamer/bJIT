@@ -424,6 +424,26 @@ namespace bjit::lower::amd64
             out.host(codeOf(Code::Or), 32, { memoryOperand(home, Access::ReadWrite), virtualOperand(bits, Access::Read) }, operation);
         }
 
+        // The image's bits at mask, moved by distance, in a register of their own: shifted
+        // down before they are masked, so that the mask is a byte's where they end in one.
+        std::uint32_t maskImage(Builder& out, std::uint32_t image, std::int64_t mask, std::int32_t distance, std::uint32_t operation)
+        {
+            const std::uint32_t placed = out.add(bil::Type::I32);
+            out.copy(virtualOperand(placed, Access::Write), virtualOperand(image, Access::Read), operation);
+            if (distance < 0)
+            {
+                out.host(codeOf(Code::ShiftRight), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(-distance) }, operation);
+                out.host(codeOf(Code::And), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(mask >> -distance) }, operation);
+                return placed;
+            }
+            out.host(codeOf(Code::And), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(mask) }, operation);
+            if (distance > 0)
+            {
+                out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(distance) }, operation);
+            }
+            return placed;
+        }
+
         // The values gathered in one register, each shifted to its bit, then the byte's
         // bits cleared by an and and set by an or: two instructions on the byte, however
         // many bits. The bits of one flags image, each as far from its bit there, are
@@ -484,18 +504,7 @@ namespace bjit::lower::amd64
                         }
                     }
                 }
-                const std::uint32_t placed = out.add(bil::Type::I32);
-                out.copy(virtualOperand(placed, Access::Write), virtualOperand(bit.Image, Access::Read), operation);
-                out.host(codeOf(Code::And), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(mask) }, operation);
-                if (distance > 0)
-                {
-                    out.host(codeOf(Code::ShiftLeft), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(distance) }, operation);
-                }
-                else if (distance < 0)
-                {
-                    out.host(codeOf(Code::ShiftRight), 32, { virtualOperand(placed, Access::ReadWrite), immediateOperand(-distance) }, operation);
-                }
-                gather(placed);
+                gather(maskImage(out, bit.Image, mask, distance, operation));
             }
             out.host(codeOf(Code::And), 8, { memoryOperand(byte, Access::ReadWrite), immediateOperand(others) }, operation);
             if (gathered == NoRegister)
@@ -513,7 +522,7 @@ namespace bjit::lower::amd64
             out.host(codeOf(Code::Or), 8, { memoryOperand(byte, Access::ReadWrite), virtualOperand(gathered, Access::Read) }, operation);
         }
 
-        // PUSHFQ and POP: the flags register's bits where the host's flags have them.
+        // LAHF: the flags register's SF, ZF, AF, PF and CF in the register's bits 8 to 15.
         void imageFlags(Builder& out, std::uint32_t value, std::uint32_t flags, std::uint32_t operation)
         {
             out.needing(flags, codeOf(Code::ImageFlags), 64, { virtualOperand(value, Access::Write) }, operation);
@@ -568,6 +577,8 @@ namespace bjit::lower::amd64
                 .MakeFlags = &makeFlags,
                 .RestoreFlags = &restoreFlags,
                 .ImageFlags = &imageFlags,
+                .ImageBits = 0xD5,
+                .ImageShift = 8,
                 .LoadStatus = &loadStatus,
                 .StoreStatus = &storeStatus,
                 .EnterFlags = codeOf(Code::EnterFlags),

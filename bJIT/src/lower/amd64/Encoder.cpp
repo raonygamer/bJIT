@@ -1597,11 +1597,18 @@ namespace bjit::lower::amd64
                     return std::format("{}'s operand is not a general register of the host's", nameOf(amd64::host(m_Environment.Based), instruction));
                 }
                 const x86::Gp reg = x86::gpq(operand.Host.Number);
-                // Read only, never written back: PUSHFQ, which is not POPFQ's cost.
+                // Read only, never written back: LAHF, which PUSHFQ takes twice as long as.
                 if (code == Code::ImageFlags)
                 {
-                    m_Assembler.pushfq();
-                    m_Assembler.pop(reg);
+                    if (reg.id() == x86::rax.id())
+                    {
+                        m_Assembler.lahf();
+                        return std::nullopt;
+                    }
+                    m_Assembler.push(x86::rax);
+                    m_Assembler.lahf();
+                    m_Assembler.mov(reg.r32(), x86::eax);
+                    m_Assembler.pop(x86::rax);
                     return std::nullopt;
                 }
                 if (m_Environment.StatusBytes)

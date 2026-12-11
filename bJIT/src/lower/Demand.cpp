@@ -635,7 +635,7 @@ namespace bjit::lower
                     continue;
                 }
                 const GatheredBits gathered = gatheredBitsOf(source.Code, index);
-                if (!gathered.Found)
+                if (!gathered.Found || (gathered.Mask & ~source.Target.ImageBits) != 0)
                 {
                     continue;
                 }
@@ -654,7 +654,8 @@ namespace bjit::lower
                     return Demand::NoFold;
                 }
                 const bil::Operation& bit = operations[operation.Operands[0]];
-                return bit.Code == bil::Opcode::FlagBit ? bit.Operands[0] : Demand::NoFold;
+                const bool held = bit.Immediate < 64 && (source.Target.ImageBits & (std::uint64_t{ 1 } << bit.Immediate)) != 0;
+                return bit.Code == bil::Opcode::FlagBit && held ? bit.Operands[0] : Demand::NoFold;
             };
             thread_local std::vector<std::uint8_t> s_Stored;
             std::vector<std::uint8_t>& stored = s_Stored;
