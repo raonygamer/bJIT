@@ -359,6 +359,8 @@ namespace bjit::lower::amd64
             { "btc", 2, { RW, R }, {}, Writes, { Reg, Reg } },
             { "rep stos", 4, { RW, RW, R, W }, { 64, 64 }, Writes, { Reg, Reg, Reg, Place } },
             { "rep movs", 4, { RW, RW, RW, W }, { 64, 64, 64 }, Writes, { Reg, Reg, Reg, Place } },
+            { "rep stos down where", 4, { RW, RW, R, W }, { 64, 64 }, Reads, { Reg, Reg, Reg, Place }, true },
+            { "rep movs down where", 4, { RW, RW, RW, W }, { 64, 64, 64 }, Reads, { Reg, Reg, Reg, Place }, true },
             { "mark pages", 4, { RW, R, R, W }, { 0, 0, 64, 8 }, Writes, { Reg, Reg, Reg | Imm, Place } },
             { "readflags", 1, { W }, { 64 }, Reads, { Reg } },
             { "writeflags", 1, { R }, { 64 }, Writes, { Reg } },

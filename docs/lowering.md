@@ -760,6 +760,14 @@ the lower of where it started and an element past where it stopped to the higher
 it started and an element before where it stopped, by a loop of the encoder's that marks
 nothing for a count of zero. Based addressing has the generic form.
 
+A count as the lifter has it, a select of DF between a count of 32 bits and its negation
+(with `through`), is that count in RCX and DF's bit tested in its byte: the encoder's STD
+where it is set, and nothing computes the select or the negation. The additions after the
+run that advance its addresses by its count in bytes, ESI's and EDI's of a REP MOVS, are
+RSI's and RDI's values after it (`advanced`, Demand::Advanced): copies of the registers,
+which allocation has be them, so that the guest's ESI and EDI are where the run left them
+and nothing computes them again.
+
 ## Host calls and hooks
 
 A host call is an instruction with a clobber mask: allocation saves only live values in

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -531,6 +532,62 @@ namespace bjit::lower
             return kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement ? flags.Operands[1] : Demand::NoFold;
         }
 
+        // Of each copy or fill whose form advances its addresses, the additions after it
+        // of an address of its and its count's 32 bits in bytes, Demand::Advanced: each
+        // folded, given its value by the form.
+        void foldAdvanced(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded)
+        {
+            const std::span<const bil::Operation> operations = source.Code.Operations;
+            for (std::size_t index = 0; index < operations.size(); index++)
+            {
+                const bil::Operation& operation = operations[index];
+                if (!chosen[index]->Advances || demanded.Folded[index])
+                {
+                    continue;
+                }
+                const std::uint32_t count = operation.Operands[2];
+                const auto shift = static_cast<std::uint64_t>(std::countr_zero(bil::bitWidth(operation.DataType) / 8));
+                // The count truncated to 32 bits, shifted left by the log of an element's
+                // bytes, where it is not 0.
+                const auto moved = [&](std::uint32_t value)
+                {
+                    const bil::Operation& by = operations[value];
+                    std::uint32_t truncated = value;
+                    if (shift != 0 || by.Code == bil::Opcode::ShiftLeft)
+                    {
+                        const bool shifted = by.Code == bil::Opcode::ShiftLeft && operations[by.Operands[1]].Code == bil::Opcode::Const && operations[by.Operands[1]].Immediate == shift;
+                        if (!shifted)
+                        {
+                            return false;
+                        }
+                        truncated = by.Operands[0];
+                    }
+                    const bil::Operation& narrowed = operations[truncated];
+                    return narrowed.Code == bil::Opcode::Truncate && narrowed.DataType == bil::Type::I32 && narrowed.Operands[0] == count;
+                };
+                const std::size_t addresses = operation.Code == bil::Opcode::CopyMemory ? 2 : 1;
+                for (std::size_t after = index + 1; after < operations.size(); after++)
+                {
+                    const bil::Operation& sum = operations[after];
+                    if (sum.Code != bil::Opcode::Add || sum.DataType != bil::Type::I32 || demanded.Folded[after])
+                    {
+                        continue;
+                    }
+                    for (std::size_t address = 0; address < addresses; address++)
+                    {
+                        const std::uint32_t base = operation.Operands[address];
+                        const bool advances = (sum.Operands[0] == base && moved(sum.Operands[1])) || (sum.Operands[1] == base && moved(sum.Operands[0]));
+                        if (advances && demanded.Advanced[index][address] == Demand::NoFold)
+                        {
+                            demanded.Advanced[index][address] = static_cast<std::uint32_t>(after);
+                            demanded.Folded[after] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         // Folds the operations whose values nothing reads, from the last: those that
         // only compute, reading guest state at most, where no form reads them, an
         // access's folded address reading what it folds to, an operand its form takes
@@ -913,10 +970,11 @@ namespace bjit::lower
         Narrowed.assign(count, { NoFold, NoFold });
         Updates.assign(count, Update{});
         UpdateAt.assign(count, NoFold);
+        Advanced.assign(count, { NoFold, NoFold });
         Unplanned = false;
     }
 
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged)
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged, bool advanced)
     {
         const std::size_t count = source.Code.Operations.size();
         demanded.start(count, plain);
@@ -979,6 +1037,10 @@ namespace bjit::lower
         }
         if (!plain)
         {
+            if (advanced)
+            {
+                foldAdvanced(source, chosen, demanded);
+            }
             foldLowBits(source, chosen, demanded);
             foldUnread(source, chosen, immediates, demanded);
         }

@@ -108,6 +108,12 @@ namespace bjit::lower
         // For each operation: the store whose update's instruction is made where it is,
         // that update's flagsof. NoFold of the others.
         std::vector<std::uint32_t> UpdateAt;
+        // For each copy or fill whose form advances its addresses, Form::Advances: the
+        // additions after it of its operand 0, and of a copy's operand 1, with its count
+        // truncated to 32 bits and shifted left by the log of its element's bytes, the
+        // address one past the last element where it is upward. The form gives them
+        // their values, and they are folded. NoFold where there is none.
+        std::vector<std::array<std::uint32_t, 2>> Advanced;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
@@ -137,6 +143,8 @@ namespace bjit::lower
     // addresses, a load an insert of all its bits at bit 0 takes as its memory operand
     // may be read by others too, each reading the insert's low bits in its place,
     // Demand::Narrowed, where its form reads only those; else it is the insert's only.
+    // With advanced, a copy or a fill whose form advances its addresses gives the
+    // additions that compute them, Demand::Advanced; else none does, the plain version.
     // Made into demanded, started anew.
-    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false);
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false, bool advanced = false);
 }

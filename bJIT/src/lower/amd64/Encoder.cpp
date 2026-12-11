@@ -1681,7 +1681,7 @@ namespace bjit::lower::amd64
                 {
                     return flags(instruction);
                 }
-                if (instruction.Code == codeOf(Code::StoreString) || instruction.Code == codeOf(Code::MoveString))
+                if (instruction.Code >= codeOf(Code::StoreString) && instruction.Code <= codeOf(Code::MoveStringDownWhere))
                 {
                     return repeated(instruction);
                 }
@@ -1832,11 +1832,13 @@ namespace bjit::lower::amd64
             // REP STOS or REP MOVS of Width bits, in RDI, RCX and RAX or RSI, with 32-bit
             // addressing: EDI, ESI and ECX, which wrap at 4 GB as the guest's addresses
             // do. Downward where RCX is negative, with STD and NEG before and CLD after,
-            // branches of the encoder's own; a fault goes on at its landing.
+            // branches of the encoder's own; or, of the conditional ones, with STD where
+            // the flags hold by the condition. A fault goes on at its landing.
             Problem repeated(const Instruction& instruction)
             {
                 const lower::Host& description = amd64::host(m_Environment.Based);
-                const bool stores = instruction.Code == codeOf(Code::StoreString);
+                const bool stores = instruction.Code == codeOf(Code::StoreString) || instruction.Code == codeOf(Code::StoreStringDownWhere);
+                const bool directed = instruction.Code == codeOf(Code::StoreStringDownWhere) || instruction.Code == codeOf(Code::MoveStringDownWhere);
                 const auto in = [&](std::uint32_t i, std::uint8_t number)
                 {
                     const Operand& operand = instruction.Operands[i];
@@ -1847,12 +1849,24 @@ namespace bjit::lower::amd64
                 {
                     return std::format("{} is not of RDI, RCX and {} in 32-bit addressing", nameOf(description, instruction), stores ? "RAX" : "RSI");
                 }
+                if (directed && instruction.FlagCondition >= ConditionCount)
+                {
+                    return std::format("{} has condition {}, which is not amd64's", nameOf(description, instruction), instruction.FlagCondition);
+                }
                 const std::uint32_t start = offset();
                 const Label upward = m_Assembler.new_label();
-                m_Assembler.test(x86::rcx, x86::rcx);
-                m_Assembler.short_().jns(upward);
-                m_Assembler.std();
-                m_Assembler.neg(x86::rcx);
+                if (directed)
+                {
+                    m_Assembler.short_().j(x86::negate_cond(static_cast<x86::CondCode>(instruction.FlagCondition)), upward);
+                    m_Assembler.std();
+                }
+                else
+                {
+                    m_Assembler.test(x86::rcx, x86::rcx);
+                    m_Assembler.short_().jns(upward);
+                    m_Assembler.std();
+                    m_Assembler.neg(x86::rcx);
+                }
                 m_Assembler.bind(upward);
                 const x86::Mem to = x86::ptr(x86::edi, 0, bytes);
                 const asmjit::Operand from = stores ? asmjit::Operand(bytes == 1 ? x86::Gp(x86::al) : bytes == 2 ? x86::Gp(x86::ax)

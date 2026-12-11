@@ -551,7 +551,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -591,7 +591,7 @@ namespace bjit::lower
         }
         // Kept from block to block, as the controls are.
         thread_local Demand s_Wanted;
-        demand(source, chosen, s_Wanted, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged);
+        demand(source, chosen, s_Wanted, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged, advanced);
         const Demand& wanted = s_Wanted;
         if (wanted.Unplanned)
         {

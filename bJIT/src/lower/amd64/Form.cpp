@@ -2003,6 +2003,55 @@ namespace bjit::lower::amd64
             settle(target.Out, source.Target, target.Edge, target.Held, index);
         }
 
+        // Of a copy's or a fill's count, a select of a bit of guest state, as the
+        // lifter's of DF: where the bit is clear, a count that is a value of 32 bits
+        // zero-extended or a constant of them, and where it is set, that count negated.
+        // Nothing sets the bit's slot between its read and the copy. The select's operands
+        // 0 and 2: the bit, and the count.
+        struct DirectedCount
+        {
+            std::uint32_t Bit = 0;
+            std::uint32_t Upward = 0;
+        };
+
+        std::optional<DirectedCount> directedCount(const CoverSource& source, std::uint32_t index)
+        {
+            const std::span<const bil::Operation> operations = source.Code.Operations;
+            const bil::Operation& count = operations[operations[index].Operands[2]];
+            if (count.Code != bil::Opcode::Select)
+            {
+                return std::nullopt;
+            }
+            const std::uint32_t bit = count.Operands[0];
+            const bil::Operation& read = operations[bit];
+            if (read.Code != bil::Opcode::GetState || read.DataType != bil::Type::I1)
+            {
+                return std::nullopt;
+            }
+            const bil::Operation& downward = operations[count.Operands[1]];
+            const bil::Operation& upward = operations[count.Operands[2]];
+            if (upward.Code == bil::Opcode::Const)
+            {
+                if (downward.Code != bil::Opcode::Const || upward.Immediate > UINT32_MAX || downward.Immediate != 0 - upward.Immediate)
+                {
+                    return std::nullopt;
+                }
+            }
+            else if (upward.Code != bil::Opcode::ZeroExtend || bil::bitWidth(operandType(source, count.Operands[2], 0)) > 32 || downward.Code != bil::Opcode::Neg || downward.Operands[0] != count.Operands[2])
+            {
+                return std::nullopt;
+            }
+            for (std::uint32_t at = bit + 1; at < index; at++)
+            {
+                const bil::Operation& between = operations[at];
+                if (bil::has(bil::effects(between.Code), bil::Effect::WritesState) && (between.Code != bil::Opcode::SetState || between.Immediate == read.Immediate))
+                {
+                    return std::nullopt;
+                }
+            }
+            return DirectedCount{ .Bit = bit, .Upward = count.Operands[2] };
+        }
+
         // RDI, RCX, and RSI or RAX, which REP MOVS and REP STOS address, count and store
         // from: the guest's EDI's, ECX's, ESI's and EAX's homes, moved as division's are.
         constexpr HostRegister StringValueRegister{ RegisterClass::General, 0 };
@@ -2018,6 +2067,28 @@ namespace bjit::lower::amd64
             return &source.Target == &amd64::host(false) && (type == bil::Type::I8 || type == bil::Type::I16 || type == bil::Type::I32);
         }
 
+        // And its count is directed, directedCount.
+        bool repeatsDirected(const CoverSource& source, std::uint32_t index)
+        {
+            return repeatsString(source, index) && directedCount(source, index).has_value();
+        }
+
+        // Of Form::ReadsInstead: the addresses, or the address and the value, and the
+        // directed count's register where it is not a constant.
+        std::uint32_t directedInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            const DirectedCount count = *directedCount(source, index);
+            values[0] = operation.Operands[0];
+            values[1] = operation.Operands[1];
+            if (source.Code.Operations[count.Upward].Code == bil::Opcode::Const)
+            {
+                return 2;
+            }
+            values[2] = count.Upward;
+            return 3;
+        }
+
         // REP STOS of operand 1, or REP MOVS from operand 1, at operand 0, as many
         // elements as operand 2 counts: downward where it is negative; none where it is
         // zero. A fault goes on at the block's landing, with the direction flag cleared
@@ -2026,8 +2097,11 @@ namespace bjit::lower::amd64
         // where it stopped, to the higher of where it started and an element before
         // where it stopped, and that element's last byte. The branches are the
         // encoder's, within an instruction: a label here would have allocation store
-        // what is live at it.
-        template <bool Copies>
+        // what is live at it. Directed, the count is the select's, directedCount: RCX is
+        // its count where the bit is clear, and the run downward where the bit, tested
+        // in its byte, is set. The additions that advance its addresses, Demand::Advanced,
+        // are RDI's and RSI's values after the run.
+        template <bool Copies, bool Directed>
         void expandString(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             Builder& out = target.Out;
@@ -2035,15 +2109,35 @@ namespace bjit::lower::amd64
             const std::int32_t size = width / 8;
             const Operand destination = operandOf(source, index, 0, target);
             const Operand from = operandOf(source, index, 1, target);
-            const Operand count = operandOf(source, index, 2, target);
             const HostRegister fromRegister = Copies ? StringSourceRegister : StringValueRegister;
+            Operand count{};
+            if constexpr (Directed)
+            {
+                const bil::Operation& upward = source.Code.Operations[directedCount(source, index)->Upward];
+                count = upward.Code == bil::Opcode::Const ? immediateOperand(static_cast<std::int64_t>(upward.Immediate)) : virtualOperand(target.RegisterOf[directedCount(source, index)->Upward], Access::Read);
+            }
+            else
+            {
+                count = operandOf(source, index, 2, target);
+            }
             freeHomes(source, target, { StringDestinationRegister, StringCountRegister, fromRegister }, index);
             out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(StringDestinationRegister, Access::Write), destination }, index);
             out.host(codeOf(Code::Mov), HalfWidth, { hostOperand(fromRegister, Access::Write), from }, index);
-            out.host(codeOf(Code::Mov), FullWidth, { hostOperand(StringCountRegister, Access::Write), count }, index);
+            out.host(codeOf(Code::Mov), Directed ? HalfWidth : FullWidth, { hostOperand(StringCountRegister, Access::Write), count }, index);
             Memory written = hostMemory(StringDestinationRegister, 0, static_cast<std::uint8_t>(size));
             written.Guest = true;
-            out.host(codeOf(Copies ? Code::MoveString : Code::StoreString), width, { hostOperand(StringDestinationRegister, Access::ReadWrite), hostOperand(StringCountRegister, Access::ReadWrite), hostOperand(fromRegister, Copies ? Access::ReadWrite : Access::Read), memoryOperand(written, Access::Write) }, index, landingOf(target));
+            if constexpr (Directed)
+            {
+                const bil::Slot& slot = source.Code.Layout->slot(static_cast<std::uint32_t>(source.Code.Operations[directedCount(source, index)->Bit].Immediate));
+                const Memory home = homeOf(source, slot, target, false, index);
+                const std::uint32_t flags = out.flags();
+                out.leaving(flags, codeOf(Code::Test), ByteWidth, { memoryOperand(home, Access::Read), immediateOperand(std::int64_t{ 1 } << slot.Home.Bit) }, index);
+                out.conditional(codeOf(Copies ? Code::MoveStringDownWhere : Code::StoreStringDownWhere), conditionOf(Condition::NotEqual), width, { hostOperand(StringDestinationRegister, Access::ReadWrite), hostOperand(StringCountRegister, Access::ReadWrite), hostOperand(fromRegister, Copies ? Access::ReadWrite : Access::Read), memoryOperand(written, Access::Write) }, index, flags, landingOf(target));
+            }
+            else
+            {
+                out.host(codeOf(Copies ? Code::MoveString : Code::StoreString), width, { hostOperand(StringDestinationRegister, Access::ReadWrite), hostOperand(StringCountRegister, Access::ReadWrite), hostOperand(fromRegister, Copies ? Access::ReadWrite : Access::Read), memoryOperand(written, Access::Write) }, index, landingOf(target));
+            }
             const auto bound = [&](std::int32_t past, std::uint8_t condition)
             {
                 const std::uint32_t at = out.add(bil::Type::I32);
@@ -2064,6 +2158,15 @@ namespace bjit::lower::amd64
             mark.Adds = true;
             mark.Added = { .Virtual = true, .Host = {}, .Number = firstPage };
             out.host(codeOf(Code::MarkPages), HalfWidth, { virtualOperand(firstPage, Access::ReadWrite), virtualOperand(lastPage, Access::Read), count, memoryOperand(mark, Access::Write) }, index);
+            // Copies of the registers, which allocation has them be until they are written.
+            const std::array<HostRegister, 2> advancedRegister = { StringDestinationRegister, StringSourceRegister };
+            for (std::size_t address = 0; address < advancedRegister.size(); address++)
+            {
+                if (const std::uint32_t sum = target.Wanted.Advanced[index][address]; sum != Demand::NoFold)
+                {
+                    out.copy(virtualOperand(define(source, sum, target), Access::Write), hostOperand(advancedRegister[address], Access::Read), index);
+                }
+            }
             settle(target.Out, source.Target, target.Edge, target.Held, index);
         }
 
@@ -3911,8 +4014,14 @@ namespace bjit::lower::amd64
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
         };
-        constexpr Form FillMemoryFormTable[] = { { "rep stos", SixInstructions, &repeatsString, &expandString<false> } };
-        constexpr Form CopyMemoryFormTable[] = { { "rep movs", SixInstructions, &repeatsString, &expandString<true> } };
+        constexpr Form FillMemoryFormTable[] = {
+            { .Name = "rep stos", .Cost = SixInstructions, .Matches = &repeatsString, .Expand = &expandString<false, false>, .Advances = true },
+            { .Name = "rep stos, downward where the bit is set", .Cost = FiveInstructions, .Matches = &repeatsDirected, .Expand = &expandString<false, true>, .ReadsInstead = &directedInstead, .Advances = true }
+        };
+        constexpr Form CopyMemoryFormTable[] = {
+            { .Name = "rep movs", .Cost = SixInstructions, .Matches = &repeatsString, .Expand = &expandString<true, false>, .Advances = true },
+            { .Name = "rep movs, downward where the bit is set", .Cost = FiveInstructions, .Matches = &repeatsDirected, .Expand = &expandString<true, true>, .ReadsInstead = &directedInstead, .Advances = true }
+        };
         constexpr Form FRoundFormTable[] = {
             { .Name = "roundsd", .Cost = OneInstruction, .Matches = &roundsDoubleBy, .Expand = &expandRoundDouble, .Unread = 2 },
             { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 },

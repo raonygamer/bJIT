@@ -51,7 +51,7 @@ namespace bjit::lower
 
         // A conditional one, which reads the flags by the host's condition: those of the
         // flags register, or with none, as the instruction before it left them.
-        void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t flags = NoRegister);
+        void conditional(std::uint16_t code, std::uint8_t condition, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t flags = NoRegister, std::uint32_t landing = NoLabel);
 
         // One that is not conditional and needs the flags to be the flags register where it
         // runs: one that reads them whole, or one whose landing finds them there.

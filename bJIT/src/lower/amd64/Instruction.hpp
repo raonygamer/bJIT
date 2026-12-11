@@ -498,6 +498,11 @@ namespace bjit::lower::amd64
         // landing. The flags written.
         StoreString,
         MoveString,
+        // As those, of as many elements as RCX's 64 bits count, a count that is not
+        // negative: downward where the flags hold by the instruction's condition, which
+        // it reads, and upward where they do not. The flags kept.
+        StoreStringDownWhere,
+        MoveStringDownWhere,
         // The bytes of the write marks' map, memory operand 3, at the pages from operand
         // 0's to operand 1's, both general registers, become GuestWrites::Written, where
         // operand 2, a general register or an immediate, is not zero: a loop of the encoder's, which leaves operand 0 past

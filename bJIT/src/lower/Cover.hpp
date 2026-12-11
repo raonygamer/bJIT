@@ -49,6 +49,7 @@ namespace bjit::lower
     // those bits by them; else it is its own. With reused, a store of a constant another
     // form made a register of stores that register; else the constant, the plain version.
     // With through, a form that reads a value in an operand's place, Form::ReadsInstead,
-    // may be chosen; else none is.
-    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false);
+    // may be chosen; else none is. With advanced, a copy or a fill whose form advances
+    // its addresses gives the additions that compute them, Demand::Advanced.
+    std::expected<Covered, Failure> cover(const CoverSource& source, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded = true, bool deferred = false, bool immediates = false, bool fused = false, bool calls = false, bool found = false, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool shared = false, bool updates = false, bool merged = false, bool reused = false, bool through = false, bool advanced = false);
 }

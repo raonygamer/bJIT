@@ -259,6 +259,11 @@ namespace bjit::lower
         // then read by none but others. None where it reads its operands themselves. Such
         // a form is chosen only with Cover's through.
         std::uint32_t (*ReadsInstead)(const CoverSource&, std::uint32_t, ReadInstead&) = nullptr;
+        // Of a copy's or a fill's: whether its host instruction leaves the registers its
+        // addresses were in past the elements it went over, as REP MOVS leaves ESI and
+        // EDI, and the form gives the additions that compute them those registers' values,
+        // Demand::Advanced.
+        bool Advances = false;
     };
 
     // Whether a store leaves write marks: all but those through the guest's stack

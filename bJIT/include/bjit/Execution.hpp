@@ -279,11 +279,16 @@ namespace bjit
         // assuming nothing, for good. See docs/x87.md. Without it, the code computes them
         // as it runs.
         Shape = 1u << 30,
+        // Of Demand: the additions after a copy or a fill that advance its addresses past
+        // it, as the guest's REP MOVS sets ESI and EDI, the registers the host's own
+        // instruction leaves so, with no instruction of their own. Without it, each
+        // addition is computed.
+        Advanced = 1u << 31,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

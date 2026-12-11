@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -3083,6 +3084,29 @@ namespace bjit::tests
                         })
                                         ? 0
                                         : 1;
+                        // REP MOVS whole, as the lifter has it: of ECX, or of a constant,
+                        // downward where DF is set, then ESI and EDI advanced and ECX
+                        // cleared.
+                        ThreadContext moving = counted;
+                        moving.GPR[lift::slots::EDI] = Base + 0x1800 + offset;
+                        moving.GPR[lift::slots::ESI] = Base + 0x2C00 - offset;
+                        for (const bool constant : { false, true })
+                        {
+                            failures += formed(both, moving, [&](bil::Builder& b)
+                            {
+                                const std::uint64_t magnitude = static_cast<std::uint64_t>(count < 0 ? -count : count);
+                                const bil::Value wide = constant ? b.constant(bil::Type::I64, magnitude) : b.convert(bil::Opcode::ZeroExtend, bil::Type::I64, b.getState(lift::slots::ECX));
+                                const bil::Value downward = constant ? b.constant(bil::Type::I64, 0 - magnitude) : b.unary(bil::Opcode::Neg, wide);
+                                const bil::Value counting = b.select(b.getState(lift::slots::DF), downward, wide);
+                                b.copyMemory(type, b.getState(lift::slots::EDI), b.getState(lift::slots::ESI), counting, bil::Ordering::Shared);
+                                const bil::Value moved = b.binary(bil::Opcode::ShiftLeft, b.convert(bil::Opcode::Truncate, bil::Type::I32, counting), b.constant(bil::Type::I32, std::countr_zero(bil::bitWidth(type) / 8)));
+                                b.setState(lift::slots::ESI, b.binary(bil::Opcode::Add, b.getState(lift::slots::ESI), moved));
+                                b.setState(lift::slots::EDI, b.binary(bil::Opcode::Add, b.getState(lift::slots::EDI), moved));
+                                b.setState(lift::slots::ECX, b.constant(bil::Type::I32, 0));
+                            })
+                                            ? 0
+                                            : 1;
+                        }
                     }
                 }
             }
