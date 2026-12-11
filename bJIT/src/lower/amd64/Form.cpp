@@ -489,6 +489,15 @@ namespace bjit::lower::amd64
             return lowest ? operation.Operands[0] : Demand::NoFold;
         }
 
+        // Operand 1 of an operation that computes in place on a copy of operand 0, the result:
+        // the result itself where the two are one value, which leaves the value free to be
+        // where the result is, as SHUFPS XMM0, XMM0.
+        Operand secondOf(const CoverSource& source, std::uint32_t index, std::uint32_t result, CoverTarget& target)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.Operands[0] == operation.Operands[1] ? virtualOperand(result, Access::Read) : operandOf(source, index, 1, target);
+        }
+
         // Operand 1 as an instruction of width bits reads it, where Demand folds its load
         // in: the load's memory. None where it does not.
         std::optional<Operand> foldedLoad(const CoverSource& source, std::uint32_t index, std::uint8_t width, const CoverTarget& target)
@@ -524,7 +533,9 @@ namespace bjit::lower::amd64
                 target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
                 return;
             }
-            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            // The result has operand 0's value in the lane the instruction computes, as an
+            // operand 1 that is that value is read: the result is both.
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), secondOf(source, index, result, target) }, index);
         }
 
         // Whether the insert puts into a vector's lowest f32 lane an f32's sum,
@@ -2043,7 +2054,12 @@ namespace bjit::lower::amd64
         {
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
-            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target) }, index);
+            if (const std::optional<Operand> loaded = foldedLoad(source, index, VectorWidth, target))
+            {
+                target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), *loaded }, index, landingOf(target));
+                return;
+            }
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), secondOf(source, index, result, target) }, index);
         }
 
         // cmpps, whose predicates are numbered as bIL's.
@@ -2088,7 +2104,7 @@ namespace bjit::lower::amd64
             }
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
-            target.Out.host(codeOf(Code::ShuffleSingleLanes), VectorWidth, { virtualOperand(result, Access::ReadWrite), operandOf(source, index, 1, target), immediateOperand(picks) }, index);
+            target.Out.host(codeOf(Code::ShuffleSingleLanes), VectorWidth, { virtualOperand(result, Access::ReadWrite), secondOf(source, index, result, target), immediateOperand(picks) }, index);
         }
 
         // The count, an i64, moved to a vector register, and the lanes shifted by it there:
@@ -3633,10 +3649,10 @@ namespace bjit::lower::amd64
         };
         constexpr Form FMinFormTable[] = { { "minss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MinimumSingle> } };
         constexpr Form FMaxFormTable[] = { { "maxss", TwoInstructions, &computes<bil::maskOf(bil::Type::F32)>, &expandVectorBinary<Code::MaximumSingle> } };
-        constexpr Form VFAddFormTable[] = { { .Name = "addps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::AddSingleLanes>, .Unread = 4 } };
-        constexpr Form VFSubFormTable[] = { { .Name = "subps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::SubtractSingleLanes>, .Unread = 4 } };
-        constexpr Form VFMulFormTable[] = { { .Name = "mulps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::MultiplySingleLanes>, .Unread = 4 } };
-        constexpr Form VFDivFormTable[] = { { .Name = "divps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::DivideSingleLanes>, .Unread = 4 } };
+        constexpr Form VFAddFormTable[] = { { .Name = "addps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::AddSingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
+        constexpr Form VFSubFormTable[] = { { .Name = "subps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::SubtractSingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
+        constexpr Form VFMulFormTable[] = { { .Name = "mulps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::MultiplySingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
+        constexpr Form VFDivFormTable[] = { { .Name = "divps", .Cost = TwoInstructions, .Matches = &roundsSingleLanes<2>, .Expand = &expandRoundedBinary<Code::DivideSingleLanes>, .Unread = 4, .FoldsLoad = SecondOperand } };
         constexpr Form VFSqrtFormTable[] = { { .Name = "sqrtps", .Cost = OneInstruction, .Matches = &roundsSingleLanes<1>, .Expand = &expandSquareRoot<Code::SquareRootSingleLanes>, .Unread = 2 } };
         // Integer lanes by SSE2's instructions, which MMX's operations lift to: only the
         // lanes amd64 has an instruction for before SSE4.1, the handler's otherwise.
@@ -3645,68 +3661,68 @@ namespace bjit::lower::amd64
         constexpr bil::LaneFormat DoublewordLanes = bil::LaneFormat::I32x4;
         constexpr bil::LaneFormat QuadwordLanes = bil::LaneFormat::I64x2;
         constexpr Form VMinFormTable[] = {
-            { "minps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MinimumSingleLanes> },
-            { "pminsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MinimumWords> }
+            { .Name = "minps", .Cost = TwoInstructions, .Matches = &takesSingleLane, .Expand = &expandVectorBinary<Code::MinimumSingleLanes>, .FoldsLoad = SecondOperand },
+            { .Name = "pminsw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MinimumWords>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VMaxFormTable[] = {
-            { "maxps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::MaximumSingleLanes> },
-            { "pmaxsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MaximumWords> }
+            { .Name = "maxps", .Cost = TwoInstructions, .Matches = &takesSingleLane, .Expand = &expandVectorBinary<Code::MaximumSingleLanes>, .FoldsLoad = SecondOperand },
+            { .Name = "pmaxsw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MaximumWords>, .FoldsLoad = SecondOperand }
         };
-        constexpr Form VMinUnsignedFormTable[] = { { "pminub", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::MinimumBytesUnsigned> } };
-        constexpr Form VMaxUnsignedFormTable[] = { { "pmaxub", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::MaximumBytesUnsigned> } };
+        constexpr Form VMinUnsignedFormTable[] = { { .Name = "pminub", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::MinimumBytesUnsigned>, .FoldsLoad = SecondOperand } };
+        constexpr Form VMaxUnsignedFormTable[] = { { .Name = "pmaxub", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::MaximumBytesUnsigned>, .FoldsLoad = SecondOperand } };
         constexpr Form VAddFormTable[] = {
-            { "paddb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytes> },
-            { "paddw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWords> },
-            { "paddd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::AddDoublewords> },
-            { "paddq", TwoInstructions, &takesLanes<QuadwordLanes>, &expandVectorBinary<Code::AddQuadwords> }
+            { .Name = "paddb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::AddBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "paddw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::AddWords>, .FoldsLoad = SecondOperand },
+            { .Name = "paddd", .Cost = TwoInstructions, .Matches = &takesLanes<DoublewordLanes>, .Expand = &expandVectorBinary<Code::AddDoublewords>, .FoldsLoad = SecondOperand },
+            { .Name = "paddq", .Cost = TwoInstructions, .Matches = &takesLanes<QuadwordLanes>, .Expand = &expandVectorBinary<Code::AddQuadwords>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VSubFormTable[] = {
-            { "psubb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytes> },
-            { "psubw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWords> },
-            { "psubd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::SubtractDoublewords> },
-            { "psubq", TwoInstructions, &takesLanes<QuadwordLanes>, &expandVectorBinary<Code::SubtractQuadwords> }
+            { .Name = "psubb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::SubtractBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "psubw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::SubtractWords>, .FoldsLoad = SecondOperand },
+            { .Name = "psubd", .Cost = TwoInstructions, .Matches = &takesLanes<DoublewordLanes>, .Expand = &expandVectorBinary<Code::SubtractDoublewords>, .FoldsLoad = SecondOperand },
+            { .Name = "psubq", .Cost = TwoInstructions, .Matches = &takesLanes<QuadwordLanes>, .Expand = &expandVectorBinary<Code::SubtractQuadwords>, .FoldsLoad = SecondOperand }
         };
-        constexpr Form VMulFormTable[] = { { "pmullw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsLow> } };
-        constexpr Form VMulHighFormTable[] = { { "pmulhw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsHigh> } };
-        constexpr Form VMulHighUnsignedFormTable[] = { { "pmulhuw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyWordsHighUnsigned> } };
-        constexpr Form VMulAddPairsFormTable[] = { { "pmaddwd", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::MultiplyAddWords> } };
+        constexpr Form VMulFormTable[] = { { .Name = "pmullw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MultiplyWordsLow>, .FoldsLoad = SecondOperand } };
+        constexpr Form VMulHighFormTable[] = { { .Name = "pmulhw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MultiplyWordsHigh>, .FoldsLoad = SecondOperand } };
+        constexpr Form VMulHighUnsignedFormTable[] = { { .Name = "pmulhuw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MultiplyWordsHighUnsigned>, .FoldsLoad = SecondOperand } };
+        constexpr Form VMulAddPairsFormTable[] = { { .Name = "pmaddwd", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::MultiplyAddWords>, .FoldsLoad = SecondOperand } };
         constexpr Form VAddSaturateFormTable[] = {
-            { "paddsb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytesSaturated> },
-            { "paddsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWordsSaturated> }
+            { .Name = "paddsb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::AddBytesSaturated>, .FoldsLoad = SecondOperand },
+            { .Name = "paddsw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::AddWordsSaturated>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VAddSaturateUnsignedFormTable[] = {
-            { "paddusb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AddBytesSaturatedUnsigned> },
-            { "paddusw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AddWordsSaturatedUnsigned> }
+            { .Name = "paddusb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::AddBytesSaturatedUnsigned>, .FoldsLoad = SecondOperand },
+            { .Name = "paddusw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::AddWordsSaturatedUnsigned>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VSubSaturateFormTable[] = {
-            { "psubsb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytesSaturated> },
-            { "psubsw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWordsSaturated> }
+            { .Name = "psubsb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::SubtractBytesSaturated>, .FoldsLoad = SecondOperand },
+            { .Name = "psubsw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::SubtractWordsSaturated>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VSubSaturateUnsignedFormTable[] = {
-            { "psubusb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SubtractBytesSaturatedUnsigned> },
-            { "psubusw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::SubtractWordsSaturatedUnsigned> }
+            { .Name = "psubusb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::SubtractBytesSaturatedUnsigned>, .FoldsLoad = SecondOperand },
+            { .Name = "psubusw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::SubtractWordsSaturatedUnsigned>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VAverageUnsignedFormTable[] = {
-            { "pavgb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::AverageBytes> },
-            { "pavgw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::AverageWords> }
+            { .Name = "pavgb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::AverageBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "pavgw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::AverageWords>, .FoldsLoad = SecondOperand }
         };
-        constexpr Form VSumAbsoluteDifferencesFormTable[] = { { "psadbw", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::SumAbsoluteDifferences> } };
+        constexpr Form VSumAbsoluteDifferencesFormTable[] = { { .Name = "psadbw", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::SumAbsoluteDifferences>, .FoldsLoad = SecondOperand } };
         constexpr Form VCmpEqualFormTable[] = {
-            { "pcmpeqb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::CompareEqualBytes> },
-            { "pcmpeqw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::CompareEqualWords> },
-            { "pcmpeqd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::CompareEqualDoublewords> }
+            { .Name = "pcmpeqb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::CompareEqualBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "pcmpeqw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::CompareEqualWords>, .FoldsLoad = SecondOperand },
+            { .Name = "pcmpeqd", .Cost = TwoInstructions, .Matches = &takesLanes<DoublewordLanes>, .Expand = &expandVectorBinary<Code::CompareEqualDoublewords>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VCmpGreaterFormTable[] = {
-            { "pcmpgtb", TwoInstructions, &takesLanes<ByteLanes>, &expandVectorBinary<Code::CompareGreaterBytes> },
-            { "pcmpgtw", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::CompareGreaterWords> },
-            { "pcmpgtd", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::CompareGreaterDoublewords> }
+            { .Name = "pcmpgtb", .Cost = TwoInstructions, .Matches = &takesLanes<ByteLanes>, .Expand = &expandVectorBinary<Code::CompareGreaterBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "pcmpgtw", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::CompareGreaterWords>, .FoldsLoad = SecondOperand },
+            { .Name = "pcmpgtd", .Cost = TwoInstructions, .Matches = &takesLanes<DoublewordLanes>, .Expand = &expandVectorBinary<Code::CompareGreaterDoublewords>, .FoldsLoad = SecondOperand }
         };
         // By the lanes they narrow.
         constexpr Form VPackSignedFormTable[] = {
-            { "packsswb", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::PackWordsSigned> },
-            { "packssdw", TwoInstructions, &takesLanes<DoublewordLanes>, &expandVectorBinary<Code::PackDoublewordsSigned> }
+            { .Name = "packsswb", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::PackWordsSigned>, .FoldsLoad = SecondOperand },
+            { .Name = "packssdw", .Cost = TwoInstructions, .Matches = &takesLanes<DoublewordLanes>, .Expand = &expandVectorBinary<Code::PackDoublewordsSigned>, .FoldsLoad = SecondOperand }
         };
-        constexpr Form VPackUnsignedFormTable[] = { { "packuswb", TwoInstructions, &takesLanes<WordLanes>, &expandVectorBinary<Code::PackWordsUnsigned> } };
+        constexpr Form VPackUnsignedFormTable[] = { { .Name = "packuswb", .Cost = TwoInstructions, .Matches = &takesLanes<WordLanes>, .Expand = &expandVectorBinary<Code::PackWordsUnsigned>, .FoldsLoad = SecondOperand } };
         // No bytes' shifts, and no quadwords' arithmetic one, before AVX-512.
         constexpr Form VShiftLeftFormTable[] = {
             { "movq, psllw", ThreeInstructions, &takesLanes<WordLanes>, &expandShiftLanes<Code::ShiftWordsLeft> },
@@ -3733,27 +3749,27 @@ namespace bjit::lower::amd64
             { "pshuflw", OneInstruction, &shufflesLowWords, &expandShuffleLowWords }
         };
         constexpr Form VUnpackLowFormTable[] = {
-            { "unpcklps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackLowSingleLanes> },
-            { "punpcklbw", TwoInstructions, &takesLanes<bil::LaneFormat::I8x16>, &expandVectorBinary<Code::UnpackLowBytes> },
-            { "punpcklwd", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandVectorBinary<Code::UnpackLowWords> },
-            { "punpckldq", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandVectorBinary<Code::UnpackLowDoublewords> },
-            { "punpcklqdq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandVectorBinary<Code::UnpackLowQuadwords> }
+            { .Name = "unpcklps", .Cost = TwoInstructions, .Matches = &takesSingleLane, .Expand = &expandVectorBinary<Code::UnpackLowSingleLanes>, .FoldsLoad = SecondOperand },
+            { .Name = "punpcklbw", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I8x16>, .Expand = &expandVectorBinary<Code::UnpackLowBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "punpcklwd", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I16x8>, .Expand = &expandVectorBinary<Code::UnpackLowWords>, .FoldsLoad = SecondOperand },
+            { .Name = "punpckldq", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I32x4>, .Expand = &expandVectorBinary<Code::UnpackLowDoublewords>, .FoldsLoad = SecondOperand },
+            { .Name = "punpcklqdq", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I64x2>, .Expand = &expandVectorBinary<Code::UnpackLowQuadwords>, .FoldsLoad = SecondOperand }
         };
         constexpr Form VUnpackHighFormTable[] = {
-            { "unpckhps", TwoInstructions, &takesSingleLane, &expandVectorBinary<Code::UnpackHighSingleLanes> },
-            { "punpckhbw", TwoInstructions, &takesLanes<bil::LaneFormat::I8x16>, &expandVectorBinary<Code::UnpackHighBytes> },
-            { "punpckhwd", TwoInstructions, &takesLanes<bil::LaneFormat::I16x8>, &expandVectorBinary<Code::UnpackHighWords> },
-            { "punpckhdq", TwoInstructions, &takesLanes<bil::LaneFormat::I32x4>, &expandVectorBinary<Code::UnpackHighDoublewords> },
-            { "punpckhqdq", TwoInstructions, &takesLanes<bil::LaneFormat::I64x2>, &expandVectorBinary<Code::UnpackHighQuadwords> }
+            { .Name = "unpckhps", .Cost = TwoInstructions, .Matches = &takesSingleLane, .Expand = &expandVectorBinary<Code::UnpackHighSingleLanes>, .FoldsLoad = SecondOperand },
+            { .Name = "punpckhbw", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I8x16>, .Expand = &expandVectorBinary<Code::UnpackHighBytes>, .FoldsLoad = SecondOperand },
+            { .Name = "punpckhwd", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I16x8>, .Expand = &expandVectorBinary<Code::UnpackHighWords>, .FoldsLoad = SecondOperand },
+            { .Name = "punpckhdq", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I32x4>, .Expand = &expandVectorBinary<Code::UnpackHighDoublewords>, .FoldsLoad = SecondOperand },
+            { .Name = "punpckhqdq", .Cost = TwoInstructions, .Matches = &takesLanes<bil::LaneFormat::I64x2>, .Expand = &expandVectorBinary<Code::UnpackHighQuadwords>, .FoldsLoad = SecondOperand }
         };
         constexpr Form SignMaskFormTable[] = { { "movmskps", OneInstruction, &takesSingleLane, &expandSignMaskSingleLanes } };
-        constexpr Form VAndFormTable[] = { { "andps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndVector> } };
-        constexpr Form VOrFormTable[] = { { "orps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::OrVector> } };
+        constexpr Form VAndFormTable[] = { { .Name = "andps", .Cost = TwoInstructions, .Matches = &computes<bil::maskOf(bil::Type::V128)>, .Expand = &expandVectorBinary<Code::AndVector>, .FoldsLoad = SecondOperand } };
+        constexpr Form VOrFormTable[] = { { .Name = "orps", .Cost = TwoInstructions, .Matches = &computes<bil::maskOf(bil::Type::V128)>, .Expand = &expandVectorBinary<Code::OrVector>, .FoldsLoad = SecondOperand } };
         constexpr Form VXorFormTable[] = {
             { .Name = "xorps of itself", .Cost = OneInstruction, .Matches = &xorsItself, .Expand = &expandZeroVector, .Unread = FirstOperand | SecondOperand },
-            { "xorps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::XorVector> }
+            { .Name = "xorps", .Cost = TwoInstructions, .Matches = &computes<bil::maskOf(bil::Type::V128)>, .Expand = &expandVectorBinary<Code::XorVector>, .FoldsLoad = SecondOperand }
         };
-        constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
+        constexpr Form VAndNotFormTable[] = { { .Name = "andnps", .Cost = TwoInstructions, .Matches = &computes<bil::maskOf(bil::Type::V128)>, .Expand = &expandVectorBinary<Code::AndNotVector>, .FoldsLoad = SecondOperand } };
         constexpr Form IntToFloatFormTable[] = {
             { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F32>, .Expand = &expandConvertToScalar<Code::ConvertToSingle>, .Unread = 2 },
             { .Name = "cvtsi2sd", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F64>, .Expand = &expandConvertToScalar<Code::ConvertToDouble>, .Unread = 2 },
