@@ -263,17 +263,18 @@ namespace bjit::lower::amd64
         }
 
         // A copy to the register the slot is in; else mov to the slot's home, of the
-        // slot's bits.
+        // slot's bits, a constant as the mov's immediate, see setStateImmediates.
         void expandSetState(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
+            const unsigned width = bil::bitWidth(slot.DataType);
             if (const std::optional<HostRegister> resident = residentOf(source, slot, target, true, index))
             {
                 target.Out.copy(hostOperand(*resident, Access::Write), operandOf(source, index, 0, target), index);
                 return;
             }
             const Memory home = homeOf(source, slot, target, true, index);
-            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(home, Access::Write), operandOf(source, index, 0, target) }, index);
+            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(width), { memoryOperand(home, Access::Write), readOf(source, index, 0, width, target) }, index);
         }
 
         // Whether the operation's slot is a v128, or an f64 or an f32: an XMM register.
@@ -3362,6 +3363,22 @@ namespace bjit::lower::amd64
             return floatArrayOf(source, index) != nullptr;
         }
 
+        // The value, operand 0, where it is a constant the mov holds in the slot's width,
+        // to a slot the host keeps in no register: one it may keep there takes it from
+        // the constant's register, which the readers of the value it then holds share.
+        std::uint8_t setStateImmediates(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Slot& slot = slotOf(source, index);
+            for (const Home& home : source.Target.Homes)
+            {
+                if (home.Offset == slot.Home.Offset && home.Size == sizeOf(slot))
+                {
+                    return 0;
+                }
+            }
+            return immediateAt(source, index, 0, bil::bitWidth(slot.DataType)) ? FirstImmediate : std::uint8_t{ 0 };
+        }
+
         // The index, operand 0, where it is a constant: the form reads no register for it.
         std::uint8_t arrayImmediates(const CoverSource& source, std::uint32_t index)
         {
@@ -3761,7 +3778,7 @@ namespace bjit::lower::amd64
         constexpr Form UnspecifiedFormTable[] = { { "nothing", 0, &unspecifiesFlags, &expandUnspecified } };
         constexpr Form SetStateFormTable[] = {
             { .Name = "lahf", .Cost = OneInstruction, .Matches = &storesStatus, .Expand = &expandStatusIntoHigh, .ReadsInstead = &statusInstead },
-            { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
+            { "mov to home", OneInstruction, &accessesInteger, &expandSetState, NoConditionRead, ConditionLeft::None, &setStateImmediates },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
             { "vector to home", OneInstruction, &accessesVector, &expandSetStateVector },
             { "status flags", OneInstruction, &accessesStatus, &expandSetStatus }

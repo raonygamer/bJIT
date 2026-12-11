@@ -3200,8 +3200,8 @@ namespace bjit::tests
 
         const TestCase s_TakesImmediates("A form takes a constant as its instruction's immediate where the instruction holds one, and a constant read only so has no register", []
         {
-            // EAX and 4 added, compared with 7, and 9 stored at the sum; ECX set to the
-            // 4, which that form reads from a register.
+            // EAX and 4 added, compared with 7, and 9 stored at the sum; ECX set to 4
+            // less EDX, a sub whose 4 is the register it writes.
             const auto blockOf = [](bool shared)
             {
                 bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
@@ -3213,7 +3213,7 @@ namespace bjit::tests
                 b.store(sum, b.constant(bil::Type::I32, 9), bil::Ordering::Local);
                 if (shared)
                 {
-                    b.setState(lift::slots::ECX, four);
+                    b.setState(lift::slots::ECX, b.binary(bil::Opcode::Sub, four, b.getState(lift::slots::EDX)));
                 }
                 b.jump(0x12000);
                 return block;
