@@ -268,11 +268,15 @@ namespace bjit
         // it is read, rather than stored and loaded: the constant is no slot's. Without
         // it, every spilled value is stored.
         Remade = 1u << 28,
+        // A copy between general registers of a value of 32 bits or fewer of those bits
+        // alone, which the host encodes shorter, as the direct translator does: the
+        // rest is zero either way. Without it, a copy is of the register whole.
+        Narrowed = 1u << 29,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x1FFFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x3FFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

@@ -54,7 +54,7 @@ namespace bjit::tests
             Builder builder(block);
             build(builder);
             BJIT_CHECK(verify(block, host, BlockStage::Settled));
-            const auto placed = allocate(block, host, liveness(block, host), targeted, kept);
+            const auto placed = allocate(block, host, liveness(block, host), { .Targeted = targeted, .Kept = kept });
             BJIT_CHECK(placed && verify(placed->Code, host, BlockStage::Placed));
             return placed ? Allocated{ print(placed->Code, host), placed->SlotCount } : Allocated{};
         }

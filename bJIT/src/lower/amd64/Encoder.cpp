@@ -695,7 +695,7 @@ namespace bjit::lower::amd64
             // A general register's 64 bits, but ESP's home's with based addressing, which
             // holds a pointer: what is copied from it is its low half, the value, and what
             // is copied to it has the guest's base added. MOV and LEA leave the flags.
-            Problem moveGeneral(HostRegister to, HostRegister from)
+            Problem moveGeneral(HostRegister to, HostRegister from, std::uint8_t width)
             {
                 if (m_Environment.Based && to == StackPointer)
                 {
@@ -707,11 +707,16 @@ namespace bjit::lower::amd64
                     m_Assembler.mov(x86::gpd(to.Number), x86::gpd(from.Number));
                     return std::nullopt;
                 }
+                if (width != 0 && width <= NarrowestRegisterWrite)
+                {
+                    m_Assembler.mov(x86::gpd(to.Number), x86::gpd(from.Number));
+                    return std::nullopt;
+                }
                 m_Assembler.mov(x86::gpq(to.Number), x86::gpq(from.Number));
                 return std::nullopt;
             }
 
-            Problem moveVector(HostRegister to, HostRegister from)
+            Problem moveVector(HostRegister to, HostRegister from, std::uint8_t)
             {
                 m_Assembler.movaps(x86::xmm(to.Number), x86::xmm(from.Number));
                 return std::nullopt;
@@ -719,9 +724,9 @@ namespace bjit::lower::amd64
 
             // A copy between two registers of one class, in RegisterClass's order: the
             // classes with more than one register that a copy is between.
-            Problem move(HostRegister to, HostRegister from)
+            Problem move(HostRegister to, HostRegister from, std::uint8_t width)
             {
-                using MoveEncoder = Problem (Encoder::*)(HostRegister, HostRegister);
+                using MoveEncoder = Problem (Encoder::*)(HostRegister, HostRegister, std::uint8_t);
                 static constexpr std::array<MoveEncoder, RegisterClassCount> MoveTable = { &Encoder::moveGeneral, &Encoder::moveVector, nullptr, nullptr, nullptr, nullptr, nullptr };
                 const MoveEncoder encoder = to.Class == from.Class ? MoveTable[static_cast<std::size_t>(to.Class)] : nullptr;
                 if (encoder == nullptr)
@@ -732,7 +737,7 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                return (this->*encoder)(to, from);
+                return (this->*encoder)(to, from, width);
             }
 
             Problem copy(const Instruction& instruction)
@@ -745,7 +750,7 @@ namespace bjit::lower::amd64
                 };
                 if (to.Kind == OperandKind::Host && from.Kind == OperandKind::Host)
                 {
-                    return move(to.Host, from.Host);
+                    return move(to.Host, from.Host, instruction.Width);
                 }
                 const bool store = placed(to) && from.Kind == OperandKind::Host;
                 const bool load = to.Kind == OperandKind::Host && placed(from);

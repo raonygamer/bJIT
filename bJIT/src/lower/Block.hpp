@@ -364,7 +364,9 @@ namespace bjit::lower
         ExitCode Exit = ExitCode::Recorded;
         ExitCondition Condition = ExitCondition::Always;
         std::uint8_t OperandCount = 0;
-        // Of a host instruction.
+        // Of a host instruction; and of a copy between two of the host's general
+        // registers, NarrowestRegisterWrite where the value is no wider, which writes the
+        // register's other bits zero: none where it is of the register whole.
         std::uint8_t Width = 0;
         // Of a host instruction that reads the flags by a condition: which of the host's,
         // by its number there.

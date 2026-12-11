@@ -1069,7 +1069,7 @@ namespace bjit::tests
             // An x87 value is in its slot however the block is placed, the instruction's
             // operand there until the block is stacked.
             auto plain = place(block, host);
-            auto allocated = allocate(block, host, liveness(block, host), true, true);
+            auto allocated = allocate(block, host, liveness(block, host));
             BJIT_CHECK(plain && allocated);
             if (!plain || !allocated)
             {

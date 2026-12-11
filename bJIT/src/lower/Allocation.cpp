@@ -52,13 +52,14 @@ namespace bjit::lower
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, bool remade, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, AllocationChoices choices, Block& to) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
-                m_Targeted(targeted),
-                m_Kept(kept),
-                m_Borrowed(borrowed),
+                m_Targeted(choices.Targeted),
+                m_Kept(choices.Kept),
+                m_Borrowed(choices.Borrowed),
+                m_Narrowed(choices.Narrowed),
                 m_To(to),
                 m_Out(to),
                 m_Places(from.Registers.size()),
@@ -67,7 +68,7 @@ namespace bjit::lower
                 m_MadeBy(from.Registers.size(), NoMaker),
                 m_Slotted(from.Registers.size(), false)
             {
-                if (remade)
+                if (choices.Remade)
                 {
                     findMakers();
                 }
@@ -250,13 +251,24 @@ namespace bjit::lower
                 return m_MadeBy[reg] != NoMaker;
             }
 
+            // A copy of the register's value: of its bits alone where narrowed, and it is a
+            // general register's of no more than those of a register's narrowest write.
+            void copyValue(const Operand& to, const Operand& from, std::uint32_t reg)
+            {
+                m_Out.copy(to, from, m_Operation);
+                if (m_Narrowed && classOf(reg) == RegisterClass::General && bil::bitWidth(m_From.Registers[reg].Type) <= NarrowestRegisterWrite)
+                {
+                    m_To.Instructions.back().Width = NarrowestRegisterWrite;
+                }
+            }
+
             // The register's value into to, a register of the host's: from its slot, or made
             // again where it is made so and its slot does not hold it.
             void reload(const Operand& to, std::uint32_t reg)
             {
                 if (!isMade(reg) || m_Slotted[reg])
                 {
-                    m_Out.copy(to, slot(reg, Access::Read), m_Operation);
+                    copyValue(to, slot(reg, Access::Read), reg);
                     return;
                 }
                 Instruction made = m_From.Instructions[m_MadeBy[reg]];
@@ -491,7 +503,7 @@ namespace bjit::lower
                                                                                                                                                                            : std::nullopt;
                     if (free)
                     {
-                        m_Out.copy(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), m_Operation);
+                        copyValue(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), reg);
                         m_Aliases.erase(m_Aliases.begin() + static_cast<std::ptrdiff_t>(at));
                         occupy(reg, *free);
                         continue;
@@ -737,7 +749,7 @@ namespace bjit::lower
                     const std::optional<HostRegister> free = readAfter(other) ? freeTemporary(classOf(other), crosses(other)) : std::nullopt;
                     if (free)
                     {
-                        m_Out.copy(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), m_Operation);
+                        copyValue(hostOperand(*free, Access::Write), hostOperand(home, Access::Read), other);
                         m_Aliases.erase(m_Aliases.begin() + static_cast<std::ptrdiff_t>(at));
                         occupy(other, *free);
                         continue;
@@ -751,7 +763,7 @@ namespace bjit::lower
                 }
                 if (before.In == Holder::Home)
                 {
-                    m_Out.copy(hostOperand(home, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                    copyValue(hostOperand(home, Access::Write), hostOperand(before.Register, Access::Read), reg);
                     return std::nullopt;
                 }
                 if (!before.Stored)
@@ -766,13 +778,18 @@ namespace bjit::lower
             // value does not end there: nothing needs the home's guest value meanwhile, no
             // other virtual register is it, no call is between, and no instruction names it
             // up to that read, nor writes before it a virtual register whose first copy to
-            // a home is to it.
+            // a home is to it. One nothing reads after it is written, for its flags alone,
+            // is in the home for the instruction that writes it.
             std::optional<HostRegister> borrowable(std::uint32_t reg) const
             {
-                std::uint32_t last = m_Liveness.LastRead[reg];
-                if (!m_Borrowed || last == NeverRead || last <= m_Index)
+                if (!m_Borrowed)
                 {
                     return std::nullopt;
+                }
+                std::uint32_t last = m_Liveness.LastRead[reg];
+                if (last == NeverRead || last <= m_Index)
+                {
+                    last = m_Index + 1;
                 }
                 // Its last read a copy to a virtual register, copyBetween hands that one
                 // the home: the span runs on to where the last of such a chain is read.
@@ -782,7 +799,7 @@ namespace bjit::lower
                 std::array<std::uint32_t, MaxChain> chain{ reg };
                 std::array<std::uint32_t, MaxChain> lasts{ last };
                 std::size_t chained = 1;
-                while (chained < chain.size())
+                while (chained < chain.size() && last < m_From.Instructions.size())
                 {
                     const Instruction& read = m_From.Instructions[last];
                     if (read.Kind != InstructionKind::Copy || read.Operands[0].Kind != OperandKind::Virtual || read.Operands[1].Kind != OperandKind::Virtual || read.Operands[1].Virtual != chain[chained - 1])
@@ -820,7 +837,7 @@ namespace bjit::lower
                         continue;
                     }
                     bool named = false;
-                    for (std::uint32_t at = m_Index; at <= reach && !named; at++)
+                    for (std::uint32_t at = m_Index; at <= reach && at < m_From.Instructions.size() && !named; at++)
                     {
                         const Instruction& instruction = m_From.Instructions[at];
                         for (std::uint32_t i = 0; i < instruction.OperandCount && !named; i++)
@@ -878,7 +895,7 @@ namespace bjit::lower
                 {
                     if (before.Register != place.Register)
                     {
-                        m_Out.copy(hostOperand(place.Register, Access::Write), hostOperand(before.Register, Access::Read), m_Operation);
+                        copyValue(hostOperand(place.Register, Access::Write), hostOperand(before.Register, Access::Read), reg);
                     }
                     return std::nullopt;
                 }
@@ -991,7 +1008,7 @@ namespace bjit::lower
                     reload(hostOperand(m_Places[to].Register, Access::Write), from);
                     return std::nullopt;
                 }
-                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), hostOperand(source.Register, Access::Read), m_Operation);
+                copyValue(hostOperand(m_Places[to].Register, Access::Write), hostOperand(source.Register, Access::Read), from);
                 return std::nullopt;
             }
 
@@ -1008,7 +1025,7 @@ namespace bjit::lower
                 {
                     return problem;
                 }
-                m_Out.copy(hostOperand(m_Places[to].Register, Access::Write), from, m_Operation);
+                copyValue(hostOperand(m_Places[to].Register, Access::Write), from, to);
                 return std::nullopt;
             }
 
@@ -1040,7 +1057,7 @@ namespace bjit::lower
                 {
                     return problem;
                 }
-                m_Out.copy(to, hostOperand(place.Register, Access::Read), m_Operation);
+                copyValue(to, hostOperand(place.Register, Access::Read), from);
                 return std::nullopt;
             }
 
@@ -1202,6 +1219,8 @@ namespace bjit::lower
             bool m_Kept;
             // Whether a value may be in a home it does not end in.
             bool m_Borrowed;
+            // Whether a copy of a value is of its bits alone.
+            bool m_Narrowed;
             Block& m_To;
             Builder m_Out;
             std::vector<Place> m_Places;
@@ -1229,11 +1248,11 @@ namespace bjit::lower
         };
     }
 
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted, bool kept, bool borrowed, bool remade)
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, AllocationChoices choices)
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, targeted, kept, borrowed, remade, placed.Code);
+        Allocation allocation(block, host, liveness, choices, placed.Code);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));

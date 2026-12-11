@@ -30,27 +30,40 @@ namespace bjit::lower
     // a label every one is in its slot. A call takes its operands from slots and leaves
     // its result in one, with nothing in a temporary across it.
     //
-    // With targeted, a virtual register whose last read is a copy to a home is written in
+    // With Targeted, a virtual register whose last read is a copy to a home is written in
     // that home, where Liveness has the home free from the write to the copy and no other
     // virtual register still read is the home; the copy then makes no instruction.
     // Without it, every virtual register written is in a temporary.
     //
-    // With kept, a virtual register in a temporary that the host's convention keeps
+    // With Kept, a virtual register in a temporary that the host's convention keeps
     // stays there across a call, one that is a home the call changes goes to such a
     // temporary where one is free, and a virtual register read after a call takes such
     // a temporary by choice. Without it, nothing is in a temporary across a call.
     //
-    // With borrowed, a virtual register that would take a temporary takes a home where
+    // With Borrowed, a virtual register that would take a temporary takes a home where
     // nothing needs the home's guest value from where the register is written to where
     // it is last read, nothing else names the home in between, and no virtual register
     // written in between ends in it: LoweringOptimization::Borrowed.
     //
-    // With remade, a virtual register written once, by a host instruction that makes it
+    // With Remade, a virtual register written once, by a host instruction that makes it
     // of an immediate alone and leaves the flags, is made again by that instruction where
     // it is read from nowhere else, rather than stored and loaded; it is stored only for
     // a call to take: LoweringOptimization::Remade.
     //
+    // With Narrowed, a copy between general registers of a virtual register of 32 bits
+    // or fewer is of 32 bits, Instruction::Width: LoweringOptimization::Narrowed.
+    //
     // A spill slot is a virtual register's own, and the frame has slots only for those
-    // that are ever stored. The instructions added are copies, which leave the flags.
-    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, bool targeted = true, bool kept = true, bool borrowed = true, bool remade = true);
+    // that are ever stored. The instructions added are copies, and those remade, which
+    // leave the flags.
+    struct AllocationChoices
+    {
+        bool Targeted = true;
+        bool Kept = true;
+        bool Borrowed = true;
+        bool Remade = true;
+        bool Narrowed = true;
+    };
+
+    std::expected<Placed, Failure> allocate(const Block& block, const Host& host, const Liveness& liveness, AllocationChoices choices = {});
 }
