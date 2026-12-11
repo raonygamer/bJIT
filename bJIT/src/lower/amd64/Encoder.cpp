@@ -116,6 +116,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdMulsd,
             x86::Inst::kIdDivsd,
             x86::Inst::kIdSqrtsd,
+            x86::Inst::kIdRoundsd,
             x86::Inst::kIdUcomisd,
             x86::Inst::kIdCvtsi2sd,
             x86::Inst::kIdCvttsd2si,

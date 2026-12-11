@@ -260,6 +260,12 @@ namespace bjit::magnum
             {
                 result = static_cast<std::uint64_t>(signedOf(left, widthOf(block.Operations[operation.Operands[0]])));
             }
+            else if (operation.Code == Opcode::Extract)
+            {
+                // Its Auxiliary bits from bit Immediate up.
+                const std::uint64_t count = operation.Auxiliary;
+                result = (left >> operation.Immediate) & (count >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << count) - 1);
+            }
             else
             {
                 const auto found = std::ranges::find_if(FoldTable, [&](const auto& entry)

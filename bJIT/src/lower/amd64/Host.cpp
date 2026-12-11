@@ -149,6 +149,7 @@ namespace bjit::lower::amd64
             { "mulsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "divsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "sqrtsd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "roundsd", 3, { W, R, R }, { 0, 0, 8 }, Leaves, { Reg, Reg, Imm }, false, { Vector, Vector } },
             { "ucomisd", 2, { R, R }, {}, Writes, { Reg, Place }, false, { Vector, Vector } },
             { "cvtsi2sd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
             { "cvttsd2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },

@@ -1061,6 +1061,41 @@ namespace bjit::tests
             }, { 0x55555555, 0x3FD55555, 0x60000000, 0x3FD55555 });
         });
 
+        const TestCase s_X87RoundingAssumed("frndint in a function translated at each control word's rounding rounds as that word says", []
+        {
+            expect("x87 rounding assumed", join({ bits(2.5), bits(-2.5) }), [](A& a)
+            {
+                constexpr std::uint32_t Words[] = { 0x027F, 0x067F, 0x0A7F, 0x0E7F };
+                asmjit::Label over = a.new_label();
+                std::vector<asmjit::Label> functions;
+                a.jmp(over);
+                // One function for each word, first entered at it: 2.5 and -2.5 rounded.
+                for (std::size_t i = 0; i < std::size(Words); i++)
+                {
+                    functions.push_back(a.new_label());
+                    a.bind(functions.back());
+                    a.fld(in(0, 8));
+                    a.frndint();
+                    a.fld(in(2, 8));
+                    a.frndint();
+                    a.ret();
+                }
+                a.bind(over);
+                a.push(0x027F);
+                for (std::size_t i = 0; i < std::size(Words); i++)
+                {
+                    a.mov(x86::dword_ptr(x86::esp), Words[i]);
+                    a.fldcw(x86::word_ptr(x86::esp));
+                    a.call(functions[i]);
+                    a.fstp(out(static_cast<std::int32_t>(i * 4), 8));
+                    a.fstp(out(static_cast<std::int32_t>(i * 4 + 2), 8));
+                }
+                a.mov(x86::dword_ptr(x86::esp), 0x027F);
+                a.fldcw(x86::word_ptr(x86::esp));
+                a.add(x86::esp, 4);
+            }, { 0, 0xC0000000, 0, 0x40000000, 0, 0xC0080000, 0, 0x40000000, 0, 0xC0000000, 0, 0x40080000, 0, 0xC0000000, 0, 0x40000000 });
+        });
+
         const TestCase s_X87ShapeReturned("a function that returns a float on the x87 stack returns it where the code after its call goes on, the flags it set read or not", []
         {
             expect("x87 shape returned", join({ bits(2.0), bits(3.0) }), [](A& a)

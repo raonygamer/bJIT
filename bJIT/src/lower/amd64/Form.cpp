@@ -3227,6 +3227,26 @@ namespace bjit::lower::amd64
             return operation.DataType == bil::Type::F80 && mode.Code == bil::Opcode::Extract && mode.Immediate == RoundingBit && mode.Auxiliary == RoundingBits && isControlAt(source, source.Target.FloatControl.Register, mode.Operands[0], index);
         }
 
+        // Whether it rounds an f64 to an integer by a constant mode, where the processor
+        // has roundsd.
+        bool roundsDoubleBy(const CoverSource& source, std::uint32_t index)
+        {
+            static const bool Rounds = HostFeatures::detect().SSE41;
+            const bil::Operation& operation = source.Code.Operations[index];
+            return Rounds && operation.DataType == bil::Type::F64 && source.Code.Operations[operation.Operands[1]].Code == bil::Opcode::Const;
+        }
+
+        // roundsd by the mode, whose order is FRound's: to nearest even, down, up, toward
+        // zero; and that keeps MXCSR's precision flag, the guest's, as the x87 would.
+        void expandRoundDouble(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            constexpr std::uint64_t KeepsPrecisionFlag = 0x8;
+            const bil::Operation& operation = source.Code.Operations[index];
+            const std::uint64_t mode = source.Code.Operations[operation.Operands[1]].Immediate & 3;
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::RoundDouble), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target), immediateOperand(static_cast<std::int64_t>(mode | KeepsPrecisionFlag)) }, index);
+        }
+
         void expandRoundFloat(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.FloatControl.Register, index);
@@ -3772,7 +3792,10 @@ namespace bjit::lower::amd64
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
         };
-        constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 } };
+        constexpr Form FRoundFormTable[] = {
+            { .Name = "roundsd", .Cost = OneInstruction, .Matches = &roundsDoubleBy, .Expand = &expandRoundDouble, .Unread = 2 },
+            { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 },
+        };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form UnspecifiedFormTable[] = { { "nothing", 0, &unspecifiesFlags, &expandUnspecified } };

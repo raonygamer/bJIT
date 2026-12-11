@@ -109,6 +109,10 @@ namespace bjit::lower::amd64
         MultiplyDouble,
         DivideDouble,
         SquareRootDouble,
+        // Operand 0's low 64 bits become operand 1's f64 rounded to an integer as the
+        // immediate operand 2 says: roundsd, where the processor has it,
+        // HostFeatures::SSE41. What the rest of operand 0 held is no value's.
+        RoundDouble,
         CompareDoubles,
         ConvertToDouble,
         TruncateDouble,
