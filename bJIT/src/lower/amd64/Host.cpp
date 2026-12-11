@@ -150,8 +150,8 @@ namespace bjit::lower::amd64
             { "cvtsi2sd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
             { "cvttsd2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
             // As sqrtsd: what the rest of operand 0 held is no value's.
-            { "cvtss2sd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
-            { "cvtsd2ss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "cvtss2sd", 2, { W, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
+            { "cvtsd2ss", 2, { W, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
             { "movss", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },
             { "movss", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Vector } },
             { "movsd", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },

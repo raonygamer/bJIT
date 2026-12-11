@@ -2017,11 +2017,21 @@ namespace bjit::lower::amd64
             return operation.DataType == To && operandType(source, index, 0) == From && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[1], index);
         }
 
+        // Operand 0 loaded by the same guest instruction, where Demand folds the load in:
+        // its memory, of the width of operand 0's type, which the instruction faults at as
+        // the load would.
         template <Code Instruction>
         void expandConvertScalar(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.VectorControl.Register, index);
             const std::uint32_t result = define(source, index, target);
+            if (const std::uint32_t load = target.Wanted.Loads[index]; load != Demand::NoFold)
+            {
+                const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 0)));
+                const Memory memory = accessedMemory(source, load, static_cast<std::uint8_t>(width / 8), target);
+                target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), memoryOperand(memory, Access::Read) }, index, landingOf(target));
+                return;
+            }
             target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
@@ -3388,8 +3398,8 @@ namespace bjit::lower::amd64
             { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> },
         };
         constexpr Form FConvertFormTable[] = {
-            { .Name = "cvtss2sd", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F32, bil::Type::F64>, .Expand = &expandConvertScalar<Code::WidenSingle>, .Unread = 2 },
-            { .Name = "cvtsd2ss", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F64, bil::Type::F32>, .Expand = &expandConvertScalar<Code::NarrowDouble>, .Unread = 2 },
+            { .Name = "cvtss2sd", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F32, bil::Type::F64>, .Expand = &expandConvertScalar<Code::WidenSingle>, .Unread = 2, .FoldsLoad = FirstOperand },
+            { .Name = "cvtsd2ss", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F64, bil::Type::F32>, .Expand = &expandConvertScalar<Code::NarrowDouble>, .Unread = 2, .FoldsLoad = FirstOperand },
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
         };
