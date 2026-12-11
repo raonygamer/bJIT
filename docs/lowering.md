@@ -750,7 +750,9 @@ byte, no page's, where `store` marks nothing. A store that faults marks nothing.
 Copies and fills, `copymemory` and `fillmemory`, are `rep movs` and `rep stos` on amd64
 where the guest's addresses are flat: with 32-bit addressing, EDI, ESI and ECX, which wrap at
 4 GB as the i386's do. RDI, RCX and RAX or RSI are fixed, the guest state homed in them in
-the context while they are. A count is negative for a downward run: the encoder's own
+the context while they are; with Found, a part the guest instruction sets after the run,
+before anything reads it, stays in its home unstored, as EDI, ESI and ECX of a REP MOVS: a
+fault in the run finds there what the run left, an i386's own state at that fault. A count is negative for a downward run: the encoder's own
 branch sets DF and negates RCX for it, and CLD follows, so DF is clear wherever the block
 goes on. A fault inside the run resumes at the landing, where the fault handler clears DF
 too: nothing after a landing sees it set. The pages written are marked after the run, from

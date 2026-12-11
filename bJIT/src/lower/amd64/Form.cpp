@@ -1897,18 +1897,59 @@ namespace bjit::lower::amd64
         constexpr HostRegister QuotientRegister{ RegisterClass::General, 0 };
         constexpr HostRegister RemainderRegister{ RegisterClass::General, 2 };
 
+        // Whether the guest instruction of the operation at index sets the part whole after
+        // it, before anything reads the part or leaves: its value there is no one's.
+        bool overwritten(const CoverSource& source, std::uint32_t index, const Home& part)
+        {
+            const std::span<const bil::Operation> operations = source.Code.Operations;
+            for (std::size_t at = index + 1; at < operations.size() && operations[at].Source == operations[index].Source; at++)
+            {
+                const bil::Operation& operation = operations[at];
+                const bil::Effects effects = bil::effects(operation.Code);
+                if (bil::has(effects, bil::Effect::Leaves))
+                {
+                    return false;
+                }
+                if (operation.Code != bil::Opcode::GetState && operation.Code != bil::Opcode::SetState)
+                {
+                    if (bil::has(effects, bil::Effect::ReadsState))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                const bil::Slot& slot = slotOf(source, static_cast<std::uint32_t>(at));
+                const std::uint32_t first = slot.Home.Offset;
+                const std::uint32_t end = first + sizeOf(slot);
+                if (end <= part.Offset || first >= part.Offset + part.Size)
+                {
+                    continue;
+                }
+                return operation.Code == bil::Opcode::SetState && first <= part.Offset && end >= part.Offset + part.Size;
+            }
+            return false;
+        }
+
         // The guest state the registers are homes of, in the context alone from here: a
-        // form that needs them stores it, and settles the homes after.
+        // form that needs them stores it, and settles the homes after. Found, a part that
+        // the guest instruction overwrites stays in its home, unstored: a fault before the
+        // instruction sets it finds there what the form left.
         void freeHomes(const CoverSource& source, CoverTarget& target, std::initializer_list<HostRegister> registers, std::uint32_t index)
         {
             const Host& host = source.Target;
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {
-                if (std::ranges::find(registers, host.Homes[part].Register) != registers.end())
+                if (std::ranges::find(registers, host.Homes[part].Register) == registers.end())
                 {
-                    bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, index);
-                    target.Held.Home[part] = false;
+                    continue;
                 }
+                if (target.Found && target.Held.Home[part] && overwritten(source, index, host.Homes[part]))
+                {
+                    target.Held.Slot[part] = false;
+                    continue;
+                }
+                bring(target.Out, host, target.Edge, target.Held, part, Location::Slot, index);
+                target.Held.Home[part] = false;
             }
         }
 
