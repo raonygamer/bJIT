@@ -79,6 +79,7 @@ namespace bjit::lower::amd64
             x86::Inst::kIdNeg,
             x86::Inst::kIdCmp,
             x86::Inst::kIdTest,
+            x86::Inst::kIdTest,
             x86::Inst::kIdNone,
             x86::Inst::kIdNone,
             x86::Inst::kIdShl,
@@ -1679,6 +1680,16 @@ namespace bjit::lower::amd64
                 if (itself && count == 1)
                 {
                     operands[count++] = operands[0];
+                }
+                // The byte above a register's lowest, which only RAX to RBX name.
+                if (instruction.Code == codeOf(Code::TestHigh))
+                {
+                    const Operand& operand = instruction.Operands[0];
+                    if (operand.Kind != OperandKind::Host || operand.Host.Class != RegisterClass::General || operand.Host.Number >= HighByteRegisters)
+                    {
+                        return std::format("{}'s operand is not RAX to RBX", nameOf(description, instruction));
+                    }
+                    operands[0] = x86::gpb_hi(operand.Host.Number);
                 }
                 // And those of the x87 stack whose encodings name one of its registers:
                 // the top against the one below it, and the top popped into itself.

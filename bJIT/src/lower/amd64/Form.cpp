@@ -1605,6 +1605,104 @@ namespace bjit::lower::amd64
             }
         }
 
+        // Whether the slot has a home whose register names its bits 8 to 15 as one, RAX to
+        // RBX.
+        bool namesHighByte(const CoverSource& source, const bil::Slot& slot)
+        {
+            const auto named = [&](const Home& home)
+            {
+                return home.Register.Class == RegisterClass::General && home.Register.Number < HighByteRegisters && home.Whole && home.Offset == slot.Home.Offset && home.Size == sizeOf(slot);
+            };
+            return std::ranges::any_of(source.Target.Homes, named);
+        }
+
+        // Whether an operation after first and before last writes the slot's bytes.
+        bool writtenBetween(const CoverSource& source, const bil::Slot& slot, std::uint32_t first, std::uint32_t last)
+        {
+            for (std::uint32_t at = first + 1; at < last; at++)
+            {
+                const bil::Operation& operation = source.Code.Operations[at];
+                if (operation.Code == bil::Opcode::SetState)
+                {
+                    const bil::Slot& written = slotOf(source, at);
+                    if (written.Home.Offset < slot.Home.Offset + sizeOf(slot) && slot.Home.Offset < written.Home.Offset + sizeOf(written))
+                    {
+                        return true;
+                    }
+                }
+                else if ((bil::effects(operation.Code) & static_cast<bil::Effects>(bil::Effect::WritesState)) != 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Of the flags of an i8's logic: the getstate or the setstate of the part whose
+        // value's bits 8 to 15 it is of, anded with a constant, where the part has a home
+        // that names those bits as one and holds the value still; else NoOperation.
+        std::uint32_t highByteTested(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& flags = operations[index];
+            if (flags.Code != bil::Opcode::FlagsOf || bil::kindOf(flags.Auxiliary) != bil::FlagsKind::Logic || bil::widthOf(flags.Auxiliary) != bil::Type::I8)
+            {
+                return NoOperation;
+            }
+            const bil::Operation& anded = operations[flags.Operands[0]];
+            if (anded.Code != bil::Opcode::And || operations[anded.Operands[1]].Code != bil::Opcode::Const)
+            {
+                return NoOperation;
+            }
+            const bil::Operation& extracted = operations[anded.Operands[0]];
+            if (extracted.Code != bil::Opcode::Extract || extracted.Immediate != 8 || extracted.Auxiliary != 8)
+            {
+                return NoOperation;
+            }
+            // The part it was last written to, or read from.
+            const std::uint32_t value = extracted.Operands[0];
+            for (std::uint32_t at = index; at-- > value;)
+            {
+                const bil::Operation& operation = operations[at];
+                const bool part = (operation.Code == bil::Opcode::SetState && operation.Operands[0] == value) || (at == value && operation.Code == bil::Opcode::GetState);
+                if (part && namesHighByte(source, slotOf(source, at)) && !writtenBetween(source, slotOf(source, at), at, index))
+                {
+                    return at;
+                }
+            }
+            return NoOperation;
+        }
+
+        bool testsHighByte(const CoverSource& source, std::uint32_t index)
+        {
+            return highByteTested(source, index) != NoOperation;
+        }
+
+        // test of the high byte of the register the part is in, AH to BH, with the
+        // constant. With residence off, Boundary has the part in the context: test of its
+        // byte there.
+        void expandTestHighByte(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t flags = flagsDefined(source, index, target);
+            if (flags == NoRegister)
+            {
+                return;
+            }
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& anded = operations[operations[index].Operands[0]];
+            const Operand mask = immediateOperand(static_cast<std::int64_t>(operations[anded.Operands[1]].Immediate & 0xFF));
+            const bil::Slot& slot = slotOf(source, highByteTested(source, index));
+            if (const std::optional<HostRegister> resident = residentOf(source, slot, target, false, index))
+            {
+                target.Out.leaving(flags, codeOf(Code::TestHigh), 8, { hostOperand(*resident, Access::Read), mask }, index);
+                return;
+            }
+            Memory home = homeOf(source, slot, target, false, index);
+            home.Displacement += 1;
+            home.Size = 1;
+            target.Out.leaving(flags, codeOf(Code::Test), 8, { memoryOperand(home, Access::Read), mask }, index);
+        }
+
         // Instruction on a copy of operand 0, and of operand 1 where Operands is 2, in the
         // operation's bits; where Passes, it reads the flags before, the operand after
         // those, as its own: CF, which inc and dec keep, and adc and sbb add or subtract.
@@ -3575,6 +3673,7 @@ namespace bjit::lower::amd64
         // where the flagsof is of an operation the i386 has: its own, on the operands.
         constexpr Form FlagsOfFormTable[] = {
             { .Name = "cmp", .Cost = OneInstruction, .Matches = &computesFlags<bil::FlagsKind::Sub>, .Expand = &expandCompareFlags, .ImmediatesRead = &flagsImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = FirstOperand | SecondOperand },
+            { .Name = "test of a high byte", .Cost = OneInstruction, .Matches = &testsHighByte, .Expand = &expandTestHighByte, .Unread = FirstOperand },
             { "test", OneInstruction, &computesFlags<bil::FlagsKind::Logic>, &expandTestFlags },
             { .Name = "ucomiss", .Cost = OneInstruction, .Matches = &comparesSingleFlags, .Expand = &expandSingleCompareFlags, .FoldsLoad = SecondOperand },
             { .Name = "copy, add", .Cost = TwoInstructions, .Matches = &computesFlags<bil::FlagsKind::Add>, .Expand = &expandComputedFlags<Code::Add, 2, false>, .ImmediatesRead = &flagsImmediates, .FoldsLowBits = FirstOperand | SecondOperand },

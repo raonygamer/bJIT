@@ -759,6 +759,22 @@ namespace bjit::tests
                 a.movss(x86::dword_ptr(Buffer + 4), x86::xmm0);
                 a.mov(x86::ebx, x86::dword_ptr(Buffer + 4));
             }, { { 0, 0x3F800000, 0x40000000, 0 }, 0, 0, 0x40C00000 });
+            // TEST of AH and of CH with constants: 0xA5 and 0x85, signed and of odd parity,
+            // then 0x10 and 0x20, zero.
+            expect("test ah, i; setnz; sets; test ch, i", { 0x1234A500, 0, 0x1000, 0 }, 0, [](A& a)
+            {
+                a.test(x86::ah, 0x85);
+                a.setnz(x86::bl);
+                a.sets(x86::dl);
+                a.test(x86::ch, 0x20);
+            }, { { 0x1234A500, 1, 0x1000, 1 }, 0x44, 0x8C5, 0 });
+            // TEST of DH just loaded: 0x04 of 0x0400, one bit, of odd parity.
+            expect("mov edx, [m]; test dh, i; setnz", { 0, 0, 0, 0 }, 0x0400, [](A& a)
+            {
+                a.mov(x86::edx, x86::dword_ptr(Buffer));
+                a.test(x86::dh, 0x04);
+                a.setnz(x86::bl);
+            }, { { 0, 1, 0, 0x0400 }, 0, 0x8C5, 0x0400 });
             // A carry into ADCs of a byte and of a register.
             expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
             {

@@ -3635,6 +3635,36 @@ namespace bjit::tests
             }
         });
 
+        const TestCase s_TestsHighByte("The flags of AH anded with a constant are test of AH where EAX is in its home, else of its byte in the context", []
+        {
+            // TEST AH, 0x20 as the lift has it.
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+            bil::Builder b(block);
+            b.setSource(0x11000);
+            const bil::Value high = b.extract(bil::Type::I8, b.getState(lift::slots::EAX), 8, 8);
+            b.setState(lift::slots::Status, b.flagsOf(bil::FlagsKind::Logic, { b.binary(bil::Opcode::And, high, b.constant(bil::Type::I8, 0x20)) }));
+            b.jump(0x11003);
+            const Host& host = amd64::host(false);
+            const auto prepared = bil::Interpreter::prepare(block);
+            BJIT_CHECK(bil::verify(block) && prepared);
+            if (!prepared)
+            {
+                return;
+            }
+            const auto textOf = [&](bool resident) -> std::string
+            {
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host, resident), amd64::forms(), true, false, true, true);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            // In its home, AH itself: no byte of EAX made.
+            const std::string resident = textOf(true);
+            BJIT_CHECK(resident.find("test high byte") != std::string::npos && resident.find("shl") == std::string::npos && resident.find("shr") == std::string::npos);
+            // In the context, its second byte.
+            const std::string context = textOf(false);
+            BJIT_CHECK(context.find("test.8") != std::string::npos && context.find("shl") == std::string::npos && context.find("test high byte") == std::string::npos);
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host(false);

@@ -29,6 +29,9 @@ namespace bjit::lower::amd64
         // The flags become those of operand 0 less operand 1, and of the two anded.
         Compare,
         Test,
+        // The flags become those of bits 8 to 15 of operand 0, a host register that has
+        // them as one, RAX to RBX, anded with the immediate operand 1: of 8 bits.
+        TestHigh,
         // Operand 0's low 8 bits become 1 where the flags say the instruction's condition,
         // 0 otherwise.
         Set,
@@ -493,6 +496,10 @@ namespace bjit::lower::amd64
     };
 
     constexpr std::size_t CodeCount = static_cast<std::size_t>(Code::Count);
+
+    // The general registers whose bits 8 to 15 an instruction names as one, AH to BH:
+    // RAX to RBX, numbered below this.
+    constexpr std::uint8_t HighByteRegisters = 4;
 
     constexpr std::uint16_t codeOf(Code code) noexcept
     {
