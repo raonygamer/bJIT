@@ -50,7 +50,10 @@ namespace bjit::lower
     // With Remade, a virtual register written once, by a host instruction that makes it
     // of an immediate alone and leaves the flags, is made again by that instruction where
     // it is read from nowhere else, rather than stored and loaded; it is stored only for
-    // a call to take: LoweringOptimization::Remade.
+    // a call to take. It is first made where it is first read, not where it is written,
+    // unless it ends in a home, where Targeted makes it: no register holds it before,
+    // and nothing made goes unread where it was evicted before its read:
+    // LoweringOptimization::Remade.
     //
     // With Narrowed, a copy between general registers of a virtual register of 32 bits
     // or fewer is of 32 bits, Instruction::Width: LoweringOptimization::Narrowed.

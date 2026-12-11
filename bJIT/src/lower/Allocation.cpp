@@ -1251,6 +1251,17 @@ namespace bjit::lower
 
             Problem host(const Instruction& instruction)
             {
+                // A register made again is made where it is read, unless a home is where
+                // it ends: it is nowhere until then, and needs to be nowhere.
+                if (instruction.OperandCount > 0 && instruction.Operands[0].Kind == OperandKind::Virtual)
+                {
+                    const std::uint32_t made = instruction.Operands[0].Virtual;
+                    if (isMade(made) && m_MadeBy[made] == m_Index && m_EndsIn[made] == NoHome)
+                    {
+                        m_Places[made].Stored = true;
+                        return std::nullopt;
+                    }
+                }
                 Instruction placed = instruction;
                 vacateWritten(instruction);
                 // Where else it may go on has what is live there in its slot: before the
