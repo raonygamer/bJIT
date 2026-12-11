@@ -210,11 +210,29 @@ namespace bjit::lower
             }
         }
 
+        // FRoundPrecision, see Opcode: where the control word's PC, its bits 8 and 9, is
+        // 00, the f64's bits with the significand's low 29 rounded off, to nearest and to
+        // even, as an integer's; the f64 itself otherwise.
+        Value expandPrecision(Builder& b, const bil::Operation&, std::span<const Value> operands)
+        {
+            constexpr std::uint64_t Dropped = (std::uint64_t{ 1 } << 29) - 1;
+            const Value bits = b.emit(Opcode::Bitcast, Type::I64, { operands[0] });
+            const Value single = b.compare(Opcode::Equal, b.extract(Type::I32, operands[1], 8, 2), b.constant(Type::I32, 0));
+            const Value odd = b.binary(Opcode::And, b.binary(Opcode::ShiftRight, bits, b.constant(Type::I64, 29)), b.constant(Type::I64, 1));
+            const Value biased = b.binary(Opcode::Add, b.binary(Opcode::Add, bits, b.constant(Type::I64, Dropped >> 1)), odd);
+            const Value rounded = b.binary(Opcode::And, biased, b.constant(Type::I64, ~Dropped));
+            return b.emit(Opcode::Bitcast, Type::F64, { b.select(single, rounded, bits) });
+        }
+
         Expander expanderOf(const bil::Operation& operation) noexcept
         {
             if (operation.Code == Opcode::FlagsOf && bil::kindOf(operation.Auxiliary) < FlagsKind::Count)
             {
                 return &expandFlags;
+            }
+            if (operation.Code == Opcode::FRoundPrecision)
+            {
+                return &expandPrecision;
             }
             return nullptr;
         }

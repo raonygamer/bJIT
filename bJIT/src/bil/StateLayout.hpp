@@ -37,6 +37,11 @@ namespace bjit::bil
     // i32 slot that numbers the entry at the top, and Held the integer slot whose bit i
     // is set where entry i holds a value. A push moves the top down, modulo the length,
     // as an i386's x87 does.
+    //
+    // A stack may keep the entry at its top in a slot of its own, Cached, of the entries'
+    // type: the array's slot that the top numbers is then stale, and the operations from
+    // the top reach Cached for it. getstateat and setstateat reach the array's slots
+    // only, whatever the top.
     struct SlotArray
     {
         std::string Name;
@@ -45,6 +50,7 @@ namespace bjit::bil
         std::uint32_t Stride;
         std::uint32_t Top = NoSlot;
         std::uint32_t Held = NoSlot;
+        std::uint32_t Cached = NoSlot;
 
         bool isStack() const noexcept
         {
@@ -62,9 +68,10 @@ namespace bjit::bil
         // Adds length slots of type, named name0, name1…, at offset and every stride bytes
         // after, and returns the first one's number. Not of i1.
         std::uint32_t addArray(std::string name, Type type, std::uint32_t length, std::uint32_t offset, std::uint32_t stride);
-        // Makes the array whose first slot is first a stack, of the slots top and held.
-        // Its length is a power of two that held has a bit for each of.
-        void makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held);
+        // Makes the array whose first slot is first a stack, of the slots top and held,
+        // and cached where it keeps its top's entry in one. Its length is a power of two
+        // that held has a bit for each of.
+        void makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held, std::uint32_t cached = NoSlot);
 
         std::uint32_t size() const noexcept
         {

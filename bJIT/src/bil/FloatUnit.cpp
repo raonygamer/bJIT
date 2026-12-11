@@ -713,6 +713,20 @@ namespace bjit::bil::handlers
             return instruction + 1;
         }
 
+        // FRoundPrecision: see Opcode.
+        const Instruction* roundPrecision(const Instruction* instruction, Frame& frame) noexcept
+        {
+            constexpr std::uint32_t PrecisionShift = 8;
+            constexpr std::uint64_t Dropped = (std::uint64_t{ 1 } << 29) - 1;
+            std::uint64_t bits = frame.Values[instruction->Operands[0]].Low;
+            if (((get<std::uint32_t>(frame, instruction->Operands[1]) >> PrecisionShift) & 3) == 0)
+            {
+                bits = (bits + (Dropped >> 1) + ((bits >> 29) & 1)) & ~Dropped;
+            }
+            frame.Values[instruction->Result] = { bits, 0 };
+            return instruction + 1;
+        }
+
         // An f80 from its parts, and its parts.
         const Instruction* unpackF80(const Instruction* instruction, Frame& frame) noexcept
         {
@@ -765,6 +779,7 @@ namespace bjit::bil::handlers
         table[at(Opcode::FLog2)] = floatRow<Unary<FLog2>>();
         table[at(Opcode::FExp2)] = floatRow<Unary<FExp2>>();
         table[at(Opcode::FRound)] = floatRow<Round>();
+        table[at(Opcode::FRoundPrecision)][at(Type::F64)] = &roundPrecision;
         table[at(Opcode::FCmpEqual)] = floatRow<Compare<Equal>>();
         table[at(Opcode::FCmpLess)] = floatRow<Compare<Less>>();
         table[at(Opcode::FCmpLessEqual)] = floatRow<Compare<LessEqual>>();

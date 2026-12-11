@@ -268,13 +268,14 @@ namespace bjit::lower::amd64
             target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(slot.DataType)), { memoryOperand(home, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
-        // Whether the operation's slot is a v128: an XMM register.
+        // Whether the operation's slot is a v128, or an f64 or an f32: an XMM register.
         bool accessesVector(const CoverSource& source, std::uint32_t index)
         {
-            return slotOf(source, index).DataType == bil::Type::V128;
+            const bil::Type type = slotOf(source, index).DataType;
+            return type == bil::Type::V128 || type == bil::Type::F64 || type == bil::Type::F32;
         }
 
-        // A copy from the register the slot is in, or from its home's 16 bytes.
+        // A copy from the register the slot is in, or from its home's bytes.
         void expandGetStateVector(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Slot& slot = slotOf(source, index);
@@ -454,11 +455,18 @@ namespace bjit::lower::amd64
         // Whether it is an f32's arithmetic rounded in the guest's MXCSR as it is there,
         // the operand at Environment: the host's instruction computes by the host's
         // MXCSR, which then holds the guest's. In any other environment, the handler's.
-        template <std::uint32_t Environment>
+        template <std::uint32_t Environment, bil::Type Float = bil::Type::F32>
         bool roundsSingle(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            return operation.DataType == bil::Type::F32 && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[Environment], index);
+            return operation.DataType == Float && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[Environment], index);
+        }
+
+        // And an f64's, by the instructions of its low 64 bits.
+        template <std::uint32_t Environment>
+        bool roundsDouble(const CoverSource& source, std::uint32_t index)
+        {
+            return roundsSingle<Environment, bil::Type::F64>(source, index);
         }
 
         Memory accessedMemory(const CoverSource& source, std::uint32_t index, std::uint8_t size, const CoverTarget& target);
@@ -1384,9 +1392,26 @@ namespace bjit::lower::amd64
         }
 
         // The value's flags register is the status flags from here: nothing is written.
+        // Unspecified, no register is them, and the block leaves the flags as they are.
         void expandSetStatus(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
-            setStatus(target, target.RegisterOf[source.Code.Operations[index].Operands[0]]);
+            const std::uint32_t value = source.Code.Operations[index].Operands[0];
+            if (source.Code.Operations[value].Code == bil::Opcode::Unspecified)
+            {
+                unspecifyStatus(target);
+                return;
+            }
+            setStatus(target, target.RegisterOf[value]);
+        }
+
+        bool unspecifiesFlags(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[index].DataType == bil::Type::Flags;
+        }
+
+        // Nothing: what reads it takes the flags as they are, StatusHeld::Unspecified.
+        void expandUnspecified(const CoverSource&, std::uint32_t, CoverTarget&)
+        {
         }
 
         template <bil::FlagsKind Kind>
@@ -1778,37 +1803,166 @@ namespace bjit::lower::amd64
         // Whether it makes an f32 of an i32 or an i64, rounded as the guest's MXCSR as it
         // is there says: the mode, operand 1, is that register's RC, its two bits from
         // bit 13. cvtsi2ss rounds by the host's MXCSR, which then holds the guest's.
-        bool convertsToSingle(const CoverSource& source, std::uint32_t index)
+        // And an f64 of one, by cvtsi2sd.
+        template <bil::Type Float>
+        bool convertsToScalar(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& operation = source.Code.Operations[index];
-            return operation.DataType == bil::Type::F32 && bil::isIn(operandType(source, index, 0), WideTypeMask) && isControlRounding(source, operation.Operands[1], index);
+            return operation.DataType == Float && bil::isIn(operandType(source, index, 0), WideTypeMask) && isControlRounding(source, operation.Operands[1], index);
         }
 
-        void expandConvertToSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        template <Code Instruction>
+        void expandConvertToScalar(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             controlHome(source, target, source.Target.VectorControl.Register, index);
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(operandType(source, index, 0)));
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Code::ConvertToSingle), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
         // Whether it truncates an f32 to an i32 or an i64: cvttss2si, which gives the most
-        // negative value for a NaN and for one out of range, as bIL does.
-        bool truncatesSingle(const CoverSource& source, std::uint32_t index)
+        // negative value for a NaN and for one out of range, as bIL does. And an f64, by
+        // cvttsd2si.
+        template <bil::Type Float>
+        bool truncatesScalar(const CoverSource& source, std::uint32_t index)
         {
-            return operandType(source, index, 0) == bil::Type::F32 && bil::isIn(source.Code.Operations[index].DataType, WideTypeMask);
+            return operandType(source, index, 0) == Float && bil::isIn(source.Code.Operations[index].DataType, WideTypeMask);
         }
 
-        void expandTruncateSingle(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        template <Code Instruction>
+        void expandTruncateScalar(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(source.Code.Operations[index].DataType));
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Code::TruncateSingle), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+            target.Out.host(codeOf(Instruction), width, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
         }
 
-        bool comparesSingles(const CoverSource& source, std::uint32_t index)
+        template <bil::Type Float>
+        bool comparesScalars(const CoverSource& source, std::uint32_t index)
         {
-            return operandType(source, index, 0) == bil::Type::F32;
+            return operandType(source, index, 0) == Float;
+        }
+
+        // Whether it makes an f64 of an f32, or an f32 of an f64, in the guest's MXCSR as
+        // it is there, the environment: cvtss2sd and cvtsd2ss compute by the host's, which
+        // then holds the guest's.
+        template <bil::Type From, bil::Type To>
+        bool convertsScalar(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return operation.DataType == To && operandType(source, index, 0) == From && isControlAt(source, source.Target.VectorControl.Register, operation.Operands[1], index);
+        }
+
+        template <Code Instruction>
+        void expandConvertScalar(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            controlHome(source, target, source.Target.VectorControl.Register, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // The sign bit of an f64, and every other.
+        constexpr std::uint64_t DoubleSign = std::uint64_t{ 1 } << 63;
+
+        // The result becomes operand 0, an f64, by Instruction with Mask, made in a vector
+        // register through a general one: its sign changed by xorps, or cleared by andps.
+        template <Code Instruction, std::uint64_t Mask>
+        void expandSignOfDouble(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = target.Out.add(bil::Type::I64);
+            const std::uint32_t mask = target.Out.add(bil::Type::V128);
+            target.Out.host(codeOf(Code::Mov), FullWidth, { virtualOperand(bits, Access::Write), immediateOperand(static_cast<std::int64_t>(Mask)) }, index);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(mask, Access::Write), virtualOperand(bits, Access::Read) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            target.Out.host(codeOf(Instruction), VectorWidth, { virtualOperand(result, Access::ReadWrite), virtualOperand(mask, Access::Read) }, index);
+        }
+
+        // Whether it is a float constant other than zero, of an f32 or an f64.
+        bool makesScalarConstant(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return (operation.DataType == bil::Type::F32 || operation.DataType == bil::Type::F64) && operation.Immediate != 0;
+        }
+
+        // Its bits moved to a vector register from a general one: movd, or movq.
+        void expandScalarConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            if (!target.Wanted.Registered[index])
+            {
+                return;
+            }
+            const bil::Operation& operation = source.Code.Operations[index];
+            const bool full = operation.DataType == bil::Type::F64;
+            const std::uint32_t bits = target.Out.add(full ? bil::Type::I64 : bil::Type::I32);
+            target.Out.host(codeOf(Code::Mov), full && operation.Immediate > UINT32_MAX ? FullWidth : HalfWidth, { virtualOperand(bits, Access::Write), immediateOperand(static_cast<std::int64_t>(operation.Immediate)) }, index);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(full ? Code::MoveFromGeneralFull : Code::MoveFromGeneral), full ? FullWidth : HalfWidth, { virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read) }, index);
+        }
+
+        // Whether it is a float zero of an f32 or an f64: pxor, whose other bits are
+        // nothing to it.
+        bool makesScalarZero(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Operation& operation = source.Code.Operations[index];
+            return (operation.DataType == bil::Type::F32 || operation.DataType == bil::Type::F64) && operation.Immediate == 0;
+        }
+
+        // Whether it is a bitcast between a float and the integer of its width: movd and
+        // movq, one way or the other.
+        bool movesBits(const CoverSource& source, std::uint32_t index)
+        {
+            const bil::Type to = source.Code.Operations[index].DataType;
+            const bil::Type from = operandType(source, index, 0);
+            const auto pairs = [&](bil::Type integer, bil::Type real)
+            {
+                return (to == integer && from == real) || (to == real && from == integer);
+            };
+            return pairs(bil::Type::I32, bil::Type::F32) || pairs(bil::Type::I64, bil::Type::F64);
+        }
+
+        void expandMoveBits(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type to = source.Code.Operations[index].DataType;
+            const bool full = to == bil::Type::I64 || to == bil::Type::F64;
+            const bool general = to == bil::Type::I32 || to == bil::Type::I64;
+            const Code toGeneral = full ? Code::MoveToGeneralFull : Code::MoveToGeneral;
+            const Code fromGeneral = full ? Code::MoveFromGeneralFull : Code::MoveFromGeneral;
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(general ? toGeneral : fromGeneral), full ? FullWidth : HalfWidth, { virtualOperand(result, Access::Write), operandOf(source, index, 0, target) }, index);
+        }
+
+        // The x87 control word's precision bits, and the f64 bits rounded off to leave a
+        // significand of 24: docs/x87.md.
+        constexpr std::int64_t PrecisionMask = 0x300;
+        constexpr std::int64_t SingleOddBit = 29;
+        constexpr std::int64_t SingleHalf = 0x0FFFFFFF;
+        constexpr std::int64_t SingleKept = -0x20000000;
+
+        bool roundsPrecision(const CoverSource& source, std::uint32_t index)
+        {
+            return source.Code.Operations[index].DataType == bil::Type::F64;
+        }
+
+        // Operand 0, where the control word, operand 1, has a precision of 24 bits,
+        // rounded to it to nearest even in its bits: the odd bit in by bt, and added with
+        // the half below it by adc, the bits below cleared; taken by cmovz, as a branch
+        // would have every value live across it in the frame.
+        void expandRoundPrecision(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const std::uint32_t bits = target.Out.add(bil::Type::I64);
+            const std::uint32_t rounded = target.Out.add(bil::Type::I64);
+            target.Out.host(codeOf(Code::MoveToGeneralFull), FullWidth, { virtualOperand(bits, Access::Write), operandOf(source, index, 0, target) }, index);
+            target.Out.copy(virtualOperand(rounded, Access::Write), virtualOperand(bits, Access::Read), index);
+            const std::uint32_t odd = target.Out.flags();
+            target.Out.leaving(odd, codeOf(Code::BitTest), FullWidth, { virtualOperand(rounded, Access::Read), immediateOperand(SingleOddBit) }, index);
+            target.Out.needing(odd, codeOf(Code::AddCarry), FullWidth, { virtualOperand(rounded, Access::ReadWrite), immediateOperand(SingleHalf) }, index);
+            target.Out.host(codeOf(Code::And), FullWidth, { virtualOperand(rounded, Access::ReadWrite), immediateOperand(SingleKept) }, index);
+            const std::uint32_t single = target.Out.flags();
+            target.Out.leaving(single, codeOf(Code::Test), HalfWidth, { operandOf(source, index, 1, target), immediateOperand(PrecisionMask) }, index);
+            target.Out.conditional(codeOf(Code::MoveIf), conditionOf(Condition::Equal), FullWidth, { virtualOperand(bits, Access::ReadWrite), virtualOperand(rounded, Access::Read) }, index, single);
+            const std::uint32_t result = define(source, index, target);
+            target.Out.host(codeOf(Code::MoveFromGeneralFull), FullWidth, { virtualOperand(result, Access::Write), virtualOperand(bits, Access::Read) }, index);
         }
 
         // Whether it compares two f80s: by the x87's fucomip, which leaves the flags as
@@ -2743,14 +2897,25 @@ namespace bjit::lower::amd64
         // The bytes of an f80, which its home's first are.
         constexpr std::uint8_t FloatSize = FloatWidth / 8;
 
-        // The array the operation indexes, where its slots are f80s a count that is a
-        // power of two of bytes apart, and as many: the index is reduced by an and, and
+        // The array the operation indexes, where its slots are f80s or f64s a count that is
+        // a power of two of bytes apart, and as many: the index is reduced by an and, and
         // made an offset by a shift. None otherwise.
         const bil::SlotArray* floatArrayOf(const CoverSource& source, std::uint32_t index)
         {
             const bil::SlotArray* array = source.Code.Layout->arrayAt(static_cast<std::uint32_t>(source.Code.Operations[index].Immediate));
-            const bool taken = array != nullptr && source.Code.Layout->slot(array->First).DataType == bil::Type::F80 && std::has_single_bit(array->Length) && std::has_single_bit(array->Stride);
+            if (array == nullptr)
+            {
+                return nullptr;
+            }
+            const bil::Type type = source.Code.Layout->slot(array->First).DataType;
+            const bool taken = (type == bil::Type::F80 || type == bil::Type::F64) && std::has_single_bit(array->Length) && std::has_single_bit(array->Stride);
             return taken ? array : nullptr;
+        }
+
+        // Whether the array's slots are f64s, which a vector register's low 64 bits hold.
+        bool isDoubleArray(const CoverSource& source, const bil::SlotArray& array)
+        {
+            return source.Code.Layout->slot(array.First).DataType == bil::Type::F64;
         }
 
         bool accessesFloatArray(const CoverSource& source, std::uint32_t index)
@@ -2764,38 +2929,78 @@ namespace bjit::lower::amd64
             return source.Code.Operations[source.Code.Operations[index].Operands[0]].Code == bil::Opcode::Const ? FirstImmediate : std::uint8_t{ 0 };
         }
 
-        // The f80 of the array that the index, operand 0, numbers, modulo the array's
-        // length: in the context at a constant's offset, or at the address made of the
-        // index, reduced and shifted to an offset, and the context's.
+        // The most an address's index is shifted by: times 8.
+        constexpr std::uint8_t MaxScale = 3;
+
+        // Whether the and leaves no bit set at length or above: one of its operands a
+        // constant below it.
+        bool reducesTo(const CoverSource& source, const bil::Operation& masked, std::uint32_t length)
+        {
+            for (std::uint32_t i = 0; i < 2; i++)
+            {
+                const bil::Operation& operand = source.Code.Operations[masked.Operands[i]];
+                if (operand.Code == bil::Opcode::Const && static_cast<std::uint32_t>(operand.Immediate) < length)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // The f80 or f64 of the array that the index, operand 0, numbers, modulo the
+        // array's length: in the context at a constant's offset; or indexed from the
+        // context by the index, reduced, where its stride is one an address scales by;
+        // or at the address made of the index, reduced and shifted to an offset, and the
+        // context's.
         Memory floatElement(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::SlotArray& array = *floatArrayOf(source, index);
+            const std::uint8_t size = isDoubleArray(source, array) ? 8 : FloatSize;
             const auto first = static_cast<std::int32_t>(source.Code.Layout->slot(array.First).Home.Offset);
             const bil::Operation& at = source.Code.Operations[source.Code.Operations[index].Operands[0]];
             if (at.Code == bil::Opcode::Const)
             {
                 const auto element = static_cast<std::uint32_t>(at.Immediate) % array.Length;
-                return hostMemory(source.Target.Context, first + static_cast<std::int32_t>(element * array.Stride), FloatSize);
+                return hostMemory(source.Target.Context, first + static_cast<std::int32_t>(element * array.Stride), size);
+            }
+            const auto scale = static_cast<std::uint8_t>(std::countr_zero(array.Stride));
+            if (scale <= MaxScale)
+            {
+                // Indexed from the context by the index as it is where an and of 32 bits
+                // made it, which cleared the rest of its register, and of no more bits
+                // than the length's: reduced already.
+                const bool reduced = at.Code == bil::Opcode::And && at.DataType == bil::Type::I32 && target.RegisterOf[source.Code.Operations[index].Operands[0]] != NoRegister && reducesTo(source, at, array.Length);
+                if (reduced)
+                {
+                    return indexedMemory(source.Target.Context, target.RegisterOf[source.Code.Operations[index].Operands[0]], scale, first, size);
+                }
+                const std::uint32_t element = target.Out.add(bil::Type::I64);
+                target.Out.copy(virtualOperand(element, Access::Write), operandOf(source, index, 0, target), index);
+                target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(element, Access::ReadWrite), immediateOperand(array.Length - 1) }, index);
+                return indexedMemory(source.Target.Context, element, scale, first, size);
             }
             const std::uint32_t address = target.Out.add(bil::Type::I64);
             target.Out.copy(virtualOperand(address, Access::Write), operandOf(source, index, 0, target), index);
             target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(address, Access::ReadWrite), immediateOperand(array.Length - 1) }, index);
-            target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(address, Access::ReadWrite), immediateOperand(std::countr_zero(array.Stride)) }, index);
+            target.Out.host(codeOf(Code::ShiftLeft), HalfWidth, { virtualOperand(address, Access::ReadWrite), immediateOperand(scale) }, index);
             target.Out.host(codeOf(Code::Add), FullWidth, { virtualOperand(address, Access::ReadWrite), hostOperand(source.Target.Context, Access::Read) }, index);
-            return virtualMemory(address, first, FloatSize);
+            return virtualMemory(address, first, size);
         }
 
+        // fld of an f80's 10 bytes, or movsd of an f64's 8.
         void expandGetFloatAt(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
+            const bool doubles = isDoubleArray(source, *floatArrayOf(source, index));
             const Memory element = floatElement(source, index, target);
             const std::uint32_t result = define(source, index, target);
-            target.Out.host(codeOf(Code::LoadFloat), FloatWidth, { virtualOperand(result, Access::Write), memoryOperand(element, Access::Read) }, index);
+            target.Out.host(codeOf(doubles ? Code::LoadDouble : Code::LoadFloat), doubles ? FullWidth : FloatWidth, { virtualOperand(result, Access::Write), memoryOperand(element, Access::Read) }, index);
         }
 
         void expandSetFloatAt(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
+            const bool doubles = isDoubleArray(source, *floatArrayOf(source, index));
             const Memory element = floatElement(source, index, target);
-            target.Out.host(codeOf(Code::StoreFloat), FloatWidth, { memoryOperand(element, Access::Write), operandOf(source, index, 1, target) }, index);
+            target.Out.host(codeOf(doubles ? Code::StoreDouble : Code::StoreFloat), doubles ? FullWidth : FloatWidth, { memoryOperand(element, Access::Write), operandOf(source, index, 1, target) }, index);
         }
 
         // Whether the operation has the role on the host's stack, where the block
@@ -3329,10 +3534,14 @@ namespace bjit::lower::amd64
         };
         // Of what the x87's functions compute, taken where their roots compute it.
         constexpr Form FunctionFormTable[] = { TakenForm };
+        constexpr Form BitcastFormTable[] = { { "movd, movq", OneInstruction, &movesBits, &expandMoveBits } };
+        constexpr Form RoundPrecisionFormTable[] = { { "movq, bt, adc, and, test, cmovz, movq", SevenInstructions, &roundsPrecision, &expandRoundPrecision } };
 
         constexpr Form ConstantFormTable[] = {
             { "mov immediate", OneInstruction, &computes<bil::BitTypeMask>, &expandConstant },
             { "pxor", OneInstruction, &makesZeroVector, &expandZeroVector },
+            { "pxor", OneInstruction, &makesScalarZero, &expandZeroVector },
+            { "mov, movq", TwoInstructions, &makesScalarConstant, &expandScalarConstant },
             { "f80 bits", SixInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandConstantFloat },
             TakenForm
         };
@@ -3362,26 +3571,31 @@ namespace bjit::lower::amd64
         };
         constexpr Form FAddFormTable[] = {
             { .Name = "addss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::AddSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
+            { .Name = "addsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::AddDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 add", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::AddFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FSubFormTable[] = {
             { .Name = "subss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::SubtractSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
+            { .Name = "subsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::SubtractDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 sub", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::SubtractFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FMulFormTable[] = {
             { .Name = "mulss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::MultiplySingle>, .Unread = 4, .FoldsLoad = SecondOperand },
+            { .Name = "mulsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::MultiplyDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 mul", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::MultiplyFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FDivFormTable[] = {
             { .Name = "divss", .Cost = TwoInstructions, .Matches = &roundsSingle<2>, .Expand = &expandRoundedBinary<Code::DivideSingle>, .Unread = 4, .FoldsLoad = SecondOperand },
+            { .Name = "divsd", .Cost = TwoInstructions, .Matches = &roundsDouble<2>, .Expand = &expandRoundedBinary<Code::DivideDouble>, .Unread = 4, .FoldsLoad = SecondOperand },
             { .Name = "x87 div", .Cost = FourInstructions, .Matches = &roundsFloat<2>, .Expand = &expandFloatBinary<Code::DivideFloat>, .Unread = 4 },
             TakenUnderControl<2>
         };
         constexpr Form FSqrtFormTable[] = {
             { .Name = "sqrtss", .Cost = OneInstruction, .Matches = &roundsSingle<1>, .Expand = &expandSquareRoot<Code::SquareRootSingle>, .Unread = 2 },
+            { .Name = "sqrtsd", .Cost = OneInstruction, .Matches = &roundsDouble<1>, .Expand = &expandSquareRoot<Code::SquareRootDouble>, .Unread = 2 },
             { .Name = "x87 sqrt", .Cost = ThreeInstructions, .Matches = &roundsFloat<1>, .Expand = &expandFloatSquareRoot, .Unread = 2 },
             TakenUnderControl<1>
         };
@@ -3509,20 +3723,32 @@ namespace bjit::lower::amd64
         };
         constexpr Form VAndNotFormTable[] = { { "andnps", TwoInstructions, &computes<bil::maskOf(bil::Type::V128)>, &expandVectorBinary<Code::AndNotVector> } };
         constexpr Form IntToFloatFormTable[] = {
-            { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToSingle, .Expand = &expandConvertToSingle, .Unread = 2 },
+            { .Name = "cvtsi2ss", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F32>, .Expand = &expandConvertToScalar<Code::ConvertToSingle>, .Unread = 2 },
+            { .Name = "cvtsi2sd", .Cost = OneInstruction, .Matches = &convertsToScalar<bil::Type::F64>, .Expand = &expandConvertToScalar<Code::ConvertToDouble>, .Unread = 2 },
             { .Name = "x87 fild", .Cost = ThreeInstructions, .Matches = &convertsToFloat, .Expand = &expandConvertToFloat, .Unread = 2 },
             TakenUnderControl<1>
         };
         constexpr Form FloatToIntFormTable[] = {
-            { "cvttss2si", OneInstruction, &truncatesSingle, &expandTruncateSingle },
+            { "cvttss2si", OneInstruction, &truncatesScalar<bil::Type::F32>, &expandTruncateScalar<Code::TruncateSingle> },
+            { "cvttsd2si", OneInstruction, &truncatesScalar<bil::Type::F64>, &expandTruncateScalar<Code::TruncateDouble> },
             { "x87 fisttp", ThreeInstructions, &truncatesFloat, &expandTruncateFloat },
             { .Name = "fist m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTop)>, .Expand = &expandConvertTop<Code::StoreEntryInteger, true>, .InPlace = true },
             { .Name = "fistp m", .Cost = TwoInstructions, .Matches = &convertsTop<roleOf(StackIdiom::ConvertTopPopped)>, .Expand = &expandConvertTop<Code::StoreEntryIntegerPopped, true>, .InPlace = true },
             { .Name = "fisttp m", .Cost = TwoInstructions, .Matches = &truncatesTop, .Expand = &expandConvertTop<Code::StoreEntryTruncatedPopped, false>, .InPlace = true }
         };
-        constexpr Form FNegFormTable[] = { { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> }, TakenForm };
-        constexpr Form FAbsFormTable[] = { { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> }, TakenForm };
+        constexpr Form FNegFormTable[] = {
+            { "mov, movq, xorps", FourInstructions, &computes<bil::maskOf(bil::Type::F64)>, &expandSignOfDouble<Code::XorVector, DoubleSign> },
+            { "x87 chs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::NegateFloat> },
+            TakenForm
+        };
+        constexpr Form FAbsFormTable[] = {
+            { "mov, movq, andps", FourInstructions, &computes<bil::maskOf(bil::Type::F64)>, &expandSignOfDouble<Code::AndVector, ~DoubleSign> },
+            { "x87 abs", ThreeInstructions, &computes<bil::maskOf(bil::Type::F80)>, &expandFloatUnary<Code::AbsoluteFloat> },
+            TakenForm
+        };
         constexpr Form FConvertFormTable[] = {
+            { .Name = "cvtss2sd", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F32, bil::Type::F64>, .Expand = &expandConvertScalar<Code::WidenSingle>, .Unread = 2 },
+            { .Name = "cvtsd2ss", .Cost = OneInstruction, .Matches = &convertsScalar<bil::Type::F64, bil::Type::F32>, .Expand = &expandConvertScalar<Code::NarrowDouble>, .Unread = 2 },
             { "x87 fld", ThreeInstructions, &widensToFloat, &expandWidenToFloat },
             { .Name = "x87 fstp", .Cost = ThreeInstructions, .Matches = &narrowsFloat, .Expand = &expandNarrowFloat, .Unread = 2 },
             TakenUnderControl<1>,
@@ -3531,6 +3757,7 @@ namespace bjit::lower::amd64
         constexpr Form FRoundFormTable[] = { { .Name = "x87 rndint", .Cost = ThreeInstructions, .Matches = &roundsFloatByControl, .Expand = &expandRoundFloat, .Unread = 2 }, TakenUnderControl<1> };
         constexpr Form GetStateAtFormTable[] = { { "x87 load", SixInstructions, &accessesFloatArray, &expandGetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
         constexpr Form SetStateAtFormTable[] = { { "x87 store", SixInstructions, &accessesFloatArray, &expandSetFloatAt, NoConditionRead, ConditionLeft::None, &arrayImmediates } };
+        constexpr Form UnspecifiedFormTable[] = { { "nothing", 0, &unspecifiesFlags, &expandUnspecified } };
         constexpr Form SetStateFormTable[] = {
             { "mov to home", OneInstruction, &accessesInteger, &expandSetState },
             { "bit to home", FourInstructions, &accessesBit, &expandSetStateBit },
@@ -3643,7 +3870,8 @@ namespace bjit::lower::amd64
         constexpr Form LessSignedFormTable[] = { { .Name = "cmp, setl", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::Less>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
         constexpr Form LessEqualSignedFormTable[] = { { .Name = "cmp, setle", .Cost = ThreeInstructions, .Matches = &compares<bil::IntegerTypeMask>, .Expand = &expandCompare<Condition::LessEqual>, .Left = ConditionLeft::Own, .ImmediatesRead = &compareImmediates, .FoldsLowBits = FirstOperand | SecondOperand } };
         constexpr Form FCmpEqualFormTable[] = {
-            { "ucomiss, sete, setnp, and", SixInstructions, &comparesSingles, &expandEqualFloats<Code::CompareSingles, VectorWidth> },
+            { "ucomiss, sete, setnp, and", SixInstructions, &comparesScalars<bil::Type::F32>, &expandEqualFloats<Code::CompareSingles, VectorWidth> },
+            { "ucomisd, sete, setnp, and", SixInstructions, &comparesScalars<bil::Type::F64>, &expandEqualFloats<Code::CompareDoubles, VectorWidth> },
             { "x87 fucomip, sete, setnp, and", SevenInstructions, &comparesFloats, &expandEqualFloats<Code::CompareFloats, FloatWidth> },
             CompareTopFirstForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, true>, ConditionLeft::None),
             CompareTopSecondForm("fucomi, sete, setnp, and", &expandOrderedEntry<Condition::Equal, false>, ConditionLeft::None),
@@ -3651,7 +3879,8 @@ namespace bjit::lower::amd64
             CompareMemoryForms<EqualStatus>[1]
         };
         constexpr Form FCmpLessFormTable[] = {
-            { "ucomiss, seta", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
+            { "ucomiss, seta", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
+            { "ucomisd, seta", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, seta", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Above, true>, NoConditionRead, ConditionLeft::Own },
             CompareTopFirstForm("fucomi, setb, setnp, and", &expandOrderedEntry<Condition::Below, true>, ConditionLeft::None),
             CompareTopSecondForm("fucomi, seta", &expandCompareEntry<Condition::Above, false>, ConditionLeft::Own),
@@ -3659,7 +3888,8 @@ namespace bjit::lower::amd64
             CompareMemoryForms<LessStatus>[1]
         };
         constexpr Form FCmpLessEqualFormTable[] = {
-            { "ucomiss, setae", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
+            { "ucomiss, setae", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
+            { "ucomisd, setae", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, setae", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::NotBelow, true>, NoConditionRead, ConditionLeft::Own },
             CompareTopFirstForm("fucomi, setbe, setnp, and", &expandOrderedEntry<Condition::BelowEqual, true>, ConditionLeft::None),
             CompareTopSecondForm("fucomi, setae", &expandCompareEntry<Condition::NotBelow, false>, ConditionLeft::Own),
@@ -3667,7 +3897,8 @@ namespace bjit::lower::amd64
             CompareMemoryForms<LessEqualStatus>[1]
         };
         constexpr Form FCmpUnorderedFormTable[] = {
-            { "ucomiss, setp", ThreeInstructions, &comparesSingles, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
+            { "ucomiss, setp", ThreeInstructions, &comparesScalars<bil::Type::F32>, &expandCompareFloats<Code::CompareSingles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
+            { "ucomisd, setp", ThreeInstructions, &comparesScalars<bil::Type::F64>, &expandCompareFloats<Code::CompareDoubles, VectorWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
             { "x87 fucomip, setp", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
             CompareTopFirstForm("fucomi, setp", &expandCompareEntry<Condition::Parity, true>, ConditionLeft::Own),
             CompareTopSecondForm("fucomi, setp", &expandCompareEntry<Condition::Parity, false>, ConditionLeft::Own),
@@ -3793,6 +4024,9 @@ namespace bjit::lower::amd64
             at(bil::Opcode::FAtan2) = FunctionFormTable;
             at(bil::Opcode::FScale) = FunctionFormTable;
             at(bil::Opcode::FConvert) = FConvertFormTable;
+            at(bil::Opcode::Bitcast) = BitcastFormTable;
+            at(bil::Opcode::FRoundPrecision) = RoundPrecisionFormTable;
+            at(bil::Opcode::Unspecified) = UnspecifiedFormTable;
             at(bil::Opcode::GetStateAt) = GetStateAtFormTable;
             at(bil::Opcode::SetStateAt) = SetStateAtFormTable;
             at(bil::Opcode::GetStateFromTop) = GetStateFromTopFormTable;

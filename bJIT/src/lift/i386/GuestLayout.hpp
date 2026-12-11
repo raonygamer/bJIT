@@ -44,6 +44,8 @@ namespace bjit::lift
         constexpr std::uint32_t MM = 35;
         // Which x87 registers hold a value: bit i, physical register i, FPR + i.
         constexpr std::uint32_t FPUTags = 43;
+        // ST(0), the x87 stack's cached top: FPR's register at FPUTop is stale.
+        constexpr std::uint32_t ST0 = 44;
     }
 
     // The layout, built once.

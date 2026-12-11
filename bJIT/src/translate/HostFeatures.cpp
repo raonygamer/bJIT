@@ -15,6 +15,7 @@ namespace bjit
         detected.BMI2 = features.x86().has_bmi2();
         detected.SSE3 = features.x86().has_sse3();
         detected.POPCNT = features.x86().has_popcnt();
+        detected.SSE41 = features.x86().has_sse4_1();
 #endif
         return detected;
     }

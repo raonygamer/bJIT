@@ -20,8 +20,8 @@
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
 // is RFLAGS, or with EdgeFlags::Status only its status flags are, the host's direction flag
-// clear throughout. Translated code keeps the guest's x87 in the host's, and with
-// EdgeStack::Carried, the context's FloatStackHome says where it is outside that code.
+// clear throughout. XMM8 holds the guest's ST(0), its register in the context stale meanwhile:
+// enter loads it, and every way out stores it (docs/x87.md).
 namespace bjit
 {
     namespace
@@ -245,25 +245,23 @@ namespace bjit
             a.popfq();
         }
 
-        // Calls load where the guest's stack is in the context, and goes on where it is in
-        // the host's already. CMP changes the flags, which both callers load after.
-        void loadUnlessHome(x86::Assembler& a, const Label& load)
+        // ST(0) from XMM8 into the context's, the x87 stack's cached top, and back.
+        void storeTop(x86::Assembler& a)
         {
-            Label home = a.new_label();
-            a.cmp(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Host));
-            a.je(home);
-            a.call(load);
-            a.bind(home);
+            a.movsd(field(offsetof(ThreadContext, ST0), 8), x86::xmm8);
+        }
+
+        void loadTop(x86::Assembler& a)
+        {
+            a.movsd(x86::xmm8, field(offsetof(ThreadContext, ST0), 8));
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags, EdgeStack stack)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags, EdgeStack)
     {
-        // Whether the stubs carry the guest's flags between the context and the host's,
-        // and its x87 stack.
+        // Whether the stubs carry the guest's flags between the context and the host's.
         const bool carried = flags == EdgeFlags::Host;
         const bool status = flags == EdgeFlags::Status;
-        const bool stacked = stack == EdgeStack::Carried;
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -294,17 +292,11 @@ namespace bjit
         a.stmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-        // The guest's stack is in the context, with the host's empty as its convention has
-        // it, or still in the host's, where the dispatcher left it there: see FloatStackHome.
-        if (stacked)
-        {
-            loadUnlessHome(a, load);
-        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
         }
+        loadTop(a);
         if (guestBase != 0)
         {
             a.mov(x86::r12, guestBase);
@@ -346,16 +338,13 @@ namespace bjit
             // The host ABIs require the direction flag clear.
             a.cld();
         }
-        // The guest's stack stays where it is, with the host's control word: the dispatcher
-        // stores it before anything that may use the host's.
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
         }
+        storeTop(a);
         a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-        a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-        a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         // The host's state as enter left it, with RSP at HostRSP and the host's MXCSR.
         a.bind(unwind);
         for (std::uint32_t i = 0; i < s_SavedXMMCount; i++)
@@ -391,9 +380,9 @@ namespace bjit
         // are dropped first, down to the sentinel. A hook may run anywhere in the guest's
         // code, where XMM8-15, which hold lowered code's values, may be live: those stay on
         // the host stack. A call runs where the guest calls a function, with none of them
-        // live. The guest's x87 stack is the dispatcher's to keep from either: see
-        // X87Use.
+        // live. ST(0) goes to the context with XMM0 to XMM7, and is loaded from it after.
         Label leave = a.new_label();
+        Label left = a.new_label();
         // With EdgeFlags::Status, a call is reached by a linked or an indirect exit, with the
         // status flags in the host's; lowered code stores them before a hook.
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
@@ -421,15 +410,12 @@ namespace bjit
             {
                 a.cld();
             }
-            // The guest's x87 stack stays where it is: the dispatcher keeps it from the
-            // host code as that declares (X87Use), and it is loaded after from where it
-            // was left.
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
             }
+            storeTop(a);
             a.stmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-            a.fnstcw(field(offsetof(ThreadContext, FPUControl), 2));
             if (anywhere)
             {
                 a.sub(x86::rsp, s_HookXMMSize);
@@ -439,7 +425,6 @@ namespace bjit
                 }
             }
             a.ldmxcsr(field(offsetof(ThreadContext, HostMXCSR), 4));
-            a.fldcw(field(offsetof(ThreadContext, HostFPUControl), 2));
             a.mov(amd64::hostArgument(0), s_Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
             amd64::callHost(a, x86::rax);
@@ -451,17 +436,15 @@ namespace bjit
                 }
             }
             a.test(x86::eax, x86::eax);
-            a.jnz(leave);
+            a.jnz(left);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
-            a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-            if (stacked)
-            {
-                loadUnlessHome(a, load);
-            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
             }
+            // After XMM8 to XMM15 come back from the stack: what the host code left is
+            // the guest's.
+            loadTop(a);
             a.mov(x86::rsp, field(offsetof(ThreadContext, ReturnStack), 8));
             // The host code may have changed what translated code marks its writes with.
             a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
@@ -496,8 +479,11 @@ namespace bjit
         a.mov(x86::r14d, field(offsetof(ThreadContext, EIP), 4));
         a.ret();
 
-        // The guest's state is in the context, with EIP where it goes on.
+        // The guest's state is in the context, with EIP where it goes on, but ST(0), which
+        // is in XMM8: from host code, which had it there, left.
         a.bind(leave);
+        storeTop(a);
+        a.bind(left);
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 

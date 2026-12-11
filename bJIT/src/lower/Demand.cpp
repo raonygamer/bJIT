@@ -106,30 +106,46 @@ namespace bjit::lower
             std::uint32_t at = value;
             // Through an addition others use only where those fold it too, so that it goes:
             // else the address is its value, which stays.
+            // Not through one others use where its constant takes the displacement past a
+            // byte's: each access would hold the four bytes of one, which the addition,
+            // computed once, holds for them all.
+            const auto fitsByte = [](std::uint32_t value)
+            {
+                const auto signedValue = static_cast<std::int32_t>(value);
+                return signedValue >= INT8_MIN && signedValue <= INT8_MAX;
+            };
             while (interiors < interior.size() && links < interior.size() * 2 && computes(at) && (uses[at] == 1 || foldsOnly(at)))
             {
                 const bil::Operation& operation = code.Operations[at];
                 const std::optional<std::uint32_t> right = constantOf(operation.Operands[1]);
                 const std::optional<std::uint32_t> left = constantOf(operation.Operands[0]);
+                std::uint32_t next = displacement;
+                std::uint32_t under = at;
                 if (operation.Code == bil::Opcode::Add && right)
                 {
-                    displacement += *right;
-                    at = operation.Operands[0];
+                    next += *right;
+                    under = operation.Operands[0];
                 }
                 else if (operation.Code == bil::Opcode::Add && left)
                 {
-                    displacement += *left;
-                    at = operation.Operands[1];
+                    next += *left;
+                    under = operation.Operands[1];
                 }
                 else if (operation.Code == bil::Opcode::Sub && right)
                 {
-                    displacement -= *right;
-                    at = operation.Operands[0];
+                    next -= *right;
+                    under = operation.Operands[0];
                 }
                 else
                 {
                     break;
                 }
+                if (uses[at] != 1 && fitsByte(displacement) && !fitsByte(next))
+                {
+                    break;
+                }
+                displacement = next;
+                at = under;
                 const auto through = static_cast<std::uint32_t>(&operation - code.Operations.data());
                 alone = alone && uses[through] == 1;
                 if (alone)

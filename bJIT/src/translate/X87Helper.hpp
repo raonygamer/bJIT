@@ -10,8 +10,8 @@
 // are the context's DoubleFPR, binary64s, ST(i) being DoubleFPR[(FPUTop + i) % 8]; TOP is
 // FPUTop, the tags FPUTags and C0 to C3 FPUStatus. What a host has no instruction for, and
 // the 80-bit and decimal formats, are the host functions here, which translated code calls
-// with the context's x87 there: on amd64, ST(0) is stored from XMM8 before and loaded back
-// after.
+// with ST(0) in its register: the stack's cached top, ST0 in the context and XMM8 on amd64,
+// stored to DoubleFPR[FPUTop] before and loaded back after.
 namespace bjit::x87helpers
 {
     // A host function translated code calls for an x87 instruction: the thread's context,
@@ -67,6 +67,10 @@ namespace bjit::x87helpers
     void loadEnvironment(ThreadContext& context, std::uint8_t* memory);
     void save(ThreadContext& context, std::uint8_t* memory);
     void restore(ThreadContext& context, std::uint8_t* memory);
+    // Rounds the binary64 in the context's Exchange to an integer, as the control word's
+    // rounding control says: FRNDINT's and FIST's, for hosts without an instruction that
+    // rounds in a mode it names.
+    void roundExchange(ThreadContext& context, std::uint8_t* memory);
 
     // The i386 condition code an FCMOVcc moves on.
     std::uint32_t moveCondition(ZydisMnemonic mnemonic);

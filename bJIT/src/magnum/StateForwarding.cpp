@@ -160,8 +160,12 @@ namespace bjit::magnum
                 const bil::SlotArray& array = *block.Layout->arrayAt(slot);
                 forget(array.First, array.Length);
                 forgetIndexed(array.First);
-                for (const std::uint32_t changed : { array.Top, array.Held })
+                for (const std::uint32_t changed : { array.Top, array.Held, array.Cached })
                 {
+                    if (changed == bil::NoSlot)
+                    {
+                        continue;
+                    }
                     known[changed] = Unknown;
                     if (const bil::SlotArray* of = block.Layout->arrayOf(changed))
                     {

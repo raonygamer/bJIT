@@ -49,11 +49,14 @@ namespace bjit::lower
     // the next instruction goes: the flags register that is them, NoRegister where the
     // context alone has them; and whether the context's are stale, which they are while a
     // register is them and they were not stored since. The block is entered with them in
-    // the host's flags, and leaves so for a block linked to it.
+    // the host's flags, and leaves so for a block linked to it. Unspecified, they are
+    // what unspecified.flags gives, which no register holds: the host's flags and the
+    // context hold what they hold, and the block leaves with them as they are.
     struct StatusHeld
     {
         std::uint32_t Flags = NoRegister;
         bool Stale = false;
+        bool Unspecified = false;
 
         friend bool operator==(const StatusHeld&, const StatusHeld&) = default;
     };
@@ -113,6 +116,9 @@ namespace bjit::lower
 
     // The guest's status flags become the flags register from here, the context's stale.
     void setStatus(CoverTarget& target, std::uint32_t flags);
+
+    // The guest's status flags become unspecified from here, StatusHeld::Unspecified.
+    void unspecifyStatus(CoverTarget& target);
 
     // The context has the guest's status flags from here: stored where they are stale.
     void storeStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation);

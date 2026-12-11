@@ -288,7 +288,7 @@ namespace bjit::lift
 
         void writeX87(std::uint32_t index, IRValue value) override
         {
-            if (!usable() || index >= 8 || !owns(value) || typeOf(value) != Type::F80)
+            if (!usable() || index >= 8 || !owns(value) || typeOf(value) != Type::F64)
             {
                 m_Valid = false;
                 return;
@@ -298,7 +298,7 @@ namespace bjit::lift
 
         void pushX87(IRValue value) override
         {
-            if (!usable() || !owns(value) || typeOf(value) != Type::F80)
+            if (!usable() || !owns(value) || typeOf(value) != Type::F64)
             {
                 m_Valid = false;
                 return;

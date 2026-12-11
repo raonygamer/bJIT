@@ -226,7 +226,7 @@ namespace bjit::lift
         Outcome readTimeStampCounter();
 
         // X87.cpp
-        bil::Value floatConstant(const X87Constant& value);
+        bil::Value floatConstant(double value);
         bil::Value stackTop();
         // ST(index), as the stack's top is where the operation runs: its value, and its
         // value written, which tags it valid. A value pushed, tagged valid, and count
@@ -243,15 +243,24 @@ namespace bjit::lift
         void storeStack(bil::Value top, std::uint32_t index, bil::Value value);
         void setTag(bil::Value position, bool valid);
         bil::Value moveTop(bil::Value top, std::int32_t by);
-        // A float in memory, of 32, 64 or 80 bits, as an f80; and an f80 stored as one, rounded
-        // as the control word's RC says.
+        // Around what reaches the registers by their physical numbers, or moves the top:
+        // ST(0), the cached top, stored to its register, and loaded from the top's.
+        void syncTop();
+        void fillTop();
+        // A float in memory, of 32, 64 or 80 bits, as an f64; and an f64 stored as one,
+        // rounded in MXCSR. An f80 at memory, rounded to nearest.
         bil::Value loadReal(const ZydisDecodedOperand& operand);
+        bil::Value loadExtended(bil::Value at, bil::Ordering order);
         void storeReal(bil::Value at, bil::Value value, std::uint32_t width, bil::Ordering order);
         bil::Value loadInteger(const ZydisDecodedOperand& operand);
-        // An f80 operation that rounds, in the control word: its PC and RC.
+        // An f64 operation, in MXCSR, at the precision the control word's PC sets; and
+        // one at f64's, as the transcendentals compute.
         bil::Value rounded(bil::Opcode code, bil::Value left, bil::Value right);
+        bil::Value unrounded(bil::Opcode code, bil::Value left, bil::Value right);
         bil::Value squareRoot(bil::Value value);
-        // An f80's sign bit.
+        // value at the precision the control word's PC sets.
+        bil::Value atPrecision(bil::Value value);
+        // An f64's sign bit.
         bil::Value signOf(bil::Value value);
         // The control word's rounding control, as FRound takes it.
         bil::Value roundingMode();

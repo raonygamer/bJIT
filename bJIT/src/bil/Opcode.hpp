@@ -35,6 +35,11 @@ namespace bjit::bil
         PushState,
         // The Auxiliary entries from the top hold no value from here, and keep the ones
         // they had; the top moves up past them.
+        //
+        // Of a stack with a cached top (SlotArray::Cached): entry 0 is Cached. A push
+        // stores Cached into the array's slot at the top first; a pop loads Cached from
+        // the array's slot at the new top, and stores nothing: the top entry popped keeps
+        // what the array's slot held, not Cached's value.
         PopState,
         // Exactly the Auxiliary entries from the top hold a value from here, and the
         // others none; every entry keeps what it had, and the top stays. The stack's
@@ -167,6 +172,11 @@ namespace bjit::bil
         // Operand 0 rounded to an integer, by the i32 operand 1: 0 to nearest, ties to even,
         // 1 down, 2 up, 3 toward zero.
         FRound,
+        // The f64 operand 0 at the precision the i16 operand 1, an x87 control word, sets by
+        // its PC, bits 8 and 9. Where they are 00, its significand rounded to nearest even at
+        // 24 bits, its exponent keeping binary64's range: as an i64, plus 2^28 - 1 and its
+        // bit 29, then bits 0 to 28 cleared. Otherwise operand 0 itself.
+        FRoundPrecision,
         // i1 comparisons of two floats of one type; any comparison with NaN is unordered.
         FCmpEqual,
         FCmpLess,
@@ -257,6 +267,10 @@ namespace bjit::bil
         InsertLane,
         // The lanes' sign bits, lane i at bit i of an i32.
         SignMask,
+        // A value of its type that no definition gives: of flags, every flag unspecified.
+        // Stored to a slot, the slot may hold anything from there, as where the code the
+        // block goes on at writes it before it reads it.
+        Unspecified,
         // Guest state is at its homes here, and may be read or changed there, as a hook or a
         // watch does.
         Barrier,
@@ -412,7 +426,7 @@ namespace bjit::bil
         // Two addresses or an address and a value, and an i64 count; no result.
         CopyMemory,
         FillMemory,
-        // No operands, no result.
+        // No operands; no result but unspecified's.
         Plain,
         // An i1 operand, no result.
         Conditional,
@@ -426,6 +440,8 @@ namespace bjit::bil
         RoundedBinary,
         // A float and an i32 rounding mode.
         FloatRound,
+        // A float and an i16 x87 control word.
+        FloatPrecision,
         // Two floats of one type, an i1 result.
         FloatCompare,
         FloatToInt,
@@ -553,6 +569,7 @@ namespace bjit::bil
         { Opcode::FLog2, "flog2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FExp2, "fexp2", Shape::FloatUnary, 1, true, false, FloatTypeMask },
         { Opcode::FRound, "fround", Shape::FloatRound, 2, true, false, FloatTypeMask },
+        { Opcode::FRoundPrecision, "froundprecision", Shape::FloatPrecision, 2, true, false, maskOf(Type::F64) },
         { Opcode::FCmpEqual, "fcmpeq", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpLess, "fcmplt", Shape::FloatCompare, 2, true, false, FloatTypeMask },
         { Opcode::FCmpLessEqual, "fcmple", Shape::FloatCompare, 2, true, false, FloatTypeMask },
@@ -607,6 +624,7 @@ namespace bjit::bil
         { Opcode::ExtractLane, "extractlane", Shape::ExtractLane, 1, true, false, IntegerTypeMask | maskOf(Type::F32) | maskOf(Type::F64) },
         { Opcode::InsertLane, "insertlane", Shape::InsertLane, 2, true, false, maskOf(Type::V128) },
         { Opcode::SignMask, "signmask", Shape::SignMask, 1, true, false, maskOf(Type::I32) },
+        { Opcode::Unspecified, "unspecified", Shape::Plain, 0, true, false, maskOf(Type::Flags) },
         { Opcode::Barrier, "barrier", Shape::Plain, 0, false, false, 0 },
         { Opcode::FaultIf, "faultif", Shape::Conditional, 1, false, false, 0 },
         { Opcode::ExitIf, "exitif", Shape::Conditional, 1, false, false, 0 },

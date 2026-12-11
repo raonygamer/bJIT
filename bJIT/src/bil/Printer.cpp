@@ -197,6 +197,13 @@ namespace bjit::bil
             std::format_to(out, " {} {}, {}", atomicOperationName(static_cast<AtomicOperation>(operation.Immediate)), operand(0), operand(1));
             break;
         case Shape::Plain:
+            if (opcode.HasResult)
+            {
+                typed(operation.DataType);
+                break;
+            }
+            line += opcode.Name;
+            break;
         case Shape::Conditional:
         case Shape::Target:
             line += opcode.Name;
@@ -210,6 +217,7 @@ namespace bjit::bil
             break;
         case Shape::FloatBinary:
         case Shape::FloatRound:
+        case Shape::FloatPrecision:
         case Shape::IntToFloat:
         case Shape::UnpackF80:
         case Shape::RoundedUnary:

@@ -68,15 +68,11 @@ namespace bjit::lower
             std::optional<StackRefusal> Refusal;
         };
 
-        // Where the stubs carry the guest's stack in the host's, a block that touches
-        // it has it stored to the context first, its operations the context's, but
-        // where the host does each in place and the forms have that.
+        // The stubs carry the guest's stack in its home, always: a block that touches it
+        // has it stored to the context first, its operations the context's, but where the
+        // host does each in place and the forms have that.
         StackPlace placeStack(const CoverSource& source, std::span<const Marker> markers, const FormTable& forms, LoweringOptimizations optimizations)
         {
-            if (!has(optimizations, LoweringOptimization::Resident))
-            {
-                return { .Residence = StackResidence::Context, .Cover = std::nullopt, .Refusal = std::nullopt };
-            }
             if (!touchesStack(source.Code, source.Target))
             {
                 return { .Residence = StackResidence::Passed, .Cover = std::nullopt, .Refusal = std::nullopt };

@@ -245,8 +245,10 @@ namespace bjit
                 const std::uint64_t last = i + 1 < instructions.size() ? instructions[i + 1].second : first + MaxInstructionLength;
                 overlaps = first < end && last > begin;
             }
-            const auto [decidedFirst, decidedEnd] = it->second->Decided;
-            overlaps = overlaps || (decidedFirst < end && decidedEnd > begin);
+            for (const auto& [decidedFirst, decidedEnd] : it->second->Decided)
+            {
+                overlaps = overlaps || (decidedFirst < end && decidedEnd > begin);
+            }
             if (overlaps)
             {
                 indexOf(*it->second).erase(it->second->Entry);

@@ -481,12 +481,16 @@ namespace bjit::aarch64translation
         // W9 = TOP.
         void loadTop();
 
-        // ST(index), at TOP in W9, through scratch's 64 bits.
+        // ST(index), at TOP in W9, through scratch's 64 bits: ST(0) is the context's ST0, the
+        // stack's cached top.
         a64::Mem stackRegister(std::uint32_t index, const Gp& scratch);
 
         // TOP += by, in W9 and the context, as pushes (by < 0) or pops (by > 0) move it: the
         // registers pushed to hold a value, and those popped are empty. Uses W13 and W16.
         void moveTop(std::int32_t by);
+        // ST0 to the register TOP in W9 numbers, and from it. Use X13 and X16.
+        void syncTop();
+        void fillTop();
 
         // TOP += by, the tags left as they are, as FINCSTP and FDECSTP move it.
         void shiftTop(std::int32_t by);

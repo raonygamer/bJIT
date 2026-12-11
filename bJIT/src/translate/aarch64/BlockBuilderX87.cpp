@@ -11,7 +11,8 @@
 #include <limits>
 #include <numbers>
 
-// x87, as translate/X87Helper.hpp keeps it: ST(i) in DoubleFPR, binary64s. The control
+// x87, as translate/X87Helper.hpp keeps it: ST(i) in DoubleFPR, binary64s, but ST(0) in
+// ST0, the stack's cached top, whose register in DoubleFPR is stale. The control
 // word's precision control is followed where it is 24 bits, rounding the significand in its
 // integer bits; its rounding control where it gives integers, by FRNDINT and FIST.
 // Exceptions are masked. What aarch64 has no instruction for, and the 80-bit formats, are
@@ -34,27 +35,49 @@ namespace bjit::aarch64translation
     {
         if (index == 0)
         {
-            m_Assembler.add(scratch.x(), Context, a64::w9, a64::uxtw(3));
+            return contextField(offsetof(ThreadContext, ST0));
         }
-        else
-        {
-            m_Assembler.add(scratch.w(), a64::w9, index);
-            m_Assembler.and_(scratch.w(), scratch.w(), 7);
-            m_Assembler.add(scratch.x(), Context, scratch.w(), a64::uxtw(3));
-        }
+        m_Assembler.add(scratch.w(), a64::w9, index);
+        m_Assembler.and_(scratch.w(), scratch.w(), 7);
+        m_Assembler.add(scratch.x(), Context, scratch.w(), a64::uxtw(3));
         return a64::ptr(scratch.x(), static_cast<std::int32_t>(offsetof(ThreadContext, DoubleFPR)));
     }
 
+    // The cached top to the register W9 numbers, and from it.
+    void BlockBuilder::syncTop()
+    {
+        m_Assembler.ldr(a64::x13, contextField(offsetof(ThreadContext, ST0)));
+        m_Assembler.add(a64::x16, Context, a64::w9, a64::uxtw(3));
+        m_Assembler.str(a64::x13, a64::ptr(a64::x16, static_cast<std::int32_t>(offsetof(ThreadContext, DoubleFPR))));
+    }
+
+    void BlockBuilder::fillTop()
+    {
+        m_Assembler.add(a64::x16, Context, a64::w9, a64::uxtw(3));
+        m_Assembler.ldr(a64::x13, a64::ptr(a64::x16, static_cast<std::int32_t>(offsetof(ThreadContext, DoubleFPR))));
+        m_Assembler.str(a64::x13, contextField(offsetof(ThreadContext, ST0)));
+    }
+
+    // A push stores the cached top to its register first, and a pop loads it from the new
+    // top's; the value popped from it is not kept.
     void BlockBuilder::moveTop(std::int32_t by)
     {
         if (by > 0)
         {
             markTags(0, static_cast<std::uint32_t>(by), false);
         }
+        else
+        {
+            syncTop();
+        }
         shiftTop(by);
         if (by < 0)
         {
             markTags(0, static_cast<std::uint32_t>(-by), true);
+        }
+        else
+        {
+            fillTop();
         }
     }
 
@@ -191,6 +214,9 @@ namespace bjit::aarch64translation
         // waits on the stack, which is the host's.
         constexpr std::int32_t VectorBytes = 16 * 16;
         constexpr std::int32_t FrameBytes = VectorBytes + 32;
+        // The helpers find ST(0) in its register, and leave it there.
+        loadTop();
+        syncTop();
         if (memory)
         {
             m_Assembler.add(a64::x1, Base, a64::w17, a64::uxtw(0));
@@ -214,6 +240,8 @@ namespace bjit::aarch64translation
             m_Assembler.ldp(a64::q(16 + i), a64::q(17 + i), a64::ptr(a64::sp, static_cast<std::int32_t>(i * 16)));
         }
         m_Assembler.add(a64::sp, a64::sp, FrameBytes);
+        loadTop();
+        fillTop();
     }
 
     Outcome BlockBuilder::helperOn(Helper helper, std::uint32_t writes)
@@ -404,7 +432,11 @@ namespace bjit::aarch64translation
             m_Assembler.mov(a64::w0, InitialControl);
             m_Assembler.strh(a64::w0, contextField(offsetof(ThreadContext, FPUControl)));
             m_Assembler.strh(a64::wzr, contextField(offsetof(ThreadContext, FPUStatus)));
+            loadTop();
+            syncTop();
+            m_Assembler.mov(a64::w9, a64::wzr);
             m_Assembler.str(a64::wzr, contextField(offsetof(ThreadContext, FPUTop)));
+            fillTop();
             m_Assembler.strb(a64::wzr, contextField(offsetof(ThreadContext, FPUTags)));
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FLD:
@@ -609,11 +641,15 @@ namespace bjit::aarch64translation
         }
         case ZYDIS_MNEMONIC_FINCSTP:
             loadTop();
+            syncTop();
             shiftTop(1);
+            fillTop();
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FDECSTP:
             loadTop();
+            syncTop();
             shiftTop(-1);
+            fillTop();
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FFREEP:
             loadTop();

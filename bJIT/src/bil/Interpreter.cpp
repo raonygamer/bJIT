@@ -937,6 +937,14 @@ namespace bjit::bil
             return instruction + 1;
         }
 
+        // unspecified.flags: every status flag undefined, left so by its instruction, and
+        // clear.
+        const Instruction* unspecifiedFlags(const Instruction* instruction, Frame& frame) noexcept
+        {
+            frame.Values[instruction->Result] = { 0, (std::uint64_t{ instruction->Source } << 32) | StatusMask };
+            return instruction + 1;
+        }
+
         // flagsof: Auxiliary its kind and width, as bil/Flags.hpp packs them.
         const Instruction* flagsOfHandler(const Instruction* instruction, Frame& frame) noexcept
         {
@@ -1015,8 +1023,10 @@ namespace bjit::bil
         // A stack's operation. Immediate holds three offsets in the state, StackOffsetBits
         // each: of the first entry's home, of the top's, and of the bits that say which
         // entries hold a value. Auxiliary holds the position or the count in its low
-        // byte, the length less one in the next, and the stride above them.
+        // byte, the length less one in the next, and the stride above them. Operands[1]
+        // holds the offset of the cached top's home, NoCachedTop where it has none.
         constexpr unsigned StackOffsetBits = 20;
+        constexpr std::uint32_t NoCachedTop = 0xFFFFFFFF;
         constexpr std::uint64_t StackOffsetLimit = std::uint64_t{ 1 } << StackOffsetBits;
         constexpr std::uint32_t StackLengthLimit = 0x100;
         constexpr std::uint32_t StackStrideLimit = 0x10000;
@@ -1026,6 +1036,8 @@ namespace bjit::bil
             std::byte* First;
             std::byte* Top;
             std::byte* Held;
+            // The cached top's home; null where the stack has none.
+            std::byte* Cached;
             // The position from the top, or the count of entries.
             std::uint32_t Given;
             // An entry's number is taken modulo the length: with its bits under Mask.
@@ -1070,17 +1082,25 @@ namespace bjit::bil
                 .First = frame.State + (offsets & (StackOffsetLimit - 1)),
                 .Top = frame.State + ((offsets >> StackOffsetBits) & (StackOffsetLimit - 1)),
                 .Held = frame.State + ((offsets >> (2 * StackOffsetBits)) & (StackOffsetLimit - 1)),
+                .Cached = instruction->Operands[1] == NoCachedTop ? nullptr : frame.State + instruction->Operands[1],
                 .Given = instruction->Auxiliary & 0xFF,
                 .Mask = (instruction->Auxiliary >> 8) & 0xFF,
                 .Stride = instruction->Auxiliary >> 16
             };
         }
 
+        // The home of the entry position entries from the top: the cached top's for the
+        // top's, where the stack has one.
+        std::byte* entryHome(const StackAccess& stack, std::uint32_t top, std::uint32_t position) noexcept
+        {
+            return position == 0 && stack.Cached != nullptr ? stack.Cached : stack.entry(stack.numberOf(top, position));
+        }
+
         template <std::size_t Size>
         const Instruction* getStateFromTop(const Instruction* instruction, Frame& frame) noexcept
         {
             const StackAccess stack = stackOf(instruction, frame);
-            frame.Values[instruction->Result] = fromHome<Size>(stack.entry(stack.numberOf(stack.top(), stack.Given)));
+            frame.Values[instruction->Result] = fromHome<Size>(entryHome(stack, stack.top(), stack.Given));
             return instruction + 1;
         }
 
@@ -1088,9 +1108,9 @@ namespace bjit::bil
         const Instruction* setStateFromTop(const Instruction* instruction, Frame& frame) noexcept
         {
             const StackAccess stack = stackOf(instruction, frame);
-            const std::uint32_t number = stack.numberOf(stack.top(), stack.Given);
-            toHome<Size>(stack.entry(number), frame.Values[instruction->Operands[0]]);
-            stack.hold(number, true);
+            const std::uint32_t top = stack.top();
+            toHome<Size>(entryHome(stack, top, stack.Given), frame.Values[instruction->Operands[0]]);
+            stack.hold(stack.numberOf(top, stack.Given), true);
             return instruction + 1;
         }
 
@@ -1098,13 +1118,20 @@ namespace bjit::bil
         const Instruction* pushState(const Instruction* instruction, Frame& frame) noexcept
         {
             const StackAccess stack = stackOf(instruction, frame);
-            const std::uint32_t number = stack.numberOf(stack.top(), stack.Mask);
+            const std::uint32_t top = stack.top();
+            if (stack.Cached != nullptr)
+            {
+                std::memcpy(stack.entry(top), stack.Cached, Size);
+            }
+            const std::uint32_t number = stack.numberOf(top, stack.Mask);
             stack.setTop(number);
-            toHome<Size>(stack.entry(number), frame.Values[instruction->Operands[0]]);
+            toHome<Size>(entryHome(stack, number, 0), frame.Values[instruction->Operands[0]]);
             stack.hold(number, true);
             return instruction + 1;
         }
 
+        // The cached top, where the stack has one, is loaded from the new top's slot.
+        template <std::size_t Size>
         const Instruction* popState(const Instruction* instruction, Frame& frame) noexcept
         {
             const StackAccess stack = stackOf(instruction, frame);
@@ -1113,7 +1140,12 @@ namespace bjit::bil
             {
                 stack.hold(stack.numberOf(top, i), false);
             }
-            stack.setTop(stack.numberOf(top, stack.Given));
+            const std::uint32_t number = stack.numberOf(top, stack.Given);
+            stack.setTop(number);
+            if (stack.Cached != nullptr)
+            {
+                std::memcpy(stack.Cached, stack.entry(number), Size);
+            }
             return instruction + 1;
         }
 
@@ -1338,6 +1370,12 @@ namespace bjit::bil
             static constexpr Handler run = &pushState<Size>;
         };
 
+        template <std::size_t Size>
+        struct PopState
+        {
+            static constexpr Handler run = &popState<Size>;
+        };
+
         HandlerTable makeHandlers() noexcept
         {
             HandlerTable table{};
@@ -1354,7 +1392,7 @@ namespace bjit::bil
             table[at(Opcode::GetStateFromTop)] = bySize<GetStateFromTop>();
             table[at(Opcode::SetStateFromTop)] = bySize<SetStateFromTop>();
             table[at(Opcode::PushState)] = bySize<PushState>();
-            table[at(Opcode::PopState)] = every(&popState);
+            table[at(Opcode::PopState)] = bySize<PopState>();
             table[at(Opcode::HoldState)] = every(&holdState);
             table[at(Opcode::Extract)] = every(&extract);
             table[at(Opcode::Insert)] = every(&insert);
@@ -1406,6 +1444,7 @@ namespace bjit::bil
             table[at(Opcode::CmpXchg)] = integerRow<CompareExchange>();
             table[at(Opcode::CopyMemory)] = integerRow<MemoryCopy>();
             table[at(Opcode::FillMemory)] = integerRow<MemoryFill>();
+            table[at(Opcode::Unspecified)][at(Type::Flags)] = &unspecifiedFlags;
             table[at(Opcode::Barrier)] = every(&barrier);
             table[at(Opcode::FaultIf)] = every(&faultIf);
             table[at(Opcode::ExitIf)] = every(&exitIf);
@@ -1500,6 +1539,7 @@ namespace bjit::bil
                 return nullptr;
             }
             instruction.Immediate = first.Home.Offset | (top << StackOffsetBits) | (held << (2 * StackOffsetBits));
+            instruction.Operands[1] = array.Cached == NoSlot ? NoCachedTop : layout.slot(array.Cached).Home.Offset;
             instruction.Auxiliary = operation.Auxiliary | ((array.Length - 1) << 8) | (array.Stride << 16);
             return s_HandlerTable[at(operation.Code)][at(first.DataType)];
         }

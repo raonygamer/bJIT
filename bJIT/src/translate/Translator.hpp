@@ -188,6 +188,10 @@ namespace bjit
             std::uint32_t InstructionCount = 0;
             // How many operations it was before Magnum's passes.
             std::size_t LiftedOperationCount = 0;
+            // The guest bytes past its own its code was decided by: where it leaves for,
+            // whose instructions write the flags before they read them,
+            // LoweringOptimization::ExitFlags.
+            std::vector<std::pair<Address, Address>> Decided;
         };
 
         // Decodes the block at entry into decoded and lifts it, the rules' bIL in place of
@@ -197,8 +201,15 @@ namespace bjit
         Result<LiftedBlock> liftBlock(Address entry, std::vector<DecodedInstruction>& decoded, bool hookedFirst, magnum::StackOperations stack = magnum::StackOperations::Expanded) const;
 
         // Lifts the decoded instructions, the first at entry, as liftBlock does once it
-        // decoded them: up to the first that ends a bIL block.
+        // decoded them: up to the first that ends a bIL block. With
+        // LoweringOptimization::ExitFlags, its status flags are unspecified at its end where
+        // every way it leaves by goes on at code that writes them before it reads them.
         Result<LiftedBlock> liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const;
+
+        // Before lifted's terminator, its status flags unspecified, where every way it
+        // leaves by goes on at code that writes them before it reads them; and that code
+        // in its Decided.
+        void unspecifyExitFlags(LiftedBlock& lifted) const;
 
         // The bytes of the guest's code the instructions are.
         static std::size_t guestBytes(std::span<const DecodedInstruction> instructions) noexcept;

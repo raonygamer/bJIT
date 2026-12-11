@@ -258,6 +258,49 @@ namespace bjit
         return liftDecoded(entry, decoded, stack);
     }
 
+    void Translator::unspecifyExitFlags(LiftedBlock& lifted) const
+    {
+        std::vector<bil::Operation>& operations = lifted.Code.Operations;
+        if (operations.empty())
+        {
+            return;
+        }
+        const bil::Operation last = operations.back();
+        // Where the terminator goes on: a known address each, or none known.
+        std::array<Address, 2> targets{};
+        std::size_t count = 0;
+        switch (last.Code)
+        {
+        case bil::Opcode::Jump:
+        case bil::Opcode::Exit:
+        case bil::Opcode::Call:
+            targets[count++] = static_cast<Address>(last.Immediate);
+            break;
+        case bil::Opcode::Branch:
+            targets[count++] = static_cast<Address>(last.Immediate);
+            targets[count++] = last.Auxiliary;
+            break;
+        default:
+            return;
+        }
+        std::vector<std::pair<Address, Address>> decided;
+        for (std::size_t i = 0; i < count; i++)
+        {
+            const std::optional<Address> written = flagsWrittenFrom(targets[i]);
+            if (!written)
+            {
+                return;
+            }
+            decided.emplace_back(targets[i], *written);
+        }
+        operations.pop_back();
+        const auto unspecified = static_cast<std::uint32_t>(operations.size());
+        operations.push_back({ .Code = bil::Opcode::Unspecified, .DataType = bil::Type::Flags, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = last.Source });
+        operations.push_back({ .Code = bil::Opcode::SetState, .DataType = bil::Type::Flags, .Operands = { unspecified }, .Immediate = lift::slots::Status, .Auxiliary = 0, .Source = last.Source });
+        operations.push_back(last);
+        lifted.Decided = std::move(decided);
+    }
+
     Result<Translator::LiftedBlock> Translator::liftDecoded(Address entry, std::span<DecodedInstruction> decoded, magnum::StackOperations stack) const
     {
         Throughput::Stages stages(TranslationStage::Lift);
@@ -286,6 +329,10 @@ namespace bjit
                 }
             }
             lifted.InstructionCount = lifter.lift(decoded, runs);
+        }
+        if ((m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::ExitFlags)) != 0)
+        {
+            unspecifyExitFlags(lifted);
         }
         lifted.LiftedOperationCount = block.Operations.size();
         if (dumping())
@@ -337,6 +384,7 @@ namespace bjit
             lifted.Instructions.emplace_back(0, entry);
         }
         lifted.Interpreted = InterpretedBlock{ .Code = std::move(made->Prepared), .FirstNext = count != 0 ? decoded[0].next() : entry };
+        lifted.Decided = std::move(made->Decided);
         if (dumping())
         {
             std::vector<DumpedSegment> segments;

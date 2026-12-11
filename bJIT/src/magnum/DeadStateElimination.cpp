@@ -126,10 +126,15 @@ namespace bjit::magnum
             else if (readsStack(operation.Code))
             {
                 // The top finds its entries, and what changes the stack computes the top
-                // and the bits that say which entries hold a value from what they were.
+                // and the bits that say which entries hold a value from what they were;
+                // a push stores the cached top, and a read may be of it.
                 const bil::SlotArray* array = block.Layout->arrayAt(slot);
-                for (const std::uint32_t found : { array->Top, array->Held })
+                for (const std::uint32_t found : { array->Top, array->Held, array->Cached })
                 {
+                    if (found == bil::NoSlot)
+                    {
+                        continue;
+                    }
                     read[found] = true;
                     if (const bil::SlotArray* of = block.Layout->arrayOf(found))
                     {

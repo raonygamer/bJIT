@@ -125,10 +125,10 @@ namespace bjit
         std::vector<GuardedAccess> Accesses;
         // Where it is lowered, its reads of the host's stack, in order.
         std::vector<StackProbe> Probes;
-        // Guest bytes past its own that its code was decided by, from the first to past
-        // the last, invalidated with it: where its call's return goes on, whose
-        // instructions write the flags before they read them. Empty where none.
-        std::pair<Address, Address> Decided{};
+        // Guest bytes past its own that its code was decided by, each from the first to
+        // past the last, invalidated with it: where its call's return goes on, and where
+        // it leaves for, whose instructions write the flags before they read them.
+        std::vector<std::pair<Address, Address>> Decided;
         // Where it is lowered, whether its code computes with an instruction of the
         // host's whose result is the vendor's in its last bits, Form::Vendor: the
         // coherence check counts what differs in it apart.

@@ -22,7 +22,7 @@ namespace bjit::bil
         return first;
     }
 
-    void StateLayout::makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held)
+    void StateLayout::makeStack(std::uint32_t first, std::uint32_t top, std::uint32_t held, std::uint32_t cached)
     {
         for (SlotArray& array : m_Arrays)
         {
@@ -30,6 +30,7 @@ namespace bjit::bil
             {
                 array.Top = top;
                 array.Held = held;
+                array.Cached = cached;
             }
         }
     }

@@ -32,25 +32,37 @@ namespace bjit::magnum
             {
             }
 
+            // The top's entry is the cached top's slot, where the stack has one.
             Value read(std::uint32_t position)
             {
+                if (cachesTop(position))
+                {
+                    return m_Out.getState(m_Array.Cached);
+                }
                 return m_Out.getStateAt(m_Array.First, entry(top(), position));
             }
 
             void write(std::uint32_t position, Value value)
             {
                 const Value at = entry(top(), position);
-                m_Out.setStateAt(m_Array.First, at, value);
+                cachesTop(position) ? m_Out.setState(m_Array.Cached, value) : m_Out.setStateAt(m_Array.First, at, value);
                 hold(at, true);
             }
 
+            // With a cached top, the old top's entry is stored to its slot first.
             void push(Value value)
             {
-                const Value at = moveTop(top(), m_Array.Length - 1);
-                m_Out.setStateAt(m_Array.First, at, value);
+                const Value from = top();
+                if (m_Array.Cached != bil::NoSlot)
+                {
+                    m_Out.setStateAt(m_Array.First, from, m_Out.getState(m_Array.Cached));
+                }
+                const Value at = moveTop(from, m_Array.Length - 1);
+                cachesTop(0) ? m_Out.setState(m_Array.Cached, value) : m_Out.setStateAt(m_Array.First, at, value);
                 hold(at, true);
             }
 
+            // With a cached top, the new top's entry is loaded from its slot.
             void pop(std::uint32_t count)
             {
                 const Value from = top();
@@ -58,7 +70,11 @@ namespace bjit::magnum
                 {
                     hold(entry(from, i), false);
                 }
-                moveTop(from, count);
+                const Value at = moveTop(from, count);
+                if (m_Array.Cached != bil::NoSlot)
+                {
+                    m_Out.setState(m_Array.Cached, m_Out.getStateAt(m_Array.First, at));
+                }
             }
 
             // The count entries from the top hold a value, the others none: count bits
@@ -94,6 +110,11 @@ namespace bjit::magnum
             }
 
         private:
+            bool cachesTop(std::uint32_t position) const noexcept
+            {
+                return position == 0 && m_Array.Cached != bil::NoSlot;
+            }
+
             Value top()
             {
                 return m_Out.getState(m_Array.Top);

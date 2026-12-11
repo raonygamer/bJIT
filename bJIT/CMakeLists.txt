@@ -62,6 +62,7 @@ set(BJIT_SOURCES
     src/lower/Printer.cpp
     src/lower/RecordedExit.cpp
     src/lower/Schedule.cpp
+    src/lower/Sinking.cpp
     src/lower/Settle.cpp
     src/lower/Verifier.cpp
     src/magnum/BlockPass.cpp
@@ -105,6 +106,7 @@ endif()
 # The hosts the lowering has: see docs/lowering.md.
 if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
     list(APPEND BJIT_SOURCES src/lower/amd64/Encoder.cpp src/lower/amd64/Form.cpp src/lower/amd64/Host.cpp src/lower/amd64/StackCover.cpp src/lower/amd64/StackKeeping.cpp src/lower/amd64/Stacking.cpp)
+    list(APPEND BJIT_SOURCES src/translate/amd64/MMXTranslation.cpp src/translate/amd64/X87Translation.cpp)
 endif()
 
 if(WIN32)

@@ -79,7 +79,9 @@ namespace bjit::lift
 
     void Lifter::enterMMX()
     {
+        syncTop();
         b().setState(slots::FPUTop, constant(32, 0));
+        fillTop();
         b().holdState(slots::FPR, 8);
     }
 

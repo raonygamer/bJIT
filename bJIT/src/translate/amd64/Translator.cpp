@@ -6,6 +6,7 @@
 #include "lower/Expansion.hpp"
 #include "lower/Lowering.hpp"
 #include "lower/Printer.hpp"
+#include "lower/Sinking.hpp"
 #include "lower/amd64/Encoder.hpp"
 #include "lower/amd64/Form.hpp"
 #include "lower/amd64/Host.hpp"
@@ -22,6 +23,7 @@
 #include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/amd64/WriteMarks.hpp"
+#include "translate/amd64/X87Translation.hpp"
 #include "xbe/ImageMapping.hpp"
 
 #include <bjit/Execution.hpp>
@@ -44,9 +46,10 @@
 // The amd64 translation. Translated code keeps the guest's registers in the host's 32-bit
 // registers, but for ESP, which is in R9. 32-bit operations zero-extend, and stack
 // operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
-// the pages they write with, see amd64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
-// scratch, and XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a
-// guest call is a host call too, and a return a host return, see ExecutionStubTable.
+// the pages they write with, see amd64/WriteMarks.hpp; XMM8 holds the guest's ST(0), see
+// amd64/X87Translation.hpp; R11, R13, R14 and XMM9 to XMM11 are scratch, and XMM12 to XMM15
+// hold Magnum's stashes within a block. RSP is the host's: a guest call is a host call too,
+// and a return a host return, see ExecutionStubTable.
 //
 // With identity addressing, memory operands use 32-bit address size, and R12 is scratch
 // too. With based addressing, R12 holds the guest's base, R9 is the guest's ESP plus the
@@ -189,7 +192,7 @@ namespace bjit
         };
 
         // Emits the translation of one block.
-        class BlockBuilder
+        class BlockBuilder final : public amd64translation::InstructionSite
         {
         public:
             // features are the host's: with BMI2, SHRX marks writes without the flags. spans,
@@ -207,7 +210,8 @@ namespace bjit
 
             // rewrite is what Magnum planned for the instruction, the block's index'th, or
             // null; marks, how its store marks the pages it writes. flagsLiveAfter is, for a
-            // call, whether the flags a return comes back with may be read.
+            // call, whether the flags a return comes back with may be read, and for an x87
+            // instruction, whether those it leaves may be.
             Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks, bool flagsLiveAfter)
             {
                 m_Instruction = &instruction;
@@ -233,6 +237,16 @@ namespace bjit
                 {
                     return unsupported();
                 }
+                if (amd64translation::isX87(instruction))
+                {
+                    m_EnteredMMX = false;
+                    return amd64translation::translateX87(*this) ? Outcome::Continue : unsupported();
+                }
+                if (amd64translation::isMMX(instruction, operands))
+                {
+                    return amd64translation::translateMMX(*this, m_EnteredMMX) ? Outcome::Continue : unsupported();
+                }
+                m_EnteredMMX = false;
                 switch (instruction.meta.category)
                 {
                 case ZYDIS_CATEGORY_COND_BR:
@@ -287,11 +301,72 @@ namespace bjit
                 return m_RebuiltLoads;
             }
 
-            // For translation rules: see TranslationEmitter.
+            // Host code ran, which may have used the guest's x87: an MMX instruction makes TOP
+            // 0 again.
+            void hostRan() noexcept
+            {
+                m_EnteredMMX = false;
+            }
 
-            x86::Assembler& assembler() noexcept
+            // For translation rules, see TranslationEmitter, and the x87 and MMX translations,
+            // see amd64translation::InstructionSite.
+
+            x86::Assembler& assembler() noexcept override
             {
                 return m_Assembler;
+            }
+
+            const ZydisDecodedInstruction& instruction() const noexcept override
+            {
+                return *m_Instruction;
+            }
+
+            const ZydisDecodedOperand& operand(std::uint32_t index) const noexcept override
+            {
+                return m_Operands[index];
+            }
+
+            x86::Gp guestRegister(ZydisRegister reg) const override
+            {
+                return hostGPR32(reg);
+            }
+
+            bool flagsLiveAfter() const noexcept override
+            {
+                return m_FlagsLiveAfter;
+            }
+
+            const HostFeatures& features() const noexcept override
+            {
+                return m_Features;
+            }
+
+            bool stored(const ZydisDecodedOperand& operand) override
+            {
+                if (operand.mem.base == ZYDIS_REGISTER_ESP)
+                {
+                    return true;
+                }
+                switch (m_Marks.Mark)
+                {
+                case MarkPlan::Kind::Own:
+                    return markWritten(operand);
+                case MarkPlan::Kind::Later:
+                    return true;
+                case MarkPlan::Kind::Span:
+                    break;
+                }
+                const Writes written = writes();
+                return written.Operand >= 0 && span(CodePart::WriteMarks, [&]
+                {
+                    return markSpan(written);
+                });
+            }
+
+            // The rule's popX87.
+            void popX87(std::uint32_t count)
+            {
+                amd64translation::popX87(m_Assembler, count);
             }
 
             bool based() const noexcept
@@ -304,7 +379,7 @@ namespace bjit
             // rule did not; none, having emitted nothing, where the rule has none.
             std::optional<Outcome> ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
 
-            std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand)
+            std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand) override
             {
                 if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
                 {
@@ -390,7 +465,7 @@ namespace bjit
                 });
             }
 
-            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment)
+            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
             {
                 const Label label = m_Assembler.new_label();
                 m_Constants.push_back({ label, { bytes.begin(), bytes.end() }, std::max<std::uint32_t>(alignment, 1) });
@@ -1644,6 +1719,9 @@ namespace bjit
             std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
             std::uint32_t m_StashedStores = 0;
             std::uint32_t m_RebuiltLoads = 0;
+            // Whether TOP is 0 and every x87 register valid since the block's last x87
+            // instruction or host code, as an MMX instruction leaves them.
+            bool m_EnteredMMX = false;
         };
 
         // What a rule translates with: the block's builder, at the instructions it took.
@@ -1721,6 +1799,11 @@ namespace bjit
                 return m_Builder.constant(bytes, alignment);
             }
 
+            void popX87(std::uint32_t count) override
+            {
+                m_Builder.popX87(count);
+            }
+
             void jumpTo(Address address) override
             {
                 m_Builder.linkableExit(address);
@@ -1747,6 +1830,7 @@ namespace bjit
         std::optional<Outcome> BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
             const DecodedInstruction& last = block[index + count - 1];
+            m_EnteredMMX = false;
             RuleEmitter emitter(*this, context);
             {
                 const SpanScope scope(*this, CodePart::Rule);
@@ -1936,6 +2020,10 @@ namespace bjit
         const auto begin = [&](Address address, bool watched, std::optional<Address> hookedNext)
         {
             errors.Current = address;
+            if (watched || hookedNext)
+            {
+                builder.hostRan();
+            }
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
             block.Instructions.emplace_back(offset, address);
             if (hookedNext)
@@ -1978,7 +2066,7 @@ namespace bjit
                 }
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
-            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            const bool flagsLiveAfter = (instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL || amd64translation::isX87(instruction.Instruction)) && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
             ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)
@@ -2178,6 +2266,14 @@ namespace bjit
             {
                 Throughput::Stages timing(TranslationStage::Expand);
                 segment.Expanded = lower::expand(segment.Lifted.Code, lower::amd64::host(m_Based), m_Expansion);
+                if ((m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Schedule)) != 0)
+                {
+                    timing.next(TranslationStage::Schedule);
+                    if (auto sunk = lower::sink(segment.lowered(), segment.Markers))
+                    {
+                        segment.Expanded = std::move(*sunk);
+                    }
+                }
                 segment.Reprepared.reset();
                 if (segment.Expanded)
                 {
@@ -2236,9 +2332,10 @@ namespace bjit
         // Where the translation ends in a call whose return goes on at code that writes the
         // flags before it reads them, the return's check may change them. One that goes on
         // in the translation has them as its code there does.
-        std::pair<Address, Address> decided{};
+        std::vector<std::pair<Address, Address>> decided;
         for (const Segment& segment : segments)
         {
+            decided.insert(decided.end(), segment.Lifted.Decided.begin(), segment.Lifted.Decided.end());
             bool returnFlagsDead = false;
             if (segment.Continuation)
             {
@@ -2252,7 +2349,7 @@ namespace bjit
                     {
                         if (const std::optional<Address> written = flagsWrittenFrom(instruction.Returns))
                         {
-                            decided = { instruction.Returns, *written };
+                            decided.emplace_back(instruction.Returns, *written);
                             returnFlagsDead = true;
                         }
                     }
@@ -2284,7 +2381,7 @@ namespace bjit
         {
             vendor = vendor || segment.Lowering->Vendor;
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = decided, .Vendor = vendor };
+        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = std::move(decided), .Vendor = vendor };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;

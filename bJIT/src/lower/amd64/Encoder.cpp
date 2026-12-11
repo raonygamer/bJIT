@@ -110,6 +110,16 @@ namespace bjit::lower::amd64
             x86::Inst::kIdUcomiss,
             x86::Inst::kIdCvtsi2ss,
             x86::Inst::kIdCvttss2si,
+            x86::Inst::kIdAddsd,
+            x86::Inst::kIdSubsd,
+            x86::Inst::kIdMulsd,
+            x86::Inst::kIdDivsd,
+            x86::Inst::kIdSqrtsd,
+            x86::Inst::kIdUcomisd,
+            x86::Inst::kIdCvtsi2sd,
+            x86::Inst::kIdCvttsd2si,
+            x86::Inst::kIdCvtss2sd,
+            x86::Inst::kIdCvtsd2ss,
             x86::Inst::kIdMovss,
             x86::Inst::kIdMovss,
             x86::Inst::kIdMovsd,
@@ -593,15 +603,29 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            Problem storeVector(HostRegister reg, const x86::Mem& memory, std::uint8_t)
+            // All 16 bytes, or a home's 8 of an f64 or 4 of an f32, the register's low bits.
+            static InstId vectorMoveOf(std::uint8_t size)
             {
-                m_Assembler.movups(memory, x86::xmm(reg.Number));
+                switch (size)
+                {
+                case 4:
+                    return x86::Inst::kIdMovss;
+                case 8:
+                    return x86::Inst::kIdMovsd;
+                default:
+                    return x86::Inst::kIdMovups;
+                }
+            }
+
+            Problem storeVector(HostRegister reg, const x86::Mem& memory, std::uint8_t size)
+            {
+                m_Assembler.emit(vectorMoveOf(size), memory, x86::xmm(reg.Number));
                 return std::nullopt;
             }
 
-            Problem loadVector(HostRegister reg, const x86::Mem& memory, std::uint8_t)
+            Problem loadVector(HostRegister reg, const x86::Mem& memory, std::uint8_t size)
             {
-                m_Assembler.movups(x86::xmm(reg.Number), memory);
+                m_Assembler.emit(vectorMoveOf(size), x86::xmm(reg.Number), memory);
                 return std::nullopt;
             }
 
@@ -629,40 +653,14 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // The x87 stack whole, between the host's and the context's, where the memory
-            // is: by the stubs' thunks, which find the context in its register, keep
-            // every other and the flags, and use the stack below the frame.
-            Problem moveStack(void* thunk, const x86::Mem& memory)
-            {
-                if (thunk == nullptr)
-                {
-                    return "the stubs have no thunk that moves the x87 stack";
-                }
-                if (memory.base_id() != x86::gpq(Context.Number).id() || memory.offset() != static_cast<std::int64_t>(offsetof(ThreadContext, FPR)))
-                {
-                    return "the x87 stack is copied to and from the context's alone";
-                }
-                m_Assembler.call(imm(thunk));
-                return std::nullopt;
-            }
-
-            Problem storeFloatStack(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                return moveStack(m_Environment.StoreStack, memory);
-            }
-
-            Problem loadFloatStack(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                return moveStack(m_Environment.LoadStack, memory);
-            }
-
             using CopyEncoder = Problem (Encoder::*)(HostRegister, const x86::Mem&, std::uint8_t);
 
             // A register's copy to memory and from it, in RegisterClass's order. An x87
             // register has none: Stacking will place those. Nor have the flags, which are
-            // no part's home: the guest's are in the context.
-            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl, &Encoder::storeFloatStack };
-            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl, &Encoder::loadFloatStack };
+            // no part's home: the guest's are in the context; nor the host's x87 stack,
+            // which is none.
+            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl, nullptr };
+            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl, nullptr };
 
             // The bytes of a spill slot that a register of each class is, in RegisterClass's
             // order: a cell's Low, or the whole cell. None where the class has no slot.
@@ -1366,7 +1364,7 @@ namespace bjit::lower::amd64
                 }
                 if (operand.Memory.Adds)
                 {
-                    out = x86::ptr(base, x86::gpq(operand.Memory.Added.Host.Number), 0, operand.Memory.Displacement, operand.Memory.Size);
+                    out = x86::ptr(base, x86::gpq(operand.Memory.Added.Host.Number), operand.Memory.Scale, operand.Memory.Displacement, operand.Memory.Size);
                     return std::nullopt;
                 }
                 out = x86::ptr(base, operand.Memory.Displacement, operand.Memory.Size);

@@ -140,8 +140,9 @@ namespace bjit
         // something reads it from one. Without it, every such value has its register.
         Demand = 1u << 2,
         // Instructions reordered where what orders them allows: what leaves a condition
-        // in the host's flags right before what reads it. Without it, they stay in bIL's
-        // order.
+        // in the host's flags right before what reads it, and a block's status flags
+        // computed, in bIL, right before what reads them or may see them. Without it,
+        // they stay in bIL's order.
         Schedule = 1u << 3,
         // The guest's general registers kept in the host's that are their homes through a
         // block, and stored to the context only where something reads them there.
@@ -257,11 +258,17 @@ namespace bjit
         // so the guest's own, whose instructions the host encodes shorter. Without it,
         // a value is in a home only where it ends there.
         Borrowed = 1u << 26,
+        // The guest's status flags left unspecified where a block leaves for code that
+        // writes them all before it reads one, as the direct translator decides it there:
+        // what computes them only for that way out is not translated, and the way out
+        // keeps none. Each such block is invalidated with the code it was decided by.
+        // Without it, every way out keeps the flags the block left.
+        ExitFlags = 1u << 27,
     };
 
     using LoweringOptimizations = std::uint32_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0x7FFFFFF;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = 0xFFFFFFF;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;

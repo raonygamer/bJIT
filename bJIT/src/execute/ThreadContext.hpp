@@ -84,9 +84,11 @@ namespace bjit
         // aarch64's only, whose translated code keeps the guest's MMX and x87 state apart from
         // the host's. MM0 to MM7.
         std::uint64_t MM[8];
-        // aarch64's direct translation only: the x87 registers as doubles, ST(i) being
-        // DoubleFPR[(FPUTop + i) % 8].
+        // The x87 registers as doubles, docs/x87.md: ST(i) is DoubleFPR[(FPUTop + i) % 8]
+        // but ST(0), which is ST0, the stack's cached top (bil::SlotArray::Cached): the
+        // register FPUTop numbers is stale. Translated code for amd64 has ST0 in XMM8.
         double DoubleFPR[8];
+        double ST0;
         std::uint32_t FPUTop;
         // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
         std::uint16_t FPUStatus;

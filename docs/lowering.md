@@ -557,10 +557,24 @@ that has a home is never deferred. Without the switch each form writes its bit w
 is, the plain version.
 
 What is left after that is a flag written at a block's end that the next block writes
-again before anything reads it. Leaving such a write out needs what follows the block,
-and changes what a hook placed there would read. That, like every optimization that needs
-more than the block or a pass of its own (dead code elimination across blocks among
-them), is phase 7's.
+again before anything reads it. Where every way a block leaves by goes on at code that
+writes all the status flags before it reads one, as `Translator::flagsWrittenFrom`
+decides it for the direct translator's returns, the lifter stores `unspecified.flags` to
+the status slot before the terminator (`LoweringOptimization::ExitFlags`): Magnum's dead
+state elimination drops what computed the flags only for that way out, and Cover leaves
+them as the host's flags hold them, with nothing kept or restored (`StatusHeld::Unspecified`).
+The code that decided it is in the block's `TranslatedBlock::Decided`, invalidated with it;
+a hook placed there, a barrier, is code `flagsWrittenFrom` does not look past. The
+interpreter takes the flags as undefined there, so the coherence check counts no
+difference in them, and reports a later read of them as one of flags no definition gave.
+Every other optimization that needs more than the block or a pass of its own (dead code
+elimination across blocks among them) is phase 7's.
+
+Within a block, a `flagsof` and the `setstate` of the status slot after it move down, in
+bIL before Cover, to just past the last operation that may change the host's flags before
+their first reader (`lower/Sinking`, with `LoweringOptimization::Schedule`): what
+computes between, the x87's bookkeeping above all, no longer finds them in the host's
+flags to keep. One an earlier operation computes, which its instruction leaves, stays.
 
 A linked exit is where the next block is entered, so the contract there is the entry's: a
 form that leaves so has the homes loaded first (`bring`), then the

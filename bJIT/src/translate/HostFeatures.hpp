@@ -26,6 +26,8 @@ namespace bjit
         bool SSE3 = false;
         // amd64: POPCNT, which counts a value's set bits.
         bool POPCNT = false;
+        // amd64: SSE4.1's ROUNDSD, which rounds to an integer in a mode it names.
+        bool SSE41 = false;
         // aarch64: FEAT_FlagM's CFINV, which inverts the carry in one instruction.
         bool FlagM = false;
         // aarch64: FEAT_LSE's atomic instructions, in place of exclusive-access loops.

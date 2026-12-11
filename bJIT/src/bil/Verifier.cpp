@@ -65,6 +65,10 @@ namespace bjit::bil
             {
                 return std::format("{} has no bit for each of the stack's {} entries", typeName(held), array.Length);
             }
+            if (array.Cached != NoSlot && (array.Cached >= layout.size() || layout.slot(array.Cached).DataType != layout.slot(array.First).DataType))
+            {
+                return "the stack's cached top is no slot of its entries' type";
+            }
             // A pop's count, from one, a depth, from none, and any other's position.
             const bool pops = operation.Code == Opcode::PopState;
             const bool counts = pops || operation.Code == Opcode::HoldState;
@@ -363,6 +367,12 @@ namespace bjit::bil
                     return problem;
                 }
                 return expectType(operand(1), Type::I32, "the rounding mode");
+            case Shape::FloatPrecision:
+                if (auto problem = expectType(operand(0), operation.DataType, "the operand"))
+                {
+                    return problem;
+                }
+                return expectType(operand(1), Type::I16, "the control word");
             case Shape::FloatCompare:
                 if (!isIn(operand(0), FloatTypeMask))
                 {

@@ -405,6 +405,11 @@ namespace bjit::lower
         target.Status = { .Flags = flags, .Stale = true };
     }
 
+    void unspecifyStatus(CoverTarget& target)
+    {
+        target.Status = { .Flags = NoRegister, .Stale = false, .Unspecified = true };
+    }
+
     void storeStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
     {
         if (target.StatusOffset == bil::NoSlot || !target.Status.Stale)
@@ -421,7 +426,7 @@ namespace bjit::lower
         // indirect branch reaches: read whole by the exit.
         void leaveStatus(const CoverSource& source, CoverTarget& target, std::uint32_t operation)
         {
-            if (target.StatusOffset == bil::NoSlot)
+            if (target.StatusOffset == bil::NoSlot || target.Status.Unspecified)
             {
                 return;
             }
@@ -471,7 +476,7 @@ namespace bjit::lower
             // Before the homes are loaded: until then one may hold a register of the block's.
             const std::uint32_t address = target.RegisterOf[source.Code.Operations[index].Operands[0]];
             // The status flags in a register before the target is: loading them writes one.
-            if (target.StatusOffset != bil::NoSlot)
+            if (target.StatusOffset != bil::NoSlot && !target.Status.Unspecified)
             {
                 statusFlags(source, target, index);
             }

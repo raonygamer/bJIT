@@ -2,13 +2,17 @@
 #include "lift/i386/Lifter.hpp"
 #include "lift/i386/X87Constant.hpp"
 
-// x87, as the slots FPR, FPUTop, FPUTags, C0 to C3 and FPUControl hold it: its registers
-// are f80s, ST(i) being FPR (FPUTop + i) modulo 8, and its arithmetic is f80's, rounding in
-// the control word, as its precision and rounding control say, as do stores of floats, and
-// FRNDINT and FIST as its rounding control says. Tags are kept as the i386 keeps them: a register written
-// is valid, one popped or freed empty. Exceptions are masked, and the stack faults their
-// masks leave are not: a push overwrites ST(7) whatever its tag, and an empty register
-// reads as whatever it last held.
+#include <bit>
+
+// x87, as the slots FPR, FPUTop, FPUTags, C0 to C3 and FPUControl hold it, and as
+// docs/x87.md defines it: its registers are f64s, ST(i) being FPR (FPUTop + i) modulo 8.
+// Its arithmetic is f64's in MXCSR, then at the precision the control word's PC sets
+// (FRoundPrecision); loads and stores of floats convert in MXCSR, and FRNDINT and FIST
+// round as the control word's RC says. The transcendentals are f64's, at no narrower
+// precision. Tags are kept as the i386 keeps them: a register written is valid, one popped
+// or freed empty. Exceptions are masked, and the stack faults their masks leave are not: a
+// push overwrites ST(7) whatever its tag, and an empty register reads as whatever it last
+// held.
 namespace bjit::lift
 {
     using bil::Opcode;
@@ -18,6 +22,8 @@ namespace bjit::lift
     namespace
     {
         constexpr std::uint64_t InitialControl = 0x037F;
+        // MXCSR as it is after a reset: every exception masked, rounding to nearest.
+        constexpr std::uint64_t InitialMXCSR = 0x1F80;
         // The control word's bits FLDCW keeps, and its reserved bit 6, which reads as set.
         constexpr std::uint64_t ControlKept = 0x1F3F;
         constexpr std::uint64_t ControlSet = 0x0040;
@@ -58,9 +64,9 @@ namespace bjit::lift
         }
     }
 
-    Value Lifter::floatConstant(const X87Constant& value)
+    Value Lifter::floatConstant(double value)
     {
-        return b().constant80(value.Significand, value.Top);
+        return b().constant(Type::F64, std::bit_cast<std::uint64_t>(value));
     }
 
     Value Lifter::stackTop()
@@ -97,9 +103,21 @@ namespace bjit::lift
 
     Value Lifter::moveTop(Value top, std::int32_t by)
     {
+        syncTop();
         const Value moved = b().binary(Opcode::And, b().binary(Opcode::Add, top, constant(32, static_cast<std::uint32_t>(by))), constant(32, 7));
         b().setState(slots::FPUTop, moved);
+        fillTop();
         return moved;
+    }
+
+    void Lifter::syncTop()
+    {
+        b().setStateAt(slots::FPR, stackTop(), b().getState(slots::ST0));
+    }
+
+    void Lifter::fillTop()
+    {
+        b().setState(slots::ST0, b().getStateAt(slots::FPR, stackTop()));
     }
 
     void Lifter::popStack(std::uint32_t count)
@@ -118,15 +136,20 @@ namespace bjit::lift
         switch (operand.size)
         {
         case 32:
-            return b().emit(Opcode::FConvert, Type::F80, { b().load(Type::F32, at, ordering(operand)), b().getState(slots::FPUControl) });
+            return b().emit(Opcode::FConvert, Type::F64, { b().load(Type::F32, at, ordering(operand)), b().getState(slots::MXCSR) });
         case 64:
-            return b().emit(Opcode::FConvert, Type::F80, { b().load(Type::F64, at, ordering(operand)), b().getState(slots::FPUControl) });
-        default: {
-            const Value significand = b().load(Type::I64, at, ordering(operand));
-            const Value top = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), ordering(operand));
-            return b().emit(Opcode::UnpackF80, Type::F80, { significand, top });
+            return b().load(Type::F64, at, ordering(operand));
+        default:
+            return loadExtended(at, ordering(operand));
         }
-        }
+    }
+
+    Value Lifter::loadExtended(Value at, bil::Ordering order)
+    {
+        const Value significand = b().load(Type::I64, at, order);
+        const Value top = b().load(Type::I16, b().binary(Opcode::Add, at, constant(32, 8)), order);
+        const Value extended = b().emit(Opcode::UnpackF80, Type::F80, { significand, top });
+        return b().emit(Opcode::FConvert, Type::F64, { extended, constant(16, InitialControl) });
     }
 
     void Lifter::storeReal(Value at, Value value, std::uint32_t width, bil::Ordering order)
@@ -134,37 +157,55 @@ namespace bjit::lift
         switch (width)
         {
         case 32:
-            b().store(at, b().emit(Opcode::FConvert, Type::F32, { value, b().getState(slots::FPUControl) }), order);
+            b().store(at, b().emit(Opcode::FConvert, Type::F32, { value, b().getState(slots::MXCSR) }), order);
             break;
         case 64:
-            b().store(at, b().emit(Opcode::FConvert, Type::F64, { value, b().getState(slots::FPUControl) }), order);
+            b().store(at, value, order);
             break;
-        default:
-            b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { value }), order);
-            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::PackF80High, Type::I16, { value }), order);
+        default: {
+            // Exact: every f64 is an f80.
+            const Value extended = b().emit(Opcode::FConvert, Type::F80, { value, constant(16, InitialControl) });
+            b().store(at, b().emit(Opcode::PackF80Low, Type::I64, { extended }), order);
+            b().store(b().binary(Opcode::Add, at, constant(32, 8)), b().emit(Opcode::PackF80High, Type::I16, { extended }), order);
             break;
+        }
         }
     }
 
     Value Lifter::loadInteger(const ZydisDecodedOperand& operand)
     {
-        const Value value = b().load(typeOfWidth(operand.size), address(operand), ordering(operand));
-        return b().emit(Opcode::IntToFloat, Type::F80, { value, roundingMode() });
+        Value value = b().load(typeOfWidth(operand.size), address(operand), ordering(operand));
+        // An i16 as the i32 it is, which every host converts.
+        if (operand.size == 16)
+        {
+            value = b().convert(Opcode::SignExtend, Type::I32, value);
+        }
+        return b().emit(Opcode::IntToFloat, Type::F64, { value, vectorRoundingMode() });
+    }
+
+    Value Lifter::atPrecision(Value value)
+    {
+        return b().emit(Opcode::FRoundPrecision, Type::F64, { value, b().getState(slots::FPUControl) });
+    }
+
+    Value Lifter::unrounded(Opcode code, Value left, Value right)
+    {
+        return b().emit(code, Type::F64, { left, right, b().getState(slots::MXCSR) });
     }
 
     Value Lifter::rounded(Opcode code, Value left, Value right)
     {
-        return b().emit(code, Type::F80, { left, right, b().getState(slots::FPUControl) });
+        return atPrecision(b().emit(code, Type::F64, { left, right, b().getState(slots::MXCSR) }));
     }
 
     Value Lifter::squareRoot(Value value)
     {
-        return b().emit(Opcode::FSqrt, Type::F80, { value, b().getState(slots::FPUControl) });
+        return atPrecision(b().emit(Opcode::FSqrt, Type::F64, { value, b().getState(slots::MXCSR) }));
     }
 
     Value Lifter::signOf(Value value)
     {
-        return bit(b().emit(Opcode::PackF80High, Type::I16, { value }), 15);
+        return bit(b().emit(Opcode::Bitcast, Type::I64, { value }), 63);
     }
 
     Value Lifter::roundingMode()
@@ -225,7 +266,9 @@ namespace bjit::lift
         setStatusBit(slots::C1, bit(status, 9));
         setStatusBit(slots::C2, bit(status, 10));
         setStatusBit(slots::C3, bit(status, 14));
+        syncTop();
         b().setState(slots::FPUTop, b().extract(Type::I32, status, TopShift, 3));
+        fillTop();
     }
 
     void Lifter::storeEnvironment(Value at, bil::Ordering order)
@@ -239,7 +282,9 @@ namespace bjit::lift
         };
         b().store(at, word(b().getState(slots::FPUControl)), order);
         b().store(b().binary(Opcode::Add, at, constant(32, 4)), word(statusWord()), order);
-        // The tag word: two bits a physical register, 11 where it is empty.
+        // The tag word: two bits a physical register, 11 where it is empty, of each
+        // register's value, ST(0)'s stored to its own first.
+        syncTop();
         const Value tags = b().getState(slots::FPUTags);
         Value tagWord = constant(16, 0);
         for (std::uint32_t i = 0; i < 8; i++)
@@ -290,7 +335,9 @@ namespace bjit::lift
     void Lifter::initializeFPU()
     {
         b().setState(slots::FPUControl, constant(16, InitialControl));
+        syncTop();
         b().setState(slots::FPUTop, constant(32, 0));
+        fillTop();
         b().holdState(slots::FPR, 0);
         setConditions(false, false, false, false);
     }
@@ -309,7 +356,7 @@ namespace bjit::lift
             value = b().binary(Opcode::Mul, value, constant(64, 100));
             value = b().binary(Opcode::Add, value, b().binary(Opcode::Add, b().binary(Opcode::Mul, high, constant(64, 10)), low));
         }
-        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F80, { value, roundingMode() });
+        const Value magnitude = b().emit(Opcode::IntToFloat, Type::F64, { value, roundingMode() });
         const Value sign = bit(b().load(Type::I8, b().binary(Opcode::Add, at, constant(32, 9)), ordering(operand)), 7);
         pushStack(b().select(sign, b().unary(Opcode::FNeg, magnitude), magnitude));
     }
@@ -317,7 +364,7 @@ namespace bjit::lift
     void Lifter::storeDecimal(const ZydisDecodedOperand& operand)
     {
         const Value at = address(operand);
-        const Value rounded = b().emit(Opcode::FRound, Type::F80, { readStack(0), constant(32, 0) });
+        const Value rounded = b().emit(Opcode::FRound, Type::F64, { readStack(0), constant(32, 0) });
         Value magnitude = b().emit(Opcode::FloatToInt, Type::I64, { b().unary(Opcode::FAbs, rounded) });
         const Value ten = constant(64, 10);
         for (std::uint32_t i = 0; i < 9; i++)
@@ -340,9 +387,9 @@ namespace bjit::lift
         const Value dividend = readStack(0);
         const Value divisor = readStack(1);
         writeStack(0, b().binary(nearest ? Opcode::FRemNearest : Opcode::FRem, dividend, divisor));
-        // The quotient at 64 bits, to nearest, whatever the control word says.
-        const Value quotientAt64 = b().emit(Opcode::FDiv, Type::F80, { dividend, divisor, constant(16, InitialControl) });
-        const Value whole = b().emit(Opcode::FRound, Type::F80, { quotientAt64, constant(32, nearest ? 0 : 3) });
+        // The quotient to nearest, whatever the control word and MXCSR say.
+        const Value quotient64 = b().emit(Opcode::FDiv, Type::F64, { dividend, divisor, constant(32, InitialMXCSR) });
+        const Value whole = b().emit(Opcode::FRound, Type::F64, { quotient64, constant(32, nearest ? 0 : 3) });
         // Out of range, the quotient's bits are those of the most negative i32: zero.
         const Value low = b().binary(Opcode::FRem, b().unary(Opcode::FAbs, whole), floatConstant(x87constants::Eight));
         const Value quotient = b().emit(Opcode::FloatToInt, Type::I32, { low });
@@ -443,7 +490,7 @@ namespace bjit::lift
             Value value = readStack(0);
             if (!truncate)
             {
-                value = b().emit(Opcode::FRound, Type::F80, { value, roundingMode() });
+                value = b().emit(Opcode::FRound, Type::F64, { value, roundingMode() });
             }
             b().store(address(first), b().emit(Opcode::FloatToInt, typeOfWidth(first.size), { value }), ordering(first), facts(first));
             if (popAfter)
@@ -508,7 +555,8 @@ namespace bjit::lift
             {
                 storeReal(address(first), value, first.size, ordering(first));
             }
-            else
+            // FSTP ST(0) is a pop: what the write would tag valid, the pop tags empty.
+            else if (mnemonic == ZYDIS_MNEMONIC_FST || stackIndex(first.reg.value) != 0)
             {
                 writeStack(stackIndex(first.reg.value), value);
             }
@@ -625,10 +673,9 @@ namespace bjit::lift
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 const Value element = b().binary(Opcode::Add, at, constant(32, EnvironmentSize + i * ExtendedSize));
-                const Value significand = b().load(Type::I64, element, ordering(first));
-                const Value exponent = b().load(Type::I16, b().binary(Opcode::Add, element, constant(32, 8)), ordering(first));
-                storeStack(top, i, b().emit(Opcode::UnpackF80, Type::F80, { significand, exponent }));
+                storeStack(top, i, loadExtended(element, ordering(first)));
             }
+            fillTop();
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FABS:
@@ -647,7 +694,7 @@ namespace bjit::lift
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FRNDINT: {
-            writeStack(0, b().emit(Opcode::FRound, Type::F80, { readStack(0), roundingMode() }));
+            writeStack(0, b().emit(Opcode::FRound, Type::F64, { readStack(0), roundingMode() }));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSIN:
@@ -678,17 +725,17 @@ namespace bjit::lift
         case ZYDIS_MNEMONIC_FYL2X:
             intoSecond([&](Value y, Value x)
             {
-                return rounded(Opcode::FMul, y, b().unary(Opcode::FLog2, x));
+                return unrounded(Opcode::FMul, y, b().unary(Opcode::FLog2, x));
             });
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_FYL2XP1:
             intoSecond([&](Value y, Value x)
             {
-                return rounded(Opcode::FMul, y, b().unary(Opcode::FLog2, rounded(Opcode::FAdd, x, floatConstant(x87constants::One))));
+                return unrounded(Opcode::FMul, y, b().unary(Opcode::FLog2, unrounded(Opcode::FAdd, x, floatConstant(x87constants::One))));
             });
             return Outcome::Continue;
         case ZYDIS_MNEMONIC_F2XM1: {
-            writeStack(0, rounded(Opcode::FSub, b().unary(Opcode::FExp2, readStack(0)), floatConstant(x87constants::One)));
+            writeStack(0, unrounded(Opcode::FSub, b().unary(Opcode::FExp2, readStack(0)), floatConstant(x87constants::One)));
             return Outcome::Continue;
         }
         case ZYDIS_MNEMONIC_FSCALE: {

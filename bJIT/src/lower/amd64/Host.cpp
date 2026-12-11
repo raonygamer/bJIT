@@ -23,17 +23,15 @@ namespace bjit::lower::amd64
 
         // What the execution stubs carry, see amd64/ExecutionStubTable.cpp: the guest's
         // registers in the host's of the same numbers, but ESP; XMM0 to XMM7; and the
-        // guest's MXCSR and x87 control word in the host's. EFLAGS has no home: a lowered
+        // guest's MXCSR in the host's. The x87 control word is the context's alone: the
+        // guest's x87 computes on SSE2 (docs/x87.md), and the host's x87 is the host's. EFLAGS has no home: a lowered
         // block's edges have its status flags in the host's (EdgeFlags::Status), which
         // Cover keeps as a flags register, and the rest in the context. Last, the guest's
-        // x87 stack, which the stubs carry
-        // in the host's only where Boundary says so (EdgeStack::Carried): its registers
-        // in the context, with their top and which of them hold a value, FPUTop and
-        // FPUTags, which the copies move with them.
-        constexpr std::array<Home, GuestRegisterCount + 8 + 3> makeHomes(bool based) noexcept
+        // ST(0), the x87 stack's cached top, which the stubs carry in XMM8 (docs/x87.md):
+        // the stack's other registers are in the context.
+        constexpr std::array<Home, GuestRegisterCount + 8 + 2> makeHomes(bool based) noexcept
         {
-            static_assert(sizeof(ThreadContext::FPR) == 128);
-            std::array<Home, GuestRegisterCount + 8 + 3> homes{};
+            std::array<Home, GuestRegisterCount + 8 + 2> homes{};
             std::size_t count = 0;
             for (std::size_t i = 0; i < GuestRegisterCount; i++)
             {
@@ -47,8 +45,7 @@ namespace bjit::lower::amd64
                 homes[count++] = { { RegisterClass::Vector, static_cast<std::uint8_t>(i) }, static_cast<std::uint32_t>(offsetof(ThreadContext, XMM) + i * 16), 16, true };
             }
             homes[count++] = { VectorControl, offsetof(ThreadContext, MXCSR), 4, true };
-            homes[count++] = { FloatControl, offsetof(ThreadContext, FPUControl), 2, true };
-            homes[count++] = { FloatStack, offsetof(ThreadContext, FPR), 128, false };
+            homes[count++] = { { RegisterClass::Vector, 8 }, offsetof(ThreadContext, ST0), sizeof(ThreadContext::ST0), true };
             return homes;
         }
 
@@ -145,6 +142,17 @@ namespace bjit::lower::amd64
             { "ucomiss", 2, { R, R }, {}, Writes, { Reg, Place }, false, { Vector, Vector } },
             { "cvtsi2ss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
             { "cvttss2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
+            { "addsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
+            { "subsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
+            { "mulsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
+            { "divsd", 2, { RW, R }, {}, Leaves, { Reg, Place }, false, { Vector, Vector } },
+            { "sqrtsd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "ucomisd", 2, { R, R }, {}, Writes, { Reg, Place }, false, { Vector, Vector } },
+            { "cvtsi2sd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, General } },
+            { "cvttsd2si", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { General, Vector } },
+            // As sqrtsd: what the rest of operand 0 held is no value's.
+            { "cvtss2sd", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
+            { "cvtsd2ss", 2, { W, R }, {}, Leaves, { Reg, Reg }, false, { Vector, Vector } },
             { "movss", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },
             { "movss", 2, { W, R }, {}, Leaves, { Mem, Reg }, false, { General, Vector } },
             { "movsd", 2, { W, R }, {}, Leaves, { Reg, Mem }, false, { Vector, General } },
@@ -443,12 +451,17 @@ namespace bjit::lower::amd64
             return conditionOf(oppositeOf(static_cast<Condition>(condition)));
         }
 
-        // The convention's general and XMM registers; the flags and the x87 registers,
-        // which no convention keeps, one by one or as the stack they are; and not the
-        // control registers, which every one does.
+        // The convention's general and XMM registers, and XMM8 as the guest's ST(0); the flags
+        // and the x87 registers, which no convention keeps; and not the control registers,
+        // which every one does.
         bool clobbered(HostRegister reg)
         {
-            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false, true };
+            constexpr std::array<bool, RegisterClassCount> AlwaysTable = { false, false, true, true, false, false, false };
+            constexpr std::uint8_t StackTop = 8;
+            if (reg.Class == RegisterClass::FloatStack)
+            {
+                return std::ranges::find(bjit::amd64::hostClobberedVector(), StackTop) != bjit::amd64::hostClobberedVector().end();
+            }
             if (reg.Class != RegisterClass::General && reg.Class != RegisterClass::Vector)
             {
                 return AlwaysTable[static_cast<std::size_t>(reg.Class)];
@@ -458,7 +471,8 @@ namespace bjit::lower::amd64
         }
 
         // Registers no edge has guest state in, and that are no part's home, so a part
-        // may stay in its home through a block: R8, R11, R12 and R13, and XMM8 to XMM11.
+        // may stay in its home through a block: R8, R11, R12 and R13, and XMM9 to XMM12; XMM8
+        // is the guest's ST(0).
         // R10 is the write marks' map, which translated code keeps as the direct
         // translator does, R14 the exit target and the encoder's scratch, R15 the context.
         // Where addressing is based, R12 is the guest's base, and R10 the temporary
@@ -467,7 +481,7 @@ namespace bjit::lower::amd64
         constexpr std::array<HostRegister, MaxOperandCount> BasedGeneralTemporaryTable = { { { RegisterClass::General, 8 }, { RegisterClass::General, 10 }, { RegisterClass::General, 11 }, { RegisterClass::General, 13 } } };
         constexpr HostRegister MarkMap{ RegisterClass::General, 10 };
         static_assert(MarkMap.Number == marks::Map.id());
-        constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 8 }, { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 } } };
+        constexpr std::array<HostRegister, MaxOperandCount> VectorTemporaryTable = { { { RegisterClass::Vector, 9 }, { RegisterClass::Vector, 10 }, { RegisterClass::Vector, 11 }, { RegisterClass::Vector, 12 } } };
 
         constexpr Host describe(std::span<const Home> homes, bool based) noexcept
         {
@@ -488,7 +502,7 @@ namespace bjit::lower::amd64
                 .Opposite = &opposite,
                 .Stack = &stack,
                 .StackDepth = static_cast<std::uint8_t>(FloatNameTable.size()),
-                .CoverStack = &coverStack,
+                .CoverStack = nullptr,
                 .Temporaries = { std::span<const HostRegister>(based ? BasedGeneralTemporaryTable : GeneralTemporaryTable), std::span<const HostRegister>(VectorTemporaryTable), {}, {}, {}, {}, {} },
                 .Context = Context,
                 .ExitTarget = ExitTarget,

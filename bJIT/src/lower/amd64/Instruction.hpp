@@ -93,6 +93,21 @@ namespace bjit::lower::amd64
         // The general register operand 0's Width bits, 32 or 64, become operand 1's f32
         // truncated toward zero: the most negative value for a NaN or one out of range.
         TruncateSingle,
+        // The same of the low 64 bits, an f64: addsd, subsd, mulsd, divsd and sqrtsd;
+        // ucomisd; cvtsi2sd and cvttsd2si.
+        AddDouble,
+        SubtractDouble,
+        MultiplyDouble,
+        DivideDouble,
+        SquareRootDouble,
+        CompareDoubles,
+        ConvertToDouble,
+        TruncateDouble,
+        // Operand 0's low 64 bits become operand 1's f32 as an f64, exactly, a NaN made
+        // quiet; and operand 0's low 32 bits become operand 1's f64 as an f32, rounded as
+        // MXCSR says. The rest of operand 0 stays.
+        WidenSingle,
+        NarrowDouble,
         // The vector register operand 0 becomes the 4 bytes of memory operand 1, the
         // rest of it zero; and the memory operand 0 becomes operand 1's low 32 bits.
         LoadSingle,

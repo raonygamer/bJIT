@@ -797,14 +797,6 @@ namespace bjit
             }
             break;
         case X87Use::Guest:
-            // The direct translators' code keeps the guest's x87 state in the host's alone,
-            // its condition codes among it, which the context has no copy of.
-            if (m_Environment.Mode == ExecutionMode::Translated)
-            {
-                m_HostX87 = frame.Outer;
-                m_Stop = fail(ErrorCode::Unsupported, std::format("host code at 0x{:08X} reads the guest's x87 state, which directly translated code has in the host's alone", context.EIP));
-                return false;
-            }
             homeStack();
             break;
         }
@@ -889,12 +881,9 @@ namespace bjit
 
     bool Dispatcher::stackInHost() const noexcept
     {
-        if (m_Context->FloatStackHome == StackHome::Host)
-        {
-            return true;
-        }
-        const bool aside = m_HostX87 != nullptr && m_HostX87->Aside;
-        return m_Environment.Mode == ExecutionMode::Translated && !aside;
+        // Translated code keeps the guest's x87 in XMM8 and the context, never in the
+        // host's (docs/x87.md).
+        return m_Context->FloatStackHome == StackHome::Host;
     }
 
     void Dispatcher::homeStack()

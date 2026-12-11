@@ -352,6 +352,35 @@ namespace bjit::x87helpers
         }
     }
 
+    void roundExchange(ThreadContext& context, std::uint8_t*)
+    {
+        double value;
+        std::memcpy(&value, context.Exchange, sizeof(value));
+        switch ((context.FPUControl >> 10) & 3)
+        {
+        case 0: {
+            // round() takes ties away from zero; to even, an odd one steps back.
+            double whole = std::round(value);
+            if (std::fabs(whole - value) == 0.5 && std::fmod(whole, 2.0) != 0.0)
+            {
+                whole -= std::copysign(1.0, value);
+            }
+            value = whole;
+            break;
+        }
+        case 1:
+            value = std::floor(value);
+            break;
+        case 2:
+            value = std::ceil(value);
+            break;
+        default:
+            value = std::trunc(value);
+            break;
+        }
+        std::memcpy(context.Exchange, &value, sizeof(value));
+    }
+
     std::uint32_t moveCondition(ZydisMnemonic mnemonic)
     {
         switch (mnemonic)

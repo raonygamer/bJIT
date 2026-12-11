@@ -89,11 +89,13 @@ namespace bjit
     // The code runs as translated code does: the guest's EAX to EDI in the host's 32-bit
     // registers, zero-extended, but for ESP, which is in R9 (with based memory, ESP plus
     // the base); R15 holds the thread's context, and R12 the base where memory is based.
-    // The code may use R11, R13 and R14 and XMM8 to XMM15 as it likes, and R12 where
-    // memory is not based; it changes the guest's registers, memory and flags as the
-    // instructions it translates would, and no other register. The host's stack is RSP,
-    // which holds return frames: the code may push and pop on it, leaving it as it found
-    // it. MXCSR and the x87 control word are the guest's.
+    // XMM8 holds the guest's ST(0), its other x87 registers being in the context, see
+    // docs/x87.md: popX87 pops them. The code may use R11, R13 and R14 and XMM9 to XMM15 as
+    // it likes, and R12 where memory is not based; it changes the guest's registers,
+    // memory and flags as the instructions it translates would, and no other register.
+    // The host's stack is RSP, which holds return frames: the code may push and pop on it,
+    // leaving it as it found it. MXCSR is the guest's. The host's x87 is the host's: the
+    // code may compute with it, leaving it empty, as it found it.
     class TranslationEmitter : public TranslationContext
     {
     public:
@@ -117,6 +119,10 @@ namespace bjit
 
         // bytes, placed with the block's code at alignment, as the code reads them.
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
+
+        // Pops count registers off the guest's x87 stack, as FSTP ST(0) does, tagging them
+        // empty: XMM8 then holds the new ST(0). Uses R11 and R14 and changes the flags.
+        virtual void popX87(std::uint32_t count) = 0;
 
         // Ends the block: goes on at the guest's address, as a jump there would.
         virtual void jumpTo(Address address) = 0;
@@ -252,7 +258,7 @@ namespace bjit
         virtual IRValue readRegister(ZydisRegister reg) = 0;
         virtual void writeRegister(ZydisRegister reg, IRValue value) = 0;
 
-        // The x87 stack: ST(index) as an F80, a new value for it, which tags it valid, and
+        // The x87 stack: ST(index) as an F64, a new value for it, which tags it valid, and
         // pushing and popping, which tags the registers popped empty.
         virtual IRValue readX87(std::uint32_t index) = 0;
         virtual void writeX87(std::uint32_t index, IRValue value) = 0;

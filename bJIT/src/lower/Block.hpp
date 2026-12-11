@@ -142,7 +142,8 @@ namespace bjit::lower
         // the landing it goes on at.
         bool Guest = false;
         std::uint8_t Scale = 0;
-        // Of the host's memory, Adds has Added's 64 bits added to Base's, unscaled.
+        // Of the host's memory, Adds has Added's 64 bits shifted left by Scale, 0 to 3
+        // bits, added to Base's.
         bool Adds = false;
         AddressRegister Added;
         // Of the guest's memory: whether its address is Displacement alone, below 2 GB,
@@ -190,6 +191,13 @@ namespace bjit::lower
     constexpr Memory virtualMemory(std::uint32_t base, std::int32_t displacement, std::uint8_t size) noexcept
     {
         return { .Base = { .Virtual = true, .Host = {}, .Number = base }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = 0, .Adds = false, .Added = {}, .Absolute = false };
+    }
+
+    // The host's size bytes at the host register base plus the block's register added,
+    // all 64 bits of it, shifted left by scale bits, plus displacement.
+    constexpr Memory indexedMemory(HostRegister base, std::uint32_t added, std::uint8_t scale, std::int32_t displacement, std::uint8_t size) noexcept
+    {
+        return { .Base = { .Virtual = false, .Host = base, .Number = 0 }, .Displacement = displacement, .Size = size, .Guest = false, .Scale = scale, .Adds = true, .Added = { .Virtual = true, .Host = {}, .Number = added }, .Absolute = false };
     }
 
     // The guest's size bytes at the address the block's register holds, or at that

@@ -68,8 +68,8 @@ namespace bjit::lower
     {
         const std::size_t count = host.Homes.size();
         std::vector<Location> edges(count, Location::Home);
-        const std::vector<Location> slots(count, Location::Slot);
-        std::vector<Location> within = slots;
+        std::vector<Location> dispatched(count, Location::Slot);
+        std::vector<Location> within = dispatched;
         std::vector<bool> changed(count, false);
         std::vector<bool> moved(count, false);
         for (std::size_t i = 0; i < count; i++)
@@ -84,15 +84,17 @@ namespace bjit::lower
             changed[i] = host.Clobbered(reg);
             // The guest's stack: in the context at every edge where the stubs do not
             // carry it, and in the host's through a block only where the block leaves
-            // it alone or computes on it in place.
+            // it alone or computes on it in place. Where they carry it, the stubs' exits
+            // store it themselves: through the dispatcher too, it is where they carry it.
             if (reg.Class == RegisterClass::FloatStack)
             {
                 edges[i] = stack == StackResidence::Context ? Location::Slot : Location::Home;
+                dispatched[i] = edges[i];
                 within[i] = stack == StackResidence::Passed || stack == StackResidence::Resident ? Location::Home : Location::Slot;
                 moved[i] = stack != StackResidence::Context;
             }
         }
-        return { .Entry = edges, .Within = within, .Seen = edges, .Dispatched = slots, .Changed = changed, .Linked = edges, .Lazy = lazy, .Moved = moved };
+        return { .Entry = edges, .Within = within, .Seen = edges, .Dispatched = dispatched, .Changed = changed, .Linked = edges, .Lazy = lazy, .Moved = moved };
     }
 
     bool touchesStack(const bil::Block& code, const Host& host)
