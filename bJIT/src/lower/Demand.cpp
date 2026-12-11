@@ -716,11 +716,30 @@ namespace bjit::lower
         void foldLoads(const CoverSource& source, std::span<const Form* const> chosen, std::span<const std::uint32_t> uses, bool merged, Demand& demanded)
         {
             const std::vector<bil::Operation>& operations = source.Code.Operations;
+            // Of each operation, the reads of it by forms that read other values in its
+            // place, Form::ReadsInstead: where those are all its reads, it has no
+            // instruction, and takes no load.
+            std::vector<std::uint32_t> passed(operations.size(), 0);
+            for (std::uint32_t index = 0; index < operations.size(); index++)
+            {
+                ReadInstead instead{};
+                const std::uint32_t replaced = chosen[index]->ReadsInstead != nullptr ? chosen[index]->ReadsInstead(source, index, instead) : 0;
+                for (std::uint32_t operand = 0; replaced != 0 && operand < bil::operandCount(operations[index]); operand++)
+                {
+                    const std::uint32_t value = operations[index].Operands[operand];
+                    if (std::find(instead.begin(), instead.begin() + replaced, value) == instead.begin() + replaced)
+                    {
+                        passed[value]++;
+                    }
+                }
+            }
             for (std::uint32_t index = 0; index < operations.size(); index++)
             {
                 const bil::Operation& operation = operations[index];
-                // None into an update's operation, which has no instruction of its own.
-                const std::uint8_t folds = demanded.Folded[index] ? std::uint8_t{ 0 } : chosen[index]->FoldsLoad;
+                // None into an update's operation, which has no instruction of its own, nor
+                // into one read only in place of others.
+                const bool unread = passed[index] != 0 && passed[index] == uses[index];
+                const std::uint8_t folds = demanded.Folded[index] || unread ? std::uint8_t{ 0 } : chosen[index]->FoldsLoad;
                 for (std::uint32_t operand = 0; folds != 0 && operand < bil::operandCount(operation); operand++)
                 {
                     const std::uint32_t load = operation.Operands[operand];

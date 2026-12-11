@@ -18,12 +18,13 @@ namespace bjit::lower
 {
     struct ControlReach;
 
+    // The values a form reads in place of its operands, Form::ReadsInstead: as many as
+    // sbb reads, the two it subtracts from each other and the flags it takes CF from.
+    using ReadInstead = std::array<std::uint32_t, 3>;
+
     // What Cover covers: the bIL block, and its operations as the interpreter prepares
     // them, one for each; and the block's markers, of the guest instructions a hook or a
     // watch may see, which may change guest state there.
-    // The values a form reads in place of its operands, Form::ReadsInstead.
-    using ReadInstead = std::array<std::uint32_t, 2>;
-
     struct CoverSource
     {
         const bil::Block& Code;

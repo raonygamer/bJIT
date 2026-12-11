@@ -3293,7 +3293,7 @@ namespace bjit::lower::amd64
         std::uint32_t comparisonInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
         {
             const Comparison comparison = comparisonOf(source, index);
-            values = { comparison.First, comparison.Second };
+            values = { comparison.First, comparison.Second, NoOperation };
             return 2;
         }
 
@@ -3585,12 +3585,117 @@ namespace bjit::lower::amd64
                                              { .Name = "setcc or mov of the low byte", .Cost = TwoInstructions, .Matches = &insertsByte, .Expand = &expandInsertLow, .ConditionsRead = SecondOperand, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = SecondOperand },
                                              { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = SecondOperand },
                                              { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
+        bool readOnlyBy(const bil::Block& code, std::uint32_t value, std::uint32_t user);
+
+        // An addition or a subtraction of CF, zero-extended, of an earlier instruction's
+        // flags, to one of the same kind that nothing else reads, of 8, 16 or 32 bits, as
+        // the guest's ADC and SBB are: the operands of that one, First and Second, and the
+        // flags, Flags. Held where Second is a constant the instruction holds as its
+        // immediate. First is NoOperation of any other operation.
+        struct Carried
+        {
+            std::uint32_t First = NoOperation;
+            std::uint32_t Second = NoOperation;
+            std::uint32_t Flags = NoOperation;
+            bool Held = false;
+        };
+
+        Carried carriedOf(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& operation = operations[index];
+            const bil::Type type = operation.DataType;
+            if ((operation.Code != bil::Opcode::Add && operation.Code != bil::Opcode::Sub) || (type != bil::Type::I8 && type != bil::Type::I16 && type != bil::Type::I32))
+            {
+                return {};
+            }
+            const std::uint32_t inner = operation.Operands[0];
+            const std::uint32_t extended = operation.Operands[1];
+            const bil::Operation& first = operations[inner];
+            const bil::Operation& extension = operations[extended];
+            if (first.Code != operation.Code || first.DataType != type || extension.Code != bil::Opcode::ZeroExtend || !readOnlyBy(source.Code, inner, index) || !readOnlyBy(source.Code, extended, index))
+            {
+                return {};
+            }
+            const std::uint32_t carry = extension.Operands[0];
+            const bil::Operation& bit = operations[carry];
+            if (bit.Code != bil::Opcode::FlagBit || bit.Immediate != 0 || !readOnlyBy(source.Code, carry, extended))
+            {
+                return {};
+            }
+            return { .First = first.Operands[0], .Second = first.Operands[1], .Flags = bit.Operands[0], .Held = immediateAt(source, inner, 1, bil::bitWidth(type)).has_value() };
+        }
+
+        bool carries(const CoverSource& source, std::uint32_t index)
+        {
+            return carriedOf(source, index).First != NoOperation;
+        }
+
+        // Of Form::ReadsInstead: the two operands and the flags, but for a constant held.
+        std::uint32_t carriedInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
+        {
+            const Carried carried = carriedOf(source, index);
+            if (carried.Held)
+            {
+                values = { carried.First, carried.Flags, NoOperation };
+                return 2;
+            }
+            values = { carried.First, carried.Second, carried.Flags };
+            return 3;
+        }
+
+        // The flagsof soon after of the guest's flags adc or sbb leaves, of the same
+        // operands and flags before, at the type's width, and made by no other form yet:
+        // its index, NoOperation where there is none.
+        std::uint32_t carriedFlags(const CoverSource& source, std::uint32_t index, const Carried& carried, bil::FlagsKind kind, const CoverTarget& target)
+        {
+            const auto count = static_cast<std::uint32_t>(source.Code.Operations.size());
+            for (std::uint32_t later = index + 1; target.Fuses && later < count && later - index <= FusionReach; later++)
+            {
+                const bil::Operation& operation = source.Code.Operations[later];
+                if (operation.Code == bil::Opcode::FlagsOf && bil::kindOf(operation.Auxiliary) == kind && bil::widthOf(operation.Auxiliary) == source.Code.Operations[index].DataType && operation.Operands[0] == carried.First && operation.Operands[1] == carried.Second && operation.Operands[2] == carried.Flags && target.RegisterOf[later] == NoRegister)
+                {
+                    return later;
+                }
+            }
+            return NoOperation;
+        }
+
+        // The result becomes the first operand, then Instruction, adc or sbb, adds or
+        // subtracts the second and CF of the flags, which it reads in the flags register,
+        // in the type's own bits: of values zero-extended, it leaves none above them. A
+        // flagsof of the flags it leaves, where the block's forms fuse, is that register.
+        template <Code Instruction>
+        void expandCarried(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const Carried carried = carriedOf(source, index);
+            const bil::Operation& operation = source.Code.Operations[index];
+            const auto width = static_cast<std::uint8_t>(bil::bitWidth(operation.DataType));
+            const std::uint32_t result = define(source, index, target);
+            target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(target.RegisterOf[carried.First], Access::Read), index);
+            const Operand second = carried.Held ? immediateOperand(*immediateAt(source, operation.Operands[0], 1, width)) : virtualOperand(target.RegisterOf[carried.Second], Access::Read);
+            const std::uint32_t later = carriedFlags(source, index, carried, Instruction == Code::AddCarry ? bil::FlagsKind::AddWithCarry : bil::FlagsKind::SubWithBorrow, target);
+            std::uint32_t flags = NoRegister;
+            if (later != NoOperation)
+            {
+                flags = target.Out.add(bil::Type::Flags);
+                target.RegisterOf[later] = flags;
+            }
+            else
+            {
+                flags = target.Out.flags();
+            }
+            target.Out.passing(target.RegisterOf[carried.Flags], flags, codeOf(Instruction), width, { virtualOperand(result, Access::ReadWrite), second }, index);
+        }
+
         constexpr Form AddFormTable[] = {
+            { .Name = "copy, adc", .Cost = OneInstruction, .Matches = &carries, .Expand = &expandCarried<Code::AddCarry>, .ReadsInstead = &carriedInstead },
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "add from guest", .Cost = TwoInstructions, .Matches = &computesLoaded<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Add, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLoad = SecondOperand },
             { .Name = "add", .Cost = ThreeInstructions, .Matches = &computes<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Add, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLowBits = FirstOperand | SecondOperand }
         };
         constexpr Form SubFormTable[] = {
+            { .Name = "copy, sbb", .Cost = OneInstruction, .Matches = &carries, .Expand = &expandCarried<Code::SubBorrow>, .ReadsInstead = &carriedInstead },
             { .Name = "in the low bits", .Cost = OneInstruction, .Matches = &computesInLow, .Expand = &expandInLow, .ImmediatesRead = &lowImmediates, .Unread = FirstOperand },
             { .Name = "sub from guest", .Cost = TwoInstructions, .Matches = &computesLoaded<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Sub, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLoad = SecondOperand },
             { .Name = "sub", .Cost = ThreeInstructions, .Matches = &computes<bil::IntegerTypeMask>, .Expand = &expandBinary<Code::Sub, true, true>, .ImmediatesRead = &binaryImmediates, .FoldsOffset = true, .FoldsLowBits = FirstOperand | SecondOperand }
@@ -3709,7 +3814,7 @@ namespace bjit::lower::amd64
         std::uint32_t bitInstead(const CoverSource& source, std::uint32_t index, ReadInstead& values)
         {
             const BitMask mask = bitMaskOf(source, index);
-            values = { source.Code.Operations[index].Operands[1 - mask.Operand], mask.Number };
+            values = { source.Code.Operations[index].Operands[1 - mask.Operand], mask.Number, NoOperation };
             return 2;
         }
 

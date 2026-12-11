@@ -3533,6 +3533,59 @@ namespace bjit::tests
             BJIT_CHECK(has(plain, "writeflags") && has(plain, "setp"));
         });
 
+        const TestCase s_CarriesInFlags("A subtraction of CF from a subtraction is SBB, an addition of it to an addition ADC, of the flags before, its flagsof the flags it leaves, through", []
+        {
+            // ADD ECX, EAX; SBB EDX, 0 (ADC EDX, EBX) as the lift has them: the flags of
+            // the add, CF of them widened, and the flags the second leaves as the guest's.
+            const auto blockOf = [](bil::Opcode code)
+            {
+                bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0x11000, .Operations = {} };
+                bil::Builder b(block);
+                b.setSource(0x11000);
+                const bil::Value ecx = b.getState(lift::slots::ECX);
+                const bil::Value eax = b.getState(lift::slots::EAX);
+                b.setState(lift::slots::ECX, b.binary(bil::Opcode::Add, ecx, eax));
+                const bil::Value added = b.flagsOf(bil::FlagsKind::Add, { ecx, eax });
+                b.setSource(0x11002);
+                const bil::Value carry = b.flagBit(added, bil::Flag::CF);
+                const bil::Value edx = b.getState(lift::slots::EDX);
+                const bil::Value other = code == bil::Opcode::Sub ? b.constant(bil::Type::I32, 0) : b.getState(lift::slots::EBX);
+                const bil::Value result = b.binary(code, b.binary(code, edx, other), b.convert(bil::Opcode::ZeroExtend, bil::Type::I32, carry));
+                b.setState(lift::slots::Status, b.flagsOf(code == bil::Opcode::Sub ? bil::FlagsKind::SubWithBorrow : bil::FlagsKind::AddWithCarry, { edx, other }, added));
+                b.setState(lift::slots::EDX, result);
+                b.jump(0x11005);
+                return block;
+            };
+            const Host& host = amd64::host(false);
+            const auto textOf = [&](const bil::Block& block, bool through) -> std::string
+            {
+                const auto prepared = bil::Interpreter::prepare(block);
+                BJIT_CHECK(bil::verify(block) && prepared);
+                if (!prepared)
+                {
+                    return {};
+                }
+                const auto covered = cover({ .Code = block, .Prepared = *prepared, .Target = host }, {}, boundary(host), amd64::forms(), true, false, true, true, false, false, true, false, false, false, false, false, false, false, through);
+                BJIT_CHECK(covered && verify(covered->Code, host) && covered->GenericForms == 0);
+                return covered ? print(covered->Code, host) : std::string();
+            };
+            const auto has = [](const std::string& text, std::string_view part)
+            {
+                return text.find(part) != std::string::npos;
+            };
+            for (const auto& [code, instruction] : { std::pair{ bil::Opcode::Sub, std::string_view("sbb.32") }, std::pair{ bil::Opcode::Add, std::string_view("adc.32") } })
+            {
+                // Through, one instruction leaves the value and the guest's flags: no CF
+                // made of the add's, and none recomputed on a copy.
+                const std::string through = textOf(blockOf(code), true);
+                const std::size_t first = through.find(instruction);
+                BJIT_CHECK(first != std::string::npos && through.find(instruction, first + 1) == std::string::npos && !has(through, "setb"));
+                // Without, CF made of the add's flags, and the flags on a copy.
+                const std::string plain = textOf(blockOf(code), false);
+                BJIT_CHECK(has(plain, "setb") && has(plain, instruction));
+            }
+        });
+
         const TestCase s_CoversConditions("A branch's form, an exitif's and a select's read a condition from the flags register its form left, and Settle keeps the read or tests the form's value", []
         {
             const Host& host = amd64::host(false);

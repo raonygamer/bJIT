@@ -710,6 +710,20 @@ namespace bjit::tests
                 a.sbb(x86::ecx, x86::ecx);
                 a.sbb(x86::ecx, -1);
             }, { { 0, 0, 0xFFFFFFFF, 0 }, 0x85, AllFlags, 0 });
+            // A borrow carried through SBBs of a constant, as BLACK rounds a float.
+            expect("add ecx, i; sbb eax, 0; sbb edx, 0", { 0, 0, 0x80000001, 0 }, 0, [](A& a)
+            {
+                a.add(x86::ecx, 0x7FFFFFFF);
+                a.sbb(x86::eax, 0);
+                a.sbb(x86::edx, 0);
+            }, { { 0xFFFFFFFF, 0, 0, 0xFFFFFFFF }, 0x95, AllFlags, 0 });
+            // A carry into ADCs of a byte and of a register.
+            expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
+            {
+                a.add(x86::cl, x86::al);
+                a.adc(x86::al, 0x7F);
+                a.adc(x86::edx, x86::ebx);
+            }, { { 0x12345600, 0x10, 0x0000FF10, 0x31 }, 0x00, AllFlags, 0 });
             // SETcc into a register's low byte, its other bits kept.
             expect("test; setnz dl; setz cl", { 5, 0, 0xAABBCCFF, 0x12345600 }, 0, [](A& a)
             {
