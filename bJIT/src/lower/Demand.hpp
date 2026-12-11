@@ -111,6 +111,11 @@ namespace bjit::lower
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
+
+        // Each of count operations demanded nothing yet, registered where plain; the
+        // vectors keep what they hold, so that one demand made again allocates nothing
+        // once it has been of a block as large.
+        void start(std::size_t count, bool plain);
     };
 
     // The demand of source's operations, each taken by its form in chosen. A value is
@@ -132,5 +137,6 @@ namespace bjit::lower
     // addresses, a load an insert of all its bits at bit 0 takes as its memory operand
     // may be read by others too, each reading the insert's low bits in its place,
     // Demand::Narrowed, where its form reads only those; else it is the insert's only.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false);
+    // Made into demanded, started anew.
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false, bool merged = false);
 }

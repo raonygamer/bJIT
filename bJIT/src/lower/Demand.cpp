@@ -902,10 +902,24 @@ namespace bjit::lower
         }
     }
 
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged)
+    void Demand::start(std::size_t count, bool plain)
+    {
+        Conditional.assign(count, false);
+        Registered.assign(count, plain);
+        Folded.assign(count, false);
+        Addresses.assign(count, Address{});
+        Marks.assign(count, Marked{});
+        Loads.assign(count, NoFold);
+        Narrowed.assign(count, { NoFold, NoFold });
+        Updates.assign(count, Update{});
+        UpdateAt.assign(count, NoFold);
+        Unplanned = false;
+    }
+
+    void demand(const CoverSource& source, std::span<const Form* const> chosen, Demand& demanded, bool plain, bool immediates, bool addresses, bool marks, bool indexed, bool absolute, bool updates, bool fused, bool merged)
     {
         const std::size_t count = source.Code.Operations.size();
-        Demand demanded{ .Conditional = std::vector<bool>(count, false), .Registered = std::vector<bool>(count, plain), .Folded = std::vector<bool>(count, false), .Addresses = std::vector<Demand::Address>(count), .Marks = std::vector<Demand::Marked>(count), .Loads = std::vector<std::uint32_t>(count, Demand::NoFold), .Narrowed = std::vector<std::array<std::uint32_t, 2>>(count, { Demand::NoFold, Demand::NoFold }), .Updates = std::vector<Demand::Update>(count), .UpdateAt = std::vector<std::uint32_t>(count, Demand::NoFold) };
+        demanded.start(count, plain);
         const bool planned = !source.Markers.empty() && source.Markers.front().Marks != Marker::Marking::Unplanned;
         if (marks && planned)
         {
@@ -1061,6 +1075,5 @@ namespace bjit::lower
                 }
             }
         }
-        return demanded;
     }
 }

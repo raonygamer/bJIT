@@ -565,8 +565,13 @@ namespace bjit::lower
         }
         Covered covered{ .Code = { .Start = source.Code.Start, .Registers = {}, .Instructions = {}, .Markers = {}, .Calls = {}, .Stops = {}, .Truths = {}, .LabelCount = 0 }, .GenericForms = 0, .GenericOperations = {}, .Vendor = false, .Forms = {} };
         Builder out(covered.Code);
-        std::vector<std::uint32_t> registerOf(count, NoRegister);
-        std::vector<FlagRead> conditionOf(count);
+        // Kept from block to block, as the controls are.
+        thread_local std::vector<std::uint32_t> s_RegisterOf;
+        thread_local std::vector<FlagRead> s_ConditionOf;
+        std::vector<std::uint32_t>& registerOf = s_RegisterOf;
+        std::vector<FlagRead>& conditionOf = s_ConditionOf;
+        registerOf.assign(count, NoRegister);
+        conditionOf.assign(count, FlagRead{});
         // Every operation's form, then what the forms need of one another's values: a
         // form is chosen by the source alone, so the demand is of forms that stand.
         std::vector<const Form*> chosen(count, nullptr);
@@ -578,7 +583,10 @@ namespace bjit::lower
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
             }
         }
-        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged);
+        // Kept from block to block, as the controls are.
+        thread_local Demand s_Wanted;
+        demand(source, chosen, s_Wanted, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused, merged);
+        const Demand& wanted = s_Wanted;
         if (wanted.Unplanned)
         {
             return std::unexpected(Failure{ .Stage = UnplannedMarks, .Operation = NoOperation, .Form = {}, .Reason = "a store cannot mark the span planned for it" });
