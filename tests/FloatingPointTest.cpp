@@ -1034,6 +1034,35 @@ namespace bjit::tests
             }, { 0x00000000, 0x3FF00000, 0x00000000, 0x40100000, 0x00000000, 0x40000000, 1, 1 });
         });
 
+        const TestCase s_X87ShapeReturned("a function that returns a float on the x87 stack returns it where the code after its call goes on, the flags it set read or not", []
+        {
+            expect("x87 shape returned", join({ bits(2.0), bits(3.0) }), [](A& a)
+            {
+                asmjit::Label function = a.new_label();
+                asmjit::Label over = a.new_label();
+                a.jmp(over);
+                // Returns in ST(0), with the carry set.
+                a.bind(function);
+                a.fld(in(0, 8));
+                a.stc();
+                a.ret();
+                a.bind(over);
+                a.fld(in(2, 8));
+                a.clc();
+                // The carry read after the return first.
+                a.call(function);
+                a.setc(x86::al);
+                a.movzx(x86::eax, x86::al);
+                a.mov(out(6), x86::eax);
+                a.fstp(out(0, 8));
+                // The flags written after the return first.
+                a.call(function);
+                a.xor_(x86::eax, x86::eax);
+                a.fstp(out(2, 8));
+                a.fstp(out(4, 8));
+            }, { 0x00000000, 0x40000000, 0x00000000, 0x40000000, 0x00000000, 0x40080000, 1 });
+        });
+
         const TestCase s_X87Memory("x87 extended loads and stores, and FNSTENV, FNSAVE and FRSTOR, keep the i386's formats", []
         {
             expect("x87 memory", join({ { 0, 0xC0000000, 0x3FFF }, bits(0.1), bits(-3.0) }), [](A& a)

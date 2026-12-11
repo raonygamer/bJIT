@@ -3,6 +3,7 @@
 #include "bil/Block.hpp"
 
 #include <cstdint>
+#include <optional>
 
 // Magnum's passes on bIL: each takes a lifted block and leaves an equivalent one, for every
 // host's lowering and the interpreter alike. They know no host: what a host's instructions
@@ -73,6 +74,12 @@ namespace bjit::magnum
     // that store the constant it holds there are removed, up to an operation that writes
     // slots it does not name, or a barrier.
     void eliminateUnchangedState(bil::Block& block, std::uint32_t slot, std::uint64_t value);
+
+    // The constant slot holds where the block leaves by its terminator, entered with
+    // entered there, if it is one: the last constant a setstate stored in it, or entered
+    // where none did, unless an operation that writes slots it does not name or a barrier
+    // comes after.
+    std::optional<std::uint64_t> stateAtExit(const bil::Block& block, std::uint32_t slot, std::optional<std::uint64_t> entered);
 
     // Whether the block has an operation from a stack's top.
     bool hasStackOperations(const bil::Block& block);

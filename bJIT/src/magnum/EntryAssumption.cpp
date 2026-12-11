@@ -54,4 +54,24 @@ namespace bjit::magnum
             }
         }
     }
+
+    std::optional<std::uint64_t> stateAtExit(const bil::Block& block, std::uint32_t slot, std::optional<std::uint64_t> entered)
+    {
+        std::optional<std::uint64_t> held = entered;
+        for (const bil::Operation& operation : block.Operations)
+        {
+            if (operation.Code == bil::Opcode::SetState && operation.Immediate == slot)
+            {
+                const bil::Operation& stored = block.Operations[operation.Operands[0]];
+                held = stored.Code == bil::Opcode::Const ? std::optional(stored.Immediate) : std::nullopt;
+                continue;
+            }
+            const bool written = operation.Code != bil::Opcode::SetState && operation.Code != bil::Opcode::SetStateAt && bil::has(bil::effects(operation.Code), bil::Effect::WritesState);
+            if (written || operation.Code == bil::Opcode::Barrier)
+            {
+                held.reset();
+            }
+        }
+        return held;
+    }
 }

@@ -4,6 +4,7 @@
 #include "bil/Printer.hpp"
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
+#include "lift/i386/GuestLayout.hpp"
 #include "lower/Expansion.hpp"
 #include "lower/Lowering.hpp"
 #include "lower/Printer.hpp"
@@ -42,6 +43,7 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 // The amd64 translation. Translated code keeps the guest's registers in the host's 32-bit
@@ -1944,13 +1946,14 @@ namespace bjit
 
         // The check of what a translation assumes the context holds where it is entered,
         // one or two values, at its start: falls through where it holds them, and goes to
-        // mismatch where not, RCX as it was. Where the flags the block is entered with
-        // matter, it leaves them as they are, as the indirect entry does: LEA takes off
-        // what is assumed from the value, or of two, from the first added to eight times
-        // the second, the first being less than eight, in RCX, borrowed meanwhile in R13,
-        // which is zero only where they are as assumed; and JRCXZ takes it. Elsewhere it
-        // compares each.
-        std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, bool keepFlags, const Label& mismatch)
+        // mismatch where not, RCX and the flags as they were, as the indirect entry
+        // leaves them where they matter: LEA takes off what is assumed from the value, or
+        // of two, from the first added to eight times the second, the first being less
+        // than eight, in RCX, borrowed meanwhile in R13, with R14, which is zero only
+        // where they are as assumed; and JRCXZ takes it. The flags stay whether they are
+        // live or not, as a block that faults before it writes them leaves them as it
+        // found them. A problem where it cannot check what is assumed.
+        std::optional<std::string> emitAssumptionCheck(x86::Assembler& assembler, std::span<const EntryAssumption> assumed, const Label& mismatch)
         {
             if (assumed.empty() || assumed.size() > 2 || (assumed.size() == 2 && assumed[0].Value >= 8))
             {
@@ -1960,15 +1963,6 @@ namespace bjit
             {
                 return x86::ptr(s_Context, static_cast<std::int32_t>(assumption.Offset), assumption.Size);
             };
-            if (!keepFlags)
-            {
-                for (const EntryAssumption& assumption : assumed)
-                {
-                    assembler.cmp(field(assumption), static_cast<std::int32_t>(assumption.Value));
-                    assembler.jne(mismatch);
-                }
-                return std::nullopt;
-            }
             const auto load = [&](const x86::Gp& to, const EntryAssumption& assumption)
             {
                 assumption.Size == 1 ? assembler.movzx(to, field(assumption)) : assembler.mov(to, field(assumption));
@@ -2229,8 +2223,8 @@ namespace bjit
             }
         };
 
-        // The stack's shape assumed where the first segment is entered: a later one is
-        // entered with what its call left. Not where the dispatcher has the thread go to a
+        // The stack's shape assumed where the first segment is entered, and each later
+        // one, predicted, where its call returns. Not where the dispatcher has the thread go to a
         // bound address's own code, which a check that leaves for it would not find again;
         // nor without a stub that stores the status flags, which only lowered code has.
         if ((m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Shape)) == 0 || bypass || m_ExitStatusStub == nullptr)
@@ -2273,7 +2267,7 @@ namespace bjit
             };
             // With the operations from the stack's top expanded, for the passes to follow
             // what they are made of.
-            auto lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded, first == 0 ? shape : std::nullopt);
+            auto lifted = liftDecoded(segment.Entry, rest, magnum::StackOperations::Expanded, shape);
             if (!lifted)
             {
                 return std::unexpected(std::move(lifted.error()));
@@ -2292,6 +2286,37 @@ namespace bjit
             }
             segment.Continuation = decoded[next].Address;
             first = next;
+            // Where the call returns, the shape it was made with, changed by what the
+            // function called leaves on the stack, where its code tells that: each value
+            // it leaves pushed, as a float it returns, a register more that holds one;
+            // each it takes off, one less. Nothing checks it there: the translation is
+            // invalidated with the code that tells it, see stackEffectOf.
+            if (shape)
+            {
+                const bil::Block& code = segment.Lifted.Code;
+                const std::optional<std::uint64_t> top = magnum::stateAtExit(code, lift::slots::FPUTop, shape->Top);
+                const std::optional<std::uint64_t> tags = magnum::stateAtExit(code, lift::slots::FPUTags, shape->Tags);
+                std::vector<std::pair<Address, Address>> read;
+                const std::optional<std::int32_t> effect = operations.back().Code == bil::Opcode::Call ? stackEffectOf(static_cast<Address>(operations.back().Immediate), read) : std::nullopt;
+                shape.reset();
+                if (top && tags && effect && *effect >= -8 && *effect <= 8)
+                {
+                    auto at = static_cast<std::uint32_t>(*top);
+                    auto held = static_cast<std::uint32_t>(*tags);
+                    for (std::int32_t i = 0; i < *effect; i++)
+                    {
+                        at = (at - 1) & 7;
+                        held |= 1u << at;
+                    }
+                    for (std::int32_t i = 0; i < -*effect; i++)
+                    {
+                        held &= ~(1u << at);
+                        at = (at + 1) & 7;
+                    }
+                    shape = StackShape{ .Top = at, .Tags = static_cast<std::uint8_t>(held) };
+                    segment.Lifted.Decided.insert(segment.Lifted.Decided.end(), read.begin(), read.end());
+                }
+            }
         }
         const std::span<const DecodedInstruction> instructions = std::span(decoded).first(segments.back().First + segments.back().Count);
 
@@ -2393,7 +2418,7 @@ namespace bjit
         }
         if (!assumed.empty())
         {
-            if (const std::optional<std::string> problem = emitAssumptionCheck(assembler, assumed, flagsLive, mismatch))
+            if (const std::optional<std::string> problem = emitAssumptionCheck(assembler, assumed, mismatch))
             {
                 return fail(ErrorCode::Unsupported, std::format("cannot check what the block at {:#x} assumes: {}", entry, *problem));
             }
@@ -2404,8 +2429,9 @@ namespace bjit
         // flags before it reads them, the return's check may change them. One that goes on
         // in the translation has them as its code there does.
         std::vector<std::pair<Address, Address>> decided;
-        for (const Segment& segment : segments)
+        for (std::size_t index = 0; index < segments.size(); index++)
         {
+            const Segment& segment = segments[index];
             decided.insert(decided.end(), segment.Lifted.Decided.begin(), segment.Lifted.Decided.end());
             bool returnFlagsDead = false;
             if (segment.Continuation)

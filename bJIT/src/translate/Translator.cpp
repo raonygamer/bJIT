@@ -406,6 +406,166 @@ namespace bjit
         return m_Unassumed.insert(entry).second;
     }
 
+    std::optional<std::int32_t> Translator::stackEffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const
+    {
+        bool bounded = false;
+        return followStackEffect(entry, 0, bounded, read);
+    }
+
+    std::optional<std::uint64_t> Translator::hashOf(std::span<const std::pair<Address, Address>> ranges) const noexcept
+    {
+        std::uint64_t hash = 0xCBF29CE484222325;
+        for (const auto& [first, end] : ranges)
+        {
+            if (m_Mapping.readableBytes(first) < end - first)
+            {
+                return std::nullopt;
+            }
+            for (Address at = first; at < end; at++)
+            {
+                hash = (hash ^ load<std::uint8_t>(at)) * 0x100000001B3;
+            }
+        }
+        return hash;
+    }
+
+    std::optional<std::int32_t> Translator::followStackEffect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const
+    {
+        // Bound functions are the host's, which leave the x87 alone.
+        if (m_Bindings.contains(entry))
+        {
+            return 0;
+        }
+        {
+            const std::scoped_lock locked(m_StackEffectLock);
+            if (const auto found = m_StackEffect.find(entry); found != m_StackEffect.end() && hashOf(found->second.Read) == std::optional(found->second.Hash))
+            {
+                read.insert(read.end(), found->second.Read.begin(), found->second.Read.end());
+                return found->second.Count;
+            }
+        }
+        // Calls followed deep, and blocks followed in one function, at most.
+        constexpr std::uint32_t MaxDepth = 4;
+        constexpr std::uint32_t MaxBlocks = 256;
+        std::vector<std::pair<Address, Address>> ranges;
+        const auto found = [&]() -> std::optional<std::int32_t>
+        {
+            if (depth == MaxDepth)
+            {
+                bounded = true;
+                return std::nullopt;
+            }
+            struct Pending
+            {
+                Address At;
+                std::int32_t Count;
+            };
+            std::vector<Pending> pending{ { .At = entry, .Count = 0 } };
+            std::unordered_map<Address, std::int32_t> seen;
+            std::optional<std::int32_t> returned;
+            std::vector<DecodedInstruction> decoded;
+            bil::Block block{ .Layout = &lift::guestLayout(), .Start = 0, .Operations = {} };
+            while (!pending.empty())
+            {
+                const Pending next = pending.back();
+                pending.pop_back();
+                if (const auto [at, inserted] = seen.emplace(next.At, next.Count); !inserted)
+                {
+                    // Reached with another count: what follows has none.
+                    if (at->second != next.Count)
+                    {
+                        return std::nullopt;
+                    }
+                    continue;
+                }
+                if (seen.size() > MaxBlocks || m_Bindings.contains(next.At) || m_Mapping.readableBytes(next.At) == 0)
+                {
+                    return std::nullopt;
+                }
+                static_cast<void>(decode(next.At, decoded));
+                if (decoded.empty())
+                {
+                    return std::nullopt;
+                }
+                block.Start = next.At;
+                block.Operations.clear();
+                lift::Lifter lifter(block);
+                const std::uint32_t lifted = lifter.lift(decoded);
+                if (lifted == 0)
+                {
+                    return std::nullopt;
+                }
+                ranges.emplace_back(next.At, decoded[lifted - 1].next());
+                std::int32_t count = next.Count;
+                for (const bil::Operation& operation : block.Operations)
+                {
+                    switch (operation.Code)
+                    {
+                    case bil::Opcode::PushState:
+                        count++;
+                        break;
+                    case bil::Opcode::PopState:
+                        count -= static_cast<std::int32_t>(operation.Auxiliary);
+                        break;
+                    case bil::Opcode::HoldState:
+                        return std::nullopt;
+                    case bil::Opcode::SetState:
+                        // The top or the tags changed other than by a push or a pop.
+                        if (operation.Immediate == lift::slots::FPUTop || operation.Immediate == lift::slots::FPUTags)
+                        {
+                            return std::nullopt;
+                        }
+                        break;
+                    case bil::Opcode::ExitIf:
+                    case bil::Opcode::Jump:
+                    case bil::Opcode::Exit:
+                        pending.push_back({ .At = static_cast<Address>(operation.Immediate), .Count = count });
+                        break;
+                    case bil::Opcode::Branch:
+                        pending.push_back({ .At = static_cast<Address>(operation.Immediate), .Count = count });
+                        pending.push_back({ .At = operation.Auxiliary, .Count = count });
+                        break;
+                    case bil::Opcode::Call: {
+                        const auto called = static_cast<Address>(operation.Immediate);
+                        const std::optional<std::int32_t> effect = called == operation.Auxiliary ? std::optional<std::int32_t>(0) : followStackEffect(called, depth + 1, bounded, ranges);
+                        if (!effect)
+                        {
+                            return std::nullopt;
+                        }
+                        pending.push_back({ .At = operation.Auxiliary, .Count = count + *effect });
+                        break;
+                    }
+                    case bil::Opcode::Return:
+                        if (returned && *returned != count)
+                        {
+                            return std::nullopt;
+                        }
+                        returned = count;
+                        break;
+                    case bil::Opcode::Indirect:
+                    case bil::Opcode::CallIndirect:
+                        return std::nullopt;
+                    default:
+                        // A stop ends the way: it returns no count.
+                        break;
+                    }
+                }
+            }
+            return returned;
+        }();
+        read.insert(read.end(), ranges.begin(), ranges.end());
+        // What the bound on calls cut short may be known from a call less deep.
+        if (!bounded)
+        {
+            const std::scoped_lock locked(m_StackEffectLock);
+            if (const std::optional<std::uint64_t> hash = hashOf(ranges))
+            {
+                m_StackEffect.insert_or_assign(entry, StackEffect{ .Count = found, .Read = ranges, .Hash = *hash });
+            }
+        }
+        return found;
+    }
+
     Result<std::optional<TranslatedBlock>> Translator::lift(Address entry, bool bypass, bil::Block* kept) const
     {
         if (m_Mapping.readableBytes(entry) == 0)

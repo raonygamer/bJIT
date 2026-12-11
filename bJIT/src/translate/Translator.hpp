@@ -22,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -108,6 +109,17 @@ namespace bjit
 
         // That lower assumes no stack shape at entry from now on. Whether it did until now.
         bool unassume(Address entry) const;
+
+        // How many values more the function at entry leaves on the x87 stack where it
+        // returns than it was called with: one where it returns a float there, less one
+        // where it takes one off, as the C runtime's conversion to an integer does; none
+        // where that is not known. Its blocks are followed, lifted, from entry to every
+        // return, through its branches and the functions it calls, up to a bound: the
+        // same count everywhere, or not known. Adds to read the guest bytes it was
+        // decided by, each from the first to past the last, for a translation that counts
+        // on it to be invalidated with them. Kept for each function while those bytes
+        // stay as they were.
+        std::optional<std::int32_t> stackEffectOf(Address entry, std::vector<std::pair<Address, Address>>& read) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
@@ -278,8 +290,27 @@ namespace bjit
         ZydisFormatter m_Formatter{};
         std::atomic<bool> m_RecordSpans = false;
         std::atomic<TranslationDump*> m_Dump = nullptr;
+
+        // What stackEffectOf finds of a function, and the bytes it was decided by, with
+        // their hash where it was found.
+        struct StackEffect
+        {
+            std::optional<std::int32_t> Count;
+            std::vector<std::pair<Address, Address>> Read;
+            std::uint64_t Hash = 0;
+        };
+
+        // stackEffectOf, followed calls deep; bounded set where the bound on calls cut it
+        // short.
+        std::optional<std::int32_t> followStackEffect(Address entry, std::uint32_t depth, bool& bounded, std::vector<std::pair<Address, Address>>& read) const;
+        // The FNV-1a hash of the guest's bytes in ranges; none where one is not readable.
+        std::optional<std::uint64_t> hashOf(std::span<const std::pair<Address, Address>> ranges) const noexcept;
+
         // The entries whose translations assume no stack shape: see unassume.
         mutable std::mutex m_UnassumedLock;
         mutable std::unordered_set<Address> m_Unassumed;
+        // What stackEffectOf found of each function.
+        mutable std::mutex m_StackEffectLock;
+        mutable std::unordered_map<Address, StackEffect> m_StackEffect;
     };
 }
