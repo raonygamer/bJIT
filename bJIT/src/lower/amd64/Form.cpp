@@ -4214,13 +4214,16 @@ namespace bjit::lower::amd64
         // flags, to one of the same kind that nothing else reads, of 8, 16 or 32 bits, as
         // the guest's ADC and SBB are: the operands of that one, First and Second, and the
         // flags, Flags. Held where Second is a constant the instruction holds as its
-        // immediate. First is NoOperation of any other operation.
+        // immediate. Or of CF to any other value, First, as ADC and SBB of zero are where
+        // the addition or the subtraction of zero is simplified away: Zero, Second
+        // NoOperation and Held. First is NoOperation of any other operation.
         struct Carried
         {
             std::uint32_t First = NoOperation;
             std::uint32_t Second = NoOperation;
             std::uint32_t Flags = NoOperation;
             bool Held = false;
+            bool Zero = false;
         };
 
         Carried carriedOf(const CoverSource& source, std::uint32_t index)
@@ -4236,7 +4239,7 @@ namespace bjit::lower::amd64
             const std::uint32_t extended = operation.Operands[1];
             const bil::Operation& first = operations[inner];
             const bil::Operation& extension = operations[extended];
-            if (first.Code != operation.Code || first.DataType != type || extension.Code != bil::Opcode::ZeroExtend || !readOnlyBy(source.Code, inner, index) || !readOnlyBy(source.Code, extended, index))
+            if (extension.Code != bil::Opcode::ZeroExtend || !readOnlyBy(source.Code, extended, index))
             {
                 return {};
             }
@@ -4246,7 +4249,11 @@ namespace bjit::lower::amd64
             {
                 return {};
             }
-            return { .First = first.Operands[0], .Second = first.Operands[1], .Flags = bit.Operands[0], .Held = immediateAt(source, inner, 1, bil::bitWidth(type)).has_value() };
+            if (first.Code != operation.Code || first.DataType != type || !readOnlyBy(source.Code, inner, index))
+            {
+                return { .First = inner, .Second = NoOperation, .Flags = bit.Operands[0], .Held = true, .Zero = true };
+            }
+            return { .First = first.Operands[0], .Second = first.Operands[1], .Flags = bit.Operands[0], .Held = immediateAt(source, inner, 1, bil::bitWidth(type)).has_value(), .Zero = false };
         }
 
         bool carries(const CoverSource& source, std::uint32_t index)
@@ -4276,7 +4283,7 @@ namespace bjit::lower::amd64
             for (std::uint32_t later = index + 1; target.Fuses && later < count && later - index <= FusionReach; later++)
             {
                 const bil::Operation& operation = source.Code.Operations[later];
-                if (operation.Code == bil::Opcode::FlagsOf && bil::kindOf(operation.Auxiliary) == kind && bil::widthOf(operation.Auxiliary) == source.Code.Operations[index].DataType && operation.Operands[0] == carried.First && operation.Operands[1] == carried.Second && operation.Operands[2] == carried.Flags && target.RegisterOf[later] == NoRegister)
+                if (operation.Code == bil::Opcode::FlagsOf && bil::kindOf(operation.Auxiliary) == kind && bil::widthOf(operation.Auxiliary) == source.Code.Operations[index].DataType && operation.Operands[0] == carried.First && (carried.Zero ? isZero(source, operation.Operands[1]) : operation.Operands[1] == carried.Second) && operation.Operands[2] == carried.Flags && target.RegisterOf[later] == NoRegister)
                 {
                     return later;
                 }
@@ -4296,7 +4303,11 @@ namespace bjit::lower::amd64
             const auto width = static_cast<std::uint8_t>(bil::bitWidth(operation.DataType));
             const std::uint32_t result = define(source, index, target);
             target.Out.copy(virtualOperand(result, Access::Write), virtualOperand(target.RegisterOf[carried.First], Access::Read), index);
-            const Operand second = carried.Held ? immediateOperand(*immediateAt(source, operation.Operands[0], 1, width)) : virtualOperand(target.RegisterOf[carried.Second], Access::Read);
+            Operand second = immediateOperand(0);
+            if (!carried.Zero)
+            {
+                second = carried.Held ? immediateOperand(*immediateAt(source, operation.Operands[0], 1, width)) : virtualOperand(target.RegisterOf[carried.Second], Access::Read);
+            }
             const std::uint32_t later = carriedFlags(source, index, carried, Instruction == Code::AddCarry ? bil::FlagsKind::AddWithCarry : bil::FlagsKind::SubWithBorrow, target);
             std::uint32_t flags = NoRegister;
             if (later != NoOperation)

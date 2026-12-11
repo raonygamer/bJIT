@@ -358,6 +358,33 @@ namespace bjit::magnum
             return constantOf(block, operation.Operands[0]) != 0 ? operation.Operands[1] : operation.Operands[2];
         }
 
+        // The operand an integer operation of a constant that changes nothing leaves:
+        // x of add(x, 0), add(0, x), sub(x, 0), or(x, 0), xor(x, 0), a shift of x by 0,
+        // and and(x, c) of a c with every bit of the type; Unchanged where it is none.
+        std::uint32_t identity(const bil::Block& block, std::uint32_t at)
+        {
+            const Operation& operation = block.Operations[at];
+            if (!bil::isIn(operation.DataType, bil::IntegerTypeMask) || bil::operandCount(operation) != 2)
+            {
+                return Unchanged;
+            }
+            const std::uint32_t width = widthOf(operation);
+            const std::uint64_t whole = width >= 64 ? ~std::uint64_t{ 0 } : (std::uint64_t{ 1 } << width) - 1;
+            const auto is = [&](std::uint32_t value, std::uint64_t wanted)
+            {
+                return isConstant(block, value) && (constantOf(block, value) & whole) == wanted;
+            };
+            if (operation.Code == Opcode::Add && is(operation.Operands[0], 0))
+            {
+                return operation.Operands[1];
+            }
+            if (operation.Code == Opcode::And)
+            {
+                return is(operation.Operands[1], whole) ? operation.Operands[0] : Unchanged;
+            }
+            return is(operation.Operands[1], 0) ? operation.Operands[0] : Unchanged;
+        }
+
         // sub(0, zext(b)) of an i1 b: sext(b), all ones where b is set, rewritten in place;
         // i386's SBB of a register from itself is sub(sub(x, x), zext(CF)), whose sub(x, x)
         // is zero too where it stays, which the SBB's flags describe. Of a value a flag's
@@ -388,6 +415,10 @@ namespace bjit::magnum
             {
                 operation = { .Code = Opcode::Const, .DataType = operation.DataType, .Operands = {}, .Immediate = 0, .Auxiliary = 0, .Source = operation.Source };
                 return Unchanged;
+            }
+            if (const std::uint32_t same = identity(block, at); same != Unchanged)
+            {
+                return same;
             }
             return borrow(block, at);
         }
@@ -431,6 +462,10 @@ namespace bjit::magnum
         std::uint32_t disjunction(bil::Block& block, std::uint32_t at)
         {
             const Operation& operation = block.Operations[at];
+            if (const std::uint32_t same = identity(block, at); same != Unchanged)
+            {
+                return same;
+            }
             if (operation.Operands[0] == operation.Operands[1])
             {
                 return operation.Operands[0];
@@ -443,6 +478,12 @@ namespace bjit::magnum
                 }
             }
             return Unchanged;
+        }
+
+        // As identity, of a rule.
+        std::uint32_t unchanging(bil::Block& block, std::uint32_t at)
+        {
+            return identity(block, at);
         }
 
         // and(or(x, m), not m): and(x, not m), as an x87 pop clears the tag its push set.
@@ -466,6 +507,10 @@ namespace bjit::magnum
             if (operation.Operands[0] == operation.Operands[1])
             {
                 return operation.Operands[0];
+            }
+            if (const std::uint32_t same = identity(block, at); same != Unchanged)
+            {
+                return same;
             }
             return mask(block, at);
         }
@@ -614,6 +659,11 @@ namespace bjit::magnum
             { Opcode::SignExtend, extend, true },
             { Opcode::And, conjunction, false },
             { Opcode::Or, disjunction, false },
+            { Opcode::Add, unchanging, false },
+            { Opcode::Xor, unchanging, false },
+            { Opcode::ShiftLeft, unchanging, false },
+            { Opcode::ShiftRight, unchanging, false },
+            { Opcode::ShiftRightArithmetic, unchanging, false },
             { Opcode::Sub, difference, false },
             { Opcode::Sub, borrow, true },
             { Opcode::UnpackF80, unpack, true },

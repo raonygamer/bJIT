@@ -185,6 +185,20 @@ namespace bjit::tests
                 a.clc();
                 a.sbb(x86::dx, x86::cx);
             }, { { 0, 0, 0x8000, 0xFFFF }, 0x885, AllFlags, 0 });
+            // SBB and ADC of zero: the subtraction or the addition of zero simplified
+            // away, CF of the flags of values the block cannot know.
+            expect("neg eax; sbb edx, 0", { 1, 0, 0, 5 }, 0, [](A& a)
+            {
+                newBlock(a);
+                a.neg(x86::eax);
+                a.sbb(x86::edx, 0);
+            }, { { 0xFFFFFFFF, 0, 0, 4 }, 0, AllFlags, 0 });
+            expect("cmp eax, ebx; adc ecx, 0", { 1, 2, 0xFFFFFFFF, 0 }, 0, [](A& a)
+            {
+                newBlock(a);
+                a.cmp(x86::eax, x86::ebx);
+                a.adc(x86::ecx, 0);
+            }, { { 1, 2, 0, 0 }, 0x55, AllFlags, 0 });
             expect("sub eax, ecx", { 0x80000000, 0, 1, 0 }, 0, [](A& a)
             {
                 a.sub(x86::eax, x86::ecx);
