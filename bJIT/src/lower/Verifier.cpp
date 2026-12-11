@@ -12,7 +12,42 @@ namespace bjit::lower
 {
     namespace
     {
-        using Problem = std::optional<std::string>;
+        // Why the rule last found broken on the thread is: kept here, so that a check
+        // that finds none returns a flag alone, in a register.
+        std::string& reason()
+        {
+            thread_local std::string s_Reason;
+            return s_Reason;
+        }
+
+        // A rule a check finds broken, if it finds one, said in reason.
+        class Problem
+        {
+        public:
+            Problem(std::nullopt_t) noexcept
+            {
+            }
+
+            Problem(std::string text) :
+                m_Found(true)
+            {
+                reason() = std::move(text);
+            }
+
+            Problem(const char* text) :
+                m_Found(true)
+            {
+                reason() = text;
+            }
+
+            explicit operator bool() const noexcept
+            {
+                return m_Found;
+            }
+
+        private:
+            bool m_Found = false;
+        };
 
         // A host instruction's name, as nameOf gives it, made only where a problem is
         // written of it.
@@ -311,6 +346,24 @@ namespace bjit::lower
         // spill slot is what the instruction takes it as, see checkHost.
         constexpr std::array<OperandKinds, OperandKindCount> OperandKindTable = { 0, RegisterKind, RegisterKind, MemoryKind, ImmediateKind, 0, LabelKind };
 
+        // Whether an instruction may be of the bits: an integer's, an f80's, or a vector
+        // register's.
+        constexpr bool isWidth(std::uint8_t width) noexcept
+        {
+            switch (width)
+            {
+            case 8:
+            case 16:
+            case 32:
+            case 64:
+            case 80:
+            case 128:
+                return true;
+            default:
+                return false;
+            }
+        }
+
         // The bits an instruction is of: those of its operands, none where it has only
         // labels.
         Problem checkWidth(const Instruction& instruction, const InstructionName& name)
@@ -323,9 +376,7 @@ namespace bjit::lower
             {
                 return instruction.Width == 0 ? std::nullopt : Problem(std::format("{} is of {} bits, and has nothing of bits", name, instruction.Width));
             }
-            // An integer's, an f80's, or a vector register's.
-            constexpr std::array<std::uint8_t, 6> WidthTable = { 8, 16, 32, 64, 80, 128 };
-            if (std::ranges::find(WidthTable, instruction.Width) == WidthTable.end())
+            if (!isWidth(instruction.Width))
             {
                 return std::format("{} is of {} bits", name, instruction.Width);
             }
@@ -420,9 +471,14 @@ namespace bjit::lower
             }
             bool addressed = false;
             bool guarded = false;
+            // Whether an operand is the host's x87 stack as one, and whether one is a label.
+            bool stacked = false;
+            bool labelled = false;
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
+                stacked = stacked || (operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack);
+                labelled = labelled || operand.Kind == OperandKind::Label;
                 if (operand.Kind == OperandKind::Memory && operand.Memory.Guest)
                 {
                     guarded = true;
@@ -518,19 +574,11 @@ namespace bjit::lower
             }
             // One of the host's stack as one is of the guest's entries, which are where
             // it numbers them only with none of the block's own values above them.
-            const auto isStack = [](const Operand& operand)
-            {
-                return operand.Kind == OperandKind::Host && operand.Host.Class == RegisterClass::FloatStack;
-            };
-            if (progress.Depth != 0 && std::any_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isStack))
+            if (progress.Depth != 0 && stacked)
             {
                 return std::format("{} is of the guest's entries, with {} values of the block's on the x87 stack", name, progress.Depth);
             }
-            const auto isLabel = [](const Operand& operand)
-            {
-                return operand.Kind == OperandKind::Label;
-            };
-            const bool leaves = instruction.Landing != NoLabel || std::any_of(instruction.Operands.begin(), instruction.Operands.begin() + instruction.OperandCount, isLabel);
+            const bool leaves = instruction.Landing != NoLabel || labelled;
             if (leaves && progress.Depth != 0)
             {
                 return std::format("{} may go on elsewhere, with {} values on the x87 stack", name, progress.Depth);
@@ -572,9 +620,6 @@ namespace bjit::lower
             }
             return std::nullopt;
         }
-
-        // In InstructionKind's order.
-        constexpr std::array<Problem (*)(const Block&, const Host&, std::uint32_t, const Progress&), InstructionKindCount> KindTable = { &checkCopy, &checkMarker, &checkCall, &checkExit, &checkHost, &checkLabel };
 
         // What the verifier has seen once past an instruction that holds, before the
         // registers it writes are counted as written. A copy leaves the flags as a host
@@ -631,6 +676,10 @@ namespace bjit::lower
             const bool leaves = writesFlags(known.Flags);
             progress.FlagsHeld = progress.FlagsHeld || leaves;
             progress.Standing = leaves ? instruction.FlagsWritten : progress.Standing;
+            if (instruction.Landing != NoLabel)
+            {
+                meet(progress, instruction.Landing);
+            }
             // One that writes the target leaves it there; no other writes it.
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
@@ -639,17 +688,10 @@ namespace bjit::lower
                 {
                     progress.TargetHeld = true;
                 }
-            }
-            if (instruction.Landing != NoLabel)
-            {
-                meet(progress, instruction.Landing);
-            }
-            for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
-            {
-                if (instruction.Operands[i].Kind == OperandKind::Label)
+                else if (operand.Kind == OperandKind::Label)
                 {
-                    meet(progress, instruction.Operands[i].Label);
-                    meetFlags(progress.FlagsReaching[instruction.Operands[i].Label], { .Held = progress.FlagsHeld, .Standing = progress.Standing });
+                    meet(progress, operand.Label);
+                    meetFlags(progress.FlagsReaching[operand.Label], { .Held = progress.FlagsHeld, .Standing = progress.Standing });
                 }
             }
             // A flags register is left where its instruction goes on: not at the landing
@@ -680,8 +722,57 @@ namespace bjit::lower
             progress.TargetHeld = false;
         }
 
-        // In InstructionKind's order.
-        constexpr std::array<void (*)(const Block&, const Host&, std::uint32_t, Progress&), InstructionKindCount> AdvanceTable = { &advanceCopy, &advanceMarker, &advanceOwn, &advanceOwn, &advanceHost, &advanceLabel };
+        // Checks an instruction of a known kind by its kind, and where it holds, takes the
+        // progress past it.
+        Problem step(const Block& block, const Host& host, std::uint32_t index, Progress& progress)
+        {
+            switch (block.Instructions[index].Kind)
+            {
+            case InstructionKind::Copy:
+                if (Problem problem = checkCopy(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceCopy(block, host, index, progress);
+                break;
+            case InstructionKind::Marker:
+                if (Problem problem = checkMarker(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceMarker(block, host, index, progress);
+                break;
+            case InstructionKind::Call:
+                if (Problem problem = checkCall(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceOwn(block, host, index, progress);
+                break;
+            case InstructionKind::Exit:
+                if (Problem problem = checkExit(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceOwn(block, host, index, progress);
+                break;
+            case InstructionKind::Host:
+                if (Problem problem = checkHost(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceHost(block, host, index, progress);
+                break;
+            case InstructionKind::Label:
+                if (Problem problem = checkLabel(block, host, index, progress))
+                {
+                    return problem;
+                }
+                advanceLabel(block, host, index, progress);
+                break;
+            }
+            return std::nullopt;
+        }
 
         // The operands every kind's must be: of a kind, virtual registers that exist and are
         // read only once written, and spill slots only once placed, with no virtual
@@ -773,8 +864,7 @@ namespace bjit::lower
         for (std::uint32_t index = 0; index < block.Instructions.size(); index++)
         {
             const Instruction& instruction = block.Instructions[index];
-            const auto kind = static_cast<std::size_t>(instruction.Kind);
-            if (kind >= KindTable.size())
+            if (static_cast<std::size_t>(instruction.Kind) >= InstructionKindCount)
             {
                 return std::unexpected(Violation{ .Instruction = index, .Reason = "its kind is unknown" });
             }
@@ -786,21 +876,26 @@ namespace bjit::lower
             // Only the host's instructions and copies are between two of its x87 stack's,
             // and markers nothing may run at. A copy of the stack itself is none of
             // those: the guest's takes its place, or is taken from it.
-            const bool passed = instruction.Kind == InstructionKind::Marker && instruction.Detail < block.Markers.size() && !block.Markers[instruction.Detail].Hooked && !block.Markers[instruction.Detail].Watched;
-            const bool own = instruction.Kind == InstructionKind::Host || (instruction.Kind == InstructionKind::Copy && !movesStack(instruction));
-            if (!problem && progress.Depth != 0 && !own && !passed)
+            const auto passed = [&]()
+            {
+                return instruction.Kind == InstructionKind::Marker && instruction.Detail < block.Markers.size() && !block.Markers[instruction.Detail].Hooked && !block.Markers[instruction.Detail].Watched;
+            };
+            const auto own = [&]()
+            {
+                return instruction.Kind == InstructionKind::Host || (instruction.Kind == InstructionKind::Copy && !movesStack(instruction));
+            };
+            if (!problem && progress.Depth != 0 && !own() && !passed())
             {
                 problem = std::format("{} values are on the x87 stack where the block may be left, or code that is not its own runs", progress.Depth);
             }
             if (!problem)
             {
-                problem = KindTable[kind](block, host, index, progress);
+                problem = step(block, host, index, progress);
             }
             if (problem)
             {
-                return std::unexpected(Violation{ .Instruction = index, .Reason = std::move(*problem) });
+                return std::unexpected(Violation{ .Instruction = index, .Reason = std::move(reason()) });
             }
-            AdvanceTable[kind](block, host, index, progress);
             for (std::uint32_t i = 0; i < instruction.OperandCount; i++)
             {
                 const Operand& operand = instruction.Operands[i];
