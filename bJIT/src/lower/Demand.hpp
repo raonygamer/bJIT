@@ -91,15 +91,23 @@ namespace bjit::lower
         // subtraction or the logical operation whose value it stores, of a load from the
         // same address, and which of that operation's operands is the other than the load.
         // Its instruction is on the memory itself; the load and the operation are folded.
-        // Operation is NoFold where there is none.
+        // Operation is NoFold where there is none. Flags is the flagsof of the guest's
+        // flags the instruction leaves, where they are read: of its kind, over the
+        // operation's operands or of its value, or an increment's or a decrement's, inc's
+        // or dec's, which keep CF of the flags before. The flagsof is folded too, and the
+        // instruction made where it is, UpdateAt: after all it reads. NoFold where none.
         struct Update
         {
             std::uint32_t Operation = UINT32_MAX;
             std::uint8_t Other = 0;
+            std::uint32_t Flags = UINT32_MAX;
         };
 
         // For each operation: the update its form takes, where it takes one.
         std::vector<Update> Updates;
+        // For each operation: the store whose update's instruction is made where it is,
+        // that update's flagsof. NoFold of the others.
+        std::vector<std::uint32_t> UpdateAt;
         // Whether the markers' plan has a store mark a span that its operation cannot:
         // the plan does not stand, and the translation is to be lowered without it.
         bool Unplanned = false;
@@ -119,6 +127,7 @@ namespace bjit::lower
     // folded; else none is, the plain version. With absolute, a constant address below
     // 2 GB is the access's alone; else it is a register's, the plain version. With
     // updates, as well as addresses, a store whose form takes an update takes one,
-    // Demand::Updates; else none does, the plain version.
-    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false);
+    // Demand::Updates; else none does, the plain version. With fused too, one whose flags
+    // are read; else only one whose flags nothing reads.
+    Demand demand(const CoverSource& source, std::span<const Form* const> chosen, bool plain, bool immediates, bool addresses = false, bool marks = false, bool indexed = false, bool absolute = false, bool updates = false, bool fused = false);
 }

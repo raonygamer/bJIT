@@ -124,9 +124,9 @@ namespace bjit::lower
         m_Block.Instructions.back().FlagsRead = flags;
     }
 
-    void Builder::passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation)
+    void Builder::passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation, std::uint32_t landing)
     {
-        host(code, width, operands, operation);
+        host(code, width, operands, operation, landing);
         m_Block.Instructions.back().FlagsRead = read;
         m_Block.Instructions.back().FlagsWritten = written;
     }

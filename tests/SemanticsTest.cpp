@@ -221,6 +221,34 @@ namespace bjit::tests
                 a.and_(x86::byte_ptr(Buffer + 3), 0x0F);
                 a.add(x86::eax, x86::ecx);
             }, { { 0x23, 0xF000, 0x22, 0xF }, 0, AllFlags, 0x0001D200 });
+            // On memory, their flags read: those of the instruction there, CF kept by DEC
+            // and INC.
+            expect("stc; dec [m]", { 0, 0, 0, 0 }, 1, [](A& a)
+            {
+                a.stc();
+                a.dec(x86::dword_ptr(Buffer));
+            }, { { 0, 0, 0, 0 }, 0x45, AllFlags, 0 });
+            expect("clc; inc byte [m]", { 0, 0, 0, 0 }, 0x7F, [](A& a)
+            {
+                a.clc();
+                a.inc(x86::byte_ptr(Buffer));
+            }, { { 0, 0, 0, 0 }, 0x880, AllFlags, 0x80 });
+            expect("or word [m], cx", { 0, 0, 1, 0 }, 0x00018000, [](A& a)
+            {
+                a.or_(x86::word_ptr(Buffer), x86::cx);
+            }, { { 0, 0, 1, 0 }, 0x80, AllFlags, 0x00018001 });
+            expect("sub [m], ecx", { 0, 0, 7, 0 }, 5, [](A& a)
+            {
+                a.sub(x86::dword_ptr(Buffer), x86::ecx);
+            }, { { 0, 0, 7, 0 }, 0x81, AllFlags, 0xFFFFFFFE });
+            expect("dec [m]; jnz", { 0, 0, 0, 0 }, 3, [](A& a)
+            {
+                asmjit::Label again = a.new_label();
+                a.bind(again);
+                a.inc(x86::eax);
+                a.dec(x86::dword_ptr(Buffer));
+                a.jnz(again);
+            }, { { 3, 0, 0, 0 }, 0x44, Zero | 0x04, 0 });
             expect("stc; or ax, cx", { 0x8000, 0, 0x0001, 0 }, 0, [](A& a)
             {
                 a.stc();

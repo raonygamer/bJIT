@@ -577,7 +577,7 @@ namespace bjit::lower
                 return std::unexpected(Failure{ .Stage = "cover", .Operation = index, .Form = {}, .Reason = "no form takes the operation" });
             }
         }
-        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses, marks, indexed, absolute, updates);
+        const Demand wanted = demand(source, chosen, !demanded, immediates, addresses, marks, indexed, absolute, updates, fused);
         if (wanted.Unplanned)
         {
             return std::unexpected(Failure{ .Stage = UnplannedMarks, .Operation = NoOperation, .Form = {}, .Reason = "a store cannot mark the span planned for it" });
@@ -643,6 +643,19 @@ namespace bjit::lower
             }
             // Before the terminator, every instruction left: nothing follows it.
             mark(index + 1 == count ? UINT32_MAX : source.Code.Operations[index].Source);
+            // A flagsof an update's instruction leaves: that instruction, its store's, here,
+            // where all it reads is; it accesses the guest's memory. Its store has none
+            // where it is.
+            if (const std::uint32_t updated = wanted.UpdateAt[index]; updated != Demand::NoFold)
+            {
+                writeDeferred(source, target, index);
+                chosen[updated]->Expand(source, updated, target);
+                continue;
+            }
+            if (wanted.Updates[index].Flags != Demand::NoFold)
+            {
+                continue;
+            }
             // What an access folds into its address has no instruction of its own.
             if (wanted.Folded[index])
             {

@@ -841,7 +841,8 @@ namespace bjit::lower::amd64
         // after the store, so that whoever sees a mark sees what was written. A fault
         // leaves by the block's landing, with nothing marked. Where Demand folds an update
         // in, its operation's instruction on that memory in place of the mov, which reads
-        // it first, and so faults where the load would.
+        // it first, and so faults where the load would; where the flags it leaves are read,
+        // Cover makes it where their flagsof is.
         void expandStore(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
             const bil::Operation& operation = source.Code.Operations[index];
@@ -849,7 +850,26 @@ namespace bjit::lower::amd64
             const unsigned size = width / 8;
             const Memory memory = accessedMemory(source, index, static_cast<std::uint8_t>(size), target);
             const Demand::Update update = index < target.Wanted.Updates.size() ? target.Wanted.Updates[index] : Demand::Update{};
-            if (update.Operation != Demand::NoFold)
+            if (update.Operation != Demand::NoFold && update.Flags != Demand::NoFold)
+            {
+                // The flagsof's register is the flags it leaves; an inc's or a dec's passes CF
+                // of the flags before.
+                const bil::Operation& flagsof = source.Code.Operations[update.Flags];
+                const bil::FlagsKind kind = bil::kindOf(flagsof.Auxiliary);
+                const std::uint32_t flags = target.Out.add(bil::Type::Flags);
+                target.RegisterOf[update.Flags] = flags;
+                if (kind == bil::FlagsKind::Increment || kind == bil::FlagsKind::Decrement)
+                {
+                    const Code instruction = kind == bil::FlagsKind::Increment ? Code::Increment : Code::Decrement;
+                    target.Out.passing(target.RegisterOf[flagsof.Operands[1]], flags, codeOf(instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::ReadWrite) }, index, landingOf(target));
+                }
+                else
+                {
+                    const Code instruction = updateCode(source.Code.Operations[update.Operation].Code);
+                    target.Out.leaving(flags, codeOf(instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::ReadWrite), readOf(source, update.Operation, update.Other, width, target) }, index, landingOf(target));
+                }
+            }
+            else if (update.Operation != Demand::NoFold)
             {
                 const Code instruction = updateCode(source.Code.Operations[update.Operation].Code);
                 target.Out.host(codeOf(instruction), static_cast<std::uint8_t>(width), { memoryOperand(memory, Access::ReadWrite), readOf(source, update.Operation, update.Other, width, target) }, index, landingOf(target));

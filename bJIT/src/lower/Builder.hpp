@@ -58,8 +58,9 @@ namespace bjit::lower
         void needing(std::uint32_t flags, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
 
         // One that needs the flags to be the flags register read where it runs, keeps some
-        // of them, and leaves them as written from here.
-        void passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation);
+        // of them, and leaves them as written from here. One that accesses the guest's
+        // memory names its landing, as host's do.
+        void passing(std::uint32_t read, std::uint32_t written, std::uint16_t code, std::uint8_t width, std::initializer_list<Operand> operands, std::uint32_t operation = NoOperation, std::uint32_t landing = NoLabel);
 
         // The general register value holds what the flags register says by condition.
         void truth(std::uint32_t flags, std::uint8_t condition, std::uint32_t value);
