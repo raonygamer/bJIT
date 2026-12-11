@@ -29,9 +29,15 @@ namespace bjit
         }
     }
 
-    const TranslatedBlock* CodeCache::find(Address entry) const
+    const TranslatedBlock* CodeCache::find(Address entry, std::uint8_t depth) const
     {
-        return m_Index.find(entry);
+        if (depth == 0)
+        {
+            return m_Index.find(entry);
+        }
+        std::shared_lock lock(m_Mutex);
+        const auto it = m_Blocks.find(keyOf(entry, false, depth));
+        return it != m_Blocks.end() ? it->second.get() : nullptr;
     }
 
     const TranslatedBlock* CodeCache::findBypass(Address entry) const
@@ -50,7 +56,10 @@ namespace bjit
         const TranslatedBlock& stored = *owned;
         m_Blocks[keyOf(stored)] = std::move(owned);
         publish(stored, watches);
-        indexOf(stored).insert(stored);
+        if (auto* index = indexOf(stored))
+        {
+            index->insert(stored);
+        }
         return { stored, true };
     }
 
@@ -67,7 +76,10 @@ namespace bjit
         // The old block stays known by its host code, for faults in threads still in it.
         m_Retired.push_back(std::exchange(it->second, std::move(owned)));
         publish(stored, watches);
-        indexOf(stored).replace(stored);
+        if (auto* index = indexOf(stored))
+        {
+            index->replace(stored);
+        }
         return &stored;
     }
 
@@ -208,9 +220,10 @@ namespace bjit
         if (found && access != block.Accesses.begin() && offset < std::prev(access)->End)
         {
             const std::uint32_t landing = std::prev(access)->Landing;
-            if (landing == ExitLanding || landing == ExitStatusLanding)
+            if (isExitLanding(landing))
             {
-                site.How = landing == ExitLanding ? FaultSite::Resume::Exit : FaultSite::Resume::ExitStatus;
+                site.How = exitLandingStatus(landing) ? FaultSite::Resume::ExitStatus : FaultSite::Resume::Exit;
+                site.Depth = exitLandingDepth(landing);
                 return site;
             }
             site.How = FaultSite::Resume::Landing;
@@ -249,7 +262,10 @@ namespace bjit
             overlaps = overlaps || (decidedFirst < end && decidedEnd > begin);
             if (overlaps)
             {
-                indexOf(*it->second).erase(it->second->Entry);
+                if (auto* index = indexOf(*it->second))
+                {
+                    index->erase(it->second->Entry);
+                }
                 removed.push_back(it->second.get());
                 m_Retired.push_back(std::move(it->second));
                 it = m_Blocks.erase(it);

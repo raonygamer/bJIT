@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bil/Interpreter.hpp"
+#include "execute/StackThunks.hpp"
 #include "support/AddressMap.hpp"
 
 #include <bjit/Memory.hpp>
@@ -58,10 +59,29 @@ namespace bjit
     // HostStart, and where the block goes on if it does: at Landing, with the fault the
     // thread's stop. See FaultHandler.
     // A GuardedAccess's Landing that is no code of the block's: the stubs' exit, which
-    // stores the guest's state from where a linked exit has it; and its entry that stores
-    // the status flags from the host's first.
-    inline constexpr std::uint32_t ExitLanding = UINT32_MAX;
-    inline constexpr std::uint32_t ExitStatusLanding = UINT32_MAX - 1;
+    // stores the guest's state from where a linked exit has it, or its entry that stores
+    // the status flags from the host's first, where status; either of depth, which stores
+    // as many of the guest's stack entries from the host's first, see StackThunks.
+    constexpr std::uint32_t exitLanding(bool status, std::uint8_t depth) noexcept
+    {
+        return UINT32_MAX - (std::uint32_t(depth) * 2 + std::uint32_t(status));
+    }
+
+    // Whether landing is one, and of what.
+    constexpr bool isExitLanding(std::uint32_t landing) noexcept
+    {
+        return landing > UINT32_MAX - StackThunkCount * 2;
+    }
+
+    constexpr bool exitLandingStatus(std::uint32_t landing) noexcept
+    {
+        return ((UINT32_MAX - landing) & 1) != 0;
+    }
+
+    constexpr std::uint8_t exitLandingDepth(std::uint32_t landing) noexcept
+    {
+        return static_cast<std::uint8_t>((UINT32_MAX - landing) / 2);
+    }
 
     struct GuardedAccess
     {
@@ -112,6 +132,10 @@ namespace bjit
         // The guest's own code at a bound address, which only CallFrame::callOriginal runs:
         // found by findBypass, never by find, so nothing links to it.
         bool Bypass = false;
+        // Where it is lowered, how many of the guest's floating-point stack entries the
+        // host's holds where it is entered, see docs/lowering.md: found by find with that
+        // depth, and only a block of depth zero by the indirect branch table.
+        std::uint8_t StackDepth = 0;
         // The block in bIL, where it is interpreted; HostStart and HostSize are zero then,
         // and Instructions' host code offsets too.
         std::optional<InterpretedBlock> Interpreted;
@@ -147,8 +171,8 @@ namespace bjit
             // At Landing, in the block: a lowered block's guarded access.
             Landing,
             // A lowered block's guarded access whose landing is the stubs' exit, see
-            // ExitLanding: by the exit stub, or by its entry that stores the status flags
-            // from the host's first.
+            // exitLanding: by the exit stub, or by its entry that stores the status flags
+            // from the host's first, of Depth.
             Exit,
             ExitStatus,
             // Where it was, the return frames dropped, as TranslatedBlock::Probes says,
@@ -162,6 +186,8 @@ namespace bjit
         Address Instruction = 0;
         Resume How = Resume::ExitStub;
         std::uintptr_t Landing = 0;
+        // Of Exit and ExitStatus: how many of the guest's stack entries the host's holds.
+        std::uint8_t Depth = 0;
         // Of Unwind: how far below the sentinel's frame RSP goes.
         std::uintptr_t Below = 0;
     };
@@ -177,10 +203,12 @@ namespace bjit
     class CodeCache
     {
     public:
-        const TranslatedBlock* find(Address entry) const;
+        // The block at entry whose host code holds depth of the guest's floating-point
+        // stack entries where it is entered. Of depth zero, it takes no lock.
+        const TranslatedBlock* find(Address entry, std::uint8_t depth = 0) const;
         const TranslatedBlock* findBypass(Address entry) const;
 
-        // Adds block unless its entry already has one, which another thread translated
+        // Adds block unless its entry already has one of its kind and depth, which another thread translated
         // first. Returns the cached block and whether it is the one given. Tells watches of
         // the block's patch points before any thread can find it.
         std::pair<const TranslatedBlock&, bool> insert(TranslatedBlock block, const WatchTable& watches);
@@ -231,15 +259,26 @@ namespace bjit
             return block.Entry;
         }
 
-        // The block's key in m_Blocks: its entry, apart for bypass blocks.
-        static std::uint64_t keyOf(const TranslatedBlock& block) noexcept
+        // The block's key in m_Blocks: its entry, apart for bypass blocks and by depth.
+        static std::uint64_t keyOf(Address entry, bool bypass, std::uint8_t depth) noexcept
         {
-            return block.Entry | (std::uint64_t(block.Bypass) << 32);
+            return entry | (std::uint64_t(bypass) << 32) | (std::uint64_t(depth) << 33);
         }
 
-        AddressMap<TranslatedBlock, &CodeCache::entryOf>& indexOf(const TranslatedBlock& block) noexcept
+        static std::uint64_t keyOf(const TranslatedBlock& block) noexcept
         {
-            return block.Bypass ? m_BypassIndex : m_Index;
+            return keyOf(block.Entry, block.Bypass, block.StackDepth);
+        }
+
+        // The index that finds the block without the lock: none for a depth past zero,
+        // which only links reach, found in m_Blocks.
+        AddressMap<TranslatedBlock, &CodeCache::entryOf>* indexOf(const TranslatedBlock& block) noexcept
+        {
+            if (block.StackDepth != 0)
+            {
+                return nullptr;
+            }
+            return block.Bypass ? &m_BypassIndex : &m_Index;
         }
 
         AddressMap<TranslatedBlock, &CodeCache::entryOf> m_Index;

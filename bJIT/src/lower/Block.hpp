@@ -361,6 +361,10 @@ namespace bjit::lower
         // Of a host instruction that reads the flags by a condition: which of the host's,
         // by its number there.
         std::uint8_t FlagCondition = 0;
+        // Of a copy of the host's floating-point stack as one, and of an exit: how many of
+        // the guest's entries, from its top, are in the host's stack there. A linked exit
+        // goes on at the translation entered so, and a copy moves that many.
+        std::uint8_t StackDepth = 0;
         std::uint16_t Code = 0;
         std::array<Operand, MaxOperandCount> Operands{};
         std::uint32_t Detail = 0;

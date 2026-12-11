@@ -70,6 +70,12 @@ namespace bjit::lower
         // The label is here, before the next instruction.
         void bind(std::uint32_t label);
 
+        // The instruction appended last, for what its maker tells of it after.
+        Instruction& last()
+        {
+            return m_Block.Instructions.back();
+        }
+
     private:
         Block& m_Block;
     };

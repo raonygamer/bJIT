@@ -163,13 +163,6 @@ function(bjit_configure_library target)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
-        # On amd64, bJIT's own code keeps off the x87, which holds the guest's stack
-        # through the handlers lowered code calls and the dispatcher's own code. GCC
-        # computes some float and double functions there, fmod and remainder among them,
-        # unless told not to; the check below finds any other after the build.
-        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            target_compile_options(${target} PRIVATE -mno-fancy-math-387)
-        endif()
     endif()
 endfunction()
 
@@ -200,31 +193,3 @@ if(BJIT_BUILD_SHARED)
     endif()
 endif()
 
-# bjit_check_x87(target [ALLOW name...]): on amd64, fails target's build where the library
-# it builds, with what it links statically, has an x87 instruction in a function but one of
-# long double or one allowed by name, demangled as objdump shows it: code known never to run
-# on a guest's thread, whose x87 holds the guest's stack. For bJIT's own code, and for the
-# host code that embedders declare leaves the x87 alone (X87Use::Leaves). MSVC never emits
-# one for amd64.
-set(BJIT_CHECK_X87_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../tools/check-x87.sh" CACHE INTERNAL "")
-function(bjit_check_x87 target)
-    cmake_parse_arguments(PARSE_ARGV 1 BJIT_CHECK "" "" "ALLOW")
-    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR MSVC OR NOT CMAKE_HOST_UNIX OR NOT CMAKE_OBJDUMP)
-        return()
-    endif()
-    set(allowed)
-    foreach(name IN LISTS BJIT_CHECK_ALLOW)
-        list(APPEND allowed --allow "${name}")
-    endforeach()
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND sh "${BJIT_CHECK_X87_SCRIPT}" "${CMAKE_OBJDUMP}" ${allowed} "$<TARGET_FILE:${target}>"
-        COMMENT "Checking that ${target} leaves the x87 alone"
-        VERBATIM
-    )
-endfunction()
-
-if(BJIT_BUILD_SHARED)
-    bjit_check_x87(bJITShared)
-else()
-    bjit_check_x87(bJIT)
-endif()

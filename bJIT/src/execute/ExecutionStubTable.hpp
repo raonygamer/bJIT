@@ -1,5 +1,7 @@
 #pragma once
 
+#include "execute/StackThunks.hpp"
+
 #include <bjit/Error.hpp>
 
 #include <asmjit/core.h>
@@ -52,22 +54,6 @@ namespace bjit
         Status
     };
 
-    // And where the guest's floating-point stack is, on a host with one of its own.
-    enum class EdgeStack : std::uint8_t
-    {
-        // Where the code keeps it, the same at every edge: the stubs leave the host's
-        // alone. The direct translators' code, which has it in the host's throughout, and
-        // lowered code that has it in the context.
-        Kept,
-        // In the host's at the code's edges, and outside the code where the context's
-        // FloatStackHome says, which the stack thunks keep: enter and the call stub load it
-        // where it is in the context, as the hook stub does after the hooks. Exit and the
-        // hook and call stubs leave it in the host's, for the dispatcher to keep from host
-        // code that may use the host's: see X87Use. Lowered code with
-        // LoweringOptimization::Resident.
-        Carried
-    };
-
     class ExecutionStubTable
     {
     public:
@@ -78,7 +64,7 @@ namespace bjit
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
         // guestBase is GuestSpace::base(), which is zero with identity addressing.
-        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags = EdgeFlags::Host, EdgeStack stack = EdgeStack::Kept);
+        static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags = EdgeFlags::Host);
 
         void enter(ThreadContext& context) const
         {
@@ -129,50 +115,35 @@ namespace bjit
             return m_Leave;
         }
 
-        // Code that calls here, with the context where the stubs keep it, moves the guest's
-        // floating-point stack between the context and the host's own, on hosts that have
-        // one: null elsewhere. Both keep every register, the flags and the host's
-        // floating-point control word, and use the host's stack below the caller's.
+        // Code that calls the thunks, with the context where the stubs keep it, moves the
+        // top entries of the guest's floating-point stack between the context and the
+        // host's own, and uses the host's stack below the caller's.
         //
-        // storeStack takes the host's stack as the guest's, its top and its empty registers
-        // the guest's: it writes FPR, FPUTop and FPUTags from it and leaves the host's
-        // stack empty. loadStack takes the host's stack empty and makes it the guest's from
-        // the three. Neither touches FPUStatus.
-        void* storeStackAddress() const noexcept
+        // Store of depth takes the host's stack as holding that many of the guest's top
+        // entries, ST(i) entry i, and the context the others, its FPUTop the guest's top
+        // plus depth, see ThreadContext::FPR: it pops them into the context and leaves the
+        // guest's whole there. Load of depth does the other way, from the guest's whole in
+        // the context and the host's stack empty. Neither touches FPUStatus. Exit of depth
+        // is exitAddress, and ExitStatus exitStatusAddress, for code whose host stack
+        // holds that many: by Store, and with ExitDepth told, for the dispatcher to link
+        // the exit to the block entered with them.
+        const StackThunks& stackThunks() const noexcept
         {
-            return m_StoreStack;
+            return m_Stack;
         }
 
-        void* loadStackAddress() const noexcept
+        // The host's floating-point state as FXSAVE writes it, on hosts that have one: the
+        // x87's control, status and tag words, its last instruction's addresses and its
+        // registers, with the SSE state. Nothing need be in it before.
+        struct alignas(16) StackImage
         {
-            return m_LoadStack;
-        }
-
-        // storeStack for host code: the guest's stack, where FloatStackHome says it is in the
-        // host's, into the context, with the host's left empty, as the host's convention
-        // has it. Nothing elsewhere, and on hosts without one, whose FloatStackHome stays
-        // Context.
-        void homeStack(ThreadContext& context) const;
-
-        // The host's floating-point state as FNSAVE writes it, on hosts that have one: the
-        // control, status and tag words, the last instruction's addresses and the registers.
-        using StackImage = std::array<std::uint8_t, 108>;
-
-        // Writes the host's floating-point state into image and leaves it as it was: false,
-        // and image untouched, on hosts without one.
-        bool snapshotStack(StackImage& image) const
-        {
-            if (m_SnapshotStack == nullptr)
-            {
-                return false;
-            }
-            m_SnapshotStack(&image);
-            return true;
-        }
+            std::array<std::uint8_t, 512> Bytes;
+        };
 
         // Sets the host's floating-point state aside in image, with the stack left empty and
         // the control word as it was, for host code that may use it; restoreStack puts it
-        // back. false, and image untouched, on hosts without one.
+        // back. false, and image untouched, on hosts without one. For the direct
+        // translators' code, which keeps the guest's stack in the host's throughout.
         bool setAsideStack(StackImage& image) const
         {
             if (m_SetAsideStack == nullptr)
@@ -200,17 +171,14 @@ namespace bjit
         };
 
         // The stubs' code, by part.
-        std::array<Part, 10> parts() const noexcept;
+        std::array<Part, 12> parts() const noexcept;
 
     private:
-        using StackFunction = void (*)(ThreadContext*);
-        using SnapshotFunction = void (*)(StackImage*);
+        using ImageFunction = void (*)(StackImage*);
 
         EnterFunction m_Enter = nullptr;
-        StackFunction m_HomeStack = nullptr;
-        SnapshotFunction m_SnapshotStack = nullptr;
-        SnapshotFunction m_SetAsideStack = nullptr;
-        SnapshotFunction m_RestoreStack = nullptr;
+        ImageFunction m_SetAsideStack = nullptr;
+        ImageFunction m_RestoreStack = nullptr;
         void* m_Exit = nullptr;
         void* m_ExitStatus = nullptr;
         void* m_Miss = nullptr;
@@ -218,8 +186,7 @@ namespace bjit
         void* m_Call = nullptr;
         void* m_Leave = nullptr;
         void* m_Sentinel = nullptr;
-        void* m_StoreStack = nullptr;
-        void* m_LoadStack = nullptr;
+        StackThunks m_Stack;
         // Where the stubs' code ends.
         void* m_End = nullptr;
     };

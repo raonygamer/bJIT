@@ -68,13 +68,10 @@ namespace bjit::tests
             std::vector<std::uint64_t> Table;
         };
 
-        std::optional<Edge> makeEdge(EdgeStack stack);
+        std::optional<Edge> makeEdge();
 
         asmjit::JitRuntime m_Runtime;
-        // The stubs of blocks that have the guest's x87 stack in the context at their
-        // edges, and of those the stubs carry it for: LoweringOptimization::Resident.
-        std::optional<Edge> m_Kept;
-        std::optional<Edge> m_Carried;
+        std::optional<Edge> m_Edge;
         bil::Interpreter m_Interpreter;
         Log m_Log;
         std::function<std::vector<std::byte>()> m_Left;

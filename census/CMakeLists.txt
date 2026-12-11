@@ -1,3 +1,13 @@
+add_executable(bJITInstructions src/Instructions.cpp)
+target_compile_features(bJITInstructions PRIVATE cxx_std_23)
+target_link_libraries(bJITInstructions PRIVATE bJIT::bJIT)
+set_target_properties(bJITInstructions PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON FOLDER Census)
+if(MSVC)
+    target_compile_options(bJITInstructions PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(bJITInstructions PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 add_executable(bJITCensus src/Main.cpp)
 target_compile_features(bJITCensus PRIVATE cxx_std_23)
 target_link_libraries(bJITCensus PRIVATE bJIT::bJIT)

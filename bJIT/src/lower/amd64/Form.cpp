@@ -2840,13 +2840,25 @@ namespace bjit::lower::amd64
             }
         }
 
-        // Every entry freed: the stack's length of them, from the top.
+        // Every entry freed: those the host's stack holds there by ffree, and the context's
+        // by their bits, all cleared; and the context's top the guest's, which it is less
+        // the depth: see StackResidence.
         void expandFreeEntries(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
-            const bil::SlotArray& stack = *source.Code.Layout->arrayAt(static_cast<std::uint32_t>(source.Code.Operations[index].Immediate));
-            for (std::uint32_t freed = 0; freed < stack.Length; freed++)
+            const bil::StateLayout& layout = *source.Code.Layout;
+            const bil::SlotArray& stack = *layout.arrayAt(static_cast<std::uint32_t>(source.Code.Operations[index].Immediate));
+            const std::uint8_t depth = depthOf(source.Target, target.Held);
+            for (std::uint32_t freed = 0; freed < depth; freed++)
             {
                 entry(target, Code::FreeEntry, freed, index);
+            }
+            const Memory held = homeOf(source, layout.slot(stack.Held), target, true, index);
+            target.Out.host(codeOf(Code::Mov), static_cast<std::uint8_t>(bil::bitWidth(layout.slot(stack.Held).DataType)), { memoryOperand(held, Access::Write), immediateOperand(0) }, index);
+            if (depth != 0)
+            {
+                const Memory top = homeOf(source, layout.slot(stack.Top), target, true, index);
+                target.Out.host(codeOf(Code::Sub), HalfWidth, { memoryOperand(top, Access::ReadWrite), immediateOperand(depth) }, index);
+                target.Out.host(codeOf(Code::And), HalfWidth, { memoryOperand(top, Access::ReadWrite), immediateOperand(stack.Length - 1) }, index);
             }
         }
 
@@ -3277,15 +3289,20 @@ namespace bjit::lower::amd64
             { .Name = "ficom m, fnstsw, cmp", .Cost = SevenInstructions, .Matches = &hasRole<roleOf(StackIdiom::CompareInteger)>, .Expand = &expandCompareMemory<Code::CompareEntryOfInteger, Status>, .ConditionsRead = NoConditionRead, .Left = ConditionLeft::Own, .InPlace = true },
         } };
 
-        // The stack's top, the status word's bits 11 to 13.
+        // The stack's top: the context's, less the entries the host's stack holds there,
+        // see StackResidence.
         void expandReadTop(const CoverSource& source, std::uint32_t index, CoverTarget& target)
         {
-            constexpr std::int64_t TopBit = 11;
             constexpr std::int64_t TopMask = 7;
             const std::uint32_t result = define(source, index, target);
-            entry(target, Code::StoreEntryStatus, StatusWidth, virtualOperand(result, Access::Write), index);
-            target.Out.host(codeOf(Code::ShiftRight), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopBit) }, index);
-            target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopMask) }, index);
+            const Memory top = homeOf(source, slotOf(source, index), target, false, index);
+            target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), memoryOperand(top, Access::Read) }, index);
+            const std::uint8_t depth = depthOf(source.Target, target.Held);
+            if (depth != 0)
+            {
+                target.Out.host(codeOf(Code::Sub), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(depth) }, index);
+                target.Out.host(codeOf(Code::And), HalfWidth, { virtualOperand(result, Access::ReadWrite), immediateOperand(TopMask) }, index);
+            }
         }
 
         constexpr Form TakenForm{ .Name = "taken in place", .Cost = OneInstruction, .Matches = &hasRole<TakenOnStack>, .Expand = &expandTaken, .InPlace = true };
@@ -3301,7 +3318,7 @@ namespace bjit::lower::amd64
             { .Name = "fistp'd", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::Popped)>, .Expand = &expandPopped, .InPlace = true }
         };
         constexpr Form HoldStateFormTable[] = {
-            { .Name = "ffree st", .Cost = SixInstructions, .Matches = &hasRole<roleOf(StackIdiom::FreeEntries)>, .Expand = &expandFreeEntries, .InPlace = true }
+            { .Name = "ffree st, tags cleared", .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::FreeEntries)>, .Expand = &expandFreeEntries, .InPlace = true }
         };
         constexpr Form PushStateFormTable[] = {
             { .Name = "fld st", .Cost = OneInstruction, .Matches = &hasRole<roleOf(StackIdiom::PushEntry)>, .Expand = &expandPushEntry, .InPlace = true },
@@ -3341,7 +3358,7 @@ namespace bjit::lower::amd64
             { "bit from home", ThreeInstructions, &accessesBit, &expandGetStateBit },
             { "vector from home", OneInstruction, &accessesVector, &expandGetStateVector },
             { "status flags", OneInstruction, &accessesStatus, &expandGetStatus },
-            { .Name = "fnstsw top", .Cost = FourInstructions, .Matches = &hasRole<roleOf(StackIdiom::ReadTop)>, .Expand = &expandReadTop, .InPlace = true }
+            { .Name = "top less depth", .Cost = ThreeInstructions, .Matches = &hasRole<roleOf(StackIdiom::ReadTop)>, .Expand = &expandReadTop, .InPlace = true }
         };
         constexpr Form ExtractLaneFormTable[] = {
             { "copy, pshufd", OneInstruction, &takesSingleLane, &expandExtractSingle },

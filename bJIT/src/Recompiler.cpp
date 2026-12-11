@@ -97,6 +97,7 @@ namespace bjit
         std::mutex s_CoherenceCaptureMutex;
         std::filesystem::path s_CoherenceCapture;
         std::atomic<BlockComparison> s_BlockComparison = BlockComparison::None;
+        std::atomic<bool> s_UnsafeX87 = false;
         std::atomic<LoweringOptimizations> s_LoweringOptimizations = DefaultLoweringOptimizations;
         std::atomic<LoweringExpansion> s_LoweringExpansion = LoweringExpansion::Legal;
 
@@ -144,6 +145,16 @@ namespace bjit
     LoweringExpansion loweringExpansion() noexcept
     {
         return s_LoweringExpansion.load(std::memory_order_relaxed);
+    }
+
+    void setUnsafeX87(bool unsafe) noexcept
+    {
+        s_UnsafeX87.store(unsafe, std::memory_order_relaxed);
+    }
+
+    bool unsafeX87() noexcept
+    {
+        return s_UnsafeX87.load(std::memory_order_relaxed);
     }
 
     void setExecutionMode(ExecutionMode mode) noexcept
@@ -260,24 +271,22 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, "ExecutionMode::Lowered has no lowering for this host");
         }
-        // Lowered code has the guest's status flags in the host's at its edges, and its x87
-        // stack in the host's where the lowering keeps it there.
+        // Lowered code has the guest's status flags in the host's at its edges.
         const LoweringOptimizations optimizations = loweringOptimizations();
-        const bool resident = mode == ExecutionMode::Lowered && (optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Resident)) != 0;
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Status : EdgeFlags::Host, resident ? EdgeStack::Carried : EdgeStack::Kept);
+        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost, mode == ExecutionMode::Lowered ? EdgeFlags::Status : EdgeFlags::Host);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
         }
         Stubs.emplace(*stubs);
-        auto faults = FaultHandler::install(Cache, Stubs->exitAddress(), Stubs->exitStatusAddress());
+        auto faults = FaultHandler::install(Cache, Stubs->stackThunks());
         if (!faults)
         {
             return std::unexpected(std::move(faults.error()));
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->storeStackAddress(), Stubs->loadStackAddress(), GuestArena::based(), optimizations, loweringExpansion());
+        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->exitStatusAddress(), Stubs->hookAddress(), Stubs->callAddress(), Stubs->leaveAddress(), Stubs->stackThunks(), GuestArena::based(), optimizations, loweringExpansion());
         if (Cache.describing())
         {
             describeCode();
@@ -307,6 +316,7 @@ namespace bjit
             .Coherence = mode == ExecutionMode::Lowered ? coherenceReference() : CoherenceReference::None,
             .CoherenceCapture = mode == ExecutionMode::Lowered ? coherenceCapture() : std::filesystem::path(),
             .Comparison = mode == ExecutionMode::Lowered ? blockComparison() : BlockComparison::None,
+            .UnsafeX87 = unsafeX87(),
         });
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
@@ -425,10 +435,10 @@ namespace bjit
         return state.Threads.wait();
     }
 
-    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
+    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         State& state = *m_State;
-        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
+        state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, address + 1);
         state.Links.forget(removed);
@@ -451,7 +461,7 @@ namespace bjit
         return {};
     }
 
-    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits)
+    Result<void> Recompiler::bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         if (auto valid = checkOrdinal(ordinal); !valid)
         {
@@ -462,7 +472,7 @@ namespace bjit
         {
             static_cast<void>(m_State->setThunks(ordinal, s_KernelThunkBase | ordinal));
         }
-        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount, traits);
+        bindFunction(s_KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
         return {};
     }
 
@@ -699,7 +709,7 @@ namespace bjit
         return DisassembledInstruction{ .Address = address, .Length = instruction.length, .Text = text };
     }
 
-    Result<BlockSurvey> Recompiler::survey(Address entry)
+    Result<BlockSurvey> Recompiler::survey(Address entry, std::uint8_t depth)
     {
         if (executionMode() != ExecutionMode::Lowered)
         {
@@ -710,7 +720,7 @@ namespace bjit
         {
             return std::unexpected(std::move(environment.error()));
         }
-        return surveyBlock((*environment)->BlockTranslator, entry);
+        return surveyBlock((*environment)->BlockTranslator, entry, depth);
     }
 
     void Recompiler::setLog(LogSink sink, LogCategories categories)

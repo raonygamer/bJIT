@@ -2,6 +2,7 @@
 
 #include "bil/Block.hpp"
 #include "bil/Interpreter.hpp"
+#include "execute/StackThunks.hpp"
 #include "magnum/BlockPass.hpp"
 #include "magnum/EntryCounterTable.hpp"
 #include "translate/CodeCache.hpp"
@@ -16,6 +17,7 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -74,11 +76,11 @@ namespace bjit
     public:
         // based translates for based guest addressing; see ExecutionStubTable.
         // Hooked instructions' translations go to hookStub first, and lowered blocks leave
-        // through leaveStub, and move the guest's x87 stack by storeStack and loadStack,
-        // null on a host without them; see ExecutionStubTable.
+        // through leaveStub, and move the guest's x87 stack by the stack thunks; see
+        // ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
         // optimizations are the lowering's; see LoweringOptimization.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, const StackThunks& stack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -89,7 +91,9 @@ namespace bjit
         // lowering fails on fails here: nothing translates it in another way. Unsupported
         // where the host has no lowering; see lowers. Where survey is given, it has what
         // the lowering made of the block, as far as it got; see Recompiler::survey.
-        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, SurveyedLowering* survey = nullptr) const;
+        // depth is how many of the guest's stack entries the host's holds where the
+        // block is entered, see TranslatedBlock::StackDepth.
+        Result<std::optional<TranslatedBlock>> lower(Address entry, bool bypass, std::uint8_t depth = 0, SurveyedLowering* survey = nullptr) const;
 
         // Lifts the block at entry to bIL for the interpreter, the guest's own code at a bound
         // address where bypass; empty when entry is not loaded guest code. A hooked
@@ -207,8 +211,9 @@ namespace bjit
         std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 
         // The translation of a bound address: on to the call stub, which runs what is bound
-        // there and returns as the guest function would; see ExecutionStubTable.
-        Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
+        // there and returns as the guest function would; see ExecutionStubTable. Entered
+        // with depth of the guest's stack entries in the host's, it stores them first.
+        Result<std::optional<TranslatedBlock>> translateCall(Address entry, std::uint8_t depth = 0) const;
 
         // Decodes the block at entry, up to the first instruction that always ends it, and
         // where hookedFirst, before a hooked instruction but the first.
@@ -237,8 +242,7 @@ namespace bjit
         void* m_HookStub;
         void* m_CallStub;
         void* m_LeaveStub;
-        void* m_StoreStack;
-        void* m_LoadStack;
+        StackThunks m_Stack;
         bool m_Based;
         LoweringOptimizations m_Optimizations;
         LoweringExpansion m_Expansion;

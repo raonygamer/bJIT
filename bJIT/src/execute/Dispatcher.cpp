@@ -220,8 +220,8 @@ namespace bjit
             }
         } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
 
-        // Every way out of the loop leaves the guest's x87 stack where the host call it is
-        // nested in keeps it, or else in the context.
+        // Every way out of the loop leaves the guest's x87 state where the host call it is
+        // nested in keeps it.
         struct Returning
         {
             Dispatcher& Owner;
@@ -253,10 +253,8 @@ namespace bjit
                 }
                 context.Fault = recovery.Kind;
                 context.FaultAddress = recovery.FaultAddress;
-                // A handler that lowered code called faulted. Handlers leave the x87 alone,
-                // and the fault handler comes back here past the signal's return, which put
-                // back the x87 as the handler had it: the guest's stack is where
-                // FloatStackHome says.
+                // A handler that lowered code called faulted: lowered code stores the guest's
+                // stack into the context before it calls one.
                 stop(StopReason::Fault);
                 return LoopEnd::Stopped;
             }
@@ -276,9 +274,9 @@ namespace bjit
             }
             const Address address = context.EIP;
             const std::uintptr_t exitLink = std::exchange(context.ExitLink, 0);
+            const std::uint8_t exitDepth = std::exchange(context.ExitDepth, 0);
             if (m_Coherence)
             {
-                homeStack();
                 m_Coherence->verify(context, address);
             }
             if (escapeESP)
@@ -333,18 +331,25 @@ namespace bjit
             // Checked, each block comes back here until it has been checked enough.
             else if (exitLink != 0 && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
-                // Once an exit, and not on the loop's path back.
-                homeStack();
-                const bool linked = m_Environment.Links.link(exitLink, next);
+                // To the block entered with as many of the stack's entries in the host's as
+                // the exit leaves there.
+                auto linkedBlock = exitDepth == 0 ? block : blockAt(address, false, exitDepth);
+                if (!linkedBlock)
+                {
+                    m_Stop = std::unexpected(std::move(linkedBlock.error()));
+                    return LoopEnd::Stopped;
+                }
+                const TranslatedBlock& target = **linkedBlock;
+                const bool linked = m_Environment.Links.link(exitLink, target);
                 if (linked)
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}, depth {}", exitLink, target.Entry, exitDepth);
                 }
                 else
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
+                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}, depth {} unlinked, via dispatcher", exitLink, target.Entry, exitDepth);
                 }
-                m_Environment.BlockTranslator.dumpLink(exitLink, next, linked);
+                m_Environment.BlockTranslator.dumpLink(exitLink, target, linked);
             }
             if (!bypass && (!m_Coherence || m_Coherence->linkable(address, next)))
             {
@@ -367,14 +372,9 @@ namespace bjit
             context.CallStub = reinterpret_cast<std::uintptr_t>(m_Environment.Stubs.callAddress());
             context.Stop = StopReason::None;
             context.Service = ServiceRequest::None;
-            if (!keptResidentStack())
-            {
-                return LoopEnd::Stopped;
-            }
             recovery.Armed = lowered;
             m_Environment.Stubs.enter(context);
             recovery.Armed = false;
-            noteResidentStack();
             if (context.Stop != StopReason::None)
             {
                 stop(context.Stop);
@@ -382,7 +382,6 @@ namespace bjit
             }
             if (context.Service != ServiceRequest::None)
             {
-                homeStack();
                 serve(context.Service);
             }
         }
@@ -421,27 +420,14 @@ namespace bjit
         {
             return leave();
         }
-        // Kept from the guest's x87 stack as the layer that does most with the x87 needs:
-        // callOriginal may run any of them.
-        X87Use use = X87Use::Leaves;
-        for (const BindingChain::Layer& layer : chain->Layers)
-        {
-            use = std::max(use, layer.Binding->Traits.X87);
-        }
         HostX87 x87;
-        if (!openHost(x87, use))
-        {
-            return leave();
-        }
+        openHost(x87);
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
         const Address returnAddress = frame.returnAddress();
         binding.Function(frame);
-        if (!closeHost(x87))
-        {
-            return leave();
-        }
+        closeHost(x87);
         if (m_Stop)
         {
             return leave();
@@ -617,10 +603,7 @@ namespace bjit
             return 0;
         }
         HostX87 x87;
-        if (!openHost(x87, hooks->X87))
-        {
-            return leave();
-        }
+        openHost(x87);
         InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<XMMRegister, 8>(reinterpret_cast<XMMRegister*>(context.XMM), 8), m_Thread, this);
         bool ended = false;
         for (const InstructionHookSet::Entry& entry : hooks->Hooks)
@@ -632,10 +615,7 @@ namespace bjit
                 break;
             }
         }
-        if (!closeHost(x87))
-        {
-            return leave();
-        }
+        closeHost(x87);
         if (ended)
         {
             // The guest went elsewhere, or the thread stopped: the loop goes on from there.
@@ -650,13 +630,12 @@ namespace bjit
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass)
+    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass, std::uint8_t depth)
     {
-        if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
+        if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address, depth))
         {
             return cached;
         }
-        homeStack();
         TranslationOptions options;
         options.Bypass = bypass;
         magnum::Optimizer* optimizer = m_Environment.Optimizer;
@@ -678,7 +657,7 @@ namespace bjit
         case magnum::Mode::Off:
             break;
         }
-        auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass) : m_Environment.BlockTranslator.translate(address, options);
+        auto translated = lowered ? m_Environment.BlockTranslator.lower(address, bypass, depth) : m_Environment.BlockTranslator.translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));
@@ -776,200 +755,49 @@ namespace bjit
         return &m_Environment.Cache.insert(std::move(**lifted), m_Environment.Watches).first;
     }
 
-    bool Dispatcher::openHost(HostX87& frame, X87Use use)
+    void Dispatcher::openHost(HostX87& frame)
     {
-        ThreadContext& context = *m_Context;
-        frame.Use = use;
         frame.Outer = std::exchange(m_HostX87, &frame);
-        switch (use)
+        if (m_Environment.Mode == ExecutionMode::Translated && !m_Environment.UnsafeX87)
         {
-        case X87Use::Leaves:
-            noteResidentStack();
-            break;
-        case X87Use::Arbitrary:
-            if (stackInHost())
-            {
-                frame.Aside = m_Environment.Stubs.setAsideStack(frame.Guest);
-                if (frame.Aside && context.FloatStackHome == StackHome::Host)
-                {
-                    context.FloatStackHome = StackHome::Aside;
-                }
-            }
-            break;
-        case X87Use::Guest:
-            // The direct translators' code keeps the guest's x87 state in the host's alone,
-            // its condition codes among it, which the context has no copy of.
-            if (m_Environment.Mode == ExecutionMode::Translated)
-            {
-                m_HostX87 = frame.Outer;
-                m_Stop = fail(ErrorCode::Unsupported, std::format("host code at 0x{:08X} reads the guest's x87 state, which directly translated code has in the host's alone", context.EIP));
-                return false;
-            }
-            homeStack();
-            break;
+            frame.Aside = m_Environment.Stubs.setAsideStack(frame.Guest);
         }
-        return true;
     }
 
-    bool Dispatcher::closeHost(HostX87& frame)
+    void Dispatcher::closeHost(HostX87& frame)
     {
-        ThreadContext& context = *m_Context;
         m_HostX87 = frame.Outer;
-        switch (frame.Use)
+        if (frame.Aside)
         {
-        case X87Use::Leaves:
-            return keptResidentStack();
-        case X87Use::Arbitrary:
-            // Unless a stop stored it into the context meanwhile, which the stubs load it
-            // from.
-            if (frame.Aside)
-            {
-                m_Environment.Stubs.restoreStack(frame.Guest);
-                frame.Aside = false;
-                if (context.FloatStackHome == StackHome::Aside)
-                {
-                    context.FloatStackHome = StackHome::Host;
-                }
-            }
-            return true;
-        case X87Use::Guest:
-            // The stubs load it from the context.
-            return true;
+            m_Environment.Stubs.restoreStack(frame.Guest);
+            frame.Aside = false;
         }
-        return true;
     }
 
     void Dispatcher::resumeStack(HostX87* outer)
     {
-        ThreadContext& context = *m_Context;
-        if (outer == nullptr || outer->Use != X87Use::Arbitrary)
+        if (outer == nullptr || !outer->Aside)
         {
-            // Where it leaves the x87 alone, the stack is in the host's still; where it reads
-            // the stack in the context, the stubs load it from there.
             return;
         }
         outer->Nested = m_Environment.Stubs.setAsideStack(outer->Host);
-        if (outer->Aside)
-        {
-            m_Environment.Stubs.restoreStack(outer->Guest);
-            outer->Aside = false;
-            if (context.FloatStackHome == StackHome::Aside)
-            {
-                context.FloatStackHome = StackHome::Host;
-            }
-        }
+        m_Environment.Stubs.restoreStack(outer->Guest);
+        outer->Aside = false;
     }
 
     void Dispatcher::returnStack(HostX87* outer)
     {
-        ThreadContext& context = *m_Context;
-        if (outer == nullptr || outer->Use == X87Use::Guest)
-        {
-            homeStack();
-            return;
-        }
-        if (outer->Use == X87Use::Leaves)
+        if (outer == nullptr || !outer->Nested)
         {
             return;
         }
-        if (stackInHost())
-        {
-            outer->Aside = m_Environment.Stubs.setAsideStack(outer->Guest);
-            if (outer->Aside && context.FloatStackHome == StackHome::Host)
-            {
-                context.FloatStackHome = StackHome::Aside;
-            }
-        }
-        if (outer->Nested)
-        {
-            m_Environment.Stubs.restoreStack(outer->Host);
-            outer->Nested = false;
-        }
-    }
-
-    bool Dispatcher::stackInHost() const noexcept
-    {
-        if (m_Context->FloatStackHome == StackHome::Host)
-        {
-            return true;
-        }
-        const bool aside = m_HostX87 != nullptr && m_HostX87->Aside;
-        return m_Environment.Mode == ExecutionMode::Translated && !aside;
-    }
-
-    void Dispatcher::homeStack()
-    {
-        ThreadContext& context = *m_Context;
-        // Set aside by the host call running, at one of its calls, where its own x87 is
-        // empty: back in the host's, and stored from there.
-        if (context.FloatStackHome == StackHome::Aside && m_HostX87 != nullptr && m_HostX87->Aside)
-        {
-            m_Environment.Stubs.restoreStack(m_HostX87->Guest);
-            m_HostX87->Aside = false;
-            context.FloatStackHome = StackHome::Host;
-            m_Environment.Stubs.homeStack(context);
-            return;
-        }
-        if (context.FloatStackHome != StackHome::Host)
-        {
-            return;
-        }
-        if (keptResidentStack())
-        {
-            m_Environment.Stubs.homeStack(context);
-        }
-    }
-
-    void Dispatcher::noteResidentStack()
-    {
-#ifndef NDEBUG
-        if (stackInHost())
-        {
-            ExecutionStubTable::StackImage image;
-            if (m_Environment.Stubs.snapshotStack(image))
-            {
-                m_ResidentStack = image;
-            }
-        }
-#endif
-    }
-
-    bool Dispatcher::keptResidentStack()
-    {
-#ifndef NDEBUG
-        // The control, status and tag words and the registers. Not the last instruction's
-        // pointers (bytes 12 to 27: FIP, FCS, FOP, FDP, FDS): an operating system may
-        // change them across a context switch, as Linux does on AMD, which loads a
-        // dummy value before restoring the x87 so that FXSAVE leaks nothing.
-        constexpr std::size_t PointersBegin = 12;
-        constexpr std::size_t PointersEnd = 28;
-        const std::optional<ExecutionStubTable::StackImage> noted = std::exchange(m_ResidentStack, std::nullopt);
-        ExecutionStubTable::StackImage image;
-        const auto same = [&]
-        {
-            return std::equal(image.begin(), image.begin() + PointersBegin, noted->begin()) && std::equal(image.begin() + PointersEnd, image.end(), noted->begin() + PointersEnd);
-        };
-        if (!noted || !stackInHost() || !m_Environment.Stubs.snapshotStack(image) || same())
-        {
-            return true;
-        }
-        // Stored anyway, so that the host's stack is empty again.
-        m_Environment.Stubs.homeStack(*m_Context);
-        m_Stop = fail(ErrorCode::InvalidArgument, std::format("x87 changed outside translated code with the guest's stack resident in it, before 0x{:08X}", m_Context->EIP));
-        return false;
-#else
-        return true;
-#endif
+        outer->Aside = m_Environment.Stubs.setAsideStack(outer->Guest);
+        m_Environment.Stubs.restoreStack(outer->Host);
+        outer->Nested = false;
     }
 
     void Dispatcher::stop(StopReason reason)
     {
-        homeStack();
-        if (m_Stop && !*m_Stop)
-        {
-            // The stack's check failed.
-            return;
-        }
         const ThreadContext& context = *m_Context;
         StopInfo info{};
         info.Reason = reason;

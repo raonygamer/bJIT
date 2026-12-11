@@ -193,8 +193,11 @@ namespace bjit::lower
                 return { .Displacement = static_cast<std::int32_t>(address), .Absolute = true };
             }
             // Folded through an addition others use, it reads what is under it, which
-            // another access may fold where that addition is its only user: not then.
-            if ((interiors == 0 && links == 0) || constantOf(at) || (!alone && computes(at) && uses[at] == 1))
+            // another access may fold where that addition is its only user: not then. Nor
+            // where what it reads is folded already, under a sum folded through, which
+            // has no register then.
+            const bool gone = folded[at] || (added != Demand::NoFold && folded[added]);
+            if ((interiors == 0 && links == 0) || constantOf(at) || gone || (!alone && computes(at) && uses[at] == 1))
             {
                 return {};
             }

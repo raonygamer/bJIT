@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bil/Interpreter.hpp"
+#include "execute/StackThunks.hpp"
 #include "lower/Failure.hpp"
 #include "lower/Lowering.hpp"
 #include "translate/CodeCache.hpp"
@@ -9,6 +10,7 @@
 
 #include <asmjit/x86.h>
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -32,10 +34,10 @@ namespace bjit::lower::amd64
         void* ExitStatusStub = nullptr;
         // Where a hooked instruction goes first, as the direct translator's does.
         void* HookStub = nullptr;
-        // What a copy of the x87 stack to the context and from it calls: the stubs'
-        // thunks, which keep every register and the flags.
-        void* StoreStack = nullptr;
-        void* LoadStack = nullptr;
+        // What a copy of the x87 stack to the context and from it calls, by how many of
+        // the guest's entries it moves, and where an exit goes that leaves some in the
+        // host's: the stubs' thunks.
+        StackThunks Stack;
         bool Based = false;
         // Whether the flags whole move to a register and back by LAHF and SAHF, see
         // LoweringOptimization::Status; by PUSHFQ and POPFQ otherwise.

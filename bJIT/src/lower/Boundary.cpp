@@ -64,12 +64,15 @@ namespace bjit::lower
         return stack;
     }
 
-    Boundary boundary(const Host& host, bool resident, bool lazy, StackResidence stack)
+    Boundary boundary(const Host& host, bool resident, bool lazy, StackResidence stack, std::uint8_t entered, std::uint8_t depth, bool unsafe)
     {
         const std::size_t count = host.Homes.size();
         std::vector<Location> edges(count, Location::Home);
         const std::vector<Location> slots(count, Location::Slot);
         std::vector<Location> within = slots;
+        std::vector<Location> linked = edges;
+        std::vector<Location> computed = edges;
+        std::vector<Location> seen = edges;
         std::vector<bool> changed(count, false);
         std::vector<bool> moved(count, false);
         for (std::size_t i = 0; i < count; i++)
@@ -82,17 +85,24 @@ namespace bjit::lower
                 within[i] = Location::Home;
             }
             changed[i] = host.Clobbered(reg);
-            // The guest's stack: in the context at every edge where the stubs do not
-            // carry it, and in the host's through a block only where the block leaves
-            // it alone or computes on it in place.
+            // The guest's stack: in the host's at entry and at a linked exit only where
+            // the block keeps it there, and through a block only where the block leaves
+            // it alone or computes on it in place. Host code, which any call runs, and
+            // every block reached otherwise than by a linked jump or call find it in the
+            // context, the host's stack empty.
             if (reg.Class == RegisterClass::FloatStack)
             {
+                const bool kept = stack == StackResidence::Passed || stack == StackResidence::Resident;
                 edges[i] = stack == StackResidence::Context ? Location::Slot : Location::Home;
-                within[i] = stack == StackResidence::Passed || stack == StackResidence::Resident ? Location::Home : Location::Slot;
+                within[i] = kept ? Location::Home : Location::Slot;
+                linked[i] = kept ? Location::Home : Location::Slot;
+                computed[i] = Location::Slot;
+                seen[i] = unsafe ? within[i] : Location::Slot;
+                changed[i] = !unsafe;
                 moved[i] = stack != StackResidence::Context;
             }
         }
-        return { .Entry = edges, .Within = within, .Seen = edges, .Dispatched = slots, .Changed = changed, .Linked = edges, .Lazy = lazy, .Moved = moved };
+        return { .Entry = edges, .Within = within, .Seen = seen, .Dispatched = slots, .Changed = changed, .Linked = linked, .Computed = computed, .Lazy = lazy, .Moved = moved, .EntryDepth = entered, .Depth = depth };
     }
 
     bool touchesStack(const bil::Block& code, const Host& host)
@@ -131,13 +141,25 @@ namespace bjit::lower
 
     Residence entered(const Boundary& edge)
     {
-        Residence held{ .Home = std::vector<bool>(edge.Entry.size(), false), .Slot = std::vector<bool>(edge.Entry.size(), false) };
+        Residence held{ .Home = std::vector<bool>(edge.Entry.size(), false), .Slot = std::vector<bool>(edge.Entry.size(), false), .Depth = edge.EntryDepth };
         for (std::size_t i = 0; i < edge.Entry.size(); i++)
         {
             held.Home[i] = edge.Entry[i] == Location::Home;
             held.Slot[i] = edge.Entry[i] == Location::Slot;
         }
         return held;
+    }
+
+    std::uint8_t depthOf(const Host& host, const Residence& held)
+    {
+        for (std::size_t part = 0; part < host.Homes.size(); part++)
+        {
+            if (host.Homes[part].Register.Class == RegisterClass::FloatStack && held.Home[part])
+            {
+                return held.Depth;
+            }
+        }
+        return 0;
     }
 
     void bring(Builder& out, const Host& host, const Boundary& edge, Residence& held, std::size_t part, Location to, std::uint32_t operation)
@@ -154,6 +176,11 @@ namespace bjit::lower
         else
         {
             out.copy(hostOperand(home.Register, Access::Write), slotOf(host, home), operation);
+        }
+        // The guest's stack moves as many entries as the host's holds there.
+        if (home.Register.Class == RegisterClass::FloatStack)
+        {
+            out.last().StackDepth = held.Depth;
         }
         arrive(edge, held, part, to);
     }

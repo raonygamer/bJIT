@@ -36,6 +36,8 @@ namespace
         std::optional<std::filesystem::path> Weights;
         bjit::LoweringOptimizations Without = 0;
         std::size_t Limit = 0;
+        // The entries of the guest's x87 stack the host's holds as each block is entered.
+        std::uint8_t Depth = 0;
         // Blocks to write whole, besides the heaviest.
         std::vector<bjit::Address> Shown;
         // Where the shown blocks' translations are dumped, stage by stage.
@@ -345,6 +347,16 @@ namespace
             {
                 options.Limit = std::strtoull(std::string(*limit).c_str(), nullptr, 10);
             }
+            else if (const auto depth = value("--depth"))
+            {
+                const unsigned long long entries = std::strtoull(std::string(*depth).c_str(), nullptr, 10);
+                if (entries > 8)
+                {
+                    std::println(stderr, "bJITCensus: a depth of at most 8");
+                    return false;
+                }
+                options.Depth = static_cast<std::uint8_t>(entries);
+            }
             else if (const auto without = value("--without"))
             {
                 std::string_view names = *without;
@@ -401,7 +413,7 @@ namespace
             {
                 const bjit::Address entry = pending.front();
                 pending.pop_front();
-                auto survey = recompiler.survey(entry);
+                auto survey = recompiler.survey(entry, options.Depth);
                 if (!survey)
                 {
                     census.Unreadable++;
@@ -862,7 +874,7 @@ int main(int argc, char** argv)
         Options options;
         if (!parse(argc, argv, options))
         {
-            std::println("usage: bJITCensus <default.xbe> [--entries=FILE]... [--weights=FILE] [--out=FOLDER] [--without=NAME,...] [--limit=N] [--show=ADDRESS,...]");
+            std::println("usage: bJITCensus <default.xbe> [--entries=FILE]... [--weights=FILE] [--out=FOLDER] [--without=NAME,...] [--limit=N] [--depth=N] [--show=ADDRESS,...] [--dump=FOLDER]");
             std::println("  --entries   addresses as guest_XXXXXXXX or 0xXXXXXXXX, a perf map's for one");
             std::println("  --weights   perf report lines: a percentage and a guest_XXXXXXXX symbol");
             std::println("  --dump      a folder the shown blocks' translations are dumped to, stage by stage");
@@ -927,7 +939,7 @@ int main(int argc, char** argv)
                     return std::ranges::contains(options.Shown, instruction.At);
                 }))
                 {
-                    (void)recompiler.survey(block.Entry);
+                    (void)recompiler.survey(block.Entry, options.Depth);
                 }
             }
         }

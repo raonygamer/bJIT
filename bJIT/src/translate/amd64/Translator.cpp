@@ -1845,7 +1845,7 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
+    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry, std::uint8_t depth) const
     {
         CodeHolder code;
         code.init(m_Runtime.environment());
@@ -1859,6 +1859,16 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
         }
+        // The host code finds the guest's stack whole in the context, and the host's empty,
+        // but unsafe, see setUnsafeX87.
+        if (depth != 0 && !unsafeX87())
+        {
+            if (m_Stack.Store[depth] == nullptr)
+            {
+                return fail(ErrorCode::Unsupported, std::format("the call at {:#x} is entered with {} stack entries in the host's, which this host does not store", entry, depth));
+            }
+            assembler.call(imm(m_Stack.Store[depth]));
+        }
         assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
         assembler.jmp(imm(m_CallStub));
         if (errors.Failed)
@@ -1871,10 +1881,11 @@ namespace bjit
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false, .Interpreted = {}, .Operations = {}, .Lowered = false, .Accesses = {}, .Probes = {}, .Decided = {} };
+        block.StackDepth = depth;
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        m_Log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}", entry, block.HostStart);
+        m_Log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}, depth {}", entry, block.HostStart, depth);
         return block;
     }
 
@@ -2032,11 +2043,11 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, SurveyedLowering* survey) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool bypass, std::uint8_t depth, SurveyedLowering* survey) const
     {
         if (!bypass && m_Bindings.contains(entry))
         {
-            return translateCall(entry);
+            return translateCall(entry, depth);
         }
         if (m_Mapping.readableBytes(entry) == 0)
         {
@@ -2073,6 +2084,12 @@ namespace bjit
         };
 
         std::deque<Segment> segments;
+        // The block's first segment is entered with depth of the stack's entries in the
+        // host's; a call's continuation, where its return lands, with none.
+        const auto entered = [&](const Segment& segment)
+        {
+            return segment.First == 0 ? depth : std::uint8_t(0);
+        };
         constexpr auto InPlace = static_cast<LoweringOptimizations>(LoweringOptimization::Resident) | static_cast<LoweringOptimizations>(LoweringOptimization::InPlace);
         const bool kept = (m_Optimizations & InPlace) == InPlace;
         const bool continues = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Calls)) != 0;
@@ -2114,7 +2131,7 @@ namespace bjit
             {
                 const Throughput::Stages residence(TranslationStage::Residence);
                 std::optional<lower::StackRefusal> refusal;
-                stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
+                stored = !lower::residesInPlace({ .Code = lifted->Code, .Prepared = lifted->Prepared, .Target = lower::amd64::host(m_Based), .EntryDepth = entered(segment) }, segment.Markers, lower::amd64::forms(), m_Optimizations, m_Log, survey != nullptr ? &refusal : nullptr);
                 if (survey != nullptr && refusal && survey->Refusal.empty())
                 {
                     const std::string operation = refusal->Operation == lower::NoOperation ? std::string("the block") : bil::printOperation(lifted->Code, refusal->Operation);
@@ -2191,7 +2208,7 @@ namespace bjit
                 }
                 const bil::PreparedBlock& loweredPrepared = segment.Reprepared ? *segment.Reprepared : segment.Lifted.Prepared;
                 timing.stop();
-                auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
+                auto lowering = lower::lower({ .Code = segment.lowered(), .Prepared = loweredPrepared, .Target = lower::amd64::host(m_Based), .EntryDepth = entered(segment) }, segment.Markers, lower::amd64::forms(), lower::amd64::encodable(m_Optimizations, m_Based), m_Log, dumped);
                 if (!lowering)
                 {
                     lower::Failure failure = std::move(lowering.error());
@@ -2258,7 +2275,7 @@ namespace bjit
                     }
                 }
             }
-            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .StoreStack = m_StoreStack, .LoadStack = m_LoadStack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
+            encoded.push_back({ .Code = &*segment.Lowering, .Environment = { .LeaveStub = m_LeaveStub, .ExitStub = m_ExitStub, .ExitStatusStub = m_ExitStatusStub, .HookStub = m_HookStub, .Stack = m_Stack, .Based = m_Based, .StatusBytes = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Status)) != 0, .ReturnFlagsDead = returnFlagsDead, .Frames = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Frames)) != 0, .Popped = (m_Optimizations & static_cast<LoweringOptimizations>(LoweringOptimization::Popped)) != 0, .Offsets = survey != nullptr, .Continuation = segment.Continuation } });
         }
         lower::amd64::Encoding encoding;
         if (std::optional<lower::Failure> failure = lower::amd64::encode(assembler, encoded, encoding))
@@ -2285,10 +2302,11 @@ namespace bjit
             vendor = vendor || segment.Lowering->Vendor;
         }
         TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = std::move(encoding.Instructions), .Spans = {}, .ReturnChecks = std::move(encoding.ReturnChecks), .PatchPoints = std::move(encoding.PatchPoints), .CounterSlot = {}, .Bypass = bypass, .Interpreted = {}, .Operations = std::move(encoding.Operations), .Lowered = true, .Accesses = std::move(encoding.Accesses), .Probes = std::move(encoding.Probes), .Decided = decided, .Vendor = vendor };
+        block.StackDepth = depth;
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        m_Log.print(LogCategory::Translation, "lowered 0x{:08X} → {:#x}, {} instructions, {} segments, {} bytes", entry, block.HostStart, block.Instructions.size(), segments.size(), block.HostSize);
+        m_Log.print(LogCategory::Translation, "lowered 0x{:08X} → {:#x}, depth {}, {} instructions, {} segments, {} bytes", entry, block.HostStart, depth, block.Instructions.size(), segments.size(), block.HostSize);
         if (dumped)
         {
             std::vector<DumpedSegment> dumpedSegments;

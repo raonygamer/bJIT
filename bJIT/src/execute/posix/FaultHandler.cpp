@@ -103,8 +103,7 @@ namespace bjit
         }
 
         const CodeCache* s_Cache = nullptr;
-        void* s_ExitStub = nullptr;
-        void* s_ExitStatusStub = nullptr;
+        StackThunks s_Stack;
 
         // Where a fault at site goes on, the stop recorded.
         std::uintptr_t resumeAt(const FaultSite& site)
@@ -114,9 +113,11 @@ namespace bjit
             case FaultSite::Resume::Landing:
                 return site.Landing;
             case FaultSite::Resume::ExitStatus:
-                return reinterpret_cast<std::uintptr_t>(s_ExitStatusStub);
+                return reinterpret_cast<std::uintptr_t>(s_Stack.ExitStatus[site.Depth]);
+            case FaultSite::Resume::Exit:
+                return reinterpret_cast<std::uintptr_t>(s_Stack.Exit[site.Depth]);
             default:
-                return reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                return reinterpret_cast<std::uintptr_t>(s_Stack.Exit[0]);
             }
         }
         std::array<struct sigaction, s_Signals.size()> s_Previous{};
@@ -193,15 +194,14 @@ namespace bjit
         }
     }
 
-    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub, void* exitStatusStub)
+    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, const StackThunks& stack)
     {
         if (s_Cache)
         {
             return fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
         }
         s_Cache = &cache;
-        s_ExitStub = exitStub;
-        s_ExitStatusStub = exitStatusStub;
+        s_Stack = stack;
         struct sigaction action{};
         action.sa_sigaction = handleSignal;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -216,8 +216,7 @@ namespace bjit
                     sigaction(s_Signals[j], &s_Previous[j], nullptr);
                 }
                 s_Cache = nullptr;
-                s_ExitStub = nullptr;
-                s_ExitStatusStub = nullptr;
+                s_Stack = {};
                 return fail(ErrorCode::OutOfMemory, std::format("cannot install the fault handler: {}", std::strerror(error)));
             }
         }
@@ -237,8 +236,7 @@ namespace bjit
             sigaction(s_Signals[i], &s_Previous[i], nullptr);
         }
         s_Cache = nullptr;
-        s_ExitStub = nullptr;
-        s_ExitStatusStub = nullptr;
+        s_Stack = {};
         m_Installed = false;
     }
 }

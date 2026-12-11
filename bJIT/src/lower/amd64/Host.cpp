@@ -26,10 +26,9 @@ namespace bjit::lower::amd64
         // guest's MXCSR and x87 control word in the host's. EFLAGS has no home: a lowered
         // block's edges have its status flags in the host's (EdgeFlags::Status), which
         // Cover keeps as a flags register, and the rest in the context. Last, the guest's
-        // x87 stack, which the stubs carry
-        // in the host's only where Boundary says so (EdgeStack::Carried): its registers
-        // in the context, with their top and which of them hold a value, FPUTop and
-        // FPUTags, which the copies move with them.
+        // x87 stack: its registers in the context, with their top and which of them hold a
+        // value, FPUTop and FPUTags, which the copies move with them, by the stubs' stack
+        // thunks, as many of its top entries as the host's stack holds there.
         constexpr std::array<Home, GuestRegisterCount + 8 + 3> makeHomes(bool based) noexcept
         {
             static_assert(sizeof(ThreadContext::FPR) == 128);

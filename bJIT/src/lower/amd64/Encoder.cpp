@@ -629,40 +629,37 @@ namespace bjit::lower::amd64
                 return std::nullopt;
             }
 
-            // The x87 stack whole, between the host's and the context's, where the memory
-            // is: by the stubs' thunks, which find the context in its register, keep
-            // every other and the flags, and use the stack below the frame.
-            Problem moveStack(void* thunk, const x86::Mem& memory)
+            // The guest's entries the host's x87 stack holds, depth of them from its top,
+            // between the host's and the context's, where the memory is: by the stubs'
+            // thunks, which find the context in its register, keep every other and the
+            // flags, and use the stack below the frame. Nothing where there are none.
+            Problem moveStack(bool store, std::uint8_t depth, const x86::Mem& memory)
             {
-                if (thunk == nullptr)
-                {
-                    return "the stubs have no thunk that moves the x87 stack";
-                }
                 if (memory.base_id() != x86::gpq(Context.Number).id() || memory.offset() != static_cast<std::int64_t>(offsetof(ThreadContext, FPR)))
                 {
                     return "the x87 stack is copied to and from the context's alone";
                 }
-                m_Assembler.call(imm(thunk));
+                if (depth == 0)
+                {
+                    return std::nullopt;
+                }
+                const std::array<void*, StackThunkCount>& thunks = store ? m_Environment.Stack.Store : m_Environment.Stack.Load;
+                if (depth >= thunks.size() || thunks[depth] == nullptr)
+                {
+                    return std::format("the stubs have no thunk that moves {} entries of the x87 stack", depth);
+                }
+                m_Assembler.call(imm(thunks[depth]));
                 return std::nullopt;
-            }
-
-            Problem storeFloatStack(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                return moveStack(m_Environment.StoreStack, memory);
-            }
-
-            Problem loadFloatStack(HostRegister, const x86::Mem& memory, std::uint8_t)
-            {
-                return moveStack(m_Environment.LoadStack, memory);
             }
 
             using CopyEncoder = Problem (Encoder::*)(HostRegister, const x86::Mem&, std::uint8_t);
 
             // A register's copy to memory and from it, in RegisterClass's order. An x87
             // register has none: Stacking will place those. Nor have the flags, which are
-            // no part's home: the guest's are in the context.
-            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl, &Encoder::storeFloatStack };
-            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl, &Encoder::loadFloatStack };
+            // no part's home: the guest's are in the context. The x87 stack's, which moves
+            // as many entries as it holds there, is moveStack.
+            static constexpr std::array<CopyEncoder, RegisterClassCount> StoreTable = { &Encoder::storeGeneral, &Encoder::storeVector, nullptr, nullptr, &Encoder::storeVectorControl, &Encoder::storeFloatControl, nullptr };
+            static constexpr std::array<CopyEncoder, RegisterClassCount> LoadTable = { &Encoder::loadGeneral, &Encoder::loadVector, nullptr, nullptr, &Encoder::loadVectorControl, &Encoder::loadFloatControl, nullptr };
 
             // The bytes of a spill slot that a register of each class is, in RegisterClass's
             // order: a cell's Low, or the whole cell. None where the class has no slot.
@@ -756,12 +753,20 @@ namespace bjit::lower::amd64
                     return "a copy that is not between a host register and a register, memory or a spill slot has no encoding";
                 }
                 const HostRegister reg = store ? from.Host : to.Host;
+                x86::Mem memory;
+                if (reg.Class == RegisterClass::FloatStack)
+                {
+                    if (Problem problem = placeOf(store ? to : from, reg, memory))
+                    {
+                        return problem;
+                    }
+                    return moveStack(store, instruction.StackDepth, memory);
+                }
                 const CopyEncoder encoder = (store ? StoreTable : LoadTable)[static_cast<std::size_t>(reg.Class)];
                 if (encoder == nullptr)
                 {
                     return "a register of this class has no copy";
                 }
-                x86::Mem memory;
                 if (Problem problem = placeOf(store ? to : from, reg, memory))
                 {
                     return problem;
@@ -974,8 +979,7 @@ namespace bjit::lower::amd64
                 {
                     return std::nullopt;
                 }
-                linkedJump(instruction.Detail);
-                return std::nullopt;
+                return linkedJump(instruction.Detail, instruction.StackDepth);
             }
 
             // Drops the frame, by an LEA, which leaves the flags; nothing where there is none.
@@ -1001,9 +1005,15 @@ namespace bjit::lower::amd64
             // or the call the dispatcher links is: the status flags, which the host's hold,
             // stored first, the context's other bits of EFLAGS kept, by the stub's entry
             // that does, where it has one. Only until the exit is linked: then the jump goes
-            // to the next block, the flags still in the host's.
-            void leaveToLink(Address address, const Label& site)
+            // to the next block, the flags still in the host's. The guest's entries the
+            // host's x87 stack holds, depth of them, are stored, and the depth told, for the
+            // dispatcher to link the jump to the block entered with them.
+            Problem leaveToLink(Address address, const Label& site, std::uint8_t depth)
             {
+                if (depth >= StackThunkCount || (depth != 0 && m_Environment.Stack.Exit[depth] == nullptr))
+                {
+                    return std::format("the stubs have no exit that stores {} entries of the x87 stack", depth);
+                }
                 const bool stubStores = m_Status && m_Environment.ExitStatusStub != nullptr;
                 if (m_Status && !stubStores)
                 {
@@ -1016,20 +1026,26 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP), 4), address);
                 m_Assembler.lea(Scratch, x86::ptr(site));
                 m_Assembler.mov(contextField(offsetof(ThreadContext, ExitLink), 8), Scratch);
+                if (depth != 0)
+                {
+                    m_Assembler.jmp(imm(stubStores ? m_Environment.Stack.ExitStatus[depth] : m_Environment.Stack.Exit[depth]));
+                    return std::nullopt;
+                }
                 m_Assembler.jmp(imm(stubStores ? m_Environment.ExitStatusStub : m_Environment.ExitStub));
+                return std::nullopt;
             }
 
             // The jump the dispatcher links, with the frame dropped: E9 and a displacement
             // that leads to the code right after it, which leaves for the dispatcher, until
-            // it is linked.
-            void linkedJump(Address address)
+            // it is linked to the block entered with depth of the guest's entries.
+            Problem linkedJump(Address address, std::uint8_t depth)
             {
                 alignLinkable();
                 const Label jump = m_Assembler.new_label();
                 m_Assembler.bind(jump);
                 m_Assembler.embed_uint8(JumpByte);
                 m_Assembler.embed_uint32(0);
-                leaveToLink(address, jump);
+                return leaveToLink(address, jump, depth);
             }
 
             // The guest address in R14 looked up in the table of the blocks' indirect
@@ -1094,7 +1110,7 @@ namespace bjit::lower::amd64
                     m_Assembler.jne(miss);
                     if (!continuing)
                     {
-                        linkedJump(returns);
+                        static_cast<void>(linkedJump(returns, 0));
                     }
                     offWay([this, miss]
                     {
@@ -1116,7 +1132,7 @@ namespace bjit::lower::amd64
                 m_Assembler.mov(x86::rcx, x86::r13);
                 if (!continuing)
                 {
-                    linkedJump(returns);
+                    static_cast<void>(linkedJump(returns, 0));
                 }
                 offWay([this, miss]
                 {
@@ -1143,10 +1159,14 @@ namespace bjit::lower::amd64
                 m_Assembler.bind(site);
                 m_Assembler.call(unlinked);
                 returnCheck(instruction.Returns);
-                offWay([this, site, unlinked, to = instruction.Detail]
+                if (instruction.StackDepth >= StackThunkCount || (instruction.StackDepth != 0 && m_Environment.Stack.Exit[instruction.StackDepth] == nullptr))
+                {
+                    return std::format("the stubs have no thunk that moves {} entries of the x87 stack", instruction.StackDepth);
+                }
+                offWay([this, site, unlinked, to = instruction.Detail, depth = instruction.StackDepth]
                 {
                     m_Assembler.bind(unlinked);
-                    leaveToLink(to, site);
+                    static_cast<void>(leaveToLink(to, site, depth));
                 });
                 return std::nullopt;
             }
@@ -1203,14 +1223,20 @@ namespace bjit::lower::amd64
                 {
                     return "an exit by the stubs' exit is not always taken";
                 }
-                void* const stub = instruction.Detail != 0 ? m_Environment.ExitStatusStub : m_Environment.ExitStub;
+                const bool status = instruction.Detail != 0;
+                const std::uint8_t depth = instruction.StackDepth;
+                if (depth >= StackThunkCount)
+                {
+                    return std::format("the stubs have no exit that stores {} entries of the x87 stack", depth);
+                }
+                void* const stub = status ? m_Environment.Stack.ExitStatus[depth] : m_Environment.Stack.Exit[depth];
                 if (stub == nullptr)
                 {
-                    return "the stubs have no exit that stores the status flags";
+                    return std::format("the stubs have no exit that stores {} entries of the x87 stack{}", depth, status ? " and the status flags" : "");
                 }
                 if (m_Before != nullptr && m_Before->Kind == InstructionKind::Label && m_Before->Detail < m_Exits.size())
                 {
-                    m_Exits[m_Before->Detail] = instruction.Detail != 0 ? ExitStatusLanding : ExitLanding;
+                    m_Exits[m_Before->Detail] = exitLanding(status, depth);
                     return std::nullopt;
                 }
                 m_Assembler.jmp(imm(stub));
@@ -1832,7 +1858,7 @@ namespace bjit::lower::amd64
             std::vector<bool> m_Named;
             std::vector<std::uint32_t> m_Landings;
             // Of each label, where it is a landing that is the stubs' exit alone: the
-            // access's Landing for it, ExitLanding or ExitStatusLanding; else zero.
+            // access's Landing for it, see exitLanding; else zero.
             std::vector<std::uint32_t> m_Exits;
             // The instruction before the one being encoded, if any, and that one's index.
             const Instruction* m_Before = nullptr;

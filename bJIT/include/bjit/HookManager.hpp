@@ -130,20 +130,17 @@ namespace bjit
     {
     public:
         // Runs hook whenever a guest thread reaches the instruction at address, before it
-        // runs. Hooks on one instruction run in the order they were added. traits are as
-        // Recompiler::bindFunction's.
-        BJIT_API HookID hookInstruction(Address address, InstructionHook hook, HostTraits traits = {});
+        // runs. Hooks on one instruction run in the order they were added.
+        BJIT_API HookID hookInstruction(Address address, InstructionHook hook);
 
         // Calls function instead of the guest function at address. The function may run what
         // it replaces with CallFrame::callOriginal: the hook added before it at address, or
-        // the guest's code. argumentCount, convention and traits are as
-        // Recompiler::bindFunction's.
-        BJIT_API HookID hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
+        // the guest's code. argumentCount and convention are as Recompiler::bindFunction's.
+        BJIT_API HookID hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
 
         // Calls after once the guest function at address has returned, with the frame of its
         // call: the result in EAX and EDX, which it may change, and the arguments in place.
-        // traits are after's: what the guest function does is the guest's.
-        BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
+        BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
 
         // Removes a hook. Fails with NotFound where id is no hook, or one already removed.
         // A thread already in the hook runs it out: see waitForHooks.

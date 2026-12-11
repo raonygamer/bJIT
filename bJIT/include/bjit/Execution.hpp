@@ -124,6 +124,17 @@ namespace bjit
     BJIT_API void setBlockComparison(BlockComparison comparison) noexcept;
     BJIT_API BlockComparison blockComparison() noexcept;
 
+    // Unsafe: host code runs with whatever the guest has in the host's x87, nothing kept
+    // from it, for seeing what breaks. Directly translated code keeps the guest's x87 state
+    // in the host's throughout, and the dispatcher no longer sets it aside around host
+    // functions and hooks. Lowered code no longer stores the entries it holds before host
+    // functions, the handlers it calls that touch no guest state, and where hooks run;
+    // the code after a host function's call is still entered as if it had, so that its
+    // stack is wrong there. For the whole process: a Recompiler takes it when its guest
+    // first runs, and the translator as it translates.
+    BJIT_API void setUnsafeX87(bool unsafe) noexcept;
+    BJIT_API bool unsafeX87() noexcept;
+
     // What the lowering does beyond what a block needs to run right, each a bit of a
     // LoweringOptimizations mask. Without one, lowered code is as right and slower: each
     // has under it what runs without it, for telling which of them a difference comes

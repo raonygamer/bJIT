@@ -18,8 +18,7 @@ namespace bjit
     namespace
     {
         const CodeCache* s_Cache = nullptr;
-        void* s_ExitStub = nullptr;
-        void* s_ExitStatusStub = nullptr;
+        StackThunks s_Stack;
 
         // Where a fault at site goes on, the stop recorded.
         std::uintptr_t resumeAt(const FaultSite& site)
@@ -29,9 +28,11 @@ namespace bjit
             case FaultSite::Resume::Landing:
                 return site.Landing;
             case FaultSite::Resume::ExitStatus:
-                return reinterpret_cast<std::uintptr_t>(s_ExitStatusStub);
+                return reinterpret_cast<std::uintptr_t>(s_Stack.ExitStatus[site.Depth]);
+            case FaultSite::Resume::Exit:
+                return reinterpret_cast<std::uintptr_t>(s_Stack.Exit[site.Depth]);
             default:
-                return reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                return reinterpret_cast<std::uintptr_t>(s_Stack.Exit[0]);
             }
         }
 
@@ -194,15 +195,14 @@ namespace bjit
         }
     }
 
-    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub, void* exitStatusStub)
+    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, const StackThunks& stack)
     {
         if (s_Cache)
         {
             return fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
         }
         s_Cache = &cache;
-        s_ExitStub = exitStub;
-        s_ExitStatusStub = exitStatusStub;
+        s_Stack = stack;
         s_Handle = AddVectoredExceptionHandler(1, handleException);
         if (!s_Handle)
         {
@@ -223,8 +223,7 @@ namespace bjit
         RemoveVectoredExceptionHandler(s_Handle);
         s_Handle = nullptr;
         s_Cache = nullptr;
-        s_ExitStub = nullptr;
-        s_ExitStatusStub = nullptr;
+        s_Stack = {};
         m_Installed = false;
     }
 }

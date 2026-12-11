@@ -95,14 +95,13 @@ namespace bjit
         // Calls function instead of guest code whenever control reaches address. A block
         // that was translated before the binding and runs straight into address does not
         // see it, so bind before the guest runs. argumentCount is the number of 32-bit
-        // stack and register arguments, which callee-cleanup conventions remove; traits what
-        // function declares it leaves alone.
-        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
+        // stack and register arguments, which callee-cleanup conventions remove.
+        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
         BJIT_API Result<void> unbindFunction(Address address);
 
         // Binds a kernel function export. Calls through the image's kernel thunk table reach
         // it, as ordinals below 512 stay at their thunk value, 0x80000000 | ordinal.
-        BJIT_API Result<void> bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, HostTraits traits = {});
+        BJIT_API Result<void> bindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
         BJIT_API Result<void> unbindKernelExport(std::uint32_t ordinal);
 
         // Resolves a kernel data export: its thunk table entries are set to address, where
@@ -216,8 +215,9 @@ namespace bjit
         // What the block at entry is lowered and translated directly, each translation
         // timed and then freed: nothing runs it, and the cache is left as it was. For a
         // census of a title's code, with ExecutionMode::Lowered, on one thread while no
-        // other translates: the times are what every thread translated in between.
-        BJIT_API Result<BlockSurvey> survey(Address entry);
+        // other translates: the times are what every thread translated in between. Lowered
+        // as entered with depth of the guest's x87 stack in the host's.
+        BJIT_API Result<BlockSurvey> survey(Address entry, std::uint8_t depth = 0);
 
         // Diagnostics
 

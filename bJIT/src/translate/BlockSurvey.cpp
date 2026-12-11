@@ -72,7 +72,7 @@ namespace bjit
         }
     }
 
-    Result<BlockSurvey> surveyBlock(const Translator& translator, Address entry)
+    Result<BlockSurvey> surveyBlock(const Translator& translator, Address entry, std::uint8_t depth)
     {
         BlockSurvey survey{ .Entry = entry, .Instructions = {}, .Successors = {}, .Lowered = {}, .Direct = {} };
         bil::Block kept;
@@ -88,7 +88,7 @@ namespace bjit
         survey.Successors = successorsOf(kept);
 
         TranslationThroughput before = translationThroughput();
-        auto lowered = translator.lower(entry, false, &survey.Lowered);
+        auto lowered = translator.lower(entry, false, depth, &survey.Lowered);
         survey.Lowered.Time = since(before);
         if (!lowered || !*lowered)
         {

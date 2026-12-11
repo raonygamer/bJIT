@@ -15,18 +15,6 @@ namespace bjit
         ReadTimeStampCounter
     };
 
-    // Where the guest's x87 stack is while translated code that carries it in the host's
-    // (EdgeStack::Carried) does not run: in the context's FPR, FPUTop and FPUTags, or still
-    // in the host's own, as at that code's edges. The stubs' thunks keep it. Aside: in the
-    // image the dispatcher set the host's state aside in, for host code that may use the
-    // x87, as the stubs never find it.
-    enum class StackHome : std::uint8_t
-    {
-        Context,
-        Host,
-        Aside
-    };
-
     // The state of one guest thread while it is not running translated code. Translated code
     // and the execution stubs address it through a register of their own, R15 on amd64
     // and X27 on aarch64, so its layout is part of their ABI. EFLAGS is in the i386's form also
@@ -79,7 +67,10 @@ namespace bjit
         std::uint64_t StackLimit;
         alignas(16) std::uint8_t XMM[8][16];
         // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
-        // FPR[(FPUTop + i) % 8].
+        // FPR[(FPUTop + i) % 8]. Within lowered code, which may hold the guest's top
+        // entries in the host's x87 stack, FPUTop is the guest's top plus how many it
+        // holds, and FPUTags has their bits clear: see lower::StackResidence. Wherever
+        // other code runs, the context holds all of it.
         alignas(16) std::uint8_t FPR[8][16];
         // aarch64's only, whose translated code keeps the guest's MMX and x87 state apart from
         // the host's. MM0 to MM7.
@@ -93,7 +84,11 @@ namespace bjit
         // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         // abridged tag byte has them.
         std::uint8_t FPUTags;
-        StackHome FloatStackHome;
+        // Of the linkable jump the last exit left through, lowered code's: how many of the
+        // guest's x87 entries the host's stack holds where it goes on once linked, which
+        // the block it is linked to is entered with. The exit stored them, so the
+        // dispatcher finds them in the context, as everywhere outside lowered code.
+        std::uint8_t ExitDepth;
         // The host's FPCR while translated code runs with the guest's, which follows MXCSR.
         std::uint64_t HostFPCR;
         // Where lowered code moves a value between the x87 and another register, which

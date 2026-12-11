@@ -20,8 +20,9 @@
 // addressing, R12 holds the guest's base and R9 the guest's ESP plus that base. A return
 // lands in its frame's host code with the guest address it returned to in R14D. EFLAGS
 // is RFLAGS, or with EdgeFlags::Status only its status flags are, the host's direction flag
-// clear throughout. Translated code keeps the guest's x87 in the host's, and with
-// EdgeStack::Carried, the context's FloatStackHome says where it is outside that code.
+// clear throughout. The direct translators' code keeps the guest's x87 in the host's
+// throughout; lowered code keeps the top of its stack there, but none of it where it leaves
+// for the stubs, which never touch the stack.
 namespace bjit
 {
     namespace
@@ -87,32 +88,18 @@ namespace bjit
             a.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
         }
 
-        // FNSAVE's and FRSTOR's image, which holds nothing of SSE: the control, status and
-        // tag words, the last instruction's addresses, and the registers in stack order.
-        namespace image
-        {
-            constexpr std::int32_t Control = 0;
-            constexpr std::int32_t Status = 4;
-            constexpr std::int32_t Tags = 8;
-            constexpr std::int32_t Addresses = 12;
-            constexpr std::int32_t Registers = 28;
-            constexpr std::int32_t RegisterSize = 10;
-            constexpr std::int32_t Size = 108;
-        }
+        // A stack thunk's frame: the registers it computes in.
+        constexpr std::int32_t s_ThunkFrame = 4 * 8;
 
-        // A stack thunk's frame: the image, then the registers the thunk computes in.
-        constexpr std::int32_t s_ThunkSaved = 112;
-        constexpr std::int32_t s_ThunkFrame = s_ThunkSaved + 3 * 8;
-        static_assert(image::Size <= s_ThunkSaved);
-
-        // Opens a thunk's frame, with RAX, RCX and RDX saved and the flags in RAX: LAHF's
-        // five in AH and the overflow flag in AL. LEA and MOV leave the flags alone.
+        // Opens a thunk's frame, with RAX, RCX, RDX and R8 saved and the flags in RAX:
+        // LAHF's five in AH and the overflow flag in AL. LEA and MOV leave the flags alone.
         void openThunk(x86::Assembler& a)
         {
             a.lea(x86::rsp, x86::ptr(x86::rsp, -s_ThunkFrame));
-            a.mov(x86::qword_ptr(x86::rsp, s_ThunkSaved), x86::rax);
-            a.mov(x86::qword_ptr(x86::rsp, s_ThunkSaved + 8), x86::rcx);
-            a.mov(x86::qword_ptr(x86::rsp, s_ThunkSaved + 16), x86::rdx);
+            a.mov(x86::qword_ptr(x86::rsp, 0), x86::rax);
+            a.mov(x86::qword_ptr(x86::rsp, 8), x86::rcx);
+            a.mov(x86::qword_ptr(x86::rsp, 16), x86::rdx);
+            a.mov(x86::qword_ptr(x86::rsp, 24), x86::r8);
             a.lahf();
             a.seto(x86::al);
         }
@@ -123,106 +110,71 @@ namespace bjit
         {
             a.add(x86::al, 0x7F);
             a.sahf();
-            a.mov(x86::rax, x86::qword_ptr(x86::rsp, s_ThunkSaved));
-            a.mov(x86::rcx, x86::qword_ptr(x86::rsp, s_ThunkSaved + 8));
-            a.mov(x86::rdx, x86::qword_ptr(x86::rsp, s_ThunkSaved + 16));
+            a.mov(x86::rax, x86::qword_ptr(x86::rsp, 0));
+            a.mov(x86::rcx, x86::qword_ptr(x86::rsp, 8));
+            a.mov(x86::rdx, x86::qword_ptr(x86::rsp, 16));
+            a.mov(x86::r8, x86::qword_ptr(x86::rsp, 24));
             a.lea(x86::rsp, x86::ptr(x86::rsp, s_ThunkFrame));
             a.ret();
         }
 
-        // The context's register that the image's holds, with its number times its size in
-        // RCX, and the next one's there after.
-        x86::Mem contextRegister(std::int32_t offset, std::uint32_t size)
+        // The f80 of the context's register whose physical number ECX holds, by R8.
+        x86::Mem contextRegister(x86::Assembler& a)
         {
             static_assert(sizeof(ThreadContext::FPR[0]) == 16);
-            return x86::ptr(s_Context, x86::rcx, 0, static_cast<std::int32_t>(offsetof(ThreadContext, FPR)) + offset, size);
+            constexpr std::uint32_t FloatSize = 10;
+            a.mov(x86::r8d, x86::ecx);
+            a.shl(x86::r8d, 4);
+            return x86::ptr(s_Context, x86::r8, 0, static_cast<std::int32_t>(offsetof(ThreadContext, FPR)), FloatSize);
         }
 
-        void nextRegister(x86::Assembler& a)
-        {
-            a.add(x86::ecx, 16);
-            a.and_(x86::ecx, 7 * 16);
-        }
-
-        // storeStack: see ExecutionStubTable. FNSAVE leaves the x87 as FNINIT does.
-        void storeStack(x86::Assembler& a)
+        // The store thunk of depth entries: the host's stack holds the guest's top ones,
+        // ST(i) entry i, and the context the others, its FPUTop the guest's top plus depth;
+        // the entries are popped into their registers in the context, which hold a value
+        // from here, and FPUTop becomes the guest's top. FSTP of an f80 stores its bits
+        // whatever they are.
+        void storeStack(x86::Assembler& a, std::uint32_t depth)
         {
             openThunk(a);
-            a.fnsave(x86::ptr(x86::rsp));
-            a.fldcw(x86::word_ptr(x86::rsp, image::Control));
-            // The tag word has two bits a register, both set where it is empty; FPUTags
-            // has one, set where it holds a value. The even bits of a word and the word
-            // shifted by one say which are empty, and three steps bring them together.
-            a.movzx(x86::edx, x86::word_ptr(x86::rsp, image::Tags));
-            a.mov(x86::ecx, x86::edx);
-            a.shr(x86::ecx, 1);
-            a.and_(x86::edx, x86::ecx);
-            a.and_(x86::edx, 0x5555);
-            for (const auto& [shift, mask] : { std::pair{ 1, 0x3333 }, std::pair{ 2, 0x0F0F }, std::pair{ 4, 0x00FF } })
-            {
-                a.mov(x86::ecx, x86::edx);
-                a.shr(x86::ecx, shift);
-                a.or_(x86::edx, x86::ecx);
-                a.and_(x86::edx, mask);
-            }
-            a.not_(x86::edx);
-            a.mov(field(offsetof(ThreadContext, FPUTags), 1), x86::dl);
-            a.movzx(x86::ecx, x86::word_ptr(x86::rsp, image::Status));
-            a.shr(x86::ecx, 11);
+            a.mov(x86::ecx, field(offsetof(ThreadContext, FPUTop), 4));
+            a.sub(x86::ecx, depth);
             a.and_(x86::ecx, 7);
             a.mov(field(offsetof(ThreadContext, FPUTop), 4), x86::ecx);
-            a.shl(x86::ecx, 4);
-            for (std::int32_t i = 0; i < 8; i++)
+            a.movzx(x86::edx, field(offsetof(ThreadContext, FPUTags), 1));
+            for (std::uint32_t i = 0; i < depth; i++)
             {
-                const std::int32_t at = image::Registers + i * image::RegisterSize;
-                a.mov(x86::rdx, x86::qword_ptr(x86::rsp, at));
-                a.mov(contextRegister(0, 8), x86::rdx);
-                a.movzx(x86::edx, x86::word_ptr(x86::rsp, at + 8));
-                a.mov(contextRegister(8, 2), x86::dx);
-                nextRegister(a);
+                a.bts(x86::edx, x86::ecx);
+                a.fstp(contextRegister(a));
+                a.inc(x86::ecx);
+                a.and_(x86::ecx, 7);
             }
-            a.mov(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Context));
+            a.mov(field(offsetof(ThreadContext, FPUTags), 1), x86::dl);
             closeThunk(a);
         }
 
-        // loadStack: see ExecutionStubTable. FRSTOR takes a register for empty by its tag
-        // alone, and finds what a register that is not holds by its bits.
-        void loadStack(x86::Assembler& a)
+        // The load thunk of depth entries, the other way: the host's stack empty and the
+        // context holding the guest's whole, the guest's top depth entries pushed from
+        // their registers, the deepest first, which hold none in the context from here,
+        // and FPUTop the guest's top plus depth. FLD of an f80 raises nothing, whatever
+        // its bits.
+        void loadStack(x86::Assembler& a, std::uint32_t depth)
         {
             openThunk(a);
-            a.fnstcw(x86::word_ptr(x86::rsp, image::Control));
-            // storeStack's steps the other way: a bit a register apart, then doubled.
-            a.movzx(x86::edx, field(offsetof(ThreadContext, FPUTags), 1));
-            a.not_(x86::edx);
-            a.and_(x86::edx, 0xFF);
-            for (const auto& [shift, mask] : { std::pair{ 4, 0x0F0F }, std::pair{ 2, 0x3333 }, std::pair{ 1, 0x5555 } })
-            {
-                a.mov(x86::ecx, x86::edx);
-                a.shl(x86::ecx, shift);
-                a.or_(x86::edx, x86::ecx);
-                a.and_(x86::edx, mask);
-            }
-            a.lea(x86::edx, x86::ptr(x86::rdx, x86::rdx, 1));
-            a.mov(x86::dword_ptr(x86::rsp, image::Tags), x86::edx);
-            a.mov(x86::qword_ptr(x86::rsp, image::Addresses), 0);
-            a.mov(x86::qword_ptr(x86::rsp, image::Addresses + 8), 0);
             a.mov(x86::ecx, field(offsetof(ThreadContext, FPUTop), 4));
+            a.add(x86::ecx, depth - 1);
             a.and_(x86::ecx, 7);
-            a.mov(x86::edx, x86::ecx);
-            a.shl(x86::edx, 11);
-            a.mov(x86::dword_ptr(x86::rsp, image::Status), x86::edx);
-            a.shl(x86::ecx, 4);
-            for (std::int32_t i = 0; i < 8; i++)
+            a.movzx(x86::edx, field(offsetof(ThreadContext, FPUTags), 1));
+            for (std::uint32_t i = 0; i < depth; i++)
             {
-                const std::int32_t at = image::Registers + i * image::RegisterSize;
-                a.mov(x86::rdx, contextRegister(0, 8));
-                a.mov(x86::qword_ptr(x86::rsp, at), x86::rdx);
-                a.movzx(x86::edx, contextRegister(8, 2));
-                a.mov(x86::word_ptr(x86::rsp, at + 8), x86::dx);
-                nextRegister(a);
+                a.btr(x86::edx, x86::ecx);
+                a.fld(contextRegister(a));
+                a.dec(x86::ecx);
+                a.and_(x86::ecx, 7);
             }
-            a.frstor(x86::ptr(x86::rsp));
-            a.mov(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Host));
+            a.mov(field(offsetof(ThreadContext, FPUTags), 1), x86::dl);
+            a.add(x86::ecx, depth + 1);
+            a.and_(x86::ecx, 7);
+            a.mov(field(offsetof(ThreadContext, FPUTop), 4), x86::ecx);
             closeThunk(a);
         }
 
@@ -245,25 +197,13 @@ namespace bjit
             a.popfq();
         }
 
-        // Calls load where the guest's stack is in the context, and goes on where it is in
-        // the host's already. CMP changes the flags, which both callers load after.
-        void loadUnlessHome(x86::Assembler& a, const Label& load)
-        {
-            Label home = a.new_label();
-            a.cmp(field(offsetof(ThreadContext, FloatStackHome), 1), static_cast<std::uint8_t>(StackHome::Host));
-            a.je(home);
-            a.call(load);
-            a.bind(home);
-        }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags, EdgeStack stack)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags flags)
     {
-        // Whether the stubs carry the guest's flags between the context and the host's,
-        // and its x87 stack.
+        // Whether the stubs carry the guest's flags between the context and the host's.
         const bool carried = flags == EdgeFlags::Host;
         const bool status = flags == EdgeFlags::Status;
-        const bool stacked = stack == EdgeStack::Carried;
         CodeHolder code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -272,8 +212,6 @@ namespace bjit
         Label exit = a.new_label();
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
-        Label store = a.new_label();
-        Label load = a.new_label();
 
         // enter(ThreadContext*)
         for (const x86::Gp& reg : s_CalleeSaved)
@@ -295,12 +233,6 @@ namespace bjit
         a.fnstcw(field(offsetof(ThreadContext, HostFPUControl), 2));
         a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
         a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-        // The guest's stack is in the context, with the host's empty as its convention has
-        // it, or still in the host's, where the dispatcher left it there: see FloatStackHome.
-        if (stacked)
-        {
-            loadUnlessHome(a, load);
-        }
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -346,8 +278,8 @@ namespace bjit
             // The host ABIs require the direction flag clear.
             a.cld();
         }
-        // The guest's stack stays where it is, with the host's control word: the dispatcher
-        // stores it before anything that may use the host's.
+        // The guest's stack stays where it is: the direct translators' in the host's, which
+        // the dispatcher sets aside around host code, and lowered code's in the context.
         for (std::uint32_t i = 0; i < 8; i++)
         {
             a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -391,8 +323,7 @@ namespace bjit
         // are dropped first, down to the sentinel. A hook may run anywhere in the guest's
         // code, where XMM8-15, which hold lowered code's values, may be live: those stay on
         // the host stack. A call runs where the guest calls a function, with none of them
-        // live. The guest's x87 stack is the dispatcher's to keep from either: see
-        // X87Use.
+        // live. The guest's x87 stack is where exit leaves it.
         Label leave = a.new_label();
         // With EdgeFlags::Status, a call is reached by a linked or an indirect exit, with the
         // status flags in the host's; lowered code stores them before a hook.
@@ -421,9 +352,6 @@ namespace bjit
             {
                 a.cld();
             }
-            // The guest's x87 stack stays where it is: the dispatcher keeps it from the
-            // host code as that declares (X87Use), and it is loaded after from where it
-            // was left.
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(field(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
@@ -454,10 +382,6 @@ namespace bjit
             a.jnz(leave);
             a.ldmxcsr(field(offsetof(ThreadContext, MXCSR), 4));
             a.fldcw(field(offsetof(ThreadContext, FPUControl), 2));
-            if (stacked)
-            {
-                loadUnlessHome(a, load);
-            }
             for (std::uint32_t i = 0; i < 8; i++)
             {
                 a.movups(x86::xmm(i), field(offsetof(ThreadContext, XMM) + i * 16, 16));
@@ -501,39 +425,59 @@ namespace bjit
         a.mov(x86::rsp, field(offsetof(ThreadContext, HostRSP), 8));
         a.jmp(unwind);
 
-        a.bind(store);
-        storeStack(a);
-        a.bind(load);
-        loadStack(a);
-
-        // homeStack(ThreadContext*): store, called as a host function.
-        Label home = a.new_label();
-        a.bind(home);
-        a.push(s_Context);
-        a.mov(s_Context, amd64::hostArgument(0));
-        a.call(store);
-        a.pop(s_Context);
-        a.ret();
-
-        // snapshotStack(StackImage*): the x87's state, left as it was.
-        Label snapshot = a.new_label();
-        a.bind(snapshot);
-        a.fnsave(x86::ptr(amd64::hostArgument(0)));
-        a.frstor(x86::ptr(amd64::hostArgument(0)));
-        a.ret();
-
-        // setAsideStack(StackImage*): FNSAVE leaves the x87 as FNINIT does, and the control
-        // word, the image's first, goes back.
+        // The stack thunks, by depth.
+        std::array<Label, StackThunkCount> stores{};
+        std::array<Label, StackThunkCount> loads{};
+        for (std::uint32_t depth = 1; depth < StackThunkCount; depth++)
+        {
+            stores[depth] = a.new_label();
+            a.bind(stores[depth]);
+            storeStack(a, depth);
+        }
+        for (std::uint32_t depth = 1; depth < StackThunkCount; depth++)
+        {
+            loads[depth] = a.new_label();
+            a.bind(loads[depth]);
+            loadStack(a, depth);
+        }
+        // The exits by depth: what the code's host stack holds stored, and told.
+        std::array<Label, StackThunkCount> exits{};
+        std::array<Label, StackThunkCount> exitStatuses{};
+        for (std::uint32_t depth = 1; depth < StackThunkCount; depth++)
+        {
+            for (const bool stored : { false, true })
+            {
+                if (stored && !status)
+                {
+                    continue;
+                }
+                Label& label = stored ? exitStatuses[depth] : exits[depth];
+                label = a.new_label();
+                a.bind(label);
+                a.call(stores[depth]);
+                a.mov(field(offsetof(ThreadContext, ExitDepth), 1), depth);
+                a.jmp(stored ? exitStatus : exit);
+            }
+        }
         Label aside = a.new_label();
+
+        // setAsideStack(StackImage*): FXSAVE leaves the x87 as it is, which is then left
+        // with no exception flagged and every register empty, its top and control word as
+        // they were: what host code may find. Faster than FNSAVE, which reinitializes, and
+        // than XSAVE of the x87's component alone.
         a.bind(aside);
-        a.fnsave(x86::ptr(amd64::hostArgument(0)));
-        a.fldcw(x86::word_ptr(amd64::hostArgument(0)));
+        a.fxsave64(x86::ptr(amd64::hostArgument(0)));
+        a.fnclex();
+        for (std::uint32_t i = 0; i < 8; i++)
+        {
+            a.ffree(x86::st(i));
+        }
         a.ret();
 
         // restoreStack(StackImage*).
         Label restore = a.new_label();
         a.bind(restore);
-        a.frstor(x86::ptr(amd64::hostArgument(0)));
+        a.fxrstor64(x86::ptr(amd64::hostArgument(0)));
         a.ret();
 
         void* base = nullptr;
@@ -554,25 +498,26 @@ namespace bjit
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
         stubs.m_Leave = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(leave);
-        stubs.m_StoreStack = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(store);
-        stubs.m_LoadStack = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(load);
-        stubs.m_HomeStack = reinterpret_cast<StackFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(home));
-        stubs.m_SnapshotStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(snapshot));
-        stubs.m_SetAsideStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(aside));
-        stubs.m_RestoreStack = reinterpret_cast<SnapshotFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(restore));
+        const auto at = [&](const Label& label) -> void*
+        {
+            return static_cast<std::uint8_t*>(base) + code.label_offset_from_base(label);
+        };
+        for (std::uint32_t depth = 1; depth < StackThunkCount; depth++)
+        {
+            stubs.m_Stack.Store[depth] = at(stores[depth]);
+            stubs.m_Stack.Load[depth] = at(loads[depth]);
+            stubs.m_Stack.Exit[depth] = at(exits[depth]);
+            stubs.m_Stack.ExitStatus[depth] = status ? at(exitStatuses[depth]) : nullptr;
+        }
+        stubs.m_Stack.Exit[0] = stubs.m_Exit;
+        stubs.m_Stack.ExitStatus[0] = stubs.m_ExitStatus;
+        stubs.m_SetAsideStack = reinterpret_cast<ImageFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(aside));
+        stubs.m_RestoreStack = reinterpret_cast<ImageFunction>(static_cast<std::uint8_t*>(base) + code.label_offset_from_base(restore));
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
 
-    void ExecutionStubTable::homeStack(ThreadContext& context) const
-    {
-        if (context.FloatStackHome == StackHome::Host)
-        {
-            m_HomeStack(&context);
-        }
-    }
-
-    std::array<ExecutionStubTable::Part, 10> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 12> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -588,10 +533,12 @@ namespace bjit
             part("bjit_sentinel", m_Sentinel, m_Hook),
             part("bjit_hook_stub", m_Hook, m_Call),
             part("bjit_call_stub", m_Call, m_Leave),
-            part("bjit_leave", m_Leave, m_StoreStack),
-            part("bjit_store_stack", m_StoreStack, m_LoadStack),
-            // And the thunks the dispatcher calls, which keep the x87 the same ways.
-            part("bjit_load_stack", m_LoadStack, m_End),
+            part("bjit_leave", m_Leave, m_Stack.Store[1]),
+            part("bjit_store_stack", m_Stack.Store[1], m_Stack.Load[1]),
+            part("bjit_load_stack", m_Stack.Load[1], m_Stack.Exit[1]),
+            part("bjit_exit_stack", m_Stack.Exit[1], reinterpret_cast<const void*>(m_SetAsideStack)),
+            // And the dispatcher's, which set the x87 aside around host code.
+            part("bjit_set_aside_stack", reinterpret_cast<const void*>(m_SetAsideStack), m_End),
         };
     }
 }

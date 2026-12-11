@@ -28,6 +28,9 @@ namespace bjit::lower
         // Where the block computes on the guest's stack in the host's, in place: the
         // role of each operation there. None otherwise.
         const StackCover* Stack = nullptr;
+        // How many of the guest's x87 entries, from its top, the host's stack holds where
+        // the block is entered: the translation's key, see StackResidence.
+        std::uint8_t EntryDepth = 0;
     };
 
     // An i1 value as the host's flags have it: set where the flags register says so by

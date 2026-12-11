@@ -32,7 +32,7 @@ namespace bjit
 
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
+    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry, std::uint8_t) const
     {
         CodeHolder code;
         code.init(m_Runtime.environment());
@@ -157,7 +157,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool, SurveyedLowering*) const
+    Result<std::optional<TranslatedBlock>> Translator::lower(Address entry, bool, std::uint8_t, SurveyedLowering*) const
     {
         return fail(ErrorCode::Unsupported, std::format("cannot lower the block at {:#x}: aarch64 has no lowering", entry));
     }

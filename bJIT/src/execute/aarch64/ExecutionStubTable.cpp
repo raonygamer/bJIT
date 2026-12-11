@@ -124,7 +124,7 @@ namespace bjit
         }
     }
 
-    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags, EdgeStack)
+    Result<ExecutionStubTable> ExecutionStubTable::create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost, EdgeFlags)
     {
         // Nothing lowers for aarch64 yet: the stubs carry the flags as the direct
         // translator's code has them.
@@ -246,16 +246,12 @@ namespace bjit
         stubs.m_Hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
         stubs.m_Call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
         stubs.m_Leave = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(leave);
+        stubs.m_Stack.Exit[0] = stubs.m_Exit;
         stubs.m_End = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
 
-    // No x87 here: the guest's stack is always in the context.
-    void ExecutionStubTable::homeStack(ThreadContext&) const
-    {
-    }
-
-    std::array<ExecutionStubTable::Part, 10> ExecutionStubTable::parts() const noexcept
+    std::array<ExecutionStubTable::Part, 12> ExecutionStubTable::parts() const noexcept
     {
         // In the order create places them.
         const auto part = [](const char* name, const void* start, const void* end)
@@ -275,6 +271,8 @@ namespace bjit
             part("bjit_leave", m_End, m_End),
             part("bjit_store_stack", m_End, m_End),
             part("bjit_load_stack", m_End, m_End),
+            part("bjit_exit_stack", m_End, m_End),
+            part("bjit_set_aside_stack", m_End, m_End),
         };
     }
 }

@@ -14,7 +14,8 @@ namespace bjit::lower::amd64
     {
         // popstate: the top popped, once for each entry.
         Drop = FirstStackIdiom,
-        // holdstate of no entry: every entry freed, the top kept.
+        // holdstate of no entry: every entry freed, those in the host's stack and those
+        // in the context, the top kept.
         FreeEntries,
         // pushstate of an entry read from the top: a copy of it pushed.
         PushEntry,
@@ -64,8 +65,8 @@ namespace bjit::lower::amd64
         ConvertTopPopped,
         TruncateTopPopped,
         Popped,
-        // getstate of the stack's top: the host's, which is the guest's, read from
-        // the status word.
+        // getstate of the stack's top: the context's, less the entries the host's
+        // stack holds there.
         ReadTop,
         // setstatefromtop of the top's value made the top scaled by entry 1's, truncated
         // to an integer, as fscale makes it.

@@ -615,8 +615,8 @@ namespace bjit::lower::amd64
                 return popped ? StackIdiom::ConvertTopPopped : StackIdiom::ConvertTop;
             }
 
-            // The stack's top read; which entries hold a value is not the host's to say
-            // so cheaply.
+            // The stack's top read; which entries hold a value is the context's and the
+            // host's at once.
             std::optional<StackIdiom> read(std::uint32_t index)
             {
                 return at(index).Immediate == m_Stack.Top ? std::optional(StackIdiom::ReadTop) : std::nullopt;

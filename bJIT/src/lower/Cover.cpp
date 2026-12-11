@@ -88,16 +88,11 @@ namespace bjit::lower
                 storeStatus(source, target, index);
             }
             const bool controls = !edge.Lazy || effects != 0 || !computesIntegers(source, index);
-            // A part that is moved is the host's floating-point stack, which no handler
-            // touches: bJIT's code is built without the x87 (see its CMakeLists), and the
-            // library functions it calls use none. It is in the context only for one that
-            // names its slots, and stays where it is through the others, a fault in guest
-            // memory among them, which leaves it in the host's as FloatStackHome says.
-            const bil::SlotArray* stack = stackOf(source.Code, host);
-            const bool floats = stack != nullptr && namesStack(operation, *stack);
+            // The guest's stack is among what a call changes: the host's convention has
+            // the host's stack empty at every call, so a handler finds it in the context.
             const auto leaves = [&](std::size_t part)
             {
-                return (edge.Moved[part] ? floats : effects != 0 || edge.Changed[part]) || (controls && isControl(host.Homes[part].Register));
+                return effects != 0 || edge.Changed[part] || (controls && isControl(host.Homes[part].Register));
             };
             for (std::size_t part = 0; part < host.Homes.size(); part++)
             {
@@ -438,6 +433,7 @@ namespace bjit::lower
         bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Linked, index);
         leaveStatus(source, target, index);
         target.Out.exit(ExitCode::Linked, ExitCondition::Always, index, to);
+        target.Out.last().StackDepth = depthOf(source.Target, target.Held);
         target.Held = before;
         target.Status = status;
     }
@@ -459,6 +455,7 @@ namespace bjit::lower
         bring(target.Out, source.Target, target.Edge, target.Held, target.Edge.Linked, index);
         leaveStatus(source, target, index);
         target.Out.exit(ExitCode::Call, ExitCondition::Always, index, to, operation.Auxiliary);
+        target.Out.last().StackDepth = depthOf(source.Target, target.Held);
     }
 
     namespace
@@ -476,7 +473,7 @@ namespace bjit::lower
                 statusFlags(source, target, index);
             }
             target.Out.copy(hostOperand(host.ExitTarget, Access::Write), virtualOperand(address, Access::Read), index);
-            bring(target.Out, host, target.Edge, target.Held, target.Edge.Linked, index);
+            bring(target.Out, host, target.Edge, target.Held, target.Edge.Computed, index);
             leaveStatus(source, target, index);
             target.Out.exit(code, ExitCondition::Always, index, 0, returns);
         }
@@ -576,7 +573,22 @@ namespace bjit::lower
             }
         }
         CoverTarget target{ .Out = out, .RegisterOf = registerOf, .ConditionOf = conditionOf, .Wanted = wanted, .Landings = landings, .Edge = boundary, .Held = held, .Deferred = deferring, .Defers = deferred, .Immediates = immediates, .Fuses = fused, .Calls = calls, .Found = found, .Marks = marks, .Status = status, .StatusOffset = statusOffset };
+        // A block that reaches entries below those the host's stack holds as it is entered
+        // has them all stored, then as many as it reaches loaded: the x87 pushes only on
+        // top.
+        if (boundary.Depth > boundary.EntryDepth)
+        {
+            for (std::size_t part = 0; part < host.Homes.size(); part++)
+            {
+                if (host.Homes[part].Register.Class == RegisterClass::FloatStack && held.Home[part])
+                {
+                    bring(out, host, boundary, held, part, Location::Slot);
+                }
+            }
+            held.Depth = boundary.Depth;
+        }
         settle(out, host, boundary, held);
+        const bil::SlotArray* const stack = stackOf(source.Code, host);
         std::size_t marked = 0;
         // The markers of the instructions up to the one at address, each once.
         const auto mark = [&](Address address)
@@ -594,10 +606,21 @@ namespace bjit::lower
                 out.marker(marker);
                 // What sees the instruction may change guest state, and leaves it where
                 // it found it: the context's copies are stale, and its status flags are
-                // the guest's.
+                // the guest's. The guest's stack, which host code finds in the context,
+                // stays there until the block brings it back.
                 if (seen)
                 {
+                    const std::uint8_t depth = held.Depth;
                     held = entered(boundary);
+                    held.Depth = depth;
+                    for (std::size_t part = 0; part < host.Homes.size(); part++)
+                    {
+                        if (boundary.Moved[part])
+                        {
+                            held.Home[part] = boundary.Seen[part] == Location::Home;
+                            held.Slot[part] = boundary.Seen[part] == Location::Slot;
+                        }
+                    }
                     settle(out, host, boundary, held);
                     status = {};
                 }
@@ -624,6 +647,23 @@ namespace bjit::lower
                 continue;
             }
             form->Expand(source, index, target);
+            // What the host's stack holds of the guest's follows its pushes and pops there.
+            const bil::Operation& operation = source.Code.Operations[index];
+            if (stack != nullptr && namesStack(operation, *stack))
+            {
+                if (operation.Code == bil::Opcode::PushState)
+                {
+                    held.Depth++;
+                }
+                else if (operation.Code == bil::Opcode::PopState)
+                {
+                    held.Depth = static_cast<std::uint8_t>(held.Depth - std::min<std::uint32_t>(held.Depth, operation.Auxiliary));
+                }
+                else if (operation.Code == bil::Opcode::HoldState)
+                {
+                    held.Depth = 0;
+                }
+            }
             covered.Vendor = covered.Vendor || form->Vendor;
             if (form == &GenericForm)
             {
@@ -668,6 +708,8 @@ namespace bjit::lower
         // the thread's stop.
         // Where guest state is at the access as a linked exit has it, the stubs' exit
         // stores it: from the host's flags, too, where they are the status, as found.
+        // The guest's entries the host's stack holds there are stored by the stubs' exit
+        // of that depth.
         const auto linked = [&](const Residence& held)
         {
             for (std::size_t part = 0; part < boundary.Linked.size(); part++)
@@ -685,6 +727,7 @@ namespace bjit::lower
             if (shared && linked(landing.Held) && (!landing.Status.Stale || found))
             {
                 out.exit(ExitCode::Faulted, ExitCondition::Always, NoOperation, landing.Status.Stale ? 1u : 0u);
+                out.last().StackDepth = depthOf(host, landing.Held);
                 continue;
             }
             // The status flags are the landing's own: where every access that goes there

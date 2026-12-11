@@ -62,7 +62,7 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, void* storeStack, void* loadStack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* exitStatusStub, void* hookStub, void* callStub, void* leaveStub, const StackThunks& stack, bool based, LoweringOptimizations optimizations, LoweringExpansion expansion) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Mapping(mapping),
@@ -76,8 +76,7 @@ namespace bjit
         m_HookStub(hookStub),
         m_CallStub(callStub),
         m_LeaveStub(leaveStub),
-        m_StoreStack(storeStack),
-        m_LoadStack(loadStack),
+        m_Stack(stack),
         m_Based(based),
         m_Optimizations(optimizations),
         m_Expansion(expansion),

@@ -11,9 +11,9 @@
 #include <cstring>
 #include <random>
 
-// The stubs' thunks that move the guest's floating-point stack between the context and the
-// host's x87, called as lowered code calls them: the context in R15, and every register,
-// the flags and the control word expected back.
+// The stubs' thunks that move the top entries of the guest's floating-point stack between
+// the context and the host's x87, by how many, called as lowered code calls them: the
+// context in R15, and every register, the flags and the control word expected back.
 namespace bjit::tests
 {
     namespace
@@ -39,10 +39,25 @@ namespace bjit::tests
             return 1;
         }
 
+        // How many entries a trial stores after it loaded loaded and ran between.
+        std::uint32_t storedAfter(std::uint32_t loaded, Between between)
+        {
+            switch (between)
+            {
+            case Between::Nothing:
+                break;
+            case Between::PushOne:
+                return loaded + 1;
+            case Between::AddAndPop:
+                return loaded - 1;
+            }
+            return loaded;
+        }
+
         // A trial: the control word in the context's FPUControl and the flags in flags
-        // loaded, the stack loaded, between run, the stack stored, and the control word
-        // then found left in HostFPUControl.
-        Trial assemble(JitRuntime& runtime, const ExecutionStubTable& stubs, Between between)
+        // loaded, loaded entries of the stack loaded, between run, the entries the host's
+        // stack holds then stored, and the control word then found left in HostFPUControl.
+        Trial assemble(JitRuntime& runtime, const ExecutionStubTable& stubs, std::uint32_t loaded, Between between)
         {
             constexpr std::uint64_t Kept[] = { 0x1122334455667788, 0x99AABBCCDDEEFF00, 0x0F1E2D3C4B5A6978 };
             const x86::Gp registers[] = { x86::rax, x86::rcx, x86::rdx };
@@ -65,7 +80,7 @@ namespace bjit::tests
             {
                 a.mov(registers[i], Kept[i]);
             }
-            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.loadStackAddress()));
+            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.stackThunks().Load[loaded]));
             a.call(x86::r10);
             switch (between)
             {
@@ -78,7 +93,7 @@ namespace bjit::tests
                 a.faddp(x86::st1);
                 break;
             }
-            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.storeStackAddress()));
+            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.stackThunks().Store[storedAfter(loaded, between)]));
             a.call(x86::r10);
             a.pushfq();
             a.pop(x86::r8);
@@ -121,8 +136,20 @@ namespace bjit::tests
             return value;
         }
 
-        // A context with any top, any registers held and any bits in all of them.
-        ThreadContext anyStack(std::mt19937& random)
+        // The tag bits of count entries from the context's top.
+        std::uint8_t entriesFromTop(const ThreadContext& context, std::uint32_t count)
+        {
+            std::uint32_t bits = 0;
+            for (std::uint32_t i = 0; i < count; i++)
+            {
+                bits |= 1u << ((context.FPUTop + i) & 7);
+            }
+            return static_cast<std::uint8_t>(bits);
+        }
+
+        // A context with any top, any registers held and any bits in all of them, but
+        // held entries from the top to depth, which the thunks load.
+        ThreadContext anyStack(std::mt19937& random, std::uint32_t depth)
         {
             constexpr std::uint16_t Controls[] = { 0x037F, 0x027F, 0x0C7F, 0x0F7F };
             ThreadContext context{};
@@ -137,6 +164,7 @@ namespace bjit::tests
                     bytes[i] = static_cast<std::uint8_t>(random());
                 }
             }
+            context.FPUTags |= entriesFromTop(context, depth);
             return context;
         }
 
@@ -155,130 +183,77 @@ namespace bjit::tests
             return random() & ArithmeticFlags;
         }
 
-        const TestCase s_RoundTrip("the stack thunks carry the x87 stack to the host and back, bit for bit", []
+        const TestCase s_RoundTrip("the stack thunks carry the x87 stack's top entries to the host and back, bit for bit, at every depth", []
         {
             JitRuntime runtime;
             auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
             BJIT_CHECK(stubs);
             if (!stubs)
-            {
-                return;
-            }
-            const Trial trial = assemble(runtime, *stubs, Between::Nothing);
-            if (trial == nullptr)
             {
                 return;
             }
             std::mt19937 random(0x87);
-            for (std::uint32_t round = 0; round < 500; round++)
+            for (std::uint32_t depth = 1; depth < StackThunkCount; depth++)
             {
-                const ThreadContext start = anyStack(random);
-                ThreadContext context = start;
-                const std::uint64_t flags = anyFlags(random);
-                const std::uint64_t result = trial(&context, flags);
-                checkKept(context, flags, result);
-                BJIT_CHECK(context.FPUTop == start.FPUTop);
-                BJIT_CHECK(context.FPUTags == start.FPUTags);
-                for (std::uint32_t number = 0; number < 8; number++)
+                const Trial trial = assemble(runtime, *stubs, depth, Between::Nothing);
+                if (trial == nullptr)
                 {
-                    BJIT_CHECK(held(context, number) == held(start, number));
+                    return;
+                }
+                for (std::uint32_t round = 0; round < 100; round++)
+                {
+                    const ThreadContext start = anyStack(random, depth);
+                    ThreadContext context = start;
+                    const std::uint64_t flags = anyFlags(random);
+                    const std::uint64_t result = trial(&context, flags);
+                    checkKept(context, flags, result);
+                    BJIT_CHECK(context.FPUTop == start.FPUTop);
+                    BJIT_CHECK(context.FPUTags == start.FPUTags);
+                    for (std::uint32_t number = 0; number < 8; number++)
+                    {
+                        BJIT_CHECK(held(context, number) == held(start, number));
+                    }
                 }
             }
         });
 
-        const TestCase s_HostPush("a value the host pushes between the stack thunks is the guest's new top", []
+        const TestCase s_HostPush("a value the host pushes between the stack thunks is the guest's new top, stored by the next depth's", []
         {
             JitRuntime runtime;
             auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
             BJIT_CHECK(stubs);
             if (!stubs)
-            {
-                return;
-            }
-            const Trial trial = assemble(runtime, *stubs, Between::PushOne);
-            if (trial == nullptr)
             {
                 return;
             }
             std::mt19937 random(0x88);
-            for (std::uint32_t round = 0; round < 500; round++)
+            for (std::uint32_t depth = 1; depth + 1 < StackThunkCount; depth++)
             {
-                ThreadContext start = anyStack(random);
-                const std::uint32_t pushed = (start.FPUTop - 1) & 7;
-                start.FPUTags &= static_cast<std::uint8_t>(~(1u << pushed));
-                ThreadContext context = start;
-                const std::uint64_t flags = anyFlags(random);
-                const std::uint64_t result = trial(&context, flags);
-                checkKept(context, flags, result);
-                BJIT_CHECK(context.FPUTop == pushed);
-                BJIT_CHECK(context.FPUTags == (start.FPUTags | (1u << pushed)));
-                for (std::uint32_t number = 0; number < 8; number++)
+                const Trial trial = assemble(runtime, *stubs, depth, Between::PushOne);
+                if (trial == nullptr)
                 {
-                    BJIT_CHECK(held(context, number) == (number == pushed ? float80(0x8000000000000000, 0x3FFF) : held(start, number)));
+                    return;
+                }
+                for (std::uint32_t round = 0; round < 100; round++)
+                {
+                    ThreadContext start = anyStack(random, depth);
+                    const std::uint32_t pushed = (start.FPUTop - 1) & 7;
+                    start.FPUTags &= static_cast<std::uint8_t>(~(1u << pushed));
+                    ThreadContext context = start;
+                    const std::uint64_t flags = anyFlags(random);
+                    const std::uint64_t result = trial(&context, flags);
+                    checkKept(context, flags, result);
+                    BJIT_CHECK(context.FPUTop == pushed);
+                    BJIT_CHECK(context.FPUTags == (start.FPUTags | (1u << pushed)));
+                    for (std::uint32_t number = 0; number < 8; number++)
+                    {
+                        BJIT_CHECK(held(context, number) == (number == pushed ? float80(0x8000000000000000, 0x3FFF) : held(start, number)));
+                    }
                 }
             }
         });
 
-        // Calls the load thunk as a host function, and leaves the stack in the host's.
-        using Load = void (*)(ThreadContext*);
-
-        Load assembleLoad(JitRuntime& runtime, const ExecutionStubTable& stubs)
-        {
-            CodeHolder code;
-            code.init(runtime.environment());
-            x86::Assembler a(&code);
-            a.push(x86::r15);
-            a.mov(x86::r15, amd64::hostArgument(0));
-            a.mov(x86::r10, reinterpret_cast<std::uint64_t>(stubs.loadStackAddress()));
-            a.call(x86::r10);
-            a.pop(x86::r15);
-            a.ret();
-            Load load = nullptr;
-            BJIT_CHECK(runtime.add(&load, &code) == asmjit::Error::kOk);
-            return load;
-        }
-
-        const TestCase s_Home("homeStack stores the stack the load thunk left in the host's, and FloatStackHome follows it", []
-        {
-            JitRuntime runtime;
-            auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status, EdgeStack::Carried);
-            BJIT_CHECK(stubs);
-            if (!stubs)
-            {
-                return;
-            }
-            const Load load = assembleLoad(runtime, *stubs);
-            if (load == nullptr)
-            {
-                return;
-            }
-            std::mt19937 random(0x8A);
-            for (std::uint32_t round = 0; round < 200; round++)
-            {
-                ThreadContext start = anyStack(random);
-                start.FPUControl = 0x037F;
-                ThreadContext context = start;
-                load(&context);
-                // The host's stack is the guest's until homeStack: nothing here computes
-                // on the x87.
-                const bool resident = context.FloatStackHome == StackHome::Host;
-                ExecutionStubTable::StackImage first;
-                ExecutionStubTable::StackImage second;
-                const bool taken = stubs->snapshotStack(first) && stubs->snapshotStack(second);
-                stubs->homeStack(context);
-                BJIT_CHECK(resident);
-                BJIT_CHECK(taken && first == second);
-                BJIT_CHECK(context.FloatStackHome == StackHome::Context);
-                BJIT_CHECK(context.FPUTop == start.FPUTop);
-                BJIT_CHECK(context.FPUTags == start.FPUTags);
-                for (std::uint32_t number = 0; number < 8; number++)
-                {
-                    BJIT_CHECK(held(context, number) == held(start, number));
-                }
-            }
-        });
-
-        const TestCase s_HostPop("a sum the host pops to between the stack thunks is the guest's, one entry up", []
+        const TestCase s_HostPop("a sum the host pops to between the stack thunks is the guest's, one entry up, stored by the depth before", []
         {
             JitRuntime runtime;
             auto stubs = ExecutionStubTable::create(runtime, 0, &neverRuns, &neverRuns, EdgeFlags::Status);
@@ -287,32 +262,34 @@ namespace bjit::tests
             {
                 return;
             }
-            const Trial trial = assemble(runtime, *stubs, Between::AddAndPop);
-            if (trial == nullptr)
-            {
-                return;
-            }
             std::mt19937 random(0x89);
-            for (std::uint32_t round = 0; round < 500; round++)
+            for (std::uint32_t depth = 2; depth < StackThunkCount; depth++)
             {
-                ThreadContext start = anyStack(random);
-                const std::uint32_t top = start.FPUTop;
-                const std::uint32_t next = (top + 1) & 7;
-                start.FPUTags |= static_cast<std::uint8_t>(1u << top | 1u << next);
-                // 1.5 and 2.25, which sum to 3.75 at any precision.
-                const Register first = float80(0xC000000000000000, 0x3FFF);
-                const Register second = float80(0x9000000000000000, 0x4000);
-                std::memcpy(start.FPR[top], first.data(), first.size());
-                std::memcpy(start.FPR[next], second.data(), second.size());
-                ThreadContext context = start;
-                const std::uint64_t flags = anyFlags(random);
-                const std::uint64_t result = trial(&context, flags);
-                checkKept(context, flags, result);
-                BJIT_CHECK(context.FPUTop == next);
-                BJIT_CHECK(context.FPUTags == (start.FPUTags & ~(1u << top)));
-                for (std::uint32_t number = 0; number < 8; number++)
+                const Trial trial = assemble(runtime, *stubs, depth, Between::AddAndPop);
+                if (trial == nullptr)
                 {
-                    BJIT_CHECK(held(context, number) == (number == next ? float80(0xF000000000000000, 0x4000) : held(start, number)));
+                    return;
+                }
+                for (std::uint32_t round = 0; round < 100; round++)
+                {
+                    ThreadContext start = anyStack(random, depth);
+                    const std::uint32_t top = start.FPUTop;
+                    const std::uint32_t next = (top + 1) & 7;
+                    // 1.5 and 2.25, which sum to 3.75 at any precision.
+                    const Register first = float80(0xC000000000000000, 0x3FFF);
+                    const Register second = float80(0x9000000000000000, 0x4000);
+                    std::memcpy(start.FPR[top], first.data(), first.size());
+                    std::memcpy(start.FPR[next], second.data(), second.size());
+                    ThreadContext context = start;
+                    const std::uint64_t flags = anyFlags(random);
+                    const std::uint64_t result = trial(&context, flags);
+                    checkKept(context, flags, result);
+                    BJIT_CHECK(context.FPUTop == next);
+                    BJIT_CHECK(context.FPUTags == (start.FPUTags & ~(1u << top)));
+                    for (std::uint32_t number = 0; number < 8; number++)
+                    {
+                        BJIT_CHECK(held(context, number) == (number == next ? float80(0xF000000000000000, 0x4000) : held(start, number)));
+                    }
                 }
             }
         });
