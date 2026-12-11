@@ -3926,8 +3926,41 @@ namespace bjit::lower::amd64
             { "x87 fucomip, setp", SixInstructions, &comparesFloats, &expandCompareFloats<Code::CompareFloats, FloatWidth, Condition::Parity, false>, NoConditionRead, ConditionLeft::Own },
         };
         constexpr Form SelectFormTable[] = { { "test, cmovne", ThreeInstructions, &computes<bil::BitTypeMask>, &expandSelect, ConditionRead, ConditionLeft::None } };
+
         // imul has no form of 8 bits: the product's low half is the same computed in more.
-        constexpr Form MulFormTable[] = { { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true, false> } };
+        bool multipliesByConstant(const CoverSource& source, std::uint32_t index)
+        {
+            return computes<bil::IntegerTypeMask>(source, index) && binaryImmediates(source, index) != 0;
+        }
+
+        // The result becomes operand 0's product with the constant operand 1, imul's
+        // immediate, narrowed to the type's bits; with the constant in a register, as
+        // without immediates, operand 0 times that register.
+        void expandMultiplyByConstant(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const bil::Type type = source.Code.Operations[index].DataType;
+            const std::uint8_t width = computedWidth(type);
+            const Operand constant = readOf(source, index, 1, width, target);
+            const std::uint32_t result = define(source, index, target);
+            // The result a copy of operand 0 first, as of the others, which the allocation
+            // may have where operand 0 is: of it into another register, imul of three
+            // operands left the allocation two values where one did.
+            target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
+            if (constant.Kind == OperandKind::Immediate)
+            {
+                target.Out.host(codeOf(Code::MultiplyImmediate), width, { virtualOperand(result, Access::Write), virtualOperand(result, Access::Read), constant }, index);
+            }
+            else
+            {
+                target.Out.host(codeOf(Code::Multiply), width, { virtualOperand(result, Access::ReadWrite), constant }, index);
+            }
+            narrow(target.Out, result, type, index);
+        }
+
+        constexpr Form MulFormTable[] = {
+            { .Name = "imul by immediate", .Cost = OneInstruction, .Matches = &multipliesByConstant, .Expand = &expandMultiplyByConstant, .ImmediatesRead = &binaryImmediates },
+            { "imul", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandBinary<Code::Multiply, true, false> }
+        };
         constexpr Form PopCountFormTable[] = { { "popcnt", OneInstruction, &countsSet, &expandCountSet } };
         // By a count the block does not have known, where the processor shifts by a
         // register's: the rotates have no such instruction, and are the handler's.

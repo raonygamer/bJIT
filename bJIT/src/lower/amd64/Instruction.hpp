@@ -56,6 +56,9 @@ namespace bjit::lower::amd64
         // Operand 0 becomes the low half of its product with operand 1: of 16 bits or
         // more.
         Multiply,
+        // Operand 0 becomes the low half of operand 1's product with the immediate
+        // operand 2: of 16 bits or more.
+        MultiplyImmediate,
         // Operand 0 becomes how many of operand 1's bits are set: of 32 bits or 64. Only
         // where the processor has it, HostFeatures::POPCNT.
         CountSet,

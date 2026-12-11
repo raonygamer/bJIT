@@ -123,6 +123,7 @@ namespace bjit::lower::amd64
             { "movsx64", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "movsxd", 2, { W, R }, { 64 }, Leaves, { Reg, Place } },
             { "imul", 2, { RW, R }, {}, Writes, { Reg, Place } },
+            { "imul by immediate", 3, { W, R, R }, {}, Writes, { Reg, Place, Imm } },
             { "popcnt", 2, { W, R }, {}, Writes, { Reg, Place } },
             { "shlx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },
             { "shrx", 3, { W, R, R }, {}, Leaves, { Reg, Place, Reg } },

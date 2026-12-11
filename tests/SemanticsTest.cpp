@@ -726,6 +726,14 @@ namespace bjit::tests
                 a.shr(x86::edx, x86::cl);
                 a.sar(x86::ebx, x86::cl);
             }, { { 4, 8, 0x122, 0x3F }, 0x01, 0xC5, 0 });
+            // IMUL of a register by an immediate, into itself and into another, and one
+            // that overflows.
+            expect("imul r, r, i", { 5, 0, 7, 0x7FFFFFFF }, 0, [](A& a)
+            {
+                a.imul(x86::eax, x86::eax, 0x38);
+                a.imul(x86::ebx, x86::ecx, -3);
+                a.imul(x86::edx, x86::edx, 2);
+            }, { { 0x118, 0xFFFFFFEB, 7, 0xFFFFFFFE }, 0x801, 0x801, 0 });
             // A carry into ADCs of a byte and of a register.
             expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
             {
