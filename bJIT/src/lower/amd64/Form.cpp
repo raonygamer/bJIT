@@ -538,8 +538,10 @@ namespace bjit::lower::amd64
         }
 
         // Whether the insert puts into a vector's lowest f32 lane an f32's sum,
-        // difference, product or quotient of that lane, which expandRoundedBinary
-        // computes on a copy of the vector: the insert is that register.
+        // difference, product or quotient of that lane, or of such a one of it, and so
+        // on, as ADDSS XMM0 and MULSS XMM0 after it leave XMM0: expandRoundedBinary
+        // computes each on a copy of its operand 0's register, the vector's first, which
+        // so has the vector's other lanes: the insert is the last one's register.
         bool insertsComputedLane(const CoverSource& source, std::uint32_t index)
         {
             const bil::Operation& insert = source.Code.Operations[index];
@@ -547,10 +549,24 @@ namespace bjit::lower::amd64
             {
                 return false;
             }
-            const std::uint32_t computed = insert.Operands[1];
-            const bil::Opcode code = source.Code.Operations[computed].Code;
-            const bool rounded = code == bil::Opcode::FAdd || code == bil::Opcode::FSub || code == bil::Opcode::FMul || code == bil::Opcode::FDiv;
-            return rounded && roundsSingle<2>(source, computed) && lowLaneOf(source, source.Code.Operations[computed].Operands[0]) == insert.Operands[0];
+            constexpr unsigned MaxChain = 16;
+            std::uint32_t computed = insert.Operands[1];
+            for (unsigned chained = 0; chained < MaxChain; chained++)
+            {
+                const bil::Operation& operation = source.Code.Operations[computed];
+                const bool rounded = operation.Code == bil::Opcode::FAdd || operation.Code == bil::Opcode::FSub || operation.Code == bil::Opcode::FMul || operation.Code == bil::Opcode::FDiv;
+                if (!rounded || !roundsSingle<2>(source, computed))
+                {
+                    return false;
+                }
+                const std::uint32_t lane = lowLaneOf(source, operation.Operands[0]);
+                if (lane != Demand::NoFold)
+                {
+                    return lane == insert.Operands[0];
+                }
+                computed = operation.Operands[0];
+            }
+            return false;
         }
 
         void expandInsertComputedLane(const CoverSource& source, std::uint32_t index, CoverTarget& target)

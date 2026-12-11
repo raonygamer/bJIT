@@ -258,6 +258,15 @@ namespace bjit::tests
             {
                 a.sub(x86::dword_ptr(Buffer), x86::ecx);
             }, { { 0, 0, 7, 0 }, 0x81, AllFlags, 0xFFFFFFFE });
+            // An increment of memory an earlier load read, whose value is read on too: the
+            // load stays, and inc reads the memory again.
+            expect("mov edx, [m]; inc [m]; mov ebx, edx; xor", { 7, 0, 0, 0 }, 5, [](A& a)
+            {
+                a.mov(x86::edx, x86::dword_ptr(Buffer));
+                a.inc(x86::dword_ptr(Buffer));
+                a.mov(x86::ebx, x86::edx);
+                a.xor_(x86::eax, x86::eax);
+            }, { { 0, 5, 0, 5 }, 0x44, AllFlags, 6 });
             expect("dec [m]; jnz", { 0, 0, 0, 0 }, 3, [](A& a)
             {
                 asmjit::Label again = a.new_label();
@@ -734,6 +743,22 @@ namespace bjit::tests
                 a.imul(x86::ebx, x86::ecx, -3);
                 a.imul(x86::edx, x86::edx, 2);
             }, { { 0x118, 0xFFFFFFEB, 7, 0xFFFFFFFE }, 0x801, 0x801, 0 });
+            // Scalar f32 arithmetic one after the other on XMM0's lowest lane, its other
+            // lanes kept: 1 times 2, plus 2, plus 2 there, 1 in lane 1.
+            expect("mulss, addss, addss on xmm0; its lanes", { 0, 0, 0x40000000, 0 }, 0x3F800000, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer + 4), x86::ecx);
+                a.movss(x86::xmm0, x86::dword_ptr(Buffer));
+                a.shufps(x86::xmm0, x86::xmm0, 0);
+                a.movss(x86::xmm1, x86::dword_ptr(Buffer + 4));
+                a.mulss(x86::xmm0, x86::xmm1);
+                a.addss(x86::xmm0, x86::xmm1);
+                a.addss(x86::xmm0, x86::xmm1);
+                a.movss(x86::dword_ptr(Buffer), x86::xmm0);
+                a.shufps(x86::xmm0, x86::xmm0, 0x55);
+                a.movss(x86::dword_ptr(Buffer + 4), x86::xmm0);
+                a.mov(x86::ebx, x86::dword_ptr(Buffer + 4));
+            }, { { 0, 0x3F800000, 0x40000000, 0 }, 0, 0, 0x40C00000 });
             // A carry into ADCs of a byte and of a register.
             expect("add cl, al; adc al, i; adc edx, ebx", { 0x12345680, 0x10, 0x0000FF90, 0x20 }, 0, [](A& a)
             {
