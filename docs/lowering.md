@@ -765,6 +765,15 @@ by the stubs' second leave, which stores it first (`Instruction::StatusLeft`,
 `ExecutionStubTable::leaveStatusAddress`): one jump where the block's own reading, masking
 and merging of the flags was 36 B on amd64.
 
+With chained landings (`LoweringOptimization::Chained`), a landing whose moves of guest state
+are another's and more, where the two leave alike (both by the stubs' exit for faults, with
+the status stale at both or at neither, or both by the stubs' leave, with the same status or
+the host's flags as found), makes only the more and goes on into the other: after a
+handler's call, which leaves the state in the context, each later access's landing stores
+only what the block has put in the homes since the one before. Each goes on into the one of
+the most moves it can that no other goes on into, and that one makes some: a landing of no
+moves is the stub itself, with no code to go on into.
+
 A store's form marks the pages it wrote in `GuestWrites`' map, as the host's `store` does
 for the interpreter: after the store, so that whoever sees a mark sees what was written,
 the page of its first byte and of its last, the stack's stores too. The last byte's address

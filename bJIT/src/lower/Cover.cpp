@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <format>
 #include <optional>
@@ -582,7 +583,7 @@ namespace bjit::lower
         exitStopping(source, index, target, static_cast<StopReason>(source.Code.Operations[index].Immediate), FaultKind::AccessViolation);
     }
 
-    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided, bool imaged, bool leftStatus)
+    std::expected<Covered, Failure> cover(const CoverSource& given, std::span<const Marker> markers, const Boundary& boundary, const FormTable& forms, bool demanded, bool deferred, bool immediates, bool fused, bool calls, bool found, bool addresses, bool marks, bool indexed, bool absolute, bool shared, bool updates, bool merged, bool reused, bool through, bool advanced, bool divided, bool imaged, bool leftStatus, bool chained)
     {
         // With the markers, for the forms that ask what may change guest state between
         // two operations.
@@ -779,23 +780,79 @@ namespace bjit::lower
         // Where that moves no more parts than bringing it all to the context does: a
         // form that took homes for its own instructions left their values in the
         // context, and they are loaded back, rather than every other home stored.
-        const auto moves = [&](const Residence& held, std::span<const Location> to)
+        const auto moved = [&](const Residence& held, std::span<const Location> to)
         {
-            std::size_t count = 0;
+            std::bitset<HomeLimit> parts;
             for (std::size_t part = 0; part < to.size(); part++)
             {
-                count += to[part] == Location::Home ? !held.Home[part] : !held.Slot[part];
+                parts[part] = to[part] == Location::Home ? !held.Home[part] : !held.Slot[part];
             }
-            return count;
+            return parts;
         };
-        for (Landing& landing : landings)
+        // How each landing leaves, and the parts it moves.
+        constexpr std::size_t NoLanding = ~std::size_t{ 0 };
+
+        struct Plan
         {
-            out.bind(landing.Label);
-            if (shared && (!landing.Status.Stale || found) && moves(landing.Held, boundary.Linked) <= moves(landing.Held, boundary.Dispatched))
+            bool Faulted = false;
+            std::bitset<HomeLimit> Moved;
+            // The landing it goes on into, after the moves that one does not make: NoLanding
+            // where it leaves itself.
+            std::size_t Next = NoLanding;
+            bool Followed = false;
+        };
+
+        thread_local std::vector<Plan> s_Plans;
+        std::vector<Plan>& plans = s_Plans;
+        plans.assign(landings.size(), {});
+        for (std::size_t i = 0; i < landings.size(); i++)
+        {
+            const Landing& landing = landings[i];
+            const std::bitset<HomeLimit> linked = moved(landing.Held, boundary.Linked);
+            const std::bitset<HomeLimit> dispatched = moved(landing.Held, boundary.Dispatched);
+            plans[i].Faulted = shared && (!landing.Status.Stale || found) && linked.count() <= dispatched.count();
+            plans[i].Moved = plans[i].Faulted ? linked : dispatched;
+        }
+        // Chained: a landing whose moves are another's and more makes only the more, and
+        // goes on into that one, which leaves as it would, where they leave alike and the
+        // status is the same at both, or the host's flags as found. Each goes on into the
+        // one of the most moves it can, which no other goes on into, and that one makes
+        // some: one that makes none has no code of its own to go on into.
+        if (chained)
+        {
+            const auto alike = [&](std::size_t from, std::size_t into)
+            {
+                const StatusHeld& a = landings[from].Status;
+                const StatusHeld& b = landings[into].Status;
+                const bool status = a.Stale == b.Stale && (!a.Stale || plans[from].Faulted || found || a.Flags == b.Flags);
+                return plans[from].Faulted == plans[into].Faulted && status;
+            };
+            for (std::size_t from = 0; from < landings.size(); from++)
+            {
+                std::size_t best = NoLanding;
+                for (std::size_t into = 0; into < landings.size(); into++)
+                {
+                    const std::bitset<HomeLimit>& inner = plans[into].Moved;
+                    const bool within = into != from && !plans[into].Followed && inner.any() && (inner & ~plans[from].Moved).none() && inner.count() < plans[from].Moved.count();
+                    if (within && alike(from, into) && (best == NoLanding || inner.count() > plans[best].Moved.count()))
+                    {
+                        best = into;
+                    }
+                }
+                if (best != NoLanding)
+                {
+                    plans[from].Next = best;
+                    plans[best].Followed = true;
+                }
+            }
+        }
+        const auto leaveFrom = [&](Landing& landing, const Plan& plan)
+        {
+            if (plan.Faulted)
             {
                 bring(out, host, boundary, landing.Held, boundary.Linked);
                 out.exit(ExitCode::Faulted, ExitCondition::Always, NoOperation, landing.Status.Stale ? 1u : 0u);
-                continue;
+                return;
             }
             // The status flags are the landing's own: where every access that goes there
             // has them standing, the host's flags are them, and Settle restores them
@@ -819,6 +876,36 @@ namespace bjit::lower
                 out.needing(flags, host.LeaveFlags, 0, {});
             }
             out.exit(ExitCode::Stopped, ExitCondition::Always, NoOperation, 0, 0, left);
+        };
+        // Each chain from its first landing, in the landings' order: moves leave the
+        // flags, so the one that leaves finds them as the first found them.
+        for (std::size_t head = 0; head < landings.size(); head++)
+        {
+            if (plans[head].Followed)
+            {
+                continue;
+            }
+            for (std::size_t at = head; at != NoLanding; at = plans[at].Next)
+            {
+                Landing& landing = landings[at];
+                out.bind(landing.Label);
+                const std::size_t next = plans[at].Next;
+                if (next == NoLanding)
+                {
+                    leaveFrom(landing, plans[at]);
+                    break;
+                }
+                std::span<const Location> to = plans[at].Faulted ? boundary.Linked : boundary.Dispatched;
+                Residence held = landing.Held;
+                for (std::size_t part = 0; part < to.size(); part++)
+                {
+                    if (plans[next].Moved[part])
+                    {
+                        (to[part] == Location::Home ? held.Home : held.Slot)[part] = true;
+                    }
+                }
+                bring(out, host, boundary, held, to);
+            }
         }
         return covered;
     }

@@ -28,7 +28,7 @@ if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
     add_test(NAME unit-lowered-expanded COMMAND bJITTests --lowered --expand-all --coherence)
     # The switches of one stage together, as tools/check-modes.sh has them.
     add_test(NAME unit-lowered-plain-conditions COMMAND bJITTests --lowered --without=flags --without=demand --without=schedule --without=immediates --without=fused --without=status --without=reused --coherence)
-    add_test(NAME unit-lowered-plain-boundary COMMAND bJITTests --lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --without=shape --without=leftstatus --without=leftcontrols --coherence)
+    add_test(NAME unit-lowered-plain-boundary COMMAND bJITTests --lowered --without=homes --without=transitions --without=calls --without=found --without=landings --without=exitflags --without=shape --without=leftstatus --without=leftcontrols --without=chained --coherence)
     add_test(NAME unit-lowered-plain-registers COMMAND bJITTests --lowered --without=registers --without=frames --without=popped --without=addresses --without=indexed --without=absolute --without=updates --without=merged --without=through --without=advanced --without=divided --without=imaged --coherence)
     add_test(NAME unit-lowered-plain-writes COMMAND bJITTests --lowered --without=writes --without=targets --without=kept --without=marks --without=borrowed --without=remade --without=narrowed --coherence)
 endif()

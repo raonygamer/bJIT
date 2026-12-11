@@ -357,6 +357,32 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
+        // After a handler's call, which leaves guest state in the context, two loads'
+        // landings move what each found in the homes: the second's are the first's and
+        // ESI, so lowered, it stores ESI and goes on into the first's.
+        const TestCase s_ChainedFault("A load that faults where its landing goes on into another's stops at it with every register", []
+        {
+            constexpr std::uint8_t code[] = {
+                0xD9, 0x04, 0x24,                   // fld dword [esp]
+                0xD9, 0xFE,                         // fsin
+                0xBA, 0x05, 0x00, 0x00, 0x00,       // mov edx, 5
+                0x8B, 0x04, 0x24,                   // mov eax, [esp]
+                0xBE, 0x07, 0x00, 0x00, 0x00,       // mov esi, 7
+                0x8B, 0x0D, 0x04, 0x00, 0x00, 0x80, // mov ecx, [0x80000004]
+                0xC3,                               // ret
+            };
+            const auto stop = run(code);
+            if (!stop)
+            {
+                return;
+            }
+            BJIT_CHECK(stop->Reason == StopReason::Fault);
+            BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 18);
+            BJIT_CHECK(stop->Registers.EDX == 5);
+            BJIT_CHECK(stop->Registers.ESI == 7);
+            BJIT_CHECK(stop->FaultAddress == 0x80000004);
+        });
+
         const TestCase s_Unsupported("Unsupported instructions stop before they run", []
         {
             constexpr std::uint8_t code[] = {

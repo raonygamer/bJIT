@@ -305,11 +305,16 @@ namespace bjit
         // the dispatcher takes, a stop), loaded by the stubs' leave, which loads them
         // anyway. Without it, the block loads them before it jumps there.
         LeftControls = std::uint64_t{ 1 } << 35,
+        // A fault's landing whose moves of guest state are another's and more, where the
+        // two leave alike, makes only the more and goes on into the other, the one of the
+        // most moves it can: a chain of landings, each the code the one before it lacks.
+        // Without it, each landing makes all of its own.
+        Chained = std::uint64_t{ 1 } << 36,
     };
 
     using LoweringOptimizations = std::uint64_t;
 
-    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 36) - 1;
+    inline constexpr LoweringOptimizations AllLoweringOptimizations = (std::uint64_t{ 1 } << 37) - 1;
 
     // The ones chosen as the process starts.
     inline constexpr LoweringOptimizations DefaultLoweringOptimizations = AllLoweringOptimizations;
