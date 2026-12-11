@@ -20,6 +20,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <optional>
 #include <print>
@@ -425,6 +426,9 @@ namespace
         void analyse(const std::filesystem::path& folder, const std::set<Address>& named);
 
     private:
+        // x87.md: what keeping the x87 as f64 does not cover exactly, by site.
+        void writeExceptions(const std::filesystem::path& folder, const std::function<Address(Address)>& functionOf);
+
         // The section that holds address as code, and its offset there.
         std::optional<std::pair<std::size_t, std::size_t>> locate(Address address) const
         {
@@ -1635,11 +1639,170 @@ namespace
         {
             std::println(out, "- 0x{:08X} `{}`", address, cell(text(address)));
         }
+        writeExceptions(folder, [&](Address address) -> Address
+        {
+            const auto found = at.find(address);
+            return found != at.end() ? found->second.first : 0;
+        });
+
         const auto sum = [](const std::array<std::uint64_t, 4>& counts)
         {
             return counts[0] + counts[1] + counts[2] + counts[3];
         };
         std::println("depth: {} functions, {} call sites, {} with x87 entries live beyond the callee's, {} with MMX live; host-side ({} named, {} kernel, {} indirect) reached with more than one depth: {}, depth unknown: {}; {} instructions with x87 and MMX both live; written to {}", entries.size(), sites.size(), sum(liveByKind), sum(mmxByKind), byKind[1], byKind[2], byKind[3], spreadByKind[1] + spreadByKind[2] + spreadByKind[3], unknownByKind[1] + unknownByKind[2] + unknownByKind[3], mixed.size(), (folder / "depth.md").string());
+    }
+
+    void Inventory::writeExceptions(const std::filesystem::path& folder, const std::function<Address(Address)>& functionOf)
+    {
+        // The kinds of site, in the order x87.md has them.
+        enum class Kind : std::uint8_t
+        {
+            ControlWord,
+            VectorControl,
+            Integer64,
+            Float80,
+            State,
+            Count
+        };
+        constexpr std::array<std::string_view, static_cast<std::size_t>(Kind::Count)> Titles = {
+            "The x87 control word loaded: FLDCW, FLDENV, FRSTOR, FXRSTOR",
+            "MXCSR loaded: LDMXCSR, FXRSTOR",
+            "64-bit integers through the x87: FILD, FIST, FISTP, FISTTP of 8 bytes, exact on the x87 and not in an f64 past 2^53",
+            "80-bit memory: FLD, FSTP, FBLD, FBSTP of 10 bytes",
+            "The x87's state as the hardware has it: TOP, tags, the whole environment"
+        };
+        const auto kindOf = [](const Decoded& decoded) -> std::optional<Kind>
+        {
+            const ZydisDecodedInstruction& instruction = decoded.Instruction;
+            switch (instruction.mnemonic)
+            {
+            case ZYDIS_MNEMONIC_FLDCW:
+            case ZYDIS_MNEMONIC_FLDENV:
+            case ZYDIS_MNEMONIC_FRSTOR:
+                return Kind::ControlWord;
+            case ZYDIS_MNEMONIC_LDMXCSR:
+            case ZYDIS_MNEMONIC_FXRSTOR:
+                return Kind::VectorControl;
+            case ZYDIS_MNEMONIC_FNSAVE:
+            case ZYDIS_MNEMONIC_FNSTENV:
+            case ZYDIS_MNEMONIC_FXSAVE:
+            case ZYDIS_MNEMONIC_FINCSTP:
+            case ZYDIS_MNEMONIC_FDECSTP:
+            case ZYDIS_MNEMONIC_FFREE:
+            case ZYDIS_MNEMONIC_FFREEP:
+            case ZYDIS_MNEMONIC_FXAM:
+                return Kind::State;
+            case ZYDIS_MNEMONIC_FBLD:
+            case ZYDIS_MNEMONIC_FBSTP:
+                return Kind::Float80;
+            default:
+                break;
+            }
+            const ZydisDecodedOperand& first = decoded.Operands[0];
+            if (first.type != ZYDIS_OPERAND_TYPE_MEMORY)
+            {
+                return std::nullopt;
+            }
+            const bool integer = instruction.mnemonic == ZYDIS_MNEMONIC_FILD || instruction.mnemonic == ZYDIS_MNEMONIC_FIST || instruction.mnemonic == ZYDIS_MNEMONIC_FISTP || instruction.mnemonic == ZYDIS_MNEMONIC_FISTTP;
+            if (integer && first.size == 64)
+            {
+                return Kind::Integer64;
+            }
+            const bool floating = instruction.mnemonic == ZYDIS_MNEMONIC_FLD || instruction.mnemonic == ZYDIS_MNEMONIC_FSTP;
+            if (floating && first.size == 80)
+            {
+                return Kind::Float80;
+            }
+            return std::nullopt;
+        };
+        const auto textOf = [&](Address address)
+        {
+            Decoded decoded;
+            if (!decode(address, decoded))
+            {
+                return std::string("?");
+            }
+            char buffer[256];
+            ZydisFormatterFormatInstruction(&m_Formatter, &decoded.Instruction, decoded.Operands.data(), decoded.Instruction.operand_count_visible, buffer, sizeof(buffer), address, nullptr);
+            return std::string(buffer);
+        };
+
+        struct Site
+        {
+            Address At = 0;
+            Address Function = 0;
+            // The instructions before it, in its section: what it loads is usually built there.
+            std::vector<Address> Before;
+        };
+
+        std::array<std::vector<Site>, static_cast<std::size_t>(Kind::Count)> sites;
+        std::map<std::string, std::uint64_t> stateCounts;
+        constexpr std::size_t BeforeCount = 4;
+        for (const CodeSection& section : m_Sections)
+        {
+            std::deque<Address> recent;
+            for (std::size_t offset = 0; offset < section.Data.size(); offset++)
+            {
+                if (section.State[offset] != Byte::Start)
+                {
+                    continue;
+                }
+                const Address at = section.Start + static_cast<Address>(offset);
+                Decoded decoded;
+                decode(at, decoded);
+                if (const std::optional<Kind> kind = kindOf(decoded))
+                {
+                    sites[static_cast<std::size_t>(*kind)].push_back({ .At = at, .Function = functionOf(at), .Before = { recent.begin(), recent.end() } });
+                    if (*kind == Kind::State)
+                    {
+                        stateCounts[ZydisMnemonicGetString(decoded.Instruction.mnemonic)]++;
+                    }
+                }
+                recent.push_back(at);
+                if (recent.size() > BeforeCount)
+                {
+                    recent.pop_front();
+                }
+            }
+        }
+
+        std::ofstream out(folder / "x87.md");
+        std::println(out, "# What the x87 as f64 does not keep exactly\n");
+        std::println(out, "The guest's control word starts as 0x027F, 53-bit precision, where f64 arithmetic gives the x87's results but for the exponent's range. These sites are where it does not: other control words, 64-bit integers, 80-bit memory, and the hardware's own state. Each with its function (0 where no walked function reaches it) and the instructions before it.\n");
+        std::println(out, "| kind | sites |");
+        std::println(out, "| --- | ---: |");
+        for (std::size_t kind = 0; kind < sites.size(); kind++)
+        {
+            std::println(out, "| {} | {} |", Titles[kind], sites[kind].size());
+        }
+        std::string states;
+        for (const auto& [mnemonic, count] : stateCounts)
+        {
+            states += std::format("{}{} {}", states.empty() ? "" : ", ", mnemonic, count);
+        }
+        std::println(out, "\nOf the state's: {}\n", states);
+        for (std::size_t kind = 0; kind < sites.size(); kind++)
+        {
+            std::println(out, "## {}\n", Titles[kind]);
+            if (sites[kind].empty())
+            {
+                std::println(out, "None.\n");
+                continue;
+            }
+            std::println(out, "| site | function | instruction | before it |");
+            std::println(out, "| --- | --- | --- | --- |");
+            for (const Site& site : sites[kind])
+            {
+                std::string before;
+                for (const Address address : site.Before)
+                {
+                    before += std::format("{}`{}`", before.empty() ? "" : "; ", cell(textOf(address)));
+                }
+                std::println(out, "| 0x{:08X} | 0x{:08X} | `{}` | {} |", site.At, site.Function, cell(textOf(site.At)), before);
+            }
+            std::println(out, "");
+        }
+        std::println("x87: control word loads {}, MXCSR loads {}, 64-bit integers {}, 80-bit memory {}, state {}; written to {}", sites[0].size(), sites[1].size(), sites[2].size(), sites[3].size(), sites[4].size(), (folder / "x87.md").string());
     }
 
 }
