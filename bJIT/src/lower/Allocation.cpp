@@ -48,11 +48,26 @@ namespace bjit::lower
             std::uint32_t Slot = NoSlot;
         };
 
+        // What an allocation keeps of a block, kept from block to block, so that one
+        // allocates nothing once the thread has placed a block as large; see Allocation's
+        // members of the same names.
+        struct AllocationScratch
+        {
+            std::vector<Place> Places;
+            std::vector<std::uint32_t> NextCall;
+            std::vector<std::uint32_t> EndsIn;
+            std::vector<std::uint32_t> MadeBy;
+            std::vector<bool> Slotted;
+            std::array<std::vector<std::uint32_t>, RegisterClassCount> Occupants;
+            std::vector<std::uint32_t> Aliases;
+            std::vector<std::uint32_t> Visited;
+        };
+
         // Places one block: each instruction of from, by its kind, into to.
         class Allocation
         {
         public:
-            Allocation(const Block& from, const Host& host, const Liveness& liveness, AllocationChoices choices, Block& to) :
+            Allocation(const Block& from, const Host& host, const Liveness& liveness, AllocationChoices choices, Block& to, AllocationScratch& scratch) :
                 m_From(from),
                 m_Host(host),
                 m_Liveness(liveness),
@@ -62,12 +77,21 @@ namespace bjit::lower
                 m_Narrowed(choices.Narrowed),
                 m_To(to),
                 m_Out(to),
-                m_Places(from.Registers.size()),
-                m_NextCall(from.Instructions.size() + 1, UINT32_MAX),
-                m_EndsIn(from.Registers.size(), NoHome),
-                m_MadeBy(from.Registers.size(), NoMaker),
-                m_Slotted(from.Registers.size(), false)
+                m_Places(scratch.Places),
+                m_NextCall(scratch.NextCall),
+                m_EndsIn(scratch.EndsIn),
+                m_MadeBy(scratch.MadeBy),
+                m_Slotted(scratch.Slotted),
+                m_Occupants(scratch.Occupants),
+                m_Aliases(scratch.Aliases),
+                m_Visited(scratch.Visited)
             {
+                m_Places.assign(from.Registers.size(), Place{});
+                m_NextCall.assign(from.Instructions.size() + 1, UINT32_MAX);
+                m_EndsIn.assign(from.Registers.size(), NoHome);
+                m_MadeBy.assign(from.Registers.size(), NoMaker);
+                m_Slotted.assign(from.Registers.size(), false);
+                m_Aliases.clear();
                 if (choices.Remade)
                 {
                     findMakers();
@@ -541,8 +565,8 @@ namespace bjit::lower
                         }
                     }
                 }
-                const std::vector<std::uint32_t> aliases = m_Aliases;
-                for (const std::uint32_t reg : aliases)
+                m_Visited.assign(m_Aliases.begin(), m_Aliases.end());
+                for (const std::uint32_t reg : m_Visited)
                 {
                     visit(reg);
                 }
@@ -1300,20 +1324,22 @@ namespace bjit::lower
             bool m_Narrowed;
             Block& m_To;
             Builder m_Out;
-            std::vector<Place> m_Places;
+            std::vector<Place>& m_Places;
             // By an instruction's number: the first call at or after it, or none.
-            std::vector<std::uint32_t> m_NextCall;
+            std::vector<std::uint32_t>& m_NextCall;
             // By a virtual register's number: the home its first copy to one is to, by the
             // home's number, or NoHome.
-            std::vector<std::uint32_t> m_EndsIn;
+            std::vector<std::uint32_t>& m_EndsIn;
             // By a virtual register's number: the instruction that makes it again, of those
             // findMakers finds, or NoMaker; and whether its slot holds it, once stored.
-            std::vector<std::uint32_t> m_MadeBy;
-            std::vector<bool> m_Slotted;
+            std::vector<std::uint32_t>& m_MadeBy;
+            std::vector<bool>& m_Slotted;
             // For each register class, the virtual register in each of its temporaries.
-            std::array<std::vector<std::uint32_t>, RegisterClassCount> m_Occupants;
-            // The virtual registers that are homes.
-            std::vector<std::uint32_t> m_Aliases;
+            std::array<std::vector<std::uint32_t>, RegisterClassCount>& m_Occupants;
+            // The virtual registers that are homes; and those each visits, as they were
+            // when it began.
+            std::vector<std::uint32_t>& m_Aliases;
+            std::vector<std::uint32_t>& m_Visited;
             std::uint32_t m_SlotCount = 0;
             // The instruction being placed, and what it names.
             std::uint32_t m_Index = 0;
@@ -1329,7 +1355,8 @@ namespace bjit::lower
     {
         Placed placed{ .Code = { .Start = block.Start, .Registers = block.Registers, .Instructions = {}, .Markers = block.Markers, .Calls = block.Calls, .Stops = block.Stops, .Truths = block.Truths, .LabelCount = block.LabelCount }, .SlotCount = 0 };
         placed.Code.Instructions.reserve(block.Instructions.size());
-        Allocation allocation(block, host, liveness, choices, placed.Code);
+        thread_local AllocationScratch s_Scratch;
+        Allocation allocation(block, host, liveness, choices, placed.Code, s_Scratch);
         if (std::optional<Failure> failure = allocation.run())
         {
             return std::unexpected(std::move(*failure));
