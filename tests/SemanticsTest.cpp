@@ -699,6 +699,13 @@ namespace bjit::tests
                     a.bind(taken);
                 }, { { value, value == 5 ? 1u : 0u, 0, 0 }, 0, Carry | 0x800, 0 });
             }
+            // SETcc into a register's low byte, its other bits kept.
+            expect("test; setnz dl; setz cl", { 5, 0, 0xAABBCCFF, 0x12345600 }, 0, [](A& a)
+            {
+                a.test(x86::eax, x86::eax);
+                a.setnz(x86::dl);
+                a.setz(x86::cl);
+            }, { { 5, 0, 0xAABBCC00, 0x12345601 }, 0x04, AllFlags, 0 });
             expect("lahf and sahf", { 0xC500, 0, 0, 0 }, 0, [](A& a)
             {
                 a.sahf();

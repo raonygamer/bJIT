@@ -1895,6 +1895,63 @@ namespace bjit::lower::amd64
             target.Out.copy(virtualOperand(result, Access::Write), operandOf(source, index, 0, target), index);
         }
 
+        bool insertsByte(const CoverSource& source, std::uint32_t index);
+
+        // Whether it zero-extends an i1 to an i8, SETcc's byte, which only an insert of a
+        // register's low byte reads, as SETNZ DL's: the insert takes the condition from the
+        // flags, setcc into its own register. Not one another reads in a register, as SBB
+        // AL, AL's borrow is, a copy of the i1's register where the flags it was of may no
+        // longer stand.
+        bool extendsBit(const CoverSource& source, std::uint32_t index)
+        {
+            const std::vector<bil::Operation>& operations = source.Code.Operations;
+            const bil::Operation& operation = operations[index];
+            if (operation.DataType != bil::Type::I8 || operations[operation.Operands[0]].DataType != bil::Type::I1)
+            {
+                return false;
+            }
+            std::uint32_t readers = 0;
+            bool inserted = false;
+            for (std::uint32_t later = index + 1; later < operations.size(); later++)
+            {
+                const bil::Operation& reader = operations[later];
+                const std::uint32_t operands = bil::operandCount(reader);
+                for (std::uint32_t operand = 0; operand < operands; operand++)
+                {
+                    if (reader.Operands[operand] == index)
+                    {
+                        readers++;
+                        inserted = operand == 1 && insertsByte(source, later);
+                    }
+                }
+            }
+            return readers == 1 && inserted;
+        }
+
+        // Of an i1 the flags hold: the same condition, its truth 0 or 1 in any width, and
+        // a register of it, where one is demanded, set by a read of the flags. Else, or
+        // where the i1 has a register already, a copy of that.
+        void expandZeroExtendBit(const CoverSource& source, std::uint32_t index, CoverTarget& target)
+        {
+            const FlagRead held = heldOf(source, index, 0, target);
+            if (held.Flags != NoRegister)
+            {
+                target.ConditionOf[index] = held;
+            }
+            const bool made = target.RegisterOf[source.Code.Operations[index].Operands[0]] != NoRegister;
+            if (held.Flags == NoRegister || made)
+            {
+                expandZeroExtend(source, index, target);
+                return;
+            }
+            if (target.Wanted.Registered[index])
+            {
+                const std::uint32_t result = define(source, index, target);
+                target.Out.host(codeOf(Code::Mov), HalfWidth, { virtualOperand(result, Access::Write), immediateOperand(0) }, index);
+                target.Out.conditional(codeOf(Code::Set), held.Condition, ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index, held.Flags);
+            }
+        }
+
         constexpr bil::TypeMask WideTypeMask = bil::maskOf(bil::Type::I32) | bil::maskOf(bil::Type::I64);
 
         // Whether the rounding mode value is the RC of the guest's MXCSR as it is at
@@ -2781,7 +2838,23 @@ namespace bjit::lower::amd64
                 target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), memoryOperand(memory, Access::Read) }, index, landingOf(target));
                 return;
             }
+            // Of 8 bits, a condition the flags hold that has no register: setcc, which
+            // writes its truth there, 0 or 1, as the insert does.
+            if (const std::uint32_t value = source.Code.Operations[index].Operands[1]; bits == ByteWidth && target.RegisterOf[value] == NoRegister && !narrowedAt(index, target))
+            {
+                if (const FlagRead held = heldOf(source, index, 1, target); held.Flags != NoRegister)
+                {
+                    target.Out.conditional(codeOf(Code::Set), held.Condition, ByteWidth, { virtualOperand(result, Access::ReadWrite) }, index, held.Flags);
+                    return;
+                }
+            }
             target.Out.host(codeOf(Code::MovMerge), bits, { virtualOperand(result, Access::ReadWrite), readOf(source, index, 1, bits, target) }, index);
+        }
+
+        // An insert of 8 bits at bit 0, which may be of a condition the flags hold.
+        bool insertsByte(const CoverSource& source, std::uint32_t index)
+        {
+            return insertsLow(source, index) && source.Code.Operations[index].Auxiliary == ByteWidth;
         }
 
         std::uint8_t insertLowImmediates(const CoverSource& source, std::uint32_t index)
@@ -3388,6 +3461,7 @@ namespace bjit::lower::amd64
         };
         constexpr Form ExtractFormTable[] = { { "movzx", OneInstruction, &extractsLow, &expandExtractLow }, { "shifts", ThreeInstructions, &computes<bil::BitTypeMask>, &expandExtract } };
         constexpr Form InsertFormTable[] = { { .Name = "computed in the low bits", .Cost = 0, .Matches = &insertsComputed, .Expand = &expandInsertComputed },
+                                             { .Name = "setcc or mov of the low byte", .Cost = TwoInstructions, .Matches = &insertsByte, .Expand = &expandInsertLow, .ConditionsRead = SecondOperand, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = SecondOperand },
                                              { .Name = "mov of the low bits", .Cost = TwoInstructions, .Matches = &insertsLow, .Expand = &expandInsertLow, .ImmediatesRead = &insertLowImmediates, .FoldsLoad = SecondOperand, .FoldsLowBits = SecondOperand },
                                              { "and, shifts, or", SevenInstructions, &computes<bil::IntegerTypeMask>, &expandInsert } };
         constexpr Form AddFormTable[] = {
@@ -3422,7 +3496,7 @@ namespace bjit::lower::amd64
             { "xor 1", TwoInstructions, &computes<bil::maskOf(bil::Type::I1)>, &expandNotBit, ConditionRead, ConditionLeft::Operand }
         };
         constexpr Form NegFormTable[] = { { "neg", ThreeInstructions, &computes<bil::IntegerTypeMask>, &expandUnary<Code::Neg> } };
-        constexpr Form ZeroExtendFormTable[] = { { "copy", OneInstruction, &computes<bil::IntegerTypeMask>, &expandZeroExtend } };
+        constexpr Form ZeroExtendFormTable[] = { { "setcc of a condition", OneInstruction, &extendsBit, &expandZeroExtendBit, ConditionRead, ConditionLeft::Operand }, { "copy", OneInstruction, &computes<bil::IntegerTypeMask>, &expandZeroExtend } };
         // The types narrower than a register write.
         constexpr bil::TypeMask NarrowTypeMask = bil::maskOf(bil::Type::I8) | bil::maskOf(bil::Type::I16);
         constexpr Form TruncateFormTable[] = {
