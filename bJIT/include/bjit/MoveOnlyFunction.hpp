@@ -72,8 +72,7 @@ namespace bjit
         };
     }
 
-    // A callable that owns its target and is moved, never copied, as std::move_only_function;
-    // that one is not in every standard library bJIT builds with (Android's libc++ lacks it).
+    // A callable that owns its target and is moved, never copied, as std::move_only_function.
     template <typename Result, typename... Arguments>
     class MoveOnlyFunction<Result(Arguments...) const> : public detail::MoveOnlyTarget<true, Result, Arguments...>
     {

@@ -45,13 +45,8 @@ block()
         else()
             set(ASMJIT_STATIC ON)
         endif()
-        # The host's backend, and x86's, which guest code is: rules and tools emit it on
-        # any host.
-        if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-            set(ASMJIT_NO_FOREIGN ON)
-        else()
-            set(ASMJIT_NO_FOREIGN OFF)
-        endif()
+        # x86 only: the host's backend, which is also the guest's.
+        set(ASMJIT_NO_FOREIGN ON)
         add_subdirectory("${BJIT_VENDOR_DIR}/asmjit" "${CMAKE_BINARY_DIR}/vendor/asmjit" EXCLUDE_FROM_ALL SYSTEM)
     endif()
 endblock()

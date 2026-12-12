@@ -41,8 +41,8 @@ namespace bjit
     };
 
     // Translates blocks of the guest's i386 code into the host's code with i386 semantics:
-    // x86-64 code (amd64/Translator.cpp) or A64 code (aarch64/Translator.cpp), whose comments say
-    // where translated code keeps the guest's state. Either way, the host's stack holds a
+    // x86-64 code (amd64/Translator.cpp), whose comments say where translated code keeps the
+    // guest's state. The host's stack holds a
     // return frame for each guest call, so that a guest return is a host return; see
     // ExecutionStubTable.
     //
@@ -86,12 +86,6 @@ namespace bjit
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
         // flagsLiveAtEntry for the block at entry; none are live where entry is bound.
         bool flagsLiveAt(Address entry) const;
-
-        // Whether Magnum's rewrites apply to this host's translations: x86-64's only.
-        static constexpr bool optimizes() noexcept
-        {
-            return HostFeatures::Optimizes;
-        }
 
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept

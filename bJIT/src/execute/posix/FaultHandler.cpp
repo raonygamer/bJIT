@@ -23,26 +23,7 @@ namespace bjit
 
         // The registers of the interrupted code that the handler reads and changes, and
         // where the stack pointer goes to drop the return frames: right above the
-        // sentinel's, which is 8 bytes on x86-64 and 16 on A64. See ExecutionStubTable.
-#if defined(__aarch64__)
-        constexpr std::uintptr_t SentinelFrame = 16;
-
-        std::uintptr_t& programCounter(ucontext_t& machine)
-        {
-            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.pc);
-        }
-
-        std::uintptr_t& stackPointer(ucontext_t& machine)
-        {
-            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.sp);
-        }
-
-        // X27.
-        std::uintptr_t contextRegister(const ucontext_t& machine)
-        {
-            return static_cast<std::uintptr_t>(machine.uc_mcontext.regs[27]);
-        }
-#else
+        // sentinel's, which is 8 bytes. See ExecutionStubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
 
         std::uintptr_t& programCounter(ucontext_t& machine)
@@ -60,7 +41,6 @@ namespace bjit
         {
             return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[REG_R15]);
         }
-#endif
 
         const CodeCache* s_Cache = nullptr;
         void* s_ExitStub = nullptr;

@@ -97,34 +97,6 @@
                 "CMAKE_BUILD_TYPE": "Release"
             },
             "toolchainFile": "${sourceDir}/cmake/toolchains/xwin.cmake"
-        },
-        {
-            "name": "linux-a64-debug",
-            "displayName": "Linux to Linux AArch64 (aarch64-linux-gnu)",
-            "condition": {
-                "type": "equals",
-                "lhs": "${hostSystemName}",
-                "rhs": "Linux"
-            },
-            "inherits": "base",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
-            },
-            "toolchainFile": "${sourceDir}/cmake/toolchains/aarch64-linux-gnu.cmake"
-        },
-        {
-            "name": "android-a64-debug",
-            "displayName": "Android AArch64 (NDK)",
-            "condition": {
-                "type": "equals",
-                "lhs": "${hostSystemName}",
-                "rhs": "Linux"
-            },
-            "inherits": "base",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
-            },
-            "toolchainFile": "${sourceDir}/cmake/toolchains/android-a64.cmake"
         }
     ],
     "buildPresets": [
@@ -152,14 +124,6 @@
         {
             "name": "windows-cross",
             "configurePreset": "windows-cross"
-        },
-        {
-            "name": "linux-a64-debug",
-            "configurePreset": "linux-a64-debug"
-        },
-        {
-            "name": "android-a64-debug",
-            "configurePreset": "android-a64-debug"
         }
     ],
     "testPresets": [

@@ -16,9 +16,7 @@ namespace bjit
     };
 
     // The state of one guest thread while it is not running translated code. Translated code
-    // and the execution stubs address it through a register of their own, R15 on x86-64
-    // and X27 on A64, so its layout is part of their ABI. EFLAGS is in the i386's form also
-    // on A64, whose stubs convert it from and to their own.
+    // and the execution stubs address it through R15, so its layout is part of their ABI.
     struct ThreadContext
     {
         // In i386 register encoding order: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
@@ -41,12 +39,6 @@ namespace bjit
         // a target not in it goes to; see BlockLinker.
         std::uint64_t IndirectTable;
         std::uint64_t IndirectMiss;
-        // The execution stubs translated code leaves through, as ExecutionStubTable places them:
-        // A64's translated code branches to them through these, since its direct branches
-        // reach only 128 MB, and its code may be placed farther away.
-        std::uint64_t ExitStub;
-        std::uint64_t HookStub;
-        std::uint64_t CallStub;
         // The guest's FS base: this thread's KPCR.
         Address KPCR;
         StopReason Stop;
@@ -69,12 +61,6 @@ namespace bjit
         // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
         // FPR[(FPUTop + i) % 8].
         alignas(16) std::uint8_t FPR[8][16];
-        // A64's only, whose translated code keeps the guest's MMX and x87 state apart from
-        // the host's. MM0 to MM7.
-        std::uint64_t MM[8];
-        // A64's direct translation only: the x87 registers as doubles, ST(i) being
-        // DoubleFPR[(FPUTop + i) % 8].
-        double DoubleFPR[8];
         std::uint32_t FPUTop;
         // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
         std::uint16_t FPUStatus;
@@ -82,13 +68,11 @@ namespace bjit
         // abridged tag byte has them.
         std::uint8_t FPUTags;
         std::uint8_t Reserved;
-        // The host's FPCR while translated code runs with the guest's, which follows MXCSR.
-        std::uint64_t HostFPCR;
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);
     static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
-    static_assert(offsetof(ThreadContext, MM) % 8 == 0 && offsetof(ThreadContext, DoubleFPR) % 8 == 0 && offsetof(ThreadContext, FPR) % 16 == 0);
+    static_assert(offsetof(ThreadContext, FPR) % 16 == 0);
 }

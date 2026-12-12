@@ -46,11 +46,7 @@ set(BJIT_SOURCES
     src/xbe/ImageMapping.cpp
     src/xbe/XBEImage.cpp
 )
-# What translated code is: amd64 or aarch64, as the host's processor runs it.
-list(APPEND BJIT_SOURCES src/execute/${BJIT_HOST_ARCHITECTURE}/ExecutionStubTable.cpp src/translate/${BJIT_HOST_ARCHITECTURE}/Translator.cpp)
-if(BJIT_HOST_ARCHITECTURE STREQUAL "aarch64")
-    list(APPEND BJIT_SOURCES src/translate/aarch64/BlockBuilder.cpp src/translate/aarch64/BlockBuilderVector.cpp src/translate/aarch64/BlockBuilderX87.cpp)
-endif()
+list(APPEND BJIT_SOURCES src/execute/amd64/ExecutionStubTable.cpp src/translate/amd64/Translator.cpp)
 
 if(WIN32)
     set(BJIT_PLATFORM windows)
@@ -58,9 +54,7 @@ else()
     set(BJIT_PLATFORM posix)
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
-if(BJIT_HOST_ARCHITECTURE STREQUAL "amd64")
-    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
-endif()
+list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 
 # The static and shared libraries compile separately because their export decoration differs.
 function(bjit_configure_library target)

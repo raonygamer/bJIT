@@ -19,7 +19,7 @@ namespace bjit
 {
     // Every translated block's code comes this many bytes after the start of its own, which
     // ends with its indirect entry, at IndirectStart, where indirect branches enter it: code
-    // that checks the guest address in R14D, or W15 on A64, against the block's, and falls
+    // that checks the guest address in R14D against the block's, and falls
     // through to HostStart where they match, or leaves through the context's IndirectMiss
     // where they do not.
     constexpr std::size_t IndirectEntrySize = 32;
@@ -27,10 +27,8 @@ namespace bjit
     // Lets translated code go on to the next block without returning to the dispatcher.
     //
     // A direct exit is a linkable jump, which first leads to code that leaves for the
-    // dispatcher, right after it. On x86-64 it is E9, or E8 for a call, and a 32-bit
-    // displacement, aligned so that one atomic store replaces it; on A64 it is a B, which
-    // one store replaces whole, the instruction cache made to see it after, followed by a far
-    // form for targets out of its 128 MB reach: an LDR of a literal, and a BR. Once the
+    // dispatcher, right after it: E9, or E8 for a call, and a 32-bit displacement, aligned
+    // so that one atomic store replaces it. Once the
     // dispatcher has found the block it leads to, link points the jump at that block's code;
     // unlinking points it back. Indirect branches look their target up in a table of indirect
     // entries by the target's low address bits, and jump there; the entry checks that it
@@ -47,14 +45,7 @@ namespace bjit
     public:
         static constexpr std::uint32_t IndirectIndexBits = 16;
         static constexpr std::size_t IndirectEntries = std::size_t(1) << IndirectIndexBits;
-#if defined(__aarch64__) || defined(_M_ARM64)
-        static constexpr std::size_t JumpSize = 4;
-        // A jump's far form, and the literal it loads its target from, after the jump.
-        static constexpr std::size_t FarJumpOffset = 4;
-        static constexpr std::size_t FarTargetOffset = 12;
-#else
         static constexpr std::size_t JumpSize = 5;
-#endif
 
         BlockLinker(asmjit::JitAllocator& allocator, const CodeCache& cache, const std::atomic<bool>& stopRequested);
         BlockLinker(const BlockLinker&) = delete;
@@ -76,9 +67,7 @@ namespace bjit
         }
 
         // Points the linkable jump at host address jump to target's code. Fails where the
-        // guest is stopping, target was invalidated, or, on x86-64, its code is out of the
-        // jump's reach; on A64, a target out of the B's reach is reached through the jump's
-        // far form.
+        // guest is stopping, target was invalidated, or its code is out of the jump's reach.
         bool link(std::uintptr_t jump, const TranslatedBlock& target);
         // Adds block to the indirect branch table.
         void remember(const TranslatedBlock& block) noexcept;
