@@ -35,10 +35,6 @@ namespace bjit::translate
         /// How many calls deep the flags are followed before they are taken to matter.
         constexpr std::uint32_t MaxFollowedCalls = 3;
 
-        /// The first blocks of the functions the flags are followed into, one for each call
-        /// deep.
-        thread_local std::array<std::vector<translate::DecodedInstruction>, MaxFollowedCalls> Callees;
-
         /// How many instructions of a block a rule may translate, as it asked for @p count.
         ///
         /// @param block The decoded block.
@@ -153,19 +149,6 @@ namespace bjit::translate
         }
     }
 
-    bool Translator::AreFlagsLiveAt(guest::Address entry) const
-    {
-        // What is bound is the kernel's or the host's, which reads none of the guest's
-        // flags, and which the guest, as on the console, cannot count on to keep them.
-        if (bindings.Contains(entry))
-        {
-            return false;
-        }
-        thread_local std::vector<translate::DecodedInstruction> DecodedBlock;
-        static_cast<void>(Decode(entry, DecodedBlock));
-        return AreFlagsLiveAtEntry(DecodedBlock);
-    }
-
     bool Translator::AreFlagsLiveAtEntry(std::span<const translate::DecodedInstruction> block) const
     {
         ZydisAccessedFlagsMask written = 0;
@@ -176,59 +159,105 @@ namespace bjit::translate
     {
         for (const translate::DecodedInstruction& decoded : block)
         {
-            const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
-            if (decoded.IsBarrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
+            if (const std::optional<bool> live = FollowInstruction(decoded.Instruction, decoded.Operands.data(), decoded.Address, decoded.IsBarrier(), written, depth))
+            {
+                return live;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<bool> Translator::FollowFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const
+    {
+        // As Decode would end the block, an instruction at a time.
+        returns = false;
+        guest::Address address = entry;
+        for (std::uint32_t count = 0;; count++)
+        {
+            const std::size_t readable = image.GetReadableBytes(address);
+            if (count == MaxBlockInstructions || readable == 0 || (count != 0 && bindings.Contains(address)))
+            {
+                return std::nullopt;
+            }
+            ZydisDecoderContext context;
+            ZydisDecodedInstruction instruction;
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, &context, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction)))
+            {
+                return std::nullopt;
+            }
+            // Only a call's operands are read.
+            std::array<ZydisDecodedOperand, ZYDIS_MAX_OPERAND_COUNT> operands;
+            if (instruction.meta.category == ZYDIS_CATEGORY_CALL && !ZYAN_SUCCESS(ZydisDecoderDecodeOperands(&decoder, &context, &instruction, operands.data(), instruction.operand_count)))
+            {
+                return std::nullopt;
+            }
+            const bool barrier = watches.Contains(address) || instructionHooks.Contains(address);
+            if (const std::optional<bool> live = FollowInstruction(instruction, operands.data(), address, barrier, written, depth))
+            {
+                return live;
+            }
+            address += instruction.length;
+            if (EndsBlock(instruction) && instruction.meta.category != ZYDIS_CATEGORY_CALL)
+            {
+                returns = instruction.meta.category == ZYDIS_CATEGORY_RET;
+                return std::nullopt;
+            }
+        }
+    }
+
+    std::optional<bool> Translator::FollowInstruction(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, guest::Address address, bool barrier, ZydisAccessedFlagsMask& written, std::uint32_t depth) const
+    {
+        const ZydisAccessedFlags* flags = instruction.cpu_flags;
+        if (barrier || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
+        {
+            return true;
+        }
+        if (instruction.meta.category == ZYDIS_CATEGORY_CALL)
+        {
+            ZyanU64 target = 0;
+            const ZydisDecodedOperand& called = operands[0];
+            // A call through the kernel thunk table calls what its slot is bound to.
+            if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && image.IsKernelImportSlot(static_cast<guest::Address>(called.mem.disp.value)))
+            {
+                if (bindings.Contains(guest::Load<std::uint32_t>(static_cast<guest::Address>(called.mem.disp.value))))
+                {
+                    return std::nullopt;
+                }
+                return true;
+            }
+            if (called.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&instruction, &called, address, &target)))
             {
                 return true;
             }
-            if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+            // A call to the next instruction only pushes its address, and what is bound
+            // returns with the flags it was called with; past either, the caller's own
+            // code goes on.
+            const guest::Address next = address + instruction.length;
+            if (target == next || bindings.Contains(static_cast<guest::Address>(target)))
             {
-                ZyanU64 target = 0;
-                const ZydisDecodedOperand& called = decoded.Operands[0];
-                // A call through the kernel thunk table calls what its slot is bound to.
-                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && image.IsKernelImportSlot(static_cast<guest::Address>(called.mem.disp.value)))
-                {
-                    if (bindings.Contains(guest::Load<std::uint32_t>(static_cast<guest::Address>(called.mem.disp.value))))
-                    {
-                        continue;
-                    }
-                    return true;
-                }
-                if (called.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded.Instruction, &called, decoded.Address, &target)))
-                {
-                    return true;
-                }
-                // A call to the next instruction only pushes its address, and what is bound
-                // returns with the flags it was called with; past either, the caller's own
-                // code goes on.
-                const guest::Address next = decoded.Address + decoded.Instruction.length;
-                if (target == next || bindings.Contains(static_cast<guest::Address>(target)))
-                {
-                    continue;
-                }
-                if (depth == MaxFollowedCalls)
-                {
-                    return true;
-                }
-                std::vector<translate::DecodedInstruction>& callee = Callees[depth];
-                static_cast<void>(Decode(static_cast<guest::Address>(target), callee));
-                if (const std::optional<bool> live = FollowFlags(callee, written, depth + 1))
-                {
-                    return live;
-                }
-                // Past a function that may not have written the flags, only where it
-                // returns from its first block does the caller's code go on with them.
-                if (callee.empty() || callee.back().Instruction.meta.category != ZYDIS_CATEGORY_RET)
-                {
-                    return true;
-                }
-                continue;
+                return std::nullopt;
             }
-            written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
-            if (written == ArithmeticFlags)
+            if (depth == MaxFollowedCalls)
             {
-                return false;
+                return true;
             }
+            bool returns = false;
+            if (const std::optional<bool> live = FollowFlagsAt(static_cast<guest::Address>(target), written, depth + 1, returns))
+            {
+                return live;
+            }
+            // Past a function that may not have written the flags, only where it returns
+            // from its first block does the caller's code go on with them.
+            if (!returns)
+            {
+                return true;
+            }
+            return std::nullopt;
+        }
+        written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
+        if (written == ArithmeticFlags)
+        {
+            return false;
         }
         return std::nullopt;
     }

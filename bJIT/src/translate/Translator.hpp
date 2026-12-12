@@ -123,12 +123,6 @@ namespace bjit::translate
         /// @return Whether the flags are live at its entry.
         bool AreFlagsLiveAtEntry(std::span<const translate::DecodedInstruction> block) const;
 
-        /// AreFlagsLiveAtEntry for the block at @p entry; none are live where @p entry is bound.
-        ///
-        /// @param entry The guest address of the block.
-        /// @return Whether the flags are live there.
-        bool AreFlagsLiveAt(guest::Address entry) const;
-
         /// Records the spans of translations from now on, for a code map.
         void RecordSpans() noexcept
         {
@@ -209,6 +203,31 @@ namespace bjit::translate
         /// @return True where one of the flags not yet written is read first, false where all
         ///         are written first, none where the block ends first.
         std::optional<bool> FollowFlags(std::span<const translate::DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
+
+        /// Follows the flags through the block at @p entry, @p depth calls in, decoding it
+        /// one instruction at a time and only as far as it takes to know: what FollowFlags
+        /// would tell of the block Decode makes of @p entry, without decoding it all.
+        ///
+        /// @param entry The guest address of the block.
+        /// @param written The flags already written; on return, those the block wrote too.
+        /// @param depth How many calls in the block is.
+        /// @param returns Set to whether the block ends at a return, where it ends first.
+        /// @return As FollowFlags.
+        std::optional<bool> FollowFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const;
+
+        /// Follows the flags through one instruction, @p depth calls in: the step FollowFlags
+        /// and FollowFlagsAt take at each instruction.
+        ///
+        /// @param instruction The instruction.
+        /// @param operands Its operands, which only a call's are read of.
+        /// @param address Its guest address.
+        /// @param barrier Whether host code may see the state before it, see
+        ///        translate::DecodedInstruction::IsBarrier.
+        /// @param written The flags already written; on return, those it wrote too.
+        /// @param depth How many calls in it is.
+        /// @return True where it, or a function it calls, reads one of the flags not yet
+        ///         written first, false where all are written by its end, none where neither.
+        std::optional<bool> FollowInstruction(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, guest::Address address, bool barrier, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
         const ZydisDecoder& decoder;                             ///< Decodes the guest's code.
         asmjit::JitRuntime& runtime;                             ///< Places the translated code.
