@@ -8,38 +8,52 @@
 #include <mutex>
 #include <vector>
 
-namespace bjit
+namespace bjit::translate
 {
-    // The guest instructions whose translations host code wants to know of, and what is told.
-    //
-    // Thread-safe; contains takes no lock. Watches are never removed.
+    /// The guest instructions whose translations host code wants to know of, and what is told.
+    ///
+    /// Watches are never removed.
+    ///
+    /// @note Thread-safe; Contains takes no lock.
     class WatchTable
     {
     public:
-        void watch(guest::Address address, TranslationListener listener);
+        /// Adds a listener to the instruction at an address.
+        ///
+        /// @param address The instruction's guest address.
+        /// @param listener Told of each translation of it from then on.
+        void Watch(guest::Address address, TranslationListener listener);
 
-        bool contains(guest::Address address) const noexcept
+        /// @param address A guest address.
+        /// @return Whether the instruction at @p address is watched.
+        bool Contains(guest::Address address) const noexcept
         {
-            return m_Index.find(address) != nullptr;
+            return index.find(address) != nullptr;
         }
 
-        // Tells the listeners of address of a translation's patch point.
-        void notify(guest::Address address, void* patchPoint) const;
+        /// Tells the listeners of an address of a translation's patch point there.
+        ///
+        /// @param address The watched instruction's guest address.
+        /// @param patchPoint Where its translation starts, in the host code.
+        void Notify(guest::Address address, void* patchPoint) const;
 
     private:
+        /// The listeners of one instruction.
         struct Entry
         {
-            guest::Address Key;
-            std::vector<TranslationListener> Listeners;
+            guest::Address Key;                         ///< The instruction's guest address.
+            std::vector<TranslationListener> Listeners; ///< In the order they were added.
         };
 
-        static guest::Address keyOf(const Entry& entry) noexcept
+        /// @param entry An entry.
+        /// @return Its key in the index.
+        static guest::Address GetKey(const Entry& entry) noexcept
         {
             return entry.Key;
         }
 
-        mutable std::mutex m_Mutex;
-        AddressMap<Entry, &WatchTable::keyOf> m_Index;
-        std::vector<std::unique_ptr<Entry>> m_Entries;
+        mutable std::mutex mutex;                     ///< Guards changes, and Notify.
+        AddressMap<Entry, &WatchTable::GetKey> index; ///< Finds the entries, without a lock.
+        std::vector<std::unique_ptr<Entry>> entries;  ///< Owns the entries, which never go.
     };
 }

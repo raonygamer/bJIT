@@ -3,9 +3,9 @@
 #include "execute/BindingTable.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/BlockRuleContext.hpp"
 #include "translate/Dump.hpp"
 #include "translate/InstructionHookTable.hpp"
-#include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 #include "xbe/Image.hpp"
@@ -36,16 +36,16 @@ namespace bjit::translate
 
         /// The first blocks of the functions the flags are followed into, one for each call
         /// deep.
-        thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> Callees;
+        thread_local std::array<std::vector<translate::DecodedInstruction>, MaxFollowedCalls> Callees;
 
         /// How many instructions of a block a rule may translate, as it asked for @p count.
         ///
         /// @param block The decoded block.
         /// @param index The index of the rule's first instruction.
         /// @param count How many the rule asked for.
-        /// @return @p count, or zero where it breaks TranslationRule::match's terms: past the
+        /// @return @p count, or zero where it breaks Rule::Match's terms: past the
         ///         block, across a barrier or a call, or past an instruction that ends the block.
-        std::uint32_t GetRuledCount(std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        std::uint32_t GetRuledCount(std::span<const translate::DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
             if (count == 0 || count > block.size() - index)
             {
@@ -53,8 +53,8 @@ namespace bjit::translate
             }
             for (std::uint32_t i = index; i < index + count; i++)
             {
-                const DecodedInstruction& decoded = block[i];
-                if ((i != index && decoded.barrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && EndsBlock(decoded.Instruction)))
+                const translate::DecodedInstruction& decoded = block[i];
+                if ((i != index && decoded.IsBarrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && EndsBlock(decoded.Instruction)))
                 {
                     return 0;
                 }
@@ -63,7 +63,7 @@ namespace bjit::translate
         }
     }
 
-    Translator::Translator(const ZydisDecoder& sharedDecoder, asmjit::JitRuntime& codeRuntime, const xbe::Image& loadedImage, const execute::BindingTable& bindingTable, const WatchTable& watchTable, const InstructionHookTable& hookTable, const RuleTable& rules, const Log& logSink, void* exitStubAddress, void* hookStubAddress, void* callStubAddress, bool isBased) :
+    Translator::Translator(const ZydisDecoder& sharedDecoder, asmjit::JitRuntime& codeRuntime, const xbe::Image& loadedImage, const execute::BindingTable& bindingTable, const translate::WatchTable& watchTable, const translate::InstructionHookTable& hookTable, const translate::RuleTable& rules, const Log& logSink, void* exitStubAddress, void* hookStubAddress, void* callStubAddress, bool isBased) :
         decoder(sharedDecoder),
         runtime(codeRuntime),
         image(loadedImage),
@@ -81,7 +81,7 @@ namespace bjit::translate
         ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
-    Translator::BlockEnd Translator::Decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const
+    Translator::BlockEnd Translator::Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded) const
     {
         decoded.clear();
         guest::Address address = entry;
@@ -92,10 +92,10 @@ namespace bjit::translate
             {
                 return { address, false };
             }
-            DecodedInstruction& instruction = decoded.emplace_back();
+            translate::DecodedInstruction& instruction = decoded.emplace_back();
             instruction.Address = address;
-            instruction.Watched = watches.contains(address);
-            instruction.Hooked = instructionHooks.contains(address);
+            instruction.Watched = watches.Contains(address);
+            instruction.Hooked = instructionHooks.Contains(address);
             if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
             {
                 decoded.pop_back();
@@ -110,7 +110,7 @@ namespace bjit::translate
         }
     }
 
-    void Translator::DumpBlock(const Block& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
     {
         Dump* dump = activeDump.load(std::memory_order_acquire);
         if (!dump)
@@ -121,7 +121,7 @@ namespace bjit::translate
         const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
         dumped.Code.assign(code, code + codeSize);
         dumped.Guest.reserve(instructions.size());
-        for (const DecodedInstruction& instruction : instructions)
+        for (const translate::DecodedInstruction& instruction : instructions)
         {
             DumpedInstruction& guest = dumped.Guest.emplace_back();
             guest.Address = instruction.Address;
@@ -147,23 +147,23 @@ namespace bjit::translate
         {
             return false;
         }
-        thread_local std::vector<DecodedInstruction> DecodedBlock;
+        thread_local std::vector<translate::DecodedInstruction> DecodedBlock;
         static_cast<void>(Decode(entry, DecodedBlock));
         return AreFlagsLiveAtEntry(DecodedBlock);
     }
 
-    bool Translator::AreFlagsLiveAtEntry(std::span<const DecodedInstruction> block) const
+    bool Translator::AreFlagsLiveAtEntry(std::span<const translate::DecodedInstruction> block) const
     {
         ZydisAccessedFlagsMask written = 0;
         return FollowFlags(block, written, 0).value_or(true);
     }
 
-    std::optional<bool> Translator::FollowFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const
+    std::optional<bool> Translator::FollowFlags(std::span<const translate::DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const
     {
-        for (const DecodedInstruction& decoded : block)
+        for (const translate::DecodedInstruction& decoded : block)
         {
             const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
-            if (decoded.barrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
+            if (decoded.IsBarrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
             {
                 return true;
             }
@@ -196,7 +196,7 @@ namespace bjit::translate
                 {
                     return true;
                 }
-                std::vector<DecodedInstruction>& callee = Callees[depth];
+                std::vector<translate::DecodedInstruction>& callee = Callees[depth];
                 static_cast<void>(Decode(static_cast<guest::Address>(target), callee));
                 if (const std::optional<bool> live = FollowFlags(callee, written, depth + 1))
                 {
@@ -241,15 +241,15 @@ namespace bjit::translate
         return text;
     }
 
-    std::vector<Translator::Ruling> Translator::ApplyRules(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const
+    std::vector<Translator::Ruling> Translator::ApplyRules(std::span<translate::DecodedInstruction> block, const std::vector<translate::RuleTable::Entry>& rules) const
     {
         std::vector<Ruling> rulings;
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
-            const RuleContext context(block, index, based, *this);
-            for (const RuleTable::Entry& entry : rules)
+            const translate::BlockRuleContext context(block, index, based, *this);
+            for (const translate::RuleTable::Entry& entry : rules)
             {
-                const std::uint32_t count = GetRuledCount(block, index, entry.Rule->match(context));
+                const std::uint32_t count = GetRuledCount(block, index, entry.Rule->Match(context));
                 if (count == 0)
                 {
                     continue;
@@ -259,7 +259,7 @@ namespace bjit::translate
                 {
                     block[i].Ruled = true;
                 }
-                log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->name(), block[index].Address, count);
+                log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->GetName(), block[index].Address, count);
                 index += count - 1;
                 break;
             }

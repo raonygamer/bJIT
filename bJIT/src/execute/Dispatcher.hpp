@@ -3,7 +3,7 @@
 #include "execute/BindingTable.hpp"
 #include "execute/StubTable.hpp"
 #include "execute/ThreadContext.hpp"
-#include "hook/HookActivity.hpp"
+#include "hook/Activity.hpp"
 #include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
@@ -27,18 +27,18 @@ namespace bjit::execute
     /// What a dispatcher runs guest code with. Shared by all guest threads.
     struct Environment
     {
-        const translate::Translator& BlockTranslator;         ///< Translates blocks the cache lacks.
-        translate::CodeCache& Cache;                          ///< The translated blocks.
-        translate::BlockLinker& Links;                        ///< Links exits and indirect branches to blocks.
-        const StubTable& Stubs;                               ///< Enters translated code.
-        const BindingTable& Bindings;                         ///< The host functions bound at guest addresses.
-        const WatchTable& Watches;                            ///< The watched instructions, for the cache.
-        const InstructionHookTable& InstructionHooks;         ///< The hooks on instructions.
-        const Log& Diagnostics;                               ///< Where linking and translation are logged.
-        const std::atomic<bool>& StopRequested;               ///< Set once a stop is requested.
-        HookActivity& Hooks;                                  ///< Which threads run hooks.
-        magnum::Optimizer* Optimizer;                         ///< Magnum's optimizer, where blocks are optimized in the background.
-        std::chrono::steady_clock::time_point TimeStampEpoch; ///< When the guest's time-stamp counter was zero, for all its threads.
+        const translate::Translator& BlockTranslator;            ///< Translates blocks the cache lacks.
+        translate::CodeCache& Cache;                             ///< The translated blocks.
+        translate::BlockLinker& Links;                           ///< Links exits and indirect branches to blocks.
+        const StubTable& Stubs;                                  ///< Enters translated code.
+        const BindingTable& Bindings;                            ///< The host functions bound at guest addresses.
+        const translate::WatchTable& Watches;                    ///< The watched instructions, for the cache.
+        const translate::InstructionHookTable& InstructionHooks; ///< The hooks on instructions.
+        const Log& Diagnostics;                                  ///< Where linking and translation are logged.
+        const std::atomic<bool>& StopRequested;                  ///< Set once a stop is requested.
+        hook::Activity& Hooks;                                   ///< Which threads run hooks.
+        magnum::Optimizer* Optimizer;                            ///< Magnum's optimizer, where blocks are optimized in the background.
+        std::chrono::steady_clock::time_point TimeStampEpoch;    ///< When the guest's time-stamp counter was zero, for all its threads.
     };
 
     /// Runs one guest thread: finds or translates the block at its EIP and enters it, and
@@ -82,7 +82,7 @@ namespace bjit::execute
         static Dispatcher* GetActive() noexcept;
 
         /// @return The thread's mark while it runs hooks.
-        const HookActivity::Thread& GetHooks() const noexcept
+        const hook::Activity::Thread& GetHooks() const noexcept
         {
             return hookMark;
         }
@@ -220,7 +220,7 @@ namespace bjit::execute
         std::optional<Result<guest::StopInfo>> stop; ///< How the thread ended, once it has.
         /// Set by a nested loop that the guest escaped, for the host call it escaped from.
         bool escaped = false;
-        HookActivity::Thread hookMark; ///< See GetHooks.
+        hook::Activity::Thread hookMark; ///< See GetHooks.
         /// The bound address the loop's next pass runs the guest's code at, for CallOriginal.
         std::optional<guest::Address> bypassAddress;
         std::optional<guest::Address> innermostEscapeESP; ///< The innermost nested loop's escapeESP.

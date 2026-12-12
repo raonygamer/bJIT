@@ -10,10 +10,10 @@ namespace bjit::execute
     {
         std::scoped_lock lock(mutex);
         const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
-        Publish(address, { BindingChain::Layer{ HookID{}, &stored } });
+        Publish(address, { BindingChain::Layer{ hook::ID{}, &stored } });
     }
 
-    void BindingTable::Hook(guest::Address address, HookID id, HostBinding binding)
+    void BindingTable::Hook(guest::Address address, hook::ID id, HostBinding binding)
     {
         std::scoped_lock lock(mutex);
         const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
@@ -29,7 +29,7 @@ namespace bjit::execute
         return index.erase(address) != nullptr;
     }
 
-    std::optional<guest::Address> BindingTable::Unhook(HookID id)
+    std::optional<guest::Address> BindingTable::Unhook(hook::ID id)
     {
         std::scoped_lock lock(mutex);
         for (const auto& chain : chains)
@@ -81,7 +81,7 @@ namespace bjit::execute
             index.erase(address);
             return;
         }
-        const BindingChain& chain = *chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != HookID{}, std::move(layers) }));
+        const BindingChain& chain = *chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != hook::ID{}, std::move(layers) }));
         // A new chain takes the old one's place, which stays alive for its callers.
         if (!index.replace(chain))
         {

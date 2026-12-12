@@ -27,10 +27,10 @@ namespace bjit::magnum
 
         // Clears every counter and makes every slot free. Called while no translated code
         // counts.
-        static void reset() noexcept;
+        static void Reset() noexcept;
         // A free counter, or none once all are taken or where the counters are out of reach
         // of the map.
-        static std::optional<EntryCounter> take() noexcept;
-        static std::uint32_t read(std::uint32_t slot) noexcept;
+        static std::optional<EntryCounter> Take() noexcept;
+        static std::uint32_t Read(std::uint32_t slot) noexcept;
     };
 }

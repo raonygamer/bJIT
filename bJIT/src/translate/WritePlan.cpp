@@ -70,7 +70,7 @@ namespace bjit::translate
         /// @param decoded The decoded instruction.
         /// @param reg A 64-bit register, or none.
         /// @return Whether the instruction writes @p reg, through any of its parts.
-        bool WritesRegister(const DecodedInstruction& decoded, ZydisRegister reg)
+        bool WritesRegister(const translate::DecodedInstruction& decoded, ZydisRegister reg)
         {
             if (reg == ZYDIS_REGISTER_NONE)
             {
@@ -90,7 +90,7 @@ namespace bjit::translate
         /// @param decoded The decoded instruction.
         /// @return Its store, where it can share its marks; nothing where it stores nothing or
         ///         cannot share them.
-        std::optional<Store> GetShareableStore(const DecodedInstruction& decoded)
+        std::optional<Store> GetShareableStore(const translate::DecodedInstruction& decoded)
         {
             const ZydisDecodedInstruction& instruction = decoded.Instruction;
             if (IsTranslatedApart(instruction) || (instruction.attributes & ZYDIS_ATTRIB_HAS_REP) != 0)
@@ -134,7 +134,7 @@ namespace bjit::translate
         };
     }
 
-    std::vector<WritePlan> WritePlan::Plan(std::span<const DecodedInstruction> block)
+    std::vector<WritePlan> WritePlan::Plan(std::span<const translate::DecodedInstruction> block)
     {
         std::vector<WritePlan> plans(block.size());
         std::vector<Gathered> open;
@@ -151,9 +151,9 @@ namespace bjit::translate
         };
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
-            const DecodedInstruction& decoded = block[index];
+            const translate::DecodedInstruction& decoded = block[index];
             // A rule's translation marks what it stores itself.
-            if (decoded.barrier() || decoded.Ruled)
+            if (decoded.IsBarrier() || decoded.Ruled)
             {
                 std::ranges::for_each(open, close);
                 open.clear();

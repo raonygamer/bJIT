@@ -51,6 +51,6 @@ namespace bjit::magnum
 
         // An action for each of the block's instructions. Only stores a rebuilt load reads
         // are stashed.
-        static std::vector<Action> plan(std::span<const DecodedInstruction> block);
+        static std::vector<Action> Plan(std::span<const translate::DecodedInstruction> block);
     };
 }

@@ -121,9 +121,9 @@ namespace bjit::tests
             code.insert(code.end(), body.begin(), body.end());
             code.insert(code.end(), std::begin(s_Epilogue), std::end(s_Epilogue));
 
-            const magnum::Mode mode = magnum::mode();
-            magnum::setMode(magnum::Mode::AtTranslation);
-            const magnum::Statistics before = magnum::statistics();
+            const magnum::Mode mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
+            const magnum::Statistics before = magnum::GetStatistics();
             std::optional<guest::StopInfo> stop;
             {
                 guest::Machine recompiler;
@@ -145,8 +145,8 @@ namespace bjit::tests
                     }
                 }
             }
-            const magnum::Statistics after = magnum::statistics();
-            magnum::setMode(mode);
+            const magnum::Statistics after = magnum::GetStatistics();
+            magnum::SetMode(mode);
             BJIT_CHECK(after.RebuiltLoads - before.RebuiltLoads == rebuiltLoads);
             if (!stop)
             {
@@ -245,9 +245,9 @@ namespace bjit::tests
 
             std::mutex mutex;
             std::vector<std::string> lines;
-            const magnum::Mode mode = magnum::mode();
-            magnum::setMode(magnum::Mode::InBackground);
-            const magnum::Statistics before = magnum::statistics();
+            const magnum::Mode mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::InBackground);
+            const magnum::Statistics before = magnum::GetStatistics();
             std::optional<guest::StopInfo> stop;
             {
                 guest::Machine recompiler;
@@ -268,8 +268,8 @@ namespace bjit::tests
                     }
                 }
             }
-            const magnum::Statistics after = magnum::statistics();
-            magnum::setMode(mode);
+            const magnum::Statistics after = magnum::GetStatistics();
+            magnum::SetMode(mode);
             BJIT_CHECK(after.ReoptimizedBlocks - before.ReoptimizedBlocks == 1);
             BJIT_CHECK(after.RebuiltLoads - before.RebuiltLoads == 1);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);

@@ -64,7 +64,7 @@ int main(int argc, char** argv)
         }
         else if (argument == "--magnum")
         {
-            bjit::magnum::setMode(bjit::magnum::Mode::AtTranslation);
+            bjit::magnum::SetMode(bjit::magnum::Mode::AtTranslation);
         }
         else
         {

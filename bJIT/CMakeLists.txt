@@ -19,11 +19,11 @@ set(BJIT_SOURCES
     src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
     src/execute/FaultHandler.cpp
-    src/execute/InstructionContext.cpp
+    src/hook/InstructionContext.cpp
     src/execute/StandaloneThread.cpp
     src/execute/ThreadTable.cpp
-    src/hook/HookActivity.cpp
-    src/hook/HookManager.cpp
+    src/hook/Activity.cpp
+    src/hook/Manager.cpp
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
@@ -68,13 +68,13 @@ function(bjit_configure_library target)
             include/bjit/Magnum.hpp
             include/bjit/guest/Memory.hpp
             include/bjit/guest/Machine.hpp
-            include/bjit/TranslationRule.hpp
+            include/bjit/translate/Rule.hpp
             include/bjit/xbe/File.hpp
     )
     target_compile_features(${target} PUBLIC cxx_std_23)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}" BJIT_LOGGING=$<BOOL:${BJIT_LOGGING}>)
-    # Public, as TranslationRule.hpp decodes and emits with them.
+    # Public, as translate/Rule.hpp decodes and emits with them.
     target_link_libraries(${target} PUBLIC Zydis::Zydis asmjit::asmjit)
     set_target_properties(${target} PROPERTIES
         CXX_EXTENSIONS OFF

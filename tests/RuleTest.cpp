@@ -1,8 +1,8 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/TranslationRule.hpp>
 #include <bjit/guest/Machine.hpp>
+#include <bjit/translate/Rule.hpp>
 
 #include <algorithm>
 #include <array>
@@ -23,10 +23,10 @@ namespace bjit::tests
     namespace
     {
         // A rule of count instructions at address, translated by body.
-        class TestRule final : public TranslationRule
+        class TestRule final : public translate::Rule
         {
         public:
-            using Body = std::function<bool(TranslationEmitter&)>;
+            using Body = std::function<bool(translate::RuleEmitter&)>;
 
             TestRule(guest::Address address, std::uint32_t count, Body body) :
                 m_Address(address),
@@ -35,17 +35,17 @@ namespace bjit::tests
             {
             }
 
-            std::string_view name() const noexcept override
+            std::string_view GetName() const noexcept override
             {
                 return "test";
             }
 
-            std::uint32_t match(const TranslationContext& context) const override
+            std::uint32_t Match(const translate::RuleContext& context) const override
             {
-                return context.instruction().Address == m_Address ? m_Count : 0;
+                return context.GetInstruction().Address == m_Address ? m_Count : 0;
             }
 
-            bool translate(TranslationEmitter& emitter, std::uint32_t) const override
+            bool Translate(translate::RuleEmitter& emitter, std::uint32_t) const override
             {
                 return m_Body(emitter);
             }
@@ -89,10 +89,10 @@ namespace bjit::tests
         const TestCase s_Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
             guest::Machine recompiler = loadCode(s_Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
-                const asmjit::x86::Gp eax = emitter.hostRegister(ZYDIS_REGISTER_EAX);
-                emitter.assembler().imul(eax, eax, 10);
+                const asmjit::x86::Gp eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
+                emitter.GetAssembler().imul(eax, eax, 10);
                 return true;
             }));
             const auto stop = run(recompiler);
@@ -103,7 +103,7 @@ namespace bjit::tests
         const TestCase s_Declined("A rule that declines leaves its instructions as they are", []
         {
             guest::Machine recompiler = loadCode(s_Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter&)
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter&)
             {
                 return false;
             }));
@@ -118,10 +118,10 @@ namespace bjit::tests
         const TestCase s_Ending("A rule ends the block its last instruction ends", []
         {
             guest::Machine recompiler = loadCode(s_Return);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
-                emitter.assembler().mov(emitter.hostRegister(ZYDIS_REGISTER_EAX), 9);
-                emitter.returnFromFunction(0);
+                emitter.GetAssembler().mov(emitter.GetHostRegister(ZYDIS_REGISTER_EAX), 9);
+                emitter.ReturnFromFunction(0);
                 return true;
             }));
             BJIT_CHECK(eaxOf(run(recompiler)) == 9);

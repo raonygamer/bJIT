@@ -8,7 +8,7 @@
 #include "execute/ThreadTable.hpp"
 #include "guest/Arena.hpp"
 #include "guest/Memory.hpp"
-#include "hook/HookParts.hpp"
+#include "hook/Parts.hpp"
 #include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
@@ -101,24 +101,24 @@ namespace bjit::guest
         ZydisDecoder Decoder{}; ///< Decodes the guest's i386 code.
         /// Where AsmJit places translated code; see GetCodeAllocatorParams.
         asmjit::JitAllocator::CreateParams AllocatorParams = GetCodeAllocatorParams();
-        asmjit::JitRuntime Runtime{ &AllocatorParams }; ///< Holds translated code.
-        std::optional<xbe::Image> Image;                ///< The executable, once loaded.
-        std::mutex SectionMutex;                        ///< Serializes section loads and unloads.
-        guest::Memory Memory;                           ///< The memory the kernel allocates.
-        execute::BindingTable Bindings;                 ///< Host functions bound at guest addresses.
-        WatchTable Watches;                             ///< Watched instructions.
-        InstructionHookTable InstructionHooks;          ///< Hooks on single instructions.
-        RuleTable Rules;                                ///< Translation rules.
-        Log Diagnostics;                                ///< The log.
-        std::optional<execute::StubTable> Stubs;        ///< The host code between bJIT and translated code.
-        translate::CodeCache Cache;                     ///< Translated blocks.
-        std::atomic<bool> StopRequested = false;        ///< See IsStopRequested.
+        asmjit::JitRuntime Runtime{ &AllocatorParams };   ///< Holds translated code.
+        std::optional<xbe::Image> Image;                  ///< The executable, once loaded.
+        std::mutex SectionMutex;                          ///< Serializes section loads and unloads.
+        guest::Memory Memory;                             ///< The memory the kernel allocates.
+        execute::BindingTable Bindings;                   ///< Host functions bound at guest addresses.
+        translate::WatchTable Watches;                    ///< Watched instructions.
+        translate::InstructionHookTable InstructionHooks; ///< Hooks on single instructions.
+        translate::RuleTable Rules;                       ///< Translation rules.
+        Log Diagnostics;                                  ///< The log.
+        std::optional<execute::StubTable> Stubs;          ///< The host code between bJIT and translated code.
+        translate::CodeCache Cache;                       ///< Translated blocks.
+        std::atomic<bool> StopRequested = false;          ///< See IsStopRequested.
         /// Links blocks' exits to the blocks they reach.
         translate::BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
-        HookActivity Activity; ///< Which threads are inside hooks.
+        hook::Activity Activity; ///< Which threads are inside hooks.
         /// What the hook manager changes.
-        HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
-        HookManager Hooks{ HookParts };                       ///< See GetHookManager.
+        hook::Manager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
+        hook::Manager Hooks{ HookParts };                     ///< See GetHookManager.
         ZydisFormatter Formatter{};                           ///< Formats instructions for Disassemble.
         translate::Dump Dump;                                 ///< Outlives the translator, which tells it of blocks.
         bool Dumping = false;                                 ///< Whether SetTranslationDump was called.
@@ -197,7 +197,7 @@ namespace bjit::guest
         {
             BlockTranslator->DumpTo(Dump);
         }
-        if (magnum::mode() == magnum::Mode::InBackground)
+        if (magnum::GetMode() == magnum::Mode::InBackground)
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }
@@ -473,7 +473,7 @@ namespace bjit::guest
 
     void Machine::WatchInstruction(guest::Address address, TranslationListener listener)
     {
-        state->Watches.watch(address, std::move(listener));
+        state->Watches.Watch(address, std::move(listener));
         // Translations made before have no patch point.
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
         state->Links.Forget(removed);
@@ -488,29 +488,29 @@ namespace bjit::guest
         return state->Cache.GetPatchPoints(address);
     }
 
-    HookManager& Machine::GetHookManager() noexcept
+    hook::Manager& Machine::GetHookManager() noexcept
     {
         return state->Hooks;
     }
 
-    const HookManager& Machine::GetHookManager() const noexcept
+    const hook::Manager& Machine::GetHookManager() const noexcept
     {
         return state->Hooks;
     }
 
-    TranslationRuleID Machine::AddTranslationRule(std::shared_ptr<const TranslationRule> rule)
+    translate::RuleID Machine::AddTranslationRule(std::shared_ptr<const translate::Rule> rule)
     {
-        const std::string name(rule->name());
-        const TranslationRuleID id = state->Rules.add(std::move(rule));
+        const std::string name(rule->GetName());
+        const translate::RuleID id = state->Rules.Add(std::move(rule));
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
         state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} added", removed.size(), name);
         return id;
     }
 
-    Result<void> Machine::RemoveTranslationRule(TranslationRuleID id)
+    Result<void> Machine::RemoveTranslationRule(translate::RuleID id)
     {
-        if (!state->Rules.remove(id))
+        if (!state->Rules.Remove(id))
         {
             return fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
         }

@@ -41,7 +41,7 @@ namespace bjit::translate
         return bypassIndex.find(entry);
     }
 
-    std::pair<const Block&, bool> CodeCache::Insert(Block block, const WatchTable& watches)
+    std::pair<const Block&, bool> CodeCache::Insert(Block block, const translate::WatchTable& watches)
     {
         std::unique_lock lock(mutex);
         if (const auto it = blocks.find(GetKey(block)); it != blocks.end())
@@ -56,7 +56,7 @@ namespace bjit::translate
         return { stored, true };
     }
 
-    const Block* CodeCache::Replace(const Block& old, Block block, const WatchTable& watches)
+    const Block* CodeCache::Replace(const Block& old, Block block, const translate::WatchTable& watches)
     {
         std::unique_lock lock(mutex);
         const auto it = blocks.find(GetKey(old));
@@ -73,14 +73,14 @@ namespace bjit::translate
         return &stored;
     }
 
-    void CodeCache::Publish(const Block& stored, const WatchTable& watches)
+    void CodeCache::Publish(const Block& stored, const translate::WatchTable& watches)
     {
         byHostAddress[stored.HostStart] = &stored;
         // Another thread translating the same entry waits on the lock, so none runs the
         // block before its hooks are in.
         for (const auto& [offset, address] : stored.PatchPoints)
         {
-            watches.notify(address, reinterpret_cast<void*>(stored.HostStart + offset));
+            watches.Notify(address, reinterpret_cast<void*>(stored.HostStart + offset));
         }
         lowestHost.store(std::min(lowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
         highestHost.store(std::max(highestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);

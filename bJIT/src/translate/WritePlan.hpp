@@ -44,6 +44,6 @@ namespace bjit::translate
         ///
         /// @param block The decoded block.
         /// @return A plan for each of the block's instructions, in order.
-        static std::vector<WritePlan> Plan(std::span<const DecodedInstruction> block);
+        static std::vector<WritePlan> Plan(std::span<const translate::DecodedInstruction> block);
     };
 }

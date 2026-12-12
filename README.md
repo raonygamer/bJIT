@@ -65,7 +65,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 
 ### Hooks
 
-For an embedder or a mod that changes the guest's own behaviour, the `guest::Machine`'s `HookManager` (`<bjit/HookManager.hpp>`) hooks the guest's code at its own addresses, with no hooking library.
+For an embedder or a mod that changes the guest's own behaviour, the `guest::Machine`'s `hook::Manager` (`<bjit/hook/Manager.hpp>`) hooks the guest's code at its own addresses, with no hooking library.
 
 **Instruction hooks** run host code before a guest instruction, every time a thread reaches it.
 
@@ -92,7 +92,7 @@ For an embedder or a mod that changes the guest's own behaviour, the `guest::Mac
 
 ### Translation rules
 
-A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of guest instructions its own way, where the embedder knows a faster translation than bJIT's: x87 math in SSE, for instance.
+A translation rule (`translate::Rule`, `<bjit/translate/Rule.hpp>`) translates a run of guest instructions its own way, where the embedder knows a faster translation than bJIT's: x87 math in SSE, for instance.
 
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
 - Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits. Where it declines, the instructions are translated as they are.

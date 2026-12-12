@@ -4,25 +4,25 @@
 #include <iterator>
 #include <utility>
 
-namespace bjit
+namespace bjit::translate
 {
-    void InstructionHookTable::add(guest::Address address, HookID id, InstructionHook hook)
+    void InstructionHookTable::Add(guest::Address address, hook::ID id, hook::InstructionHook hook)
     {
-        std::scoped_lock lock(m_Mutex);
-        const InstructionHook& stored = *m_Hooks.emplace_back(std::make_unique<InstructionHook>(std::move(hook)));
-        const InstructionHookSet* current = m_Index.find(address);
+        std::scoped_lock lock(mutex);
+        const hook::InstructionHook& stored = *storedHooks.emplace_back(std::make_unique<hook::InstructionHook>(std::move(hook)));
+        const InstructionHookSet* current = index.find(address);
         std::vector<InstructionHookSet::Entry> hooks = current ? current->Hooks : std::vector<InstructionHookSet::Entry>{};
         hooks.push_back({ id, &stored });
-        publish(address, std::move(hooks));
+        Publish(address, std::move(hooks));
     }
 
-    std::optional<guest::Address> InstructionHookTable::remove(HookID id)
+    std::optional<guest::Address> InstructionHookTable::Remove(hook::ID id)
     {
-        std::scoped_lock lock(m_Mutex);
-        for (const auto& set : m_Sets)
+        std::scoped_lock lock(mutex);
+        for (const auto& set : sets)
         {
             // Only the set published for its address counts.
-            if (m_Index.find(set->Key) != set.get())
+            if (index.find(set->Key) != set.get())
             {
                 continue;
             }
@@ -31,42 +31,42 @@ namespace bjit
             {
                 continue;
             }
-            const InstructionHook* const removed = entry->Hook;
+            const hook::InstructionHook* const removed = entry->Hook;
             std::vector<InstructionHookSet::Entry> hooks = set->Hooks;
             hooks.erase(hooks.begin() + (entry - set->Hooks.begin()));
             const guest::Address address = set->Key;
-            publish(address, std::move(hooks));
-            const auto stored = std::ranges::find(m_Hooks, removed, &std::unique_ptr<InstructionHook>::get);
-            m_Retired.push_back(std::move(*stored));
-            m_Hooks.erase(stored);
+            Publish(address, std::move(hooks));
+            const auto stored = std::ranges::find(storedHooks, removed, &std::unique_ptr<hook::InstructionHook>::get);
+            retired.push_back(std::move(*stored));
+            storedHooks.erase(stored);
             return address;
         }
         return std::nullopt;
     }
 
-    std::vector<std::unique_ptr<InstructionHook>> InstructionHookTable::takeRetired()
+    std::vector<std::unique_ptr<hook::InstructionHook>> InstructionHookTable::TakeRetired()
     {
-        std::scoped_lock lock(m_Mutex);
-        return std::exchange(m_Retired, {});
+        std::scoped_lock lock(mutex);
+        return std::exchange(retired, {});
     }
 
-    void InstructionHookTable::retire(std::vector<std::unique_ptr<InstructionHook>> hooks)
+    void InstructionHookTable::Retire(std::vector<std::unique_ptr<hook::InstructionHook>> hooks)
     {
-        std::scoped_lock lock(m_Mutex);
-        std::ranges::move(hooks, std::back_inserter(m_Retired));
+        std::scoped_lock lock(mutex);
+        std::ranges::move(hooks, std::back_inserter(retired));
     }
 
-    void InstructionHookTable::publish(guest::Address address, std::vector<InstructionHookSet::Entry> hooks)
+    void InstructionHookTable::Publish(guest::Address address, std::vector<InstructionHookSet::Entry> hooks)
     {
         if (hooks.empty())
         {
-            m_Index.erase(address);
+            index.erase(address);
             return;
         }
-        const InstructionHookSet& set = *m_Sets.emplace_back(std::make_unique<InstructionHookSet>(InstructionHookSet{ address, std::move(hooks) }));
-        if (!m_Index.replace(set))
+        const InstructionHookSet& set = *sets.emplace_back(std::make_unique<InstructionHookSet>(InstructionHookSet{ address, std::move(hooks) }));
+        if (!index.replace(set))
         {
-            m_Index.insert(set);
+            index.insert(set);
         }
     }
 }

@@ -8,39 +8,39 @@ namespace bjit::magnum
 {
     namespace
     {
-        std::atomic<Mode> s_Mode = Mode::AtTranslation;
-        std::atomic<std::uint64_t> s_StashedStores = 0;
-        std::atomic<std::uint64_t> s_RebuiltLoads = 0;
-        std::atomic<std::uint64_t> s_ReoptimizedBlocks = 0;
+        std::atomic<Mode> CurrentMode = Mode::AtTranslation;
+        std::atomic<std::uint64_t> StashedStores = 0;
+        std::atomic<std::uint64_t> RebuiltLoads = 0;
+        std::atomic<std::uint64_t> ReoptimizedBlocks = 0;
     }
 
-    void setMode(Mode mode) noexcept
+    void SetMode(Mode mode) noexcept
     {
-        s_Mode.store(mode, std::memory_order_relaxed);
+        CurrentMode.store(mode, std::memory_order_relaxed);
     }
 
-    Mode mode() noexcept
+    Mode GetMode() noexcept
     {
-        return s_Mode.load(std::memory_order_relaxed);
+        return CurrentMode.load(std::memory_order_relaxed);
     }
 
-    Statistics statistics() noexcept
+    Statistics GetStatistics() noexcept
     {
         return {
-            .StashedStores = s_StashedStores.load(std::memory_order_relaxed),
-            .RebuiltLoads = s_RebuiltLoads.load(std::memory_order_relaxed),
-            .ReoptimizedBlocks = s_ReoptimizedBlocks.load(std::memory_order_relaxed),
+            .StashedStores = StashedStores.load(std::memory_order_relaxed),
+            .RebuiltLoads = RebuiltLoads.load(std::memory_order_relaxed),
+            .ReoptimizedBlocks = ReoptimizedBlocks.load(std::memory_order_relaxed),
         };
     }
 
-    void countReoptimized() noexcept
+    void CountReoptimized() noexcept
     {
-        s_ReoptimizedBlocks.fetch_add(1, std::memory_order_relaxed);
+        ReoptimizedBlocks.fetch_add(1, std::memory_order_relaxed);
     }
 
-    void countRewrites(std::uint64_t stashedStores, std::uint64_t rebuiltLoads) noexcept
+    void CountRewrites(std::uint64_t stashedStores, std::uint64_t rebuiltLoads) noexcept
     {
-        s_StashedStores.fetch_add(stashedStores, std::memory_order_relaxed);
-        s_RebuiltLoads.fetch_add(rebuiltLoads, std::memory_order_relaxed);
+        StashedStores.fetch_add(stashedStores, std::memory_order_relaxed);
+        RebuiltLoads.fetch_add(rebuiltLoads, std::memory_order_relaxed);
     }
 }

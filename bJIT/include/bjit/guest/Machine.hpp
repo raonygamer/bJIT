@@ -2,12 +2,12 @@
 
 #include <bjit/Error.hpp>
 #include <bjit/Export.hpp>
-#include <bjit/HookManager.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/HostCall.hpp>
 #include <bjit/guest/Memory.hpp>
+#include <bjit/hook/Manager.hpp>
 #include <bjit/xbe/File.hpp>
 
 #include <cstddef>
@@ -33,9 +33,6 @@ namespace bjit
     /// guest::Machine::WatchInstruction.
     using TranslationListener = MoveOnlyFunction<void(guest::Address address, void* patchPoint) const>;
 
-    class TranslationRule;
-    enum class TranslationRuleID : std::uint64_t;
-
     /// One guest instruction, as guest::Machine::Disassemble reads it.
     struct DisassembledInstruction
     {
@@ -45,8 +42,23 @@ namespace bjit
     };
 }
 
+namespace bjit::translate
+{
+    class Rule;
+    enum class RuleID : std::uint64_t;
+}
+
 namespace bjit::guest
 {
+    /// A translation of the guest's code: the block that starts at an address.
+    struct Translation
+    {
+        Address Entry;              ///< The guest address the block starts at.
+        const void* Code;           ///< The block's host code, where the dispatcher enters it.
+        std::size_t Size;           ///< The size of the host code, in bytes.
+        std::uint32_t Instructions; ///< How many guest instructions it holds.
+    };
+
     /// The guest machine: runs one guest in this process, with its executable, its memory,
     /// its threads, and the translations of its code.
     ///
@@ -263,11 +275,11 @@ namespace bjit::guest
 
         /// Adds a rule that translates instructions in its own way, asked after those added
         /// before. Translations made before are dropped, so that the rule sees every block
-        /// from then on. See TranslationRule.
+        /// from then on. See translate::Rule.
         ///
         /// @param rule The rule.
         /// @return Its ID, to remove it with.
-        BJIT_API TranslationRuleID AddTranslationRule(std::shared_ptr<const TranslationRule> rule);
+        BJIT_API translate::RuleID AddTranslationRule(std::shared_ptr<const translate::Rule> rule);
 
         /// Removes a rule, and drops the translations made before, so that what it
         /// translated is translated again without it. Waits for the translations that may
@@ -276,13 +288,13 @@ namespace bjit::guest
         ///
         /// @param id The rule's ID.
         /// @return Nothing, or NotFound where it is no rule, or one already removed.
-        BJIT_API Result<void> RemoveTranslationRule(TranslationRuleID id);
+        BJIT_API Result<void> RemoveTranslationRule(translate::RuleID id);
 
-        /// @return The hooks on the guest's functions and instructions; see HookManager.
-        BJIT_API HookManager& GetHookManager() noexcept;
+        /// @return The hooks on the guest's functions and instructions; see hook::Manager.
+        BJIT_API hook::Manager& GetHookManager() noexcept;
 
-        /// @return The hooks on the guest's functions and instructions; see HookManager.
-        BJIT_API const HookManager& GetHookManager() const noexcept;
+        /// @return The hooks on the guest's functions and instructions; see hook::Manager.
+        BJIT_API const hook::Manager& GetHookManager() const noexcept;
 
         /// Drops the translations of a range of the guest's code, so that threads translate
         /// it again when they next reach it: for host code that changed the guest's code, or

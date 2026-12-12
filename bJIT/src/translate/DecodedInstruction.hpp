@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/TranslationRule.hpp>
+#include <bjit/translate/Rule.hpp>
 
 #include <Zydis/Zydis.h>
 
@@ -8,7 +8,7 @@
 
 /// @file
 /// What translation needs besides DecodedInstruction, which is public, for translation rules:
-/// see TranslationRule.hpp.
+/// see <bjit/translate/Rule.hpp>.
 
 namespace bjit::translate
 {

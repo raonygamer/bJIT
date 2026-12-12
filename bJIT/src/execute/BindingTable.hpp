@@ -2,8 +2,8 @@
 
 #include "support/AddressMap.hpp"
 
-#include <bjit/HookManager.hpp>
 #include <bjit/guest/HostCall.hpp>
+#include <bjit/hook/Manager.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -29,7 +29,7 @@ namespace bjit::execute
         /// One host function in the chain.
         struct Layer
         {
-            HookID ID;                  ///< Zero for a binding, which no hook ID names.
+            hook::ID ID;                ///< Zero for a binding, which no hook ID names.
             const HostBinding* Binding; ///< The host function.
         };
 
@@ -43,7 +43,7 @@ namespace bjit::execute
     ///
     /// Thread-safe; Find takes no lock. Chains and bindings are never freed, also once
     /// replaced, so that a thread still in a call, or holding a chain from Find, is safe; but
-    /// the bindings of hooks removed go once HookManager::waitForHooks has seen no thread in
+    /// the bindings of hooks removed go once hook::Manager::WaitForHooks has seen no thread in
     /// them. A chain that holds a hook has one on top, as bindings are only ever at the
     /// bottom: a thread holds it marked in the HookActivity.
     /// Bindings change rarely, so what they keep is small.
@@ -61,7 +61,7 @@ namespace bjit::execute
         /// @param address The guest address.
         /// @param id The hook's ID, which Unhook takes.
         /// @param binding The hook's host function.
-        void Hook(guest::Address address, HookID id, HostBinding binding);
+        void Hook(guest::Address address, hook::ID id, HostBinding binding);
 
         /// Removes everything bound at an address, hooks included.
         ///
@@ -73,7 +73,7 @@ namespace bjit::execute
         ///
         /// @param id The hook's ID.
         /// @return The hook's address, or nothing where no such hook is bound.
-        std::optional<guest::Address> Unhook(HookID id);
+        std::optional<guest::Address> Unhook(hook::ID id);
 
         /// Looks up an address without a lock.
         ///

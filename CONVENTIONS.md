@@ -32,7 +32,7 @@ Executables follow the platform: lowercase words joined by hyphens on Linux, as 
 
 Design around objects with clear responsibilities and ownership. Keep invariants, resource lifetimes and cleanup with the class that owns the state. Group related types in feature subfolders. Split independently changing responsibilities such as image loading, decoding, translation, code caching and address space reservation into separate files.
 
-Name a class for its role. A class that owns or manages things of a kind is named for what it does with them, as `HookManager` or `BindingTable`, not as their plural (`Hooks`, `Bindings`). Plural names suit a bundle of values that together describe one thing, as `Settings`, `Statistics` or `TranslationOptions`. A namespace that groups things of a kind may be their plural, as `handlers` or `slots`.
+Name a class for its role. A class that owns or manages things of a kind is named for what it does with them, as `hook::Manager` or `BindingTable`, not as their plural (`Hooks`, `Bindings`). Plural names suit a bundle of values that together describe one thing, as `Settings`, `Statistics` or `TranslationOptions`. A namespace that groups things of a kind may be their plural, as `handlers` or `slots`.
 
 Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
 

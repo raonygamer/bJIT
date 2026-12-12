@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/TranslationRule.hpp>
+#include <bjit/translate/Rule.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -8,52 +8,73 @@
 #include <shared_mutex>
 #include <vector>
 
-namespace bjit
+namespace bjit::translate
 {
-    // The translation rules the translator asks, in the order they were added.
-    //
-    // Thread-safe. Translations read the rules through a Reading, which keeps those it saw
-    // until it ends; removing a rule waits for the translations that may call it, so that
-    // once remove returns, nothing calls it again and it may go, with the library it came
-    // from.
+    /// The translation rules the translator asks, in the order they were added.
+    ///
+    /// Translations read the rules through a Reading, which keeps those it saw until it
+    /// ends; removing a rule waits for the translations that may call it, so that once Remove
+    /// returns, nothing calls it again and it may go, with the library it came from.
+    ///
+    /// @note Thread-safe.
     class RuleTable
     {
     public:
+        /// A rule added, with its ID.
         struct Entry
         {
-            TranslationRuleID ID;
-            std::shared_ptr<const TranslationRule> Rule;
+            RuleID ID;                                   ///< Removes it with Remove.
+            std::shared_ptr<const translate::Rule> Rule; ///< The rule.
         };
 
+        /// The rules, in the order they were added.
         using Rules = std::vector<Entry>;
 
-        // The rules as a translation sees them, while it lives.
+        /// The rules as a translation sees them, while it lives.
+        ///
+        /// It holds off Remove until it ends.
         class Reading
         {
         public:
+            /// Takes the rules as they are now.
+            ///
+            /// @param table The table, which must outlive the reading.
             explicit Reading(const RuleTable& table);
 
-            const Rules& rules() const noexcept
+            /// @return The rules as they were when the reading began.
+            const Rules& GetRules() const noexcept
             {
-                return *m_Rules;
+                return *rules;
             }
 
         private:
-            std::shared_lock<std::shared_mutex> m_Lock;
-            std::shared_ptr<const Rules> m_Rules;
+            std::shared_lock<std::shared_mutex> translatingLock; ///< Holds off Remove.
+            std::shared_ptr<const Rules> rules;                  ///< See GetRules.
         };
 
-        TranslationRuleID add(std::shared_ptr<const TranslationRule> rule);
-        // Whether id was a rule; waits for the translations that may still call it.
-        bool remove(TranslationRuleID id);
+        /// Adds a rule after the others, for translations that begin from then on.
+        ///
+        /// @param rule The rule.
+        /// @return Its ID, never zero.
+        RuleID Add(std::shared_ptr<const Rule> rule);
+        /// Removes a rule, then waits for the translations that may still call it.
+        ///
+        /// @param id The rule's ID.
+        /// @return Whether @p id was a rule.
+        /// @note Must not be called from a thread holding a Reading, which it would wait for.
+        bool Remove(RuleID id);
 
-        bool empty() const noexcept;
+        /// @return Whether there are no rules.
+        bool IsEmpty() const noexcept;
 
     private:
-        // Held shared by each translation, exclusively to take a rule out.
-        mutable std::shared_mutex m_Translating;
-        mutable std::mutex m_Mutex;
-        std::shared_ptr<const Rules> m_Rules = std::make_shared<const Rules>();
-        std::uint64_t m_NextID = 1;
+        /// Held shared by each translation, exclusively to take a rule out.
+        mutable std::shared_mutex translating;
+        /// Guards publishedRules and nextID.
+        mutable std::mutex mutex;
+        /// The rules as translations that begin now see them; replaced whole, never changed.
+        std::shared_ptr<const Rules> publishedRules = std::make_shared<const Rules>();
+        /// The ID of the next rule added.
+        std::uint64_t nextID = 1;
     };
 }

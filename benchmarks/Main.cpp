@@ -1,10 +1,10 @@
 #include "BenchmarkImage.hpp"
 #include "CodeGenerator.hpp"
 
-#include <bjit/HookManager.hpp>
 #include <bjit/Magnum.hpp>
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/Machine.hpp>
+#include <bjit/hook/Manager.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -166,12 +166,12 @@ namespace bjit::benchmarks
                 frame.SetResult(frame.GetRegister(guest::Register::EAX) + 1);
             };
             recompiler.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
-            HookManager& hooks = recompiler.GetHookManager();
-            hooks.hookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
-            hooks.hookReturn(program.ReturnedTarget, [](guest::CallFrame&)
+            hook::Manager& hooks = recompiler.GetHookManager();
+            hooks.HookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
+            hooks.HookReturn(program.ReturnedTarget, [](guest::CallFrame&)
             {
             }, guest::CallingConvention::Cdecl, 0);
-            hooks.hookInstruction(program.HookedInstruction, [](InstructionContext&)
+            hooks.HookInstruction(program.HookedInstruction, [](hook::InstructionContext&)
             {
             });
         }
@@ -283,12 +283,12 @@ int main(int argc, char** argv)
         }
         if (argument == "--magnum")
         {
-            bjit::magnum::setMode(bjit::magnum::Mode::AtTranslation);
+            bjit::magnum::SetMode(bjit::magnum::Mode::AtTranslation);
             continue;
         }
         if (argument == "--magnum-background")
         {
-            bjit::magnum::setMode(bjit::magnum::Mode::InBackground);
+            bjit::magnum::SetMode(bjit::magnum::Mode::InBackground);
             continue;
         }
         if (argument == "--functions")

@@ -36,8 +36,8 @@ namespace bjit::tests
             };
             std::mutex mutex;
             std::vector<Line> lines;
-            const magnum::Mode mode = magnum::mode();
-            magnum::setMode(magnum::Mode::AtTranslation);
+            const magnum::Mode mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
             {
                 guest::Machine recompiler;
                 BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
@@ -48,7 +48,7 @@ namespace bjit::tests
                 }, LogCategory::Translation | LogCategory::Optimization);
                 BJIT_CHECK(recompiler.Run());
             }
-            magnum::setMode(mode);
+            magnum::SetMode(mode);
             const auto has = [&](LogCategory category, std::string_view text)
             {
                 return std::ranges::any_of(lines, [&](const Line& line)

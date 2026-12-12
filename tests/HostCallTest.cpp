@@ -636,7 +636,7 @@ namespace bjit::tests
             const std::vector<std::uint8_t> code = withSumFunction(entry);
             guest::Machine recompiler = loadCode(code);
             std::uint32_t called = 0;
-            recompiler.GetHookManager().hookInstruction(SyntheticXBE::TextAddress + 10, [&](InstructionContext&)
+            recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
             {
                 constexpr std::uint32_t stack[] = { 20, 30 };
                 constexpr guest::RegisterValue registers[] = { { guest::Register::ECX, 100 } };

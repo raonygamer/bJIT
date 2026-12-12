@@ -8,6 +8,18 @@
 
 namespace bjit::guest
 {
+    /// One of the guest's SSE registers, in the lanes it may be read as.
+    union XMMRegister
+    {
+        std::uint8_t U8[16];  ///< As 16 bytes.
+        std::uint32_t U32[4]; ///< As four 32-bit integers.
+        std::uint64_t U64[2]; ///< As two 64-bit integers.
+        float F32[4];         ///< As four single-precision floats.
+        double F64[2];        ///< As two double-precision floats.
+    };
+
+    static_assert(sizeof(XMMRegister) == 16);
+
     /// Identifies a guest thread for as long as bJIT runs it. IDs are not reused.
     using ThreadID = std::uint32_t;
 

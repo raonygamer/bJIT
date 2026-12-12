@@ -20,8 +20,6 @@
 
 namespace bjit
 {
-    class InstructionHookTable;
-    class WatchTable;
     class Log;
 }
 
@@ -37,6 +35,8 @@ namespace bjit::xbe
 
 namespace bjit::translate
 {
+    class InstructionHookTable;
+    class WatchTable;
     class Dump;
 
     /// How a block is translated.
@@ -87,7 +87,7 @@ namespace bjit::translate
         /// @param callStub Where a bound address's translation goes on to call what is bound
         ///        there; see execute::StubTable.
         /// @param based Translates for based guest addressing; see execute::StubTable.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const translate::WatchTable& watches, const translate::InstructionHookTable& instructionHooks, const translate::RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
         /// Translates the block at @p entry.
         ///
@@ -121,7 +121,7 @@ namespace bjit::translate
         ///
         /// @param block The decoded block.
         /// @return Whether the flags are live at its entry.
-        bool AreFlagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
+        bool AreFlagsLiveAtEntry(std::span<const translate::DecodedInstruction> block) const;
 
         /// AreFlagsLiveAtEntry for the block at @p entry; none are live where @p entry is bound.
         ///
@@ -166,7 +166,7 @@ namespace bjit::translate
         {
             std::uint32_t Index;         ///< The index of its first instruction in the block.
             std::uint32_t Count;         ///< How many instructions it translates.
-            const TranslationRule* Rule; ///< The rule.
+            const translate::Rule* Rule; ///< The rule.
         };
 
         /// Asks @p rules about each of @p block's instructions, and marks those they take.
@@ -174,7 +174,7 @@ namespace bjit::translate
         /// @param block The decoded block, whose instructions taken get Ruled set.
         /// @param rules The rules, asked in order; the first to match an instruction takes it.
         /// @return The instructions each rule takes, in order.
-        std::vector<Ruling> ApplyRules(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
+        std::vector<Ruling> ApplyRules(std::span<translate::DecodedInstruction> block, const std::vector<translate::RuleTable::Entry>& rules) const;
 
         /// Translates a bound address: on to the call stub, which runs what is bound there and
         /// returns as the guest function would; see execute::StubTable.
@@ -188,7 +188,7 @@ namespace bjit::translate
         /// @param entry The guest address of its first instruction.
         /// @param decoded Receives the decoded instructions, cleared first.
         /// @return Where decoding stopped.
-        BlockEnd Decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const;
+        BlockEnd Decode(guest::Address entry, std::vector<translate::DecodedInstruction>& decoded) const;
 
         /// Tells the dump, if any, of a translated block.
         ///
@@ -197,7 +197,7 @@ namespace bjit::translate
         /// @param codeStart Where its host code starts, the indirect entry included.
         /// @param codeSize The size of its host code, in bytes.
         /// @param again Whether it was translated again for Magnum.
-        void DumpBlock(const Block& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+        void DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
         /// Follows the flags through @p block, @p depth calls in.
         ///
@@ -206,16 +206,16 @@ namespace bjit::translate
         /// @param depth How many calls in the block is.
         /// @return True where one of the flags not yet written is read first, false where all
         ///         are written first, none where the block ends first.
-        std::optional<bool> FollowFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
+        std::optional<bool> FollowFlags(std::span<const translate::DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
-        const ZydisDecoder& decoder;                  ///< Decodes the guest's code.
-        asmjit::JitRuntime& runtime;                  ///< Places the translated code.
-        const xbe::Image& image;                      ///< The loaded executable.
-        const execute::BindingTable& bindings;        ///< The host functions bound at guest addresses.
-        const WatchTable& watches;                    ///< The watched instructions.
-        const InstructionHookTable& instructionHooks; ///< The hooked instructions.
-        const RuleTable& ruleTable;                   ///< The translation rules.
-        const Log& log;                               ///< Where translation is logged.
+        const ZydisDecoder& decoder;                             ///< Decodes the guest's code.
+        asmjit::JitRuntime& runtime;                             ///< Places the translated code.
+        const xbe::Image& image;                                 ///< The loaded executable.
+        const execute::BindingTable& bindings;                   ///< The host functions bound at guest addresses.
+        const translate::WatchTable& watches;                    ///< The watched instructions.
+        const translate::InstructionHookTable& instructionHooks; ///< The hooked instructions.
+        const translate::RuleTable& ruleTable;                   ///< The translation rules.
+        const Log& log;                                          ///< Where translation is logged.
         /// Where translated code leaves for the dispatcher.
         void* exitStub;
         void* hookStub;                          ///< Where hooked instructions go first.

@@ -18,13 +18,10 @@
 #include <utility>
 #include <vector>
 
-namespace bjit
-{
-    class WatchTable;
-}
-
 namespace bjit::translate
 {
+    class WatchTable;
+
     /// What translated code does besides the guest's instructions, as profilers tell it.
     enum class CodePart : std::uint8_t
     {
@@ -35,7 +32,7 @@ namespace bjit::translate
         /// A call's check, where it returns, that the return came back to the instruction
         /// after it.
         ReturnCheck,
-        /// A translation rule's translation of instructions; see TranslationRule.
+        /// A translation rule's translation of instructions; see translate::Rule.
         Rule,
     };
 
@@ -112,7 +109,7 @@ namespace bjit::translate
         /// @param block The block.
         /// @param watches The watched instructions.
         /// @return The cached block, and whether it is the one given.
-        std::pair<const Block&, bool> Insert(Block block, const WatchTable& watches);
+        std::pair<const Block&, bool> Insert(Block block, const translate::WatchTable& watches);
 
         /// Puts @p block in place of @p old, which threads stop finding; its code stays, as
         /// threads may still be in it. Tells @p watches of the block's patch points before any
@@ -123,7 +120,7 @@ namespace bjit::translate
         /// @param watches The watched instructions.
         /// @return The cached replacement, or null where @p old is no longer the one found for
         ///         its entry, as it was invalidated or replaced meanwhile.
-        const Block* Replace(const Block& old, Block block, const WatchTable& watches);
+        const Block* Replace(const Block& old, Block block, const translate::WatchTable& watches);
 
         /// @param address A watched instruction's guest address.
         /// @return The patch points of @p address in the blocks threads can find.
@@ -180,7 +177,7 @@ namespace bjit::translate
         ///
         /// @param stored The block.
         /// @param watches Told of its patch points.
-        void Publish(const Block& stored, const WatchTable& watches);
+        void Publish(const Block& stored, const translate::WatchTable& watches);
 
         /// @param block A block.
         /// @return Its entry, the indexes' key.

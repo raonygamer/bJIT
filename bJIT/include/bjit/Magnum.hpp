@@ -33,8 +33,8 @@ namespace bjit::magnum
     };
 
     // Chooses how translations made from now on are optimized, for the whole process.
-    BJIT_API void setMode(Mode mode) noexcept;
-    BJIT_API Mode mode() noexcept;
+    BJIT_API void SetMode(Mode mode) noexcept;
+    BJIT_API Mode GetMode() noexcept;
 
     // What the translations made so far were given, for the whole process.
     struct Statistics
@@ -47,5 +47,5 @@ namespace bjit::magnum
         std::uint64_t ReoptimizedBlocks = 0;
     };
 
-    BJIT_API Statistics statistics() noexcept;
+    BJIT_API Statistics GetStatistics() noexcept;
 }

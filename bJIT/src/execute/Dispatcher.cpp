@@ -356,7 +356,7 @@ namespace bjit::execute
     {
         // Marked, its chain looked up again, so that hooks removed meanwhile are not found.
         // Host bindings, which stay, run unmarked.
-        const HookActivity::Scope marked(hookMark);
+        const hook::Activity::Scope marked(hookMark);
         return CallChain(sharedEnvironment.Bindings.Find(runningContext->EIP));
     }
 
@@ -535,8 +535,8 @@ namespace bjit::execute
     {
         ThreadContext& context = *runningContext;
         const guest::Address address = context.EIP;
-        HookActivity::Scope marked(hookMark);
-        const InstructionHookSet* hooks = sharedEnvironment.InstructionHooks.find(address);
+        hook::Activity::Scope marked(hookMark);
+        const translate::InstructionHookSet* hooks = sharedEnvironment.InstructionHooks.Find(address);
         if (stop || HasEscaped())
         {
             // The loop sees why, and the hooks run when the instruction is reached again.
@@ -547,11 +547,11 @@ namespace bjit::execute
             // Removed since the translation was made; it is dropped already.
             return 0;
         }
-        InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<XMMRegister, 8>(reinterpret_cast<XMMRegister*>(context.XMM), 8), threadID, this);
-        for (const InstructionHookSet::Entry& entry : hooks->Hooks)
+        hook::InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<guest::XMMRegister, 8>(reinterpret_cast<guest::XMMRegister*>(context.XMM), 8), threadID, this);
+        for (const translate::InstructionHookSet::Entry& entry : hooks->Hooks)
         {
             (*entry.Hook)(state);
-            if (state.ended())
+            if (state.HasEnded())
             {
                 // The guest went elsewhere, or the thread stopped: the loop goes on from
                 // there.
@@ -559,7 +559,7 @@ namespace bjit::execute
                 return Leave();
             }
         }
-        if (const std::optional<guest::Address> target = state.continuation())
+        if (const std::optional<guest::Address> target = state.GetContinuation())
         {
             context.EIP = *target;
             return Leave();
@@ -576,7 +576,7 @@ namespace bjit::execute
         translate::Options options;
         options.Bypass = bypass;
         magnum::Optimizer* optimizer = sharedEnvironment.Optimizer;
-        switch (magnum::mode())
+        switch (magnum::GetMode())
         {
         case magnum::Mode::AtTranslation:
             options.Optimize = true;
@@ -585,7 +585,7 @@ namespace bjit::execute
             // The optimizer translates blocks again as plain ones.
             if (optimizer && !bypass && !sharedEnvironment.Bindings.Contains(address))
             {
-                options.Counter = optimizer->counter();
+                options.Counter = optimizer->GetCounter();
             }
             break;
         case magnum::Mode::Off:
@@ -610,7 +610,7 @@ namespace bjit::execute
         }
         else if (cached.CounterSlot && optimizer)
         {
-            optimizer->track(cached);
+            optimizer->Track(cached);
         }
         return &cached;
     }

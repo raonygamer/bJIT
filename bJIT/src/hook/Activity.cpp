@@ -1,36 +1,36 @@
-#include "hook/HookActivity.hpp"
+#include "hook/Activity.hpp"
 
 #include "support/ProcessBarrier.hpp"
 
 #include <algorithm>
 #include <thread>
 
-namespace bjit
+namespace bjit::hook
 {
-    HookActivity::HookActivity() :
-        m_Asymmetric(processBarrierAvailable())
+    Activity::Activity() :
+        asymmetric(processBarrierAvailable())
     {
     }
 
-    HookActivity::Thread::Thread(HookActivity& activity) :
-        m_Activity(activity)
+    Activity::Thread::Thread(Activity& owner) :
+        activity(owner)
     {
-        const std::lock_guard lock(activity.m_Registry);
-        m_Serial = activity.m_NextSerial++;
-        activity.m_Threads.push_back(this);
+        const std::lock_guard lock(owner.registry);
+        serial = owner.nextSerial++;
+        owner.threads.push_back(this);
     }
 
-    HookActivity::Thread::~Thread()
+    Activity::Thread::~Thread()
     {
-        const std::lock_guard lock(m_Activity.m_Registry);
-        std::erase(m_Activity.m_Threads, this);
+        const std::lock_guard lock(activity.registry);
+        std::erase(activity.threads, this);
     }
 
-    bool HookActivity::wait(std::chrono::milliseconds timeout, const Thread* caller)
+    bool Activity::Wait(std::chrono::milliseconds timeout, const Thread* caller)
     {
         // After it, every thread that marked itself has its mark seen here, and every one
         // that marks itself later looks the hooks up after their removal.
-        if (m_Asymmetric)
+        if (asymmetric)
         {
             processBarrier();
         }
@@ -48,13 +48,13 @@ namespace bjit
 
         std::vector<Marked> marked;
         {
-            const std::lock_guard lock(m_Registry);
-            for (const Thread* thread : m_Threads)
+            const std::lock_guard lock(registry);
+            for (const Thread* thread : threads)
             {
-                const std::uint32_t state = thread->m_State.load(std::memory_order_acquire);
+                const std::uint32_t state = thread->state.load(std::memory_order_acquire);
                 if (thread != caller && (state & 1) != 0)
                 {
-                    marked.push_back({ thread, thread->m_Serial, state });
+                    marked.push_back({ thread, thread->serial, state });
                 }
             }
         }
@@ -64,11 +64,11 @@ namespace bjit
         for (;;)
         {
             {
-                const std::lock_guard lock(m_Registry);
+                const std::lock_guard lock(registry);
                 std::erase_if(marked, [this](const Marked& mark)
                 {
-                    const bool alive = std::ranges::find(m_Threads, mark.Waited) != m_Threads.end() && mark.Waited->m_Serial == mark.Serial;
-                    return !alive || mark.Waited->m_State.load(std::memory_order_acquire) != mark.State;
+                    const bool alive = std::ranges::find(threads, mark.Waited) != threads.end() && mark.Waited->serial == mark.Serial;
+                    return !alive || mark.Waited->state.load(std::memory_order_acquire) != mark.State;
                 });
             }
             if (marked.empty())

@@ -6,10 +6,10 @@
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/BlockRuleContext.hpp"
 #include "translate/Dump.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
-#include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/WritePlan.hpp"
@@ -354,7 +354,7 @@ namespace bjit::translate
             /// @param count How many instructions it took.
             /// @return Whether the block goes on after them; none, having emitted nothing,
             ///         where the rule has no translation for them.
-            std::optional<Outcome> ApplyRule(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
+            std::optional<Outcome> ApplyRule(const translate::Rule& rule, const translate::RuleContext& context, std::span<const translate::DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
 
             /// A guest memory operand as the host reaches it, in its size.
             ///
@@ -2004,46 +2004,46 @@ namespace bjit::translate
         };
 
         /// What a rule translates with: the block's builder, at the instructions it took.
-        class RuleEmitter final : public TranslationEmitter
+        class BuilderRuleEmitter final : public translate::RuleEmitter
         {
         public:
             /// Lets a rule translate with a builder.
             ///
             /// @param owner The block's builder.
             /// @param ruleContext What the rule sees of the block, at the instructions it took.
-            RuleEmitter(BlockBuilder& owner, const TranslationContext& ruleContext) noexcept :
+            BuilderRuleEmitter(BlockBuilder& owner, const translate::RuleContext& ruleContext) noexcept :
                 builder(owner),
                 context(ruleContext)
             {
             }
 
             /// @return The block's instructions.
-            std::span<const DecodedInstruction> block() const noexcept override
+            std::span<const translate::DecodedInstruction> GetBlock() const noexcept override
             {
-                return context.block();
+                return context.GetBlock();
             }
 
             /// @return The index of the first instruction the rule took.
-            std::uint32_t index() const noexcept override
+            std::uint32_t GetIndex() const noexcept override
             {
-                return context.index();
+                return context.GetIndex();
             }
 
             /// @return Whether the guest's memory is based.
-            bool based() const noexcept override
+            bool IsBased() const noexcept override
             {
-                return context.based();
+                return context.IsBased();
             }
 
             /// @param count How many instructions on from the rule's first.
             /// @return Whether the code after them may read the flags as they are left.
-            bool flagsLiveAfter(std::uint32_t count) const override
+            bool AreFlagsLiveAfter(std::uint32_t count) const override
             {
-                return context.flagsLiveAfter(count);
+                return context.AreFlagsLiveAfter(count);
             }
 
             /// @return What the rule emits its translation with.
-            x86::Assembler& assembler() noexcept override
+            x86::Assembler& GetAssembler() noexcept override
             {
                 return builder.GetAssembler();
             }
@@ -2052,7 +2052,7 @@ namespace bjit::translate
             ///
             /// @param reg A guest general register of 8, 16 or 32 bits.
             /// @return The host's register; ESP's is R9's low half. Empty for other registers.
-            x86::Gp hostRegister(ZydisRegister reg) const override
+            x86::Gp GetHostRegister(ZydisRegister reg) const override
             {
                 const ZydisRegisterClass kind = ZydisRegisterGetClass(reg);
                 const bool stack = Widened(reg) == ZYDIS_REGISTER_RSP;
@@ -2081,7 +2081,7 @@ namespace bjit::translate
             ///
             /// @param operand A memory operand of one of the instructions.
             /// @return The host's memory operand, or none.
-            std::optional<x86::Mem> memory(const ZydisDecodedOperand& operand) override
+            std::optional<x86::Mem> GetMemory(const ZydisDecodedOperand& operand) override
             {
                 return builder.GetMemory(operand);
             }
@@ -2090,7 +2090,7 @@ namespace bjit::translate
             ///
             /// @param memory The memory operand stored through.
             /// @return Whether it could.
-            bool markWritten(const ZydisDecodedOperand& memory) override
+            bool MarkWritten(const ZydisDecodedOperand& memory) override
             {
                 return builder.MarkWritten(memory);
             }
@@ -2100,7 +2100,7 @@ namespace bjit::translate
             /// @param bytes The data.
             /// @param alignment Its alignment.
             /// @return A memory operand that reads it.
-            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
+            x86::Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment) override
             {
                 return builder.AddConstant(bytes, alignment);
             }
@@ -2108,7 +2108,7 @@ namespace bjit::translate
             /// Ends the block with a linkable exit.
             ///
             /// @param address The guest address to go on at.
-            void jumpTo(guest::Address address) override
+            void JumpTo(guest::Address address) override
             {
                 builder.LinkableExit(address);
                 ended = true;
@@ -2117,7 +2117,7 @@ namespace bjit::translate
             /// Ends the block with a return from the guest's function, as RET does.
             ///
             /// @param release How many bytes of arguments to release.
-            void returnFromFunction(std::uint16_t release) override
+            void ReturnFromFunction(std::uint16_t release) override
             {
                 builder.ReturnFrom(release);
                 ended = true;
@@ -2130,18 +2130,18 @@ namespace bjit::translate
             }
 
         private:
-            BlockBuilder& builder;             ///< The block's builder.
-            const TranslationContext& context; ///< What the rule sees of the block.
-            bool ended = false;                ///< Whether the rule ended the block.
+            BlockBuilder& builder;                 ///< The block's builder.
+            const translate::RuleContext& context; ///< What the rule sees of the block.
+            bool ended = false;                    ///< Whether the rule ended the block.
         };
 
-        std::optional<Outcome> BlockBuilder::ApplyRule(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        std::optional<Outcome> BlockBuilder::ApplyRule(const translate::Rule& rule, const translate::RuleContext& context, std::span<const translate::DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
-            const DecodedInstruction& last = block[index + count - 1];
-            RuleEmitter emitter(*this, context);
+            const translate::DecodedInstruction& last = block[index + count - 1];
+            BuilderRuleEmitter emitter(*this, context);
             {
                 const SpanScope scope(*this, CodePart::Rule);
-                if (!rule.translate(emitter, count))
+                if (!rule.Translate(emitter, count))
                 {
                     return std::nullopt;
                 }
@@ -2240,7 +2240,7 @@ namespace bjit::translate
         }
 
         /// The block's instructions, decoded, reused by each thread's translations.
-        thread_local std::vector<DecodedInstruction> Decoded;
+        thread_local std::vector<translate::DecodedInstruction> Decoded;
     }
 
     Result<std::optional<Block>> Translator::TranslateCall(guest::Address entry) const
@@ -2286,20 +2286,20 @@ namespace bjit::translate
         {
             return std::nullopt;
         }
-        std::vector<DecodedInstruction>& decoded = Decoded;
+        std::vector<translate::DecodedInstruction>& decoded = Decoded;
         const BlockEnd end = Decode(entry, decoded);
         // The rules take their instructions before anything is planned, so that the plans
         // leave those to them.
-        const RuleTable::Reading reading(ruleTable);
+        const translate::RuleTable::Reading reading(ruleTable);
         std::vector<Ruling> rulings;
-        if (!reading.rules().empty())
+        if (!reading.GetRules().empty())
         {
-            rulings = ApplyRules(decoded, reading.rules());
+            rulings = ApplyRules(decoded, reading.GetRules());
         }
         std::vector<StackForwarding::Action> plan;
         if (options.Optimize)
         {
-            plan = StackForwarding::plan(decoded);
+            plan = StackForwarding::Plan(decoded);
         }
         const std::vector<WritePlan> marks = WritePlan::Plan(decoded);
 
@@ -2355,13 +2355,13 @@ namespace bjit::translate
         auto ruling = rulings.begin();
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
-            const DecodedInstruction& instruction = decoded[index];
+            const translate::DecodedInstruction& instruction = decoded[index];
             const std::optional<guest::Address> hookedNext = instruction.Hooked ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
             if (ruling != rulings.end() && ruling->Index == index)
             {
                 // The rule's translation, or else its instructions as they are.
-                const RuleContext context(decoded, index, based, *this);
+                const translate::BlockRuleContext context(decoded, index, based, *this);
                 const std::uint32_t count = ruling->Count;
                 const std::optional<Outcome> outcome = builder.ApplyRule(*ruling->Rule, context, decoded, index, count);
                 ++ruling;
@@ -2380,7 +2380,7 @@ namespace bjit::translate
         {
             if (end.Undecodable)
             {
-                begin(end.Address, watches.contains(end.Address), std::nullopt);
+                begin(end.Address, watches.Contains(end.Address), std::nullopt);
                 builder.Stop(guest::StopReason::UndecodableInstruction, end.Address);
             }
             else
@@ -2418,7 +2418,7 @@ namespace bjit::translate
         }
         if (stashed != 0 || rebuilt != 0)
         {
-            magnum::countRewrites(stashed, rebuilt);
+            magnum::CountRewrites(stashed, rebuilt);
         }
         DumpBlock(block, decoded, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;

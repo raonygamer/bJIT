@@ -7,8 +7,8 @@ namespace bjit::magnum
 {
     namespace
     {
-        constexpr std::int64_t s_SlotSize = 4;
-        constexpr std::int64_t s_LoadSize = 16;
+        constexpr std::int64_t SlotSize = 4;
+        constexpr std::int64_t LoadSize = 16;
 
         // A stack slot a stash register holds.
         struct Slot
@@ -20,53 +20,53 @@ namespace bjit::magnum
 
         using Slots = std::array<Slot, StackForwarding::StashRegisters>;
 
-        bool overlaps(std::int64_t a, std::int64_t aSize, std::int64_t b, std::int64_t bSize)
+        bool Overlaps(std::int64_t a, std::int64_t aSize, std::int64_t b, std::int64_t bSize)
         {
             return a < b + bSize && b < a + aSize;
         }
 
         // [ESP+d] in the flat segments, with no index.
-        bool isStackOperand(const ZydisDecodedOperand& operand)
+        bool IsStackOperand(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.type == ZYDIS_MEMOP_TYPE_MEM && operand.mem.base == ZYDIS_REGISTER_ESP && operand.mem.index == ZYDIS_REGISTER_NONE && (operand.mem.segment == ZYDIS_REGISTER_SS || operand.mem.segment == ZYDIS_REGISTER_DS);
         }
 
-        bool isGuestXMM(const ZydisDecodedOperand& operand)
+        bool IsGuestXMM(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value >= ZYDIS_REGISTER_XMM0 && operand.reg.value <= ZYDIS_REGISTER_XMM7;
         }
 
-        bool isStoredGPR(const ZydisDecodedOperand& operand)
+        bool IsStoredGPR(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value >= ZYDIS_REGISTER_EAX && operand.reg.value <= ZYDIS_REGISTER_EDI && operand.reg.value != ZYDIS_REGISTER_ESP;
         }
 
-        bool writesStackPointer(const ZydisDecodedOperand& operand)
+        bool WritesStackPointer(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, operand.reg.value) == ZYDIS_REGISTER_RSP;
         }
 
-        bool writesMemory(const ZydisDecodedOperand& operand)
+        bool WritesMemory(const ZydisDecodedOperand& operand)
         {
             return operand.type == ZYDIS_OPERAND_TYPE_MEMORY && operand.mem.type == ZYDIS_MEMOP_TYPE_MEM && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
         }
 
-        bool isLegacy(const DecodedInstruction& decoded)
+        bool IsLegacy(const translate::DecodedInstruction& decoded)
         {
             return decoded.Instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_LEGACY && decoded.Instruction.operand_count_visible == 2;
         }
 
         // The slot of a 4-byte store to the stack whose value can be stashed: MOVSS or MOVD
         // from a guest XMM register, or MOV from a general register or an immediate.
-        std::optional<std::int64_t> stashableStore(const DecodedInstruction& decoded)
+        std::optional<std::int64_t> StashableStore(const translate::DecodedInstruction& decoded)
         {
-            if (!isLegacy(decoded))
+            if (!IsLegacy(decoded))
             {
                 return std::nullopt;
             }
             const ZydisDecodedOperand& destination = decoded.Operands[0];
             const ZydisDecodedOperand& source = decoded.Operands[1];
-            if (!isStackOperand(destination) || destination.size != s_SlotSize * 8)
+            if (!IsStackOperand(destination) || destination.size != SlotSize * 8)
             {
                 return std::nullopt;
             }
@@ -74,13 +74,13 @@ namespace bjit::magnum
             {
             case ZYDIS_MNEMONIC_MOVSS:
             case ZYDIS_MNEMONIC_MOVD:
-                if (!isGuestXMM(source))
+                if (!IsGuestXMM(source))
                 {
                     return std::nullopt;
                 }
                 break;
             case ZYDIS_MNEMONIC_MOV:
-                if (!isStoredGPR(source) && source.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                if (!IsStoredGPR(source) && source.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
                     return std::nullopt;
                 }
@@ -92,9 +92,9 @@ namespace bjit::magnum
         }
 
         // The displacement of a 16-byte load from the stack into a guest XMM register.
-        std::optional<std::int64_t> rebuildableLoad(const DecodedInstruction& decoded)
+        std::optional<std::int64_t> RebuildableLoad(const translate::DecodedInstruction& decoded)
         {
-            if (!isLegacy(decoded))
+            if (!IsLegacy(decoded))
             {
                 return std::nullopt;
             }
@@ -110,14 +110,14 @@ namespace bjit::magnum
                 return std::nullopt;
             }
             const ZydisDecodedOperand& source = decoded.Operands[1];
-            if (!isGuestXMM(decoded.Operands[0]) || !isStackOperand(source) || source.size != s_LoadSize * 8)
+            if (!IsGuestXMM(decoded.Operands[0]) || !IsStackOperand(source) || source.size != LoadSize * 8)
             {
                 return std::nullopt;
             }
             return source.mem.disp.value;
         }
 
-        void forgetAll(Slots& slots)
+        void ForgetAll(Slots& slots)
         {
             for (Slot& slot : slots)
             {
@@ -125,11 +125,11 @@ namespace bjit::magnum
             }
         }
 
-        void forgetOverlapping(Slots& slots, std::int64_t displacement, std::int64_t size)
+        void ForgetOverlapping(Slots& slots, std::int64_t displacement, std::int64_t size)
         {
             for (Slot& slot : slots)
             {
-                if (slot.Live && overlaps(slot.Displacement, s_SlotSize, displacement, size))
+                if (slot.Live && Overlaps(slot.Displacement, SlotSize, displacement, size))
                 {
                     slot.Live = false;
                 }
@@ -138,7 +138,7 @@ namespace bjit::magnum
 
         // The stash register for a store to displacement: the one that holds the slot
         // already, a free one, or the one stashed longest ago.
-        std::uint8_t stashFor(const Slots& slots, std::int64_t displacement)
+        std::uint8_t StashFor(const Slots& slots, std::int64_t displacement)
         {
             std::optional<std::uint8_t> free;
             std::uint8_t oldest = 0;
@@ -163,17 +163,17 @@ namespace bjit::magnum
 
         // The lanes of a load at displacement, or nothing when no lane is stashed or a
         // stashed slot straddles lanes.
-        std::optional<StackForwarding::Action> rebuild(const Slots& slots, std::int64_t displacement)
+        std::optional<StackForwarding::Action> Rebuild(const Slots& slots, std::int64_t displacement)
         {
             StackForwarding::Action action{ .Kind = StackForwarding::Rewrite::Rebuild };
             bool stashed = false;
             for (std::uint8_t lane = 0; lane < StackForwarding::LaneCount; lane++)
             {
-                const std::int64_t laneDisplacement = displacement + lane * s_SlotSize;
+                const std::int64_t laneDisplacement = displacement + lane * SlotSize;
                 for (std::uint8_t i = 0; i < slots.size(); i++)
                 {
                     const Slot& slot = slots[i];
-                    if (!slot.Live || !overlaps(slot.Displacement, s_SlotSize, laneDisplacement, s_SlotSize))
+                    if (!slot.Live || !Overlaps(slot.Displacement, SlotSize, laneDisplacement, SlotSize))
                     {
                         continue;
                     }
@@ -194,31 +194,31 @@ namespace bjit::magnum
         }
     }
 
-    std::vector<StackForwarding::Action> StackForwarding::plan(std::span<const DecodedInstruction> block)
+    std::vector<StackForwarding::Action> StackForwarding::Plan(std::span<const translate::DecodedInstruction> block)
     {
         std::vector<Action> actions(block.size());
         Slots slots{};
         for (std::uint32_t index = 0; index < block.size(); index++)
         {
-            const DecodedInstruction& decoded = block[index];
+            const translate::DecodedInstruction& decoded = block[index];
             // A rule's translation may use the stash registers.
-            if (decoded.barrier() || decoded.Ruled)
+            if (decoded.IsBarrier() || decoded.Ruled)
             {
-                forgetAll(slots);
+                ForgetAll(slots);
                 continue;
             }
-            if (const std::optional<std::int64_t> displacement = stashableStore(decoded))
+            if (const std::optional<std::int64_t> displacement = StashableStore(decoded))
             {
-                const std::uint8_t stash = stashFor(slots, *displacement);
+                const std::uint8_t stash = StashFor(slots, *displacement);
                 slots[stash].Live = false;
-                forgetOverlapping(slots, *displacement, s_SlotSize);
+                ForgetOverlapping(slots, *displacement, SlotSize);
                 slots[stash] = { .Displacement = *displacement, .StashedBy = index, .Live = true };
                 actions[index] = { .Kind = Rewrite::Stash, .Stash = stash };
                 continue;
             }
-            if (const std::optional<std::int64_t> displacement = rebuildableLoad(decoded))
+            if (const std::optional<std::int64_t> displacement = RebuildableLoad(decoded))
             {
-                if (const std::optional<Action> action = rebuild(slots, *displacement))
+                if (const std::optional<Action> action = Rebuild(slots, *displacement))
                 {
                     actions[index] = *action;
                 }
@@ -226,19 +226,19 @@ namespace bjit::magnum
             for (std::uint8_t i = 0; i < decoded.Instruction.operand_count; i++)
             {
                 const ZydisDecodedOperand& operand = decoded.Operands[i];
-                if (writesStackPointer(operand))
+                if (WritesStackPointer(operand))
                 {
-                    forgetAll(slots);
+                    ForgetAll(slots);
                 }
-                else if (writesMemory(operand))
+                else if (WritesMemory(operand))
                 {
-                    if (isStackOperand(operand) && operand.size != 0)
+                    if (IsStackOperand(operand) && operand.size != 0)
                     {
-                        forgetOverlapping(slots, operand.mem.disp.value, (operand.size + 7) / 8);
+                        ForgetOverlapping(slots, operand.mem.disp.value, (operand.size + 7) / 8);
                     }
                     else
                     {
-                        forgetAll(slots);
+                        ForgetAll(slots);
                     }
                 }
             }

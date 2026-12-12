@@ -1,11 +1,11 @@
 #include "translate/WatchTable.hpp"
 
-namespace bjit
+namespace bjit::translate
 {
-    void WatchTable::watch(guest::Address address, TranslationListener listener)
+    void WatchTable::Watch(guest::Address address, TranslationListener listener)
     {
-        std::scoped_lock lock(m_Mutex);
-        for (const auto& entry : m_Entries)
+        std::scoped_lock lock(mutex);
+        for (const auto& entry : entries)
         {
             if (entry->Key == address)
             {
@@ -13,15 +13,15 @@ namespace bjit
                 return;
             }
         }
-        Entry& entry = *m_Entries.emplace_back(std::make_unique<Entry>(Entry{ address, {} }));
+        Entry& entry = *entries.emplace_back(std::make_unique<Entry>(Entry{ address, {} }));
         entry.Listeners.push_back(std::move(listener));
-        m_Index.insert(entry);
+        index.insert(entry);
     }
 
-    void WatchTable::notify(guest::Address address, void* patchPoint) const
+    void WatchTable::Notify(guest::Address address, void* patchPoint) const
     {
-        std::scoped_lock lock(m_Mutex);
-        if (const Entry* entry = m_Index.find(address))
+        std::scoped_lock lock(mutex);
+        if (const Entry* entry = index.find(address))
         {
             for (const TranslationListener& listener : entry->Listeners)
             {
