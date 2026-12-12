@@ -16,8 +16,8 @@
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/Image.hpp"
 
-#include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
+#include <bjit/guest/Execution.hpp>
 
 #include <asmjit/x86.h>
 
@@ -387,7 +387,7 @@ namespace bjit
             // Leaves the block for the dispatcher, which goes on at address.
             void exitTo(guest::Address address)
             {
-                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
+                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), address);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
 
@@ -401,15 +401,15 @@ namespace bjit
                 // JMP rel32 to the code right after it, until linked.
                 m_Assembler.embed_uint8(0xE9);
                 m_Assembler.embed_uint32(0);
-                m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
+                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), address);
                 m_Assembler.lea(x86::r14, x86::ptr(jump));
-                m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, ExitLink))), x86::r14);
+                m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
                 m_Assembler.jmp(imm(m_ExitStub));
             }
 
-            void stop(StopReason reason, guest::Address address)
+            void stop(guest::StopReason reason, guest::Address address)
             {
-                m_Assembler.mov(contextField(offsetof(ThreadContext, Stop)), static_cast<std::uint32_t>(reason));
+                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, Stop)), static_cast<std::uint32_t>(reason));
                 exitTo(address);
             }
 
@@ -424,9 +424,9 @@ namespace bjit
                     {
                     case ColdKind::UnlinkedCall:
                         // The return frame the call pushed is dropped with the others.
-                        m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), cold.Target);
+                        m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), cold.Target);
                         m_Assembler.lea(x86::r14, x86::ptr(cold.Site));
-                        m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, ExitLink))), x86::r14);
+                        m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
                         m_Assembler.jmp(imm(m_ExitStub));
                         break;
                     case ColdKind::ReturnMissKeepingFlags:
@@ -488,14 +488,14 @@ namespace bjit
             // The dispatcher keeps the counter at the Xbox CPU's rate, and goes on past it.
             Outcome readTimeStampCounter()
             {
-                m_Assembler.mov(contextField(offsetof(ThreadContext, Service)), static_cast<std::uint32_t>(ServiceRequest::ReadTimeStampCounter));
+                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, Service)), static_cast<std::uint32_t>(execute::ServiceRequest::ReadTimeStampCounter));
                 exitTo(m_Next);
                 return Outcome::EndBlock;
             }
 
             Outcome unsupported()
             {
-                stop(StopReason::UnsupportedInstruction, m_Address);
+                stop(guest::StopReason::UnsupportedInstruction, m_Address);
                 return Outcome::EndBlock;
             }
 
@@ -506,7 +506,7 @@ namespace bjit
             void indirectExit()
             {
                 const SpanScope scope(*this, CodePart::IndirectLookup);
-                m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
+                m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
                 m_Assembler.movzx(x86::r13d, x86::r14w);
                 static_assert(BlockLinker::IndirectIndexBits == 16);
                 m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
@@ -577,7 +577,7 @@ namespace bjit
                     return false;
                 }
                 // LEA keeps the guest's flags intact.
-                m_Assembler.mov(x86::r14d, contextField(offsetof(ThreadContext, KPCR)));
+                m_Assembler.mov(x86::r14d, contextField(offsetof(execute::ThreadContext, KPCR)));
                 m_Assembler.lea(x86::r13d, x86::ptr(x86::r13d, x86::r14d));
                 memory.mem.base = s_Address;
                 memory.mem.index = ZYDIS_REGISTER_NONE;
@@ -968,7 +968,7 @@ namespace bjit
                 else
                 {
                     const SpanScope scope(*this, CodePart::IndirectLookup);
-                    m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectTable))));
+                    m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
                     m_Assembler.movzx(x86::r13d, x86::r14w);
                     static_assert(BlockLinker::IndirectIndexBits == 16);
                     m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
@@ -1801,7 +1801,7 @@ namespace bjit
             // The last instruction ended the block, but the rule did not.
             if (endsBlock(last.Instruction))
             {
-                stop(StopReason::UnsupportedInstruction, last.Address);
+                stop(guest::StopReason::UnsupportedInstruction, last.Address);
                 return Outcome::EndBlock;
             }
             return Outcome::Continue;
@@ -1817,7 +1817,7 @@ namespace bjit
         std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, guest::Address entry, bool keepFlags)
         {
             const std::size_t start = assembler.offset();
-            const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
+            const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectMiss)));
             const auto padTo = [&](std::size_t offset)
             {
                 if (assembler.offset() - start > offset)
@@ -1898,7 +1898,7 @@ namespace bjit
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
         }
-        assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), entry);
+        assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
         assembler.jmp(imm(m_CallStub));
         if (errors.Failed)
         {
@@ -1919,7 +1919,7 @@ namespace bjit
 
     Result<std::optional<TranslatedBlock>> Translator::translate(guest::Address entry, const TranslationOptions& options) const
     {
-        if (!options.Bypass && m_Bindings.contains(entry))
+        if (!options.Bypass && m_Bindings.Contains(entry))
         {
             return translateCall(entry);
         }
@@ -1979,10 +1979,10 @@ namespace bjit
                 // To the hook stub, with where the hooks are and where to come back; stores and
                 // LEA leave the flags alone.
                 Label resume = assembler.new_label();
-                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, EIP))), address);
-                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookNext))), *hookedNext);
+                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
+                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), *hookedNext);
                 assembler.lea(x86::r14, x86::ptr(resume));
-                assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))), x86::r14);
+                assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
                 assembler.jmp(imm(m_HookStub));
                 assembler.bind(resume);
             }
@@ -2022,7 +2022,7 @@ namespace bjit
             if (end.Undecodable)
             {
                 begin(end.Address, m_Watches.contains(end.Address), std::nullopt);
-                builder.stop(StopReason::UndecodableInstruction, end.Address);
+                builder.stop(guest::StopReason::UndecodableInstruction, end.Address);
             }
             else
             {

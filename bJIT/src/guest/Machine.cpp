@@ -2,9 +2,9 @@
 
 #include "execute/BindingTable.hpp"
 #include "execute/Dispatcher.hpp"
-#include "execute/ExecutionStubTable.hpp"
 #include "execute/FaultHandler.hpp"
 #include "execute/StandaloneThread.hpp"
+#include "execute/StubTable.hpp"
 #include "execute/ThreadTable.hpp"
 #include "guest/Arena.hpp"
 #include "guest/Memory.hpp"
@@ -105,12 +105,12 @@ namespace bjit::guest
         std::optional<xbe::Image> Image;                ///< The executable, once loaded.
         std::mutex SectionMutex;                        ///< Serializes section loads and unloads.
         guest::Memory Memory;                           ///< The memory the kernel allocates.
-        BindingTable Bindings;                          ///< Host functions bound at guest addresses.
+        execute::BindingTable Bindings;                 ///< Host functions bound at guest addresses.
         WatchTable Watches;                             ///< Watched instructions.
         InstructionHookTable InstructionHooks;          ///< Hooks on single instructions.
         RuleTable Rules;                                ///< Translation rules.
         Log Diagnostics;                                ///< The log.
-        std::optional<ExecutionStubTable> Stubs;        ///< The host code between bJIT and translated code.
+        std::optional<execute::StubTable> Stubs;        ///< The host code between bJIT and translated code.
         CodeCache Cache;                                ///< Translated blocks.
         std::atomic<bool> StopRequested = false;        ///< See IsStopRequested.
         /// Links blocks' exits to the blocks they reach.
@@ -118,24 +118,24 @@ namespace bjit::guest
         HookActivity Activity; ///< Which threads are inside hooks.
         /// What the hook manager changes.
         HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
-        HookManager Hooks{ HookParts };            ///< See GetHookManager.
-        ZydisFormatter Formatter{};                ///< Formats instructions for Disassemble.
-        TranslationDump Dump;                      ///< Outlives the translator, which tells it of blocks.
-        bool Dumping = false;                      ///< Whether SetTranslationDump was called.
-        std::optional<Translator> BlockTranslator; ///< Translates blocks.
-        std::optional<FaultHandler> Faults;        ///< Turns faults in translated code into stops.
+        HookManager Hooks{ HookParts };              ///< See GetHookManager.
+        ZydisFormatter Formatter{};                  ///< Formats instructions for Disassemble.
+        TranslationDump Dump;                        ///< Outlives the translator, which tells it of blocks.
+        bool Dumping = false;                        ///< Whether SetTranslationDump was called.
+        std::optional<Translator> BlockTranslator;   ///< Translates blocks.
+        std::optional<execute::FaultHandler> Faults; ///< Turns faults in translated code into stops.
         /// Retranslates hot blocks; stopped once the guest threads have, which tell it of
         /// their blocks.
         std::optional<magnum::Optimizer> Optimizer;
-        std::optional<ExecutionEnvironment> Environment; ///< What guest threads run with.
+        std::optional<execute::Environment> Environment; ///< What guest threads run with.
         std::mutex EnvironmentMutex;                     ///< Guards making Environment.
         /// Environment, once made.
-        std::atomic<const ExecutionEnvironment*> ReadyEnvironment = nullptr;
+        std::atomic<const execute::Environment*> ReadyEnvironment = nullptr;
         /// The thread Run starts; kept after it stops, so that its memory stays
         /// inspectable.
-        std::optional<StandaloneThread> MainThread;
+        std::optional<execute::StandaloneThread> MainThread;
         /// The guest's threads.
-        ThreadTable Threads{ StopRequested, [this]
+        execute::ThreadTable Threads{ StopRequested, [this]
         {
             Links.unlinkAll();
         } };
@@ -144,7 +144,7 @@ namespace bjit::guest
         /// that call guest code may be the first to need it.
         ///
         /// @return What they run with, or NotLoaded where no executable is.
-        Result<const ExecutionEnvironment*> GetEnvironment();
+        Result<const execute::Environment*> GetEnvironment();
 
         /// Describes the stubs in the code map, and has translations record their spans for
         /// it. Holds EnvironmentMutex, with the environment made.
@@ -159,10 +159,10 @@ namespace bjit::guest
         Result<void> SetThunks(std::uint32_t ordinal, guest::Address value);
     };
 
-    Result<const ExecutionEnvironment*> Machine::State::GetEnvironment()
+    Result<const execute::Environment*> Machine::State::GetEnvironment()
     {
         // Host threads that call guest code may be the first to need it.
-        if (const ExecutionEnvironment* ready = ReadyEnvironment.load(std::memory_order_acquire))
+        if (const execute::Environment* ready = ReadyEnvironment.load(std::memory_order_acquire))
         {
             return ready;
         }
@@ -175,20 +175,20 @@ namespace bjit::guest
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubTable::create(Runtime, guest::GetBase(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        auto stubs = execute::StubTable::Create(Runtime, guest::GetBase(), &execute::Dispatcher::RunHooks, &execute::Dispatcher::CallHost);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
         }
         Stubs.emplace(*stubs);
-        auto faults = FaultHandler::install(Cache, Stubs->exitAddress());
+        auto faults = execute::FaultHandler::Install(Cache, Stubs->GetExitAddress());
         if (!faults)
         {
             return std::unexpected(std::move(faults.error()));
         }
         Faults.emplace(std::move(*faults));
-        Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), guest::Arena::IsBased());
+        Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->GetMissAddress()));
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->GetExitAddress(), Stubs->GetHookAddress(), Stubs->GetCallAddress(), guest::Arena::IsBased());
         if (Cache.describing())
         {
             DescribeCode();
@@ -201,7 +201,7 @@ namespace bjit::guest
         {
             Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
         }
-        const ExecutionEnvironment& made = Environment.emplace(ExecutionEnvironment{
+        const execute::Environment& made = Environment.emplace(execute::Environment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
             .Links = Links,
@@ -222,7 +222,7 @@ namespace bjit::guest
     void Machine::State::DescribeCode()
     {
         BlockTranslator->recordSpans();
-        for (const ExecutionStubTable::Part& part : Stubs->parts())
+        for (const execute::StubTable::Part& part : Stubs->GetParts())
         {
             if (part.Size != 0)
             {
@@ -311,22 +311,22 @@ namespace bjit::guest
         }
         const xbe::File& image = state->Image->GetFile();
         state->MainThread.reset();
-        auto thread = StandaloneThread::create(image.GetEntryPoint(), image.GetStackCommit(), image.GetBaseAddress() + image.GetImageSize());
+        auto thread = execute::StandaloneThread::Create(image.GetEntryPoint(), image.GetStackCommit(), image.GetBaseAddress() + image.GetImageSize());
         if (!thread)
         {
             return std::unexpected(std::move(thread.error()));
         }
         state->MainThread.emplace(std::move(*thread));
-        if (auto started = state->Threads.start(state->MainThread->start(), **environment); !started)
+        if (auto started = state->Threads.Start(state->MainThread->Start(), **environment); !started)
         {
             return std::unexpected(std::move(started.error()));
         }
-        return state->Threads.wait();
+        return state->Threads.Wait();
     }
 
     void Machine::BindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
-        state->Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        state->Bindings.Bind(address, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
         state->Links.forget(removed);
@@ -338,7 +338,7 @@ namespace bjit::guest
 
     Result<void> Machine::UnbindFunction(guest::Address address)
     {
-        if (!state->Bindings.unbind(address))
+        if (!state->Bindings.Unbind(address))
         {
             return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
         }
@@ -383,7 +383,7 @@ namespace bjit::guest
 
     Result<void> Machine::SetExecutionCallbacks(ExecutionCallbacks callbacks)
     {
-        return state->Threads.setCallbacks(std::move(callbacks));
+        return state->Threads.SetCallbacks(std::move(callbacks));
     }
 
     Result<ThreadID> Machine::StartThread(const ThreadStart& start)
@@ -393,17 +393,17 @@ namespace bjit::guest
         {
             return std::unexpected(std::move(environment.error()));
         }
-        return state->Threads.start(start, **environment);
+        return state->Threads.Start(start, **environment);
     }
 
     Result<StopInfo> Machine::WaitForStop()
     {
-        return state->Threads.wait();
+        return state->Threads.Wait();
     }
 
     void Machine::RequestStop()
     {
-        state->Threads.requestStop();
+        state->Threads.RequestStop();
     }
 
     bool Machine::IsStopRequested() const noexcept
@@ -413,22 +413,22 @@ namespace bjit::guest
 
     ThreadID Machine::GetCurrentThread() noexcept
     {
-        return ThreadTable::current();
+        return execute::ThreadTable::GetCurrent();
     }
 
-    GuestCallResult Machine::Call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    CallResult Machine::Call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
-        if (Dispatcher* const active = Dispatcher::active())
+        if (execute::Dispatcher* const active = execute::Dispatcher::GetActive())
         {
-            return active->call(function, stack, registers);
+            return active->Call(function, stack, registers);
         }
         auto environment = state->GetEnvironment();
         if (!environment)
         {
-            return { GuestCallStatus::Stopped, 0, 0 };
+            return { CallStatus::Stopped, 0, 0 };
         }
         const xbe::File& image = state->Image->GetFile();
-        return state->Threads.callAttached(**environment, image.GetBaseAddress() + image.GetImageSize(), function, stack, registers);
+        return state->Threads.CallAttached(**environment, image.GetBaseAddress() + image.GetImageSize(), function, stack, registers);
     }
 
     Result<guest::Address> Machine::ReserveMemory(guest::Address low, guest::Address high, std::uint32_t size)

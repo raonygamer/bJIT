@@ -4,24 +4,25 @@
 #include <cstdlib>
 #include <utility>
 
-namespace bjit
+namespace bjit::execute
 {
     namespace
     {
-        constexpr std::size_t s_StackSize = 64 * 1024;
+        /// The signal stack's size, in bytes.
+        constexpr std::size_t StackSize = 64 * 1024;
     }
 
-    Result<FaultStack> FaultStack::create()
+    Result<FaultStack> FaultStack::Create()
     {
         FaultStack stack;
-        stack.m_Stack = std::malloc(s_StackSize);
-        if (!stack.m_Stack)
+        stack.stack = std::malloc(StackSize);
+        if (!stack.stack)
         {
             return fail(ErrorCode::OutOfMemory, "cannot allocate the signal stack");
         }
         stack_t alternate{};
-        alternate.ss_sp = stack.m_Stack;
-        alternate.ss_size = s_StackSize;
+        alternate.ss_sp = stack.stack;
+        alternate.ss_size = StackSize;
         if (sigaltstack(&alternate, nullptr) != 0)
         {
             return fail(ErrorCode::OutOfMemory, "cannot install the signal stack");
@@ -30,7 +31,7 @@ namespace bjit
     }
 
     FaultStack::FaultStack(FaultStack&& other) noexcept :
-        m_Stack(std::exchange(other.m_Stack, nullptr))
+        stack(std::exchange(other.stack, nullptr))
     {
     }
 
@@ -38,28 +39,28 @@ namespace bjit
     {
         if (this != &other)
         {
-            release();
-            m_Stack = std::exchange(other.m_Stack, nullptr);
+            Release();
+            stack = std::exchange(other.stack, nullptr);
         }
         return *this;
     }
 
     FaultStack::~FaultStack()
     {
-        release();
+        Release();
     }
 
     // Must run on the thread that created the stack.
-    void FaultStack::release() noexcept
+    void FaultStack::Release() noexcept
     {
-        if (!m_Stack)
+        if (!stack)
         {
             return;
         }
         stack_t disabled{};
         disabled.ss_flags = SS_DISABLE;
         sigaltstack(&disabled, nullptr);
-        std::free(m_Stack);
-        m_Stack = nullptr;
+        std::free(stack);
+        stack = nullptr;
     }
 }

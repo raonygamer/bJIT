@@ -72,7 +72,7 @@ namespace bjit
         std::vector<std::pair<std::uint32_t, guest::Address>> PatchPoints;
         // The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
-        // The guest's own code at a bound address, which only CallFrame::callOriginal runs:
+        // The guest's own code at a bound address, which only guest::CallFrame::CallOriginal runs:
         // found by findBypass, never by find, so nothing links to it.
         bool Bypass = false;
     };

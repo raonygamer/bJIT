@@ -3,7 +3,7 @@
 #include "support/AddressMap.hpp"
 
 #include <bjit/HookManager.hpp>
-#include <bjit/HostCall.hpp>
+#include <bjit/guest/HostCall.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -11,82 +11,116 @@
 #include <optional>
 #include <vector>
 
-namespace bjit
+namespace bjit::execute
 {
+    /// A host function bound at a guest address, and how the guest calls it.
     struct HostBinding
     {
-        HostFunction Function;
-        CallingConvention Convention;
-        // Stack arguments the callee removes; ignored for cdecl.
-        std::uint32_t ArgumentCount;
+        guest::HostFunction Function;        ///< The host function.
+        guest::CallingConvention Convention; ///< How the guest passes its arguments.
+        std::uint32_t ArgumentCount;         ///< Stack arguments the callee removes; ignored for cdecl.
     };
 
-    // The host functions at one guest address, the first bound and the hooks over it in the
-    // order they were added. The last runs when control reaches the address; each calls the
-    // one before it as its original, and the first the guest's own code.
+    /// The host functions at one guest address, the first bound and the hooks over it in the
+    /// order they were added. The last runs when control reaches the address; each calls the
+    /// one before it as its original, and the first the guest's own code.
     struct BindingChain
     {
+        /// One host function in the chain.
         struct Layer
         {
-            // Zero for a binding, which no hook ID names.
-            HookID ID;
-            const HostBinding* Binding;
+            HookID ID;                  ///< Zero for a binding, which no hook ID names.
+            const HostBinding* Binding; ///< The host function.
         };
 
-        guest::Address Key;
-        // Whether the top layer is a hook, beside Key, which a lookup has just read.
+        guest::Address Key; ///< The guest address.
+        /// Whether the top layer is a hook, beside Key, which a lookup has just read.
         bool Hooked;
-        std::vector<Layer> Layers;
+        std::vector<Layer> Layers; ///< The host functions, the first bound first; never empty.
     };
 
-    // The guest addresses that call host functions instead of guest code.
-    //
-    // Thread-safe; find takes no lock. Chains and bindings are never freed, also once
-    // replaced, so that a thread still in a call, or holding a chain from find, is safe; but
-    // the bindings of hooks removed go once HookManager::waitForHooks has seen no thread in
-    // them. A chain that holds a hook has one on top, as bindings are only ever at the
-    // bottom: a thread holds it marked in the HookActivity.
-    // Bindings change rarely, so what they keep is small.
+    /// The guest addresses that call host functions instead of guest code.
+    ///
+    /// Thread-safe; Find takes no lock. Chains and bindings are never freed, also once
+    /// replaced, so that a thread still in a call, or holding a chain from Find, is safe; but
+    /// the bindings of hooks removed go once HookManager::waitForHooks has seen no thread in
+    /// them. A chain that holds a hook has one on top, as bindings are only ever at the
+    /// bottom: a thread holds it marked in the HookActivity.
+    /// Bindings change rarely, so what they keep is small.
     class BindingTable
     {
     public:
-        // Binds binding at address in place of everything there, hooks included.
-        void bind(guest::Address address, HostBinding binding);
-        // Adds binding over what is at address, as the hook id.
-        void hook(guest::Address address, HookID id, HostBinding binding);
-        // Returns whether anything was bound at address.
-        bool unbind(guest::Address address);
-        // Removes the hook id; returns its address, or nothing where no such hook is bound.
-        std::optional<guest::Address> unhook(HookID id);
+        /// Binds a host function at an address in place of everything there, hooks included.
+        ///
+        /// @param address The guest address.
+        /// @param binding The host function.
+        void Bind(guest::Address address, HostBinding binding);
 
-        const BindingChain* find(guest::Address address) const noexcept;
+        /// Adds a hook over what is at an address.
+        ///
+        /// @param address The guest address.
+        /// @param id The hook's ID, which Unhook takes.
+        /// @param binding The hook's host function.
+        void Hook(guest::Address address, HookID id, HostBinding binding);
 
-        // Takes the functions of the hooks removed since it was last called, for them to go
-        // once no thread runs them; retire gives back those that must stay.
-        std::vector<std::unique_ptr<HostBinding>> takeRetired();
-        void retire(std::vector<std::unique_ptr<HostBinding>> bindings);
+        /// Removes everything bound at an address, hooks included.
+        ///
+        /// @param address The guest address.
+        /// @return Whether anything was bound there.
+        bool Unbind(guest::Address address);
 
-        bool contains(guest::Address address) const noexcept
+        /// Removes a hook. Its host function is kept until TakeRetired takes it.
+        ///
+        /// @param id The hook's ID.
+        /// @return The hook's address, or nothing where no such hook is bound.
+        std::optional<guest::Address> Unhook(HookID id);
+
+        /// Looks up an address without a lock.
+        ///
+        /// @param address The guest address.
+        /// @return The chain bound there, or null.
+        const BindingChain* Find(guest::Address address) const noexcept;
+
+        /// Takes the functions of the hooks removed since it was last called, for them to go
+        /// once no thread runs them; Retire gives back those that must stay.
+        ///
+        /// @return The functions.
+        std::vector<std::unique_ptr<HostBinding>> TakeRetired();
+
+        /// Gives back functions of removed hooks that threads may still run, for a later
+        /// TakeRetired.
+        ///
+        /// @param bindings The functions.
+        void Retire(std::vector<std::unique_ptr<HostBinding>> bindings);
+
+        /// @param address The guest address.
+        /// @return Whether anything is bound there.
+        bool Contains(guest::Address address) const noexcept
         {
-            return find(address) != nullptr;
+            return Find(address) != nullptr;
         }
 
     private:
-        static guest::Address keyOf(const BindingChain& chain) noexcept
+        /// @param chain The chain.
+        /// @return The address index files the chain under.
+        static guest::Address GetKey(const BindingChain& chain) noexcept
         {
             return chain.Key;
         }
 
-        // Publishes layers as the chain at address, or removes the chain where it is empty.
-        // Holds the mutex.
-        void publish(guest::Address address, std::vector<BindingChain::Layer> layers);
+        /// Publishes layers as a new chain at an address, or removes the chain where they are
+        /// empty. The chain it replaces stays alive. Called with the mutex held.
+        ///
+        /// @param address The guest address.
+        /// @param layers The chain's layers, the first bound first.
+        void Publish(guest::Address address, std::vector<BindingChain::Layer> layers);
 
-        std::mutex m_Mutex;
-        AddressMap<BindingChain, &BindingTable::keyOf> m_Index;
-        // Every chain ever made, and every binding but those of hooks removed.
-        std::vector<std::unique_ptr<BindingChain>> m_Chains;
-        std::vector<std::unique_ptr<HostBinding>> m_Bindings;
-        // The bindings of hooks removed, which threads may still run.
-        std::vector<std::unique_ptr<HostBinding>> m_Retired;
+        std::mutex mutex;                                      ///< Serializes changes.
+        AddressMap<BindingChain, &BindingTable::GetKey> index; ///< The chain published at each address.
+        std::vector<std::unique_ptr<BindingChain>> chains;     ///< Every chain ever made.
+        /// Every binding, but those of hooks removed.
+        std::vector<std::unique_ptr<HostBinding>> ownedBindings;
+        /// The bindings of hooks removed, which threads may still run.
+        std::vector<std::unique_ptr<HostBinding>> retired;
     };
 }

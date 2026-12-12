@@ -45,7 +45,7 @@ set(BJIT_SOURCES
     src/xbe/File.cpp
     src/xbe/Image.cpp
 )
-list(APPEND BJIT_SOURCES src/execute/amd64/ExecutionStubTable.cpp src/translate/amd64/Translator.cpp)
+list(APPEND BJIT_SOURCES src/execute/amd64/StubTable.cpp src/translate/amd64/Translator.cpp)
 
 if(WIN32)
     set(BJIT_PLATFORM windows)
@@ -61,9 +61,9 @@ function(bjit_configure_library target)
         PRIVATE ${BJIT_SOURCES}
         PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
             include/bjit/Error.hpp
-            include/bjit/Execution.hpp
+            include/bjit/guest/Execution.hpp
             include/bjit/Export.hpp
-            include/bjit/HostCall.hpp
+            include/bjit/guest/HostCall.hpp
             include/bjit/Log.hpp
             include/bjit/Magnum.hpp
             include/bjit/guest/Memory.hpp

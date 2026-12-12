@@ -96,7 +96,7 @@ namespace bjit::tests
                 BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
                 BJIT_CHECK(recompiler.SetCodeMap(path));
                 const auto stop = recompiler.Run();
-                BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+                BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             }
             std::stringstream map;
             map << std::ifstream(path).rdbuf();

@@ -19,7 +19,7 @@ namespace bjit::tests
     {
         // Loads code as the entry point of a synthetic image and runs it; with stopAfter,
         // requests a stop from another thread after that long.
-        std::optional<StopInfo> run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
+        std::optional<guest::StopInfo> run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
         {
             guest::Machine recompiler;
             auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
@@ -65,7 +65,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 300000);
             BJIT_CHECK(stop->Registers.EBX == 300000);
             BJIT_CHECK(stop->Registers.ECX == 0);
@@ -95,7 +95,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
@@ -126,7 +126,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
@@ -149,7 +149,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 1000);
             BJIT_CHECK(stop->Registers.ESI == 1000);
             BJIT_CHECK(stop->Registers.ECX == 0);
@@ -165,7 +165,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::Terminated);
+            BJIT_CHECK(stop->Reason == guest::StopReason::Terminated);
         });
 
         const TestCase s_StopIndirectLoop("A stop request ends a thread looping through indirect branches", []
@@ -182,7 +182,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::Terminated);
+            BJIT_CHECK(stop->Reason == guest::StopReason::Terminated);
         });
         const TestCase s_CallsThatDoNotReturn("Calls that never return run out of host stack and go on", []
         {
@@ -201,7 +201,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 1);
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
@@ -223,7 +223,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 2);
         });
 
@@ -239,7 +239,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == SyntheticXBE::TextAddress + 5);
         });
         const TestCase s_HighByteOnStack("A high byte register loads from and stores to the stack", []
@@ -258,7 +258,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.ECX == 0x1100);
             BJIT_CHECK(stop->Registers.EAX == 0x11223311);
         });
@@ -287,7 +287,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 1100);
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
@@ -316,7 +316,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 550);
         });
 
@@ -345,7 +345,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 550);
         });
 
@@ -375,21 +375,21 @@ namespace bjit::tests
             guest::Machine recompiler;
             BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // After the second call, once the first put Function in the table.
-            recompiler.BindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            recompiler.BindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](guest::CallFrame&)
             {
                 if (++*calls == 2)
                 {
                     constexpr std::uint8_t Two[] = { 0x02 };
                     BJIT_CHECK(recompiler.WriteCode(Function + 1, Two));
                 }
-            }, CallingConvention::Cdecl, 0);
+            }, guest::CallingConvention::Cdecl, 0);
             const auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 4);
         });
 
@@ -411,21 +411,21 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // On the third call, which the second linked, so that it returns into the block
             // that called it.
-            recompiler.BindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            recompiler.BindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](guest::CallFrame&)
             {
                 if (++*calls == 3)
                 {
                     constexpr std::uint8_t Two[] = { 0x02 };
                     BJIT_CHECK(recompiler.WriteCode(Value + 1, Two));
                 }
-            }, CallingConvention::Cdecl, 0);
+            }, guest::CallingConvention::Cdecl, 0);
             const auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 2);
             BJIT_CHECK(stop->Registers.EBX == 4);
         });

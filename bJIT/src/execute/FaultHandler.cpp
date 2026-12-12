@@ -2,10 +2,10 @@
 
 #include <utility>
 
-namespace bjit
+namespace bjit::execute
 {
     FaultHandler::FaultHandler(FaultHandler&& other) noexcept :
-        m_Installed(std::exchange(other.m_Installed, false))
+        installed(std::exchange(other.installed, false))
     {
     }
 
@@ -13,14 +13,14 @@ namespace bjit
     {
         if (this != &other)
         {
-            uninstall();
-            m_Installed = std::exchange(other.m_Installed, false);
+            Uninstall();
+            installed = std::exchange(other.installed, false);
         }
         return *this;
     }
 
     FaultHandler::~FaultHandler()
     {
-        uninstall();
+        Uninstall();
     }
 }

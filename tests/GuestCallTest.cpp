@@ -42,17 +42,17 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             std::copy(std::begin(add), std::end(add), code.begin() + 0x40);
             guest::Machine recompiler = loadCode(code);
-            std::optional<GuestCallStatus> status;
-            BJIT_CHECK(recompiler.BindKernelExport(1, [&](CallFrame& frame)
+            std::optional<guest::CallStatus> status;
+            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
                 const std::array<std::uint32_t, 2> arguments = { 5, 6 };
-                const GuestCallResult result = frame.call(s_FunctionAddress, arguments);
+                const guest::CallResult result = frame.Call(s_FunctionAddress, arguments);
                 status = result.Status;
-                frame.returns(result.EAX + 1);
-            }, CallingConvention::Stdcall, 0));
+                frame.SetResult(result.EAX + 1);
+            }, guest::CallingConvention::Stdcall, 0));
             const auto stop = recompiler.Run();
-            BJIT_CHECK(status == GuestCallStatus::Returned);
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(status == guest::CallStatus::Returned);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.EAX == 12);
             // The call keeps the caller's registers.
             BJIT_CHECK(stop && stop->Registers.EBX == 0x33);
@@ -76,18 +76,18 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             std::copy(std::begin(unwind), std::end(unwind), code.begin() + 0x40);
             guest::Machine recompiler = loadCode(code);
-            std::optional<GuestCallStatus> status;
+            std::optional<guest::CallStatus> status;
             bool endedAfterEscape = false;
-            BJIT_CHECK(recompiler.BindKernelExport(1, [&](CallFrame& frame)
+            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
-                status = frame.call(s_FunctionAddress, {}).Status;
-                endedAfterEscape = frame.ended();
-                frame.returns(1);
-            }, CallingConvention::Stdcall, 0));
+                status = frame.Call(s_FunctionAddress, {}).Status;
+                endedAfterEscape = frame.HasEnded();
+                frame.SetResult(1);
+            }, guest::CallingConvention::Stdcall, 0));
             const auto stop = recompiler.Run();
-            BJIT_CHECK(status == GuestCallStatus::Escaped);
+            BJIT_CHECK(status == guest::CallStatus::Escaped);
             BJIT_CHECK(endedAfterEscape);
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop && stop->Registers.EAX == 77);
         });
 
@@ -101,14 +101,14 @@ namespace bjit::tests
             std::copy(std::begin(main), std::end(main), code.begin());
             code[0x40] = 0xF4;                      // hlt
             guest::Machine recompiler = loadCode(code);
-            std::optional<GuestCallStatus> status;
-            BJIT_CHECK(recompiler.BindKernelExport(1, [&](CallFrame& frame)
+            std::optional<guest::CallStatus> status;
+            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
-                status = frame.call(s_FunctionAddress, {}).Status;
-            }, CallingConvention::Stdcall, 0));
+                status = frame.Call(s_FunctionAddress, {}).Status;
+            }, guest::CallingConvention::Stdcall, 0));
             const auto stop = recompiler.Run();
-            BJIT_CHECK(status == GuestCallStatus::Stopped);
-            BJIT_CHECK(stop && stop->Reason == StopReason::UnsupportedInstruction);
+            BJIT_CHECK(status == guest::CallStatus::Stopped);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::UnsupportedInstruction);
             BJIT_CHECK(stop && stop->Registers.EIP == s_FunctionAddress);
         });
 
@@ -126,16 +126,16 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.IsSectionLoaded(s_OptionalSection));
             BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::OptionalAddress) == 0xC2);
             const auto loaded = recompiler.Run();
-            BJIT_CHECK(loaded && loaded->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(loaded && loaded->Reason == guest::StopReason::ThreadExit);
 
             BJIT_CHECK(recompiler.UnloadSection(s_OptionalSection));
             BJIT_CHECK(!recompiler.IsSectionLoaded(s_OptionalSection));
             const auto unloaded = recompiler.Run();
-            BJIT_CHECK(unloaded && unloaded->Reason == StopReason::InvalidTarget && unloaded->Registers.EIP == SyntheticXBE::OptionalAddress);
+            BJIT_CHECK(unloaded && unloaded->Reason == guest::StopReason::InvalidTarget && unloaded->Registers.EIP == SyntheticXBE::OptionalAddress);
 
             BJIT_CHECK(recompiler.LoadSection(s_OptionalSection));
             const auto reloaded = recompiler.Run();
-            BJIT_CHECK(reloaded && reloaded->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(reloaded && reloaded->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(recompiler.LoadSection(9).error().Code == ErrorCode::InvalidArgument);
         });
     }

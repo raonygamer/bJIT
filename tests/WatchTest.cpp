@@ -39,7 +39,7 @@ namespace bjit::tests
             return recompiler;
         }
 
-        std::optional<StopInfo> run(guest::Machine& recompiler)
+        std::optional<guest::StopInfo> run(guest::Machine& recompiler)
         {
             auto stop = recompiler.Run();
             BJIT_CHECK(stop);
@@ -79,7 +79,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 3);
             BJIT_CHECK(told.size() == 1);
             BJIT_CHECK(recompiler.GetPatchPoints(s_Watched) == told);

@@ -7,49 +7,65 @@
 #include <span>
 #include <utility>
 
-namespace bjit
+namespace bjit::execute
 {
     namespace
     {
-        // The kernel thunk table holds 0x80000000 | ordinal until kernel exports are bound,
-        // so a call through it arrives here with the ordinal in the low bits.
-        constexpr guest::Address s_KernelOrdinalBase = 0x80000000;
-        constexpr guest::Address s_KernelOrdinalEnd = 0x80000200;
-        constexpr std::uint32_t s_DirectionFlag = 0x400;
+        /// The first address that stands for a kernel ordinal.
+        ///
+        /// The kernel thunk table holds 0x80000000 | ordinal until kernel exports are bound, so a
+        /// call through it arrives here with the ordinal in the low bits.
+        constexpr guest::Address KernelOrdinalBase = 0x80000000;
+        /// The end of the addresses that stand for a kernel ordinal, exclusive.
+        constexpr guest::Address KernelOrdinalEnd = 0x80000200;
+        /// EFLAGS' direction flag, DF.
+        constexpr std::uint32_t DirectionFlag = 0x400;
 
-        // The dispatcher running on this host thread: see Dispatcher::active.
-        thread_local Dispatcher* s_Active = nullptr;
+        /// The dispatcher running on this host thread: see Dispatcher::GetActive.
+        thread_local Dispatcher* Active = nullptr;
 
+        /// Makes a dispatcher the active one on this host thread for its lifetime, and restores
+        /// the one that was active before when it ends, so that runs can nest.
         class ActiveDispatcher
         {
         public:
+            /// Makes @p dispatcher the active one.
+            ///
+            /// @param dispatcher The dispatcher that runs.
             explicit ActiveDispatcher(Dispatcher& dispatcher) noexcept :
-                m_Outer(std::exchange(s_Active, &dispatcher))
+                outer(std::exchange(Active, &dispatcher))
             {
             }
 
             ~ActiveDispatcher()
             {
-                s_Active = m_Outer;
+                Active = outer;
             }
 
             ActiveDispatcher(const ActiveDispatcher&) = delete;
             ActiveDispatcher& operator=(const ActiveDispatcher&) = delete;
 
         private:
-            Dispatcher* m_Outer;
+            Dispatcher* outer; ///< The dispatcher that was active before, or null.
         };
 
-        constexpr std::size_t s_EAX = static_cast<std::size_t>(Register::EAX);
-        constexpr std::size_t s_EDX = static_cast<std::size_t>(Register::EDX);
-        constexpr std::size_t ESP = static_cast<std::size_t>(Register::ESP);
+        /// EAX's index in the context's GPR.
+        constexpr std::size_t EAX = static_cast<std::size_t>(guest::Register::EAX);
+        /// EDX's index in the context's GPR.
+        constexpr std::size_t EDX = static_cast<std::size_t>(guest::Register::EDX);
+        /// ESP's index in the context's GPR.
+        constexpr std::size_t ESP = static_cast<std::size_t>(guest::Register::ESP);
 
-        // What a nested loop changes in the context besides the guest's state: kept so that
-        // the stub that ran the host code making the call, inside translated code, goes on
-        // as it was. HostRSP is the frame of the enter stub that the stub leaves through,
-        // also when the call does not return; ReturnStack, where its return frames are.
+        /// What a nested loop changes in the context besides the guest's state.
+        ///
+        /// It is kept so that the stub that ran the host code making the call, inside translated
+        /// code, goes on as it was. HostRSP is the frame of the enter stub that the stub leaves
+        /// through, also when the call does not return; ReturnStack, where its return frames are.
         struct HostState
         {
+            /// Copies the state from a context.
+            ///
+            /// @param context The context to copy from.
             explicit HostState(const ThreadContext& context) :
                 HostRSP(context.HostRSP),
                 ReturnStack(context.ReturnStack),
@@ -65,7 +81,10 @@ namespace bjit
             {
             }
 
-            void restore(ThreadContext& context) const noexcept
+            /// Puts the state back into a context.
+            ///
+            /// @param context The context to restore.
+            void Restore(ThreadContext& context) const noexcept
             {
                 context.HostRSP = HostRSP;
                 context.ReturnStack = ReturnStack;
@@ -80,23 +99,26 @@ namespace bjit
                 context.HookResume = HookResume;
             }
 
-            std::uint64_t HostRSP;
-            std::uint64_t ReturnStack;
-            std::uint64_t StackLimit;
-            std::uint64_t Target;
-            std::uint64_t ExitLink;
-            std::uint64_t IndirectTable;
-            std::uint64_t IndirectMiss;
-            StopReason Stop;
-            ServiceRequest Service;
-            guest::Address HookNext;
-            std::uint64_t HookResume;
+            std::uint64_t HostRSP;       ///< The enter stub's frame.
+            std::uint64_t ReturnStack;   ///< Translated code's RSP while host code runs.
+            std::uint64_t StackLimit;    ///< How far the return frames may grow.
+            std::uint64_t Target;        ///< The translated code the enter stub jumps to.
+            std::uint64_t ExitLink;      ///< The linkable jump the last exit left through.
+            std::uint64_t IndirectTable; ///< The indirect branch table.
+            std::uint64_t IndirectMiss;  ///< Where a target not in the indirect branch table goes.
+            guest::StopReason Stop;      ///< Why the loop stopped.
+            ServiceRequest Service;      ///< The service translated code asked for.
+            guest::Address HookNext;     ///< The instruction after a hooked one.
+            std::uint64_t HookResume;    ///< Where translated code goes on once the hooks return.
         };
 
-        // The guest's state at a host call to guest code, which the call gives back but for
-        // EAX and EDX, which hold its result.
+        /// The guest's state at a host call to guest code, which the call gives back but for EAX
+        /// and EDX, which hold its result.
         struct GuestState
         {
+            /// Copies the state from a context.
+            ///
+            /// @param context The context to copy from.
             explicit GuestState(const ThreadContext& context) :
                 EIP(context.EIP),
                 EFLAGS(context.EFLAGS),
@@ -107,11 +129,14 @@ namespace bjit
                 std::memcpy(XMM, context.XMM, sizeof(XMM));
             }
 
-            void restore(ThreadContext& context) const noexcept
+            /// Puts the state back into a context, but for EAX and EDX.
+            ///
+            /// @param context The context to restore.
+            void Restore(ThreadContext& context) const noexcept
             {
                 for (std::size_t i = 0; i < std::size(GPR); i++)
                 {
-                    if (i != s_EAX && i != s_EDX)
+                    if (i != EAX && i != EDX)
                     {
                         context.GPR[i] = GPR[i];
                     }
@@ -123,87 +148,93 @@ namespace bjit
                 std::memcpy(context.XMM, XMM, sizeof(XMM));
             }
 
-            std::uint32_t GPR[8];
-            guest::Address EIP;
-            std::uint32_t EFLAGS;
-            std::uint32_t MXCSR;
-            std::uint16_t FPUControl;
-            std::uint8_t XMM[8][16];
+            std::uint32_t GPR[8];     ///< The general purpose registers.
+            guest::Address EIP;       ///< The instruction pointer.
+            std::uint32_t EFLAGS;     ///< The flags.
+            std::uint32_t MXCSR;      ///< The SSE control and status register.
+            std::uint16_t FPUControl; ///< The x87 control word.
+            std::uint8_t XMM[8][16];  ///< The XMM registers.
         };
 
-        std::uint32_t calleeCleanupBytes(const HostBinding& binding)
+        /// How many argument bytes a function pops from the stack on return, by its calling
+        /// convention: all of them for stdcall, all but the two in ECX and EDX for fastcall, and
+        /// none for cdecl.
+        ///
+        /// @param binding The host function's binding, with its convention and argument count.
+        /// @return The bytes, at 4 per argument.
+        std::uint32_t GetCalleeCleanupBytes(const HostBinding& binding)
         {
             switch (binding.Convention)
             {
-            case CallingConvention::Stdcall:
+            case guest::CallingConvention::Stdcall:
                 return binding.ArgumentCount * 4;
-            case CallingConvention::Fastcall:
+            case guest::CallingConvention::Fastcall:
                 return binding.ArgumentCount > 2 ? (binding.ArgumentCount - 2) * 4 : 0;
-            case CallingConvention::Cdecl:
+            case guest::CallingConvention::Cdecl:
                 return 0;
             }
             return 0;
         }
     }
 
-    Result<StopInfo> Dispatcher::run(ThreadContext& context)
+    Result<guest::StopInfo> Dispatcher::Run(ThreadContext& context)
     {
-        m_Context = &context;
+        runningContext = &context;
         context.Owner = this;
-        m_Stop.reset();
+        stop.reset();
         {
             const ActiveDispatcher active(*this);
-            loop(std::nullopt);
+            Loop(std::nullopt);
         }
-        return std::move(*m_Stop);
+        return std::move(*stop);
     }
 
-    Dispatcher* Dispatcher::active() noexcept
+    Dispatcher* Dispatcher::GetActive() noexcept
     {
-        return s_Active;
+        return Active;
     }
 
-    GuestCallResult Dispatcher::call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    guest::CallResult Dispatcher::Call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const guest::RegisterValue> registers)
     {
-        ThreadContext& context = *m_Context;
-        const std::uint32_t eax = context.GPR[s_EAX];
-        const std::uint32_t edx = context.GPR[s_EDX];
+        ThreadContext& context = *runningContext;
+        const std::uint32_t eax = context.GPR[EAX];
+        const std::uint32_t edx = context.GPR[EDX];
         // The call without registers gives back the rest as it finds it, so the register
         // arguments are set over a copy of the thread's registers taken first.
         std::uint32_t kept[8];
         std::copy(std::begin(context.GPR), std::end(context.GPR), kept);
-        for (const RegisterValue& value : registers)
+        for (const guest::RegisterValue& value : registers)
         {
-            if (value.Register != Register::ESP)
+            if (value.Register != guest::Register::ESP)
             {
                 context.GPR[static_cast<std::size_t>(value.Register)] = value.Value;
             }
         }
-        const GuestCallResult result = call(function, stack);
-        if (result.Status == GuestCallStatus::Returned)
+        const guest::CallResult result = Call(function, stack);
+        if (result.Status == guest::CallStatus::Returned)
         {
             std::copy(std::begin(kept), std::end(kept), context.GPR);
-            context.GPR[s_EAX] = eax;
-            context.GPR[s_EDX] = edx;
+            context.GPR[EAX] = eax;
+            context.GPR[EDX] = edx;
         }
         return result;
     }
 
-    GuestCallResult Dispatcher::callAttached(ThreadContext& context, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    guest::CallResult Dispatcher::CallAttached(ThreadContext& context, guest::Address function, std::span<const std::uint32_t> stack, std::span<const guest::RegisterValue> registers)
     {
-        m_Context = &context;
+        runningContext = &context;
         context.Owner = this;
-        m_Stop.reset();
-        m_Escaped = false;
+        stop.reset();
+        escaped = false;
         const ActiveDispatcher active(*this);
-        const GuestCallResult result = call(function, stack, registers);
-        m_Escaped = false;
+        const guest::CallResult result = Call(function, stack, registers);
+        escaped = false;
         return result;
     }
 
-    Dispatcher::LoopEnd Dispatcher::loop(std::optional<guest::Address> escapeESP)
+    Dispatcher::LoopEnd Dispatcher::Loop(std::optional<guest::Address> escapeESP)
     {
-        ThreadContext& context = *m_Context;
+        ThreadContext& context = *runningContext;
 
         struct Nesting
         {
@@ -214,18 +245,18 @@ namespace bjit
             {
                 Current = Outer;
             }
-        } nesting{ m_EscapeESP, std::exchange(m_EscapeESP, escapeESP) };
+        } nesting{ innermostEscapeESP, std::exchange(innermostEscapeESP, escapeESP) };
 
         for (;;)
         {
-            if (m_Stop)
+            if (stop)
             {
                 return LoopEnd::Stopped;
             }
             // A stop request unlinks every block, so that each thread comes back here.
-            if (m_Environment.StopRequested.load(std::memory_order_relaxed))
+            if (sharedEnvironment.StopRequested.load(std::memory_order_relaxed))
             {
-                stop(StopReason::Terminated);
+                Stop(guest::StopReason::Terminated);
                 return LoopEnd::Stopped;
             }
             const guest::Address address = context.EIP;
@@ -236,33 +267,33 @@ namespace bjit
                 {
                     return LoopEnd::Returned;
                 }
-                if (context.GPR[static_cast<std::size_t>(Register::ESP)] > *escapeESP)
+                if (context.GPR[static_cast<std::size_t>(guest::Register::ESP)] > *escapeESP)
                 {
                     return LoopEnd::Escaped;
                 }
             }
-            if (address == ThreadExitAddress)
+            if (address == guest::ThreadExitAddress)
             {
-                stop(StopReason::ThreadExit);
+                Stop(guest::StopReason::ThreadExit);
                 return LoopEnd::Stopped;
             }
-            const bool bypass = m_Bypass == address;
-            m_Bypass.reset();
-            if (address >= s_KernelOrdinalBase && address < s_KernelOrdinalEnd && !m_Environment.Bindings.contains(address))
+            const bool bypass = bypassAddress == address;
+            bypassAddress.reset();
+            if (address >= KernelOrdinalBase && address < KernelOrdinalEnd && !sharedEnvironment.Bindings.Contains(address))
             {
-                stop(StopReason::KernelCall);
+                Stop(guest::StopReason::KernelCall);
                 return LoopEnd::Stopped;
             }
 
-            auto block = blockAt(address, bypass);
+            auto block = GetBlockAt(address, bypass);
             if (!block)
             {
-                m_Stop = std::unexpected(std::move(block.error()));
+                stop = std::unexpected(std::move(block.error()));
                 return LoopEnd::Stopped;
             }
             if (!*block)
             {
-                stop(StopReason::InvalidTarget);
+                Stop(guest::StopReason::InvalidTarget);
                 return LoopEnd::Stopped;
             }
             const TranslatedBlock& next = **block;
@@ -273,125 +304,125 @@ namespace bjit
             }
             else if (exitLink != 0)
             {
-                const bool linked = m_Environment.Links.link(exitLink, next);
+                const bool linked = sharedEnvironment.Links.link(exitLink, next);
                 if (linked)
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
                 }
                 else
                 {
-                    m_Environment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
-                m_Environment.BlockTranslator.dumpLink(exitLink, next, linked);
+                sharedEnvironment.BlockTranslator.dumpLink(exitLink, next, linked);
             }
             if (!bypass)
             {
-                m_Environment.Links.remember(next);
+                sharedEnvironment.Links.remember(next);
             }
             context.Target = next.HostStart;
-            context.IndirectTable = m_Environment.Links.table();
-            context.IndirectMiss = m_Environment.Links.missTarget();
-            context.Stop = StopReason::None;
+            context.IndirectTable = sharedEnvironment.Links.table();
+            context.IndirectMiss = sharedEnvironment.Links.missTarget();
+            context.Stop = guest::StopReason::None;
             context.Service = ServiceRequest::None;
-            m_Environment.Stubs.enter(context);
-            if (context.Stop != StopReason::None)
+            sharedEnvironment.Stubs.Enter(context);
+            if (context.Stop != guest::StopReason::None)
             {
-                stop(context.Stop);
+                Stop(context.Stop);
                 return LoopEnd::Stopped;
             }
             if (context.Service != ServiceRequest::None)
             {
-                serve(context.Service);
+                Serve(context.Service);
             }
         }
     }
 
-    std::uint32_t Dispatcher::callHost(ThreadContext* context)
+    std::uint32_t Dispatcher::CallHost(ThreadContext* context)
     {
-        return static_cast<Dispatcher*>(context->Owner)->callBound();
+        return static_cast<Dispatcher*>(context->Owner)->CallBound();
     }
 
-    std::uint32_t Dispatcher::callBound()
+    std::uint32_t Dispatcher::CallBound()
     {
-        const BindingChain* chain = m_Environment.Bindings.find(m_Context->EIP);
+        const BindingChain* chain = sharedEnvironment.Bindings.Find(runningContext->EIP);
         if (chain && chain->Hooked)
         {
-            return callHooked();
+            return CallHooked();
         }
-        return callChain(chain);
+        return CallChain(chain);
     }
 
-    std::uint32_t Dispatcher::callHooked()
+    std::uint32_t Dispatcher::CallHooked()
     {
         // Marked, its chain looked up again, so that hooks removed meanwhile are not found.
         // Host bindings, which stay, run unmarked.
-        const HookActivity::Scope marked(m_Hooks);
-        return callChain(m_Environment.Bindings.find(m_Context->EIP));
+        const HookActivity::Scope marked(hookMark);
+        return CallChain(sharedEnvironment.Bindings.Find(runningContext->EIP));
     }
 
-    std::uint32_t Dispatcher::callChain(const BindingChain* chain)
+    std::uint32_t Dispatcher::CallChain(const BindingChain* chain)
     {
-        ThreadContext& context = *m_Context;
+        ThreadContext& context = *runningContext;
         // Unbound since the call was translated, which is dropped already: the loop
         // translates the address again.
-        if (!chain || m_Stop || escaped() || m_Environment.StopRequested.load(std::memory_order_relaxed))
+        if (!chain || stop || HasEscaped() || sharedEnvironment.StopRequested.load(std::memory_order_relaxed))
         {
-            return leave();
+            return Leave();
         }
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
-        CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
-        const guest::Address returnAddress = frame.returnAddress();
+        guest::CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), threadID, binding.Convention, this, chain->Key, chain, layer);
+        const guest::Address returnAddress = frame.GetReturnAddress();
         binding.Function(frame);
-        if (m_Stop)
+        if (stop)
         {
-            return leave();
+            return Leave();
         }
-        if (m_Escaped)
+        if (escaped)
         {
             // The guest left the call by unwinding; it continues where it went.
-            m_Escaped = false;
-            return leave();
+            escaped = false;
+            return Leave();
         }
-        if (frame.exitsThread())
+        if (frame.IsExitingThread())
         {
-            stop(StopReason::ThreadExit);
-            return leave();
+            Stop(guest::StopReason::ThreadExit);
+            return Leave();
         }
         // Return as the called function would: pop the return address and, for callee
         // cleanup, the stack arguments.
         context.EIP = returnAddress;
-        context.GPR[ESP] += 4 + calleeCleanupBytes(binding);
+        context.GPR[ESP] += 4 + GetCalleeCleanupBytes(binding);
         return 0;
     }
 
-    bool Dispatcher::escaped() const noexcept
+    bool Dispatcher::HasEscaped() const noexcept
     {
-        return m_EscapeESP && m_Context->GPR[ESP] > *m_EscapeESP;
+        return innermostEscapeESP && runningContext->GPR[ESP] > *innermostEscapeESP;
     }
 
-    std::uint32_t Dispatcher::leave() noexcept
+    std::uint32_t Dispatcher::Leave() noexcept
     {
-        ThreadContext& context = *m_Context;
-        context.Stop = StopReason::None;
+        ThreadContext& context = *runningContext;
+        context.Stop = guest::StopReason::None;
         context.Service = ServiceRequest::None;
         context.ExitLink = 0;
         return 1;
     }
 
-    void Dispatcher::serve(ServiceRequest request)
+    void Dispatcher::Serve(ServiceRequest request)
     {
-        ThreadContext& context = *m_Context;
+        ThreadContext& context = *runningContext;
         switch (request)
         {
         case ServiceRequest::ReadTimeStampCounter: {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - m_Environment.TimeStampEpoch).count();
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sharedEnvironment.TimeStampEpoch).count();
             // In whole seconds and the rest, so that the product cannot overflow.
             constexpr std::uint64_t second = 1'000'000'000;
             const auto nanoseconds = static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed, 0));
-            const std::uint64_t ticks = nanoseconds / second * TimeStampFrequency + nanoseconds % second * TimeStampFrequency / second;
-            context.GPR[static_cast<std::size_t>(Register::EAX)] = static_cast<std::uint32_t>(ticks);
-            context.GPR[static_cast<std::size_t>(Register::EDX)] = static_cast<std::uint32_t>(ticks >> 32);
+            const std::uint64_t ticks = nanoseconds / second * guest::TimeStampFrequency + nanoseconds % second * guest::TimeStampFrequency / second;
+            context.GPR[static_cast<std::size_t>(guest::Register::EAX)] = static_cast<std::uint32_t>(ticks);
+            context.GPR[static_cast<std::size_t>(guest::Register::EDX)] = static_cast<std::uint32_t>(ticks >> 32);
             break;
         }
         case ServiceRequest::None:
@@ -399,12 +430,12 @@ namespace bjit
         }
     }
 
-    GuestCallResult Dispatcher::call(guest::Address function, std::span<const std::uint32_t> arguments)
+    guest::CallResult Dispatcher::Call(guest::Address function, std::span<const std::uint32_t> arguments)
     {
-        ThreadContext& context = *m_Context;
-        if (m_Stop)
+        ThreadContext& context = *runningContext;
+        if (stop)
         {
-            return { GuestCallStatus::Stopped, 0, 0 };
+            return { guest::CallStatus::Stopped, 0, 0 };
         }
         const HostState host(context);
         const GuestState guest(context);
@@ -422,50 +453,50 @@ namespace bjit
         context.GPR[ESP] = stackPointer;
         context.EIP = function;
         // Guest functions expect the direction flag clear.
-        context.EFLAGS = savedEFLAGS & ~s_DirectionFlag;
+        context.EFLAGS = savedEFLAGS & ~DirectionFlag;
 
-        const LoopEnd end = loop(escapeESP);
-        host.restore(context);
+        const LoopEnd end = Loop(escapeESP);
+        host.Restore(context);
         switch (end)
         {
         case LoopEnd::Returned: {
-            const GuestCallResult result{ GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
-            guest.restore(context);
+            const guest::CallResult result{ guest::CallStatus::Returned, context.GPR[EAX], context.GPR[EDX] };
+            guest.Restore(context);
             return result;
         }
         case LoopEnd::Escaped:
-            m_Escaped = true;
-            return { GuestCallStatus::Escaped, 0, 0 };
+            escaped = true;
+            return { guest::CallStatus::Escaped, 0, 0 };
         case LoopEnd::Stopped:
             break;
         }
-        return { GuestCallStatus::Stopped, 0, 0 };
+        return { guest::CallStatus::Stopped, 0, 0 };
     }
 
-    GuestCallResult Dispatcher::callOriginal(CallFrame& frame)
+    guest::CallResult Dispatcher::CallOriginal(guest::CallFrame& frame)
     {
-        ThreadContext& context = *m_Context;
-        if (m_Stop || frame.chain() == nullptr)
+        ThreadContext& context = *runningContext;
+        if (stop || frame.GetChain() == nullptr)
         {
-            return { GuestCallStatus::Stopped, 0, 0 };
+            return { guest::CallStatus::Stopped, 0, 0 };
         }
-        const auto& chain = *static_cast<const BindingChain*>(frame.chain());
-        if (frame.layer() > 0)
+        const auto& chain = *static_cast<const BindingChain*>(frame.GetChain());
+        if (frame.GetLayer() > 0)
         {
             // The host function hooked there before this one, on the same call.
-            const std::uint32_t layer = frame.layer() - 1;
+            const std::uint32_t layer = frame.GetLayer() - 1;
             const HostBinding& binding = *chain.Layers[layer].Binding;
-            CallFrame inner(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain.Key, &chain, layer);
+            guest::CallFrame inner(std::span<std::uint32_t, 8>(context.GPR), threadID, binding.Convention, this, chain.Key, &chain, layer);
             binding.Function(inner);
-            if (m_Stop)
+            if (stop)
             {
-                return { GuestCallStatus::Stopped, 0, 0 };
+                return { guest::CallStatus::Stopped, 0, 0 };
             }
-            if (m_Escaped)
+            if (escaped)
             {
-                return { GuestCallStatus::Escaped, 0, 0 };
+                return { guest::CallStatus::Escaped, 0, 0 };
             }
-            return { GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            return { guest::CallStatus::Returned, context.GPR[EAX], context.GPR[EDX] };
         }
 
         // The guest's own code, on the caller's stack: only the return address changes, to
@@ -476,47 +507,47 @@ namespace bjit
         const HostState host(context);
         guest::Store(stackPointer, NestedReturnAddress);
         context.EIP = chain.Key;
-        m_Bypass = chain.Key;
-        const LoopEnd end = loop(stackPointer);
-        host.restore(context);
+        bypassAddress = chain.Key;
+        const LoopEnd end = Loop(stackPointer);
+        host.Restore(context);
         switch (end)
         {
         case LoopEnd::Returned:
             guest::Store(stackPointer, returnAddress);
             context.GPR[ESP] = stackPointer;
             context.EIP = savedEIP;
-            return { GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
+            return { guest::CallStatus::Returned, context.GPR[EAX], context.GPR[EDX] };
         case LoopEnd::Escaped:
-            m_Escaped = true;
-            return { GuestCallStatus::Escaped, 0, 0 };
+            escaped = true;
+            return { guest::CallStatus::Escaped, 0, 0 };
         case LoopEnd::Stopped:
             break;
         }
-        return { GuestCallStatus::Stopped, 0, 0 };
+        return { guest::CallStatus::Stopped, 0, 0 };
     }
 
-    std::uint32_t Dispatcher::runHooks(ThreadContext* context)
+    std::uint32_t Dispatcher::RunHooks(ThreadContext* context)
     {
-        return static_cast<Dispatcher*>(context->Owner)->runInstructionHooks();
+        return static_cast<Dispatcher*>(context->Owner)->RunInstructionHooks();
     }
 
-    std::uint32_t Dispatcher::runInstructionHooks()
+    std::uint32_t Dispatcher::RunInstructionHooks()
     {
-        ThreadContext& context = *m_Context;
+        ThreadContext& context = *runningContext;
         const guest::Address address = context.EIP;
-        HookActivity::Scope marked(m_Hooks);
-        const InstructionHookSet* hooks = m_Environment.InstructionHooks.find(address);
-        if (m_Stop || escaped())
+        HookActivity::Scope marked(hookMark);
+        const InstructionHookSet* hooks = sharedEnvironment.InstructionHooks.find(address);
+        if (stop || HasEscaped())
         {
             // The loop sees why, and the hooks run when the instruction is reached again.
-            return leave();
+            return Leave();
         }
         if (!hooks)
         {
             // Removed since the translation was made; it is dropped already.
             return 0;
         }
-        InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<XMMRegister, 8>(reinterpret_cast<XMMRegister*>(context.XMM), 8), m_Thread, this);
+        InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<XMMRegister, 8>(reinterpret_cast<XMMRegister*>(context.XMM), 8), threadID, this);
         for (const InstructionHookSet::Entry& entry : hooks->Hooks)
         {
             (*entry.Hook)(state);
@@ -524,27 +555,27 @@ namespace bjit
             {
                 // The guest went elsewhere, or the thread stopped: the loop goes on from
                 // there.
-                m_Escaped = false;
-                return leave();
+                escaped = false;
+                return Leave();
             }
         }
         if (const std::optional<guest::Address> target = state.continuation())
         {
             context.EIP = *target;
-            return leave();
+            return Leave();
         }
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::blockAt(guest::Address address, bool bypass) const
+    Result<const TranslatedBlock*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const
     {
-        if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
+        if (const TranslatedBlock* cached = bypass ? sharedEnvironment.Cache.findBypass(address) : sharedEnvironment.Cache.find(address))
         {
             return cached;
         }
         TranslationOptions options;
         options.Bypass = bypass;
-        magnum::Optimizer* optimizer = m_Environment.Optimizer;
+        magnum::Optimizer* optimizer = sharedEnvironment.Optimizer;
         switch (magnum::mode())
         {
         case magnum::Mode::AtTranslation:
@@ -552,7 +583,7 @@ namespace bjit
             break;
         case magnum::Mode::InBackground:
             // The optimizer translates blocks again as plain ones.
-            if (optimizer && !bypass && !m_Environment.Bindings.contains(address))
+            if (optimizer && !bypass && !sharedEnvironment.Bindings.Contains(address))
             {
                 options.Counter = optimizer->counter();
             }
@@ -560,7 +591,7 @@ namespace bjit
         case magnum::Mode::Off:
             break;
         }
-        auto translated = m_Environment.BlockTranslator.translate(address, options);
+        auto translated = sharedEnvironment.BlockTranslator.translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));
@@ -570,12 +601,12 @@ namespace bjit
             return nullptr;
         }
         const std::uintptr_t hostStart = (*translated)->HostStart;
-        const auto [cached, inserted] = m_Environment.Cache.insert(std::move(**translated), m_Environment.Watches);
+        const auto [cached, inserted] = sharedEnvironment.Cache.insert(std::move(**translated), sharedEnvironment.Watches);
         if (!inserted)
         {
             // Another thread translated the same block first.
-            m_Environment.BlockTranslator.discard(hostStart);
-            m_Environment.Diagnostics.print(LogCategory::Translation, "duplicate 0x{:08X} discarded: translated by another thread", address);
+            sharedEnvironment.BlockTranslator.discard(hostStart);
+            sharedEnvironment.Diagnostics.print(LogCategory::Translation, "duplicate 0x{:08X} discarded: translated by another thread", address);
         }
         else if (cached.CounterSlot && optimizer)
         {
@@ -584,13 +615,13 @@ namespace bjit
         return &cached;
     }
 
-    void Dispatcher::stop(StopReason reason)
+    void Dispatcher::Stop(guest::StopReason reason)
     {
-        const ThreadContext& context = *m_Context;
-        StopInfo info{};
+        const ThreadContext& context = *runningContext;
+        guest::StopInfo info{};
         info.Reason = reason;
-        info.Thread = m_Thread;
-        info.Registers = RegisterState{
+        info.Thread = threadID;
+        info.Registers = guest::RegisterState{
             .EAX = context.GPR[0],
             .ECX = context.GPR[1],
             .EDX = context.GPR[2],
@@ -604,11 +635,11 @@ namespace bjit
         };
         info.Fault = context.Fault;
         info.FaultAddress = context.FaultAddress;
-        if (reason == StopReason::KernelCall)
+        if (reason == guest::StopReason::KernelCall)
         {
-            info.KernelOrdinal = context.EIP - s_KernelOrdinalBase;
+            info.KernelOrdinal = context.EIP - KernelOrdinalBase;
         }
-        info.Instruction = m_Environment.BlockTranslator.describe(context.EIP);
-        m_Stop = std::move(info);
+        info.Instruction = sharedEnvironment.BlockTranslator.describe(context.EIP);
+        stop = std::move(info);
     }
 }

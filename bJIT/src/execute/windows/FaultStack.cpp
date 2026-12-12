@@ -1,8 +1,8 @@
 #include "execute/FaultStack.hpp"
 
-namespace bjit
+namespace bjit::execute
 {
-    Result<FaultStack> FaultStack::create()
+    Result<FaultStack> FaultStack::Create()
     {
         return FaultStack();
     }
@@ -11,7 +11,7 @@ namespace bjit
     FaultStack& FaultStack::operator=(FaultStack&&) noexcept = default;
     FaultStack::~FaultStack() = default;
 
-    void FaultStack::release() noexcept
+    void FaultStack::Release() noexcept
     {
     }
 }

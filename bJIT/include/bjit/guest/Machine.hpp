@@ -1,12 +1,12 @@
 #pragma once
 
 #include <bjit/Error.hpp>
-#include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
 #include <bjit/HookManager.hpp>
-#include <bjit/HostCall.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
+#include <bjit/guest/Execution.hpp>
+#include <bjit/guest/HostCall.hpp>
 #include <bjit/guest/Memory.hpp>
 #include <bjit/xbe/File.hpp>
 
@@ -214,7 +214,7 @@ namespace bjit::guest
         /// arguments set for the call.
         ///
         /// On a guest thread, from a host function or a hook, the call runs on the thread as
-        /// CallFrame::call does, and the thread's registers are as they were afterwards, EAX
+        /// CallFrame::Call does, and the thread's registers are as they were afterwards, EAX
         /// and EDX among them. Any other host thread is attached the first time it calls: it
         /// gets a guest thread ID, a context and a stack in guest memory, from the
         /// ThreadAttached callback where a kernel lays them out, and keeps them until it
@@ -229,7 +229,7 @@ namespace bjit::guest
         /// @return The result in EAX and EDX, or Stopped where a stop was requested, the
         ///         thread stopped, or it could not be attached, or Escaped where the guest
         ///         unwound past the call. NotLoaded where no executable is.
-        BJIT_API GuestCallResult Call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers = {});
+        BJIT_API CallResult Call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers = {});
 
         /// @}
         /// @name Translations

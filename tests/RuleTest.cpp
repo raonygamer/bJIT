@@ -65,14 +65,14 @@ namespace bjit::tests
             return recompiler;
         }
 
-        std::optional<StopInfo> run(guest::Machine& recompiler)
+        std::optional<guest::StopInfo> run(guest::Machine& recompiler)
         {
             auto stop = recompiler.Run();
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             return stop ? std::optional(*stop) : std::nullopt;
         }
 
-        std::uint32_t eaxOf(const std::optional<StopInfo>& stop)
+        std::uint32_t eaxOf(const std::optional<guest::StopInfo>& stop)
         {
             return stop ? stop->Registers.EAX : 0xDEADBEEF;
         }

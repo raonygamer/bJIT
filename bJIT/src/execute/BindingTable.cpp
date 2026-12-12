@@ -4,38 +4,38 @@
 #include <iterator>
 #include <utility>
 
-namespace bjit
+namespace bjit::execute
 {
-    void BindingTable::bind(guest::Address address, HostBinding binding)
+    void BindingTable::Bind(guest::Address address, HostBinding binding)
     {
-        std::scoped_lock lock(m_Mutex);
-        const HostBinding& stored = *m_Bindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
-        publish(address, { BindingChain::Layer{ HookID{}, &stored } });
+        std::scoped_lock lock(mutex);
+        const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
+        Publish(address, { BindingChain::Layer{ HookID{}, &stored } });
     }
 
-    void BindingTable::hook(guest::Address address, HookID id, HostBinding binding)
+    void BindingTable::Hook(guest::Address address, HookID id, HostBinding binding)
     {
-        std::scoped_lock lock(m_Mutex);
-        const HostBinding& stored = *m_Bindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
-        const BindingChain* current = m_Index.find(address);
+        std::scoped_lock lock(mutex);
+        const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
+        const BindingChain* current = index.find(address);
         std::vector<BindingChain::Layer> layers = current ? current->Layers : std::vector<BindingChain::Layer>{};
         layers.push_back({ id, &stored });
-        publish(address, std::move(layers));
+        Publish(address, std::move(layers));
     }
 
-    bool BindingTable::unbind(guest::Address address)
+    bool BindingTable::Unbind(guest::Address address)
     {
-        std::scoped_lock lock(m_Mutex);
-        return m_Index.erase(address) != nullptr;
+        std::scoped_lock lock(mutex);
+        return index.erase(address) != nullptr;
     }
 
-    std::optional<guest::Address> BindingTable::unhook(HookID id)
+    std::optional<guest::Address> BindingTable::Unhook(HookID id)
     {
-        std::scoped_lock lock(m_Mutex);
-        for (const auto& chain : m_Chains)
+        std::scoped_lock lock(mutex);
+        for (const auto& chain : chains)
         {
             // Only the chain published for its address counts.
-            if (m_Index.find(chain->Key) != chain.get())
+            if (index.find(chain->Key) != chain.get())
             {
                 continue;
             }
@@ -48,44 +48,44 @@ namespace bjit
             std::vector<BindingChain::Layer> layers = chain->Layers;
             layers.erase(layers.begin() + (layer - chain->Layers.begin()));
             const guest::Address address = chain->Key;
-            publish(address, std::move(layers));
-            const auto stored = std::ranges::find(m_Bindings, removed, &std::unique_ptr<HostBinding>::get);
-            m_Retired.push_back(std::move(*stored));
-            m_Bindings.erase(stored);
+            Publish(address, std::move(layers));
+            const auto stored = std::ranges::find(ownedBindings, removed, &std::unique_ptr<HostBinding>::get);
+            retired.push_back(std::move(*stored));
+            ownedBindings.erase(stored);
             return address;
         }
         return std::nullopt;
     }
 
-    std::vector<std::unique_ptr<HostBinding>> BindingTable::takeRetired()
+    std::vector<std::unique_ptr<HostBinding>> BindingTable::TakeRetired()
     {
-        std::scoped_lock lock(m_Mutex);
-        return std::exchange(m_Retired, {});
+        std::scoped_lock lock(mutex);
+        return std::exchange(retired, {});
     }
 
-    void BindingTable::retire(std::vector<std::unique_ptr<HostBinding>> bindings)
+    void BindingTable::Retire(std::vector<std::unique_ptr<HostBinding>> bindings)
     {
-        std::scoped_lock lock(m_Mutex);
-        std::ranges::move(bindings, std::back_inserter(m_Retired));
+        std::scoped_lock lock(mutex);
+        std::ranges::move(bindings, std::back_inserter(retired));
     }
 
-    const BindingChain* BindingTable::find(guest::Address address) const noexcept
+    const BindingChain* BindingTable::Find(guest::Address address) const noexcept
     {
-        return m_Index.find(address);
+        return index.find(address);
     }
 
-    void BindingTable::publish(guest::Address address, std::vector<BindingChain::Layer> layers)
+    void BindingTable::Publish(guest::Address address, std::vector<BindingChain::Layer> layers)
     {
         if (layers.empty())
         {
-            m_Index.erase(address);
+            index.erase(address);
             return;
         }
-        const BindingChain& chain = *m_Chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != HookID{}, std::move(layers) }));
+        const BindingChain& chain = *chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != HookID{}, std::move(layers) }));
         // A new chain takes the old one's place, which stays alive for its callers.
-        if (!m_Index.replace(chain))
+        if (!index.replace(chain))
         {
-            m_Index.insert(chain);
+            index.insert(chain);
         }
     }
 }

@@ -15,7 +15,7 @@ namespace bjit::tests
     namespace
     {
         // Loads code as the entry point of a synthetic image and runs it.
-        std::optional<StopInfo> run(std::span<const std::uint8_t> code)
+        std::optional<guest::StopInfo> run(std::span<const std::uint8_t> code)
         {
             guest::Machine recompiler;
             auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
@@ -51,7 +51,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 12);
             BJIT_CHECK(stop->Registers.EBX == 12);
             BJIT_CHECK(stop->Registers.ECX == 7);
@@ -76,7 +76,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == 55);
             BJIT_CHECK(stop->Registers.ECX == 0);
             BJIT_CHECK((stop->Registers.EBX & 0xFF) == 1);
@@ -95,7 +95,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             // .data is filled with 0xC1 bytes.
             BJIT_CHECK(stop->Registers.EAX == 0xC1C1C1C1);
         });
@@ -128,7 +128,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EDI == 0x11208);
             BJIT_CHECK(stop->Registers.EAX == 0x44332233);
             BJIT_CHECK(stop->Registers.ESI == 0x44332233);
@@ -161,7 +161,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK((stop->Registers.EDX & 0xFF) == 1);
             BJIT_CHECK(stop->Registers.EDI == 0xFFFFFFFC);
             BJIT_CHECK(stop->Registers.ESI == 0x1234);
@@ -182,7 +182,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX != 0 && stop->Registers.EAX < 0x80000000);
             BJIT_CHECK(stop->Registers.ECX == stop->Registers.EAX + 0x1000);
             BJIT_CHECK(stop->Registers.EDX == stop->Registers.ESP);
@@ -199,7 +199,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::KernelCall);
+            BJIT_CHECK(stop->Reason == guest::StopReason::KernelCall);
             BJIT_CHECK(stop->KernelOrdinal == 1);
         });
 
@@ -215,8 +215,8 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::Fault);
-            BJIT_CHECK(stop->Fault == FaultKind::AccessViolation);
+            BJIT_CHECK(stop->Reason == guest::StopReason::Fault);
+            BJIT_CHECK(stop->Fault == guest::FaultKind::AccessViolation);
             BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 5);
             BJIT_CHECK(stop->Registers.EBX == 1);
             BJIT_CHECK(stop->Instruction.starts_with("mov eax"));
@@ -234,7 +234,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::UnsupportedInstruction);
+            BJIT_CHECK(stop->Reason == guest::StopReason::UnsupportedInstruction);
             BJIT_CHECK(stop->Registers.EIP == SyntheticXBE::TextAddress + 1);
             BJIT_CHECK(stop->Registers.EBX == 1);
         });
@@ -253,12 +253,12 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             const std::uint64_t first = std::uint64_t(stop->Registers.ESI) << 32 | stop->Registers.EBX;
             const std::uint64_t second = std::uint64_t(stop->Registers.EDX) << 32 | stop->Registers.EAX;
             BJIT_CHECK(second >= first);
             // The two reads are microseconds apart, not seconds.
-            BJIT_CHECK(second - first < TimeStampFrequency);
+            BJIT_CHECK(second - first < guest::TimeStampFrequency);
         });
 
         const TestCase s_CacheWriteBack("Writing back the caches does nothing", []
@@ -274,7 +274,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 2);
         });
     }

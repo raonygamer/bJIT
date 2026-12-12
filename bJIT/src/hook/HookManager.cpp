@@ -38,22 +38,22 @@ namespace bjit
         return id;
     }
 
-    HookID HookManager::hookFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount)
     {
         const HookID id = nextID(m_Parts);
-        m_Parts.Bindings.hook(address, id, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        m_Parts.Bindings.Hook(address, id, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
         retranslate(m_Parts, address, "function hooked");
         return id;
     }
 
-    HookID HookManager::hookReturn(guest::Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookReturn(guest::Address address, guest::HostFunction after, guest::CallingConvention convention, std::uint32_t argumentCount)
     {
         return hookFunction(
             address,
-            [after = std::move(after)](CallFrame& frame)
+            [after = std::move(after)](guest::CallFrame& frame)
         {
-            frame.callOriginal();
-            if (!frame.ended())
+            frame.CallOriginal();
+            if (!frame.HasEnded())
             {
                 after(frame);
             }
@@ -70,11 +70,11 @@ namespace bjit
             retranslate(m_Parts, *address, "instruction hook removed");
             return {};
         }
-        if (const std::optional<guest::Address> address = m_Parts.Bindings.unhook(id))
+        if (const std::optional<guest::Address> address = m_Parts.Bindings.Unhook(id))
         {
             // Where nothing is left there, the translation of the address must be the
             // guest's code again; the call runs whatever is left otherwise.
-            if (!m_Parts.Bindings.contains(*address))
+            if (!m_Parts.Bindings.Contains(*address))
             {
                 retranslate(m_Parts, *address, "last function hook removed");
             }
@@ -99,7 +99,7 @@ namespace bjit
     std::vector<HookID> HookManager::functionHooksAt(guest::Address address) const
     {
         std::vector<HookID> ids;
-        if (const BindingChain* chain = m_Parts.Bindings.find(address))
+        if (const execute::BindingChain* chain = m_Parts.Bindings.Find(address))
         {
             // The last runs first.
             for (auto layer = chain->Layers.rbegin(); layer != chain->Layers.rend(); ++layer)
@@ -115,16 +115,16 @@ namespace bjit
 
     bool HookManager::waitForHooks(std::chrono::milliseconds timeout)
     {
-        const Dispatcher* const caller = Dispatcher::active();
-        const HookActivity::Thread* const thread = caller ? &caller->hooks() : nullptr;
+        const execute::Dispatcher* const caller = execute::Dispatcher::GetActive();
+        const HookActivity::Thread* const thread = caller ? &caller->GetHooks() : nullptr;
         // Taken before the wait, so that hooks removed during it wait for the next.
-        auto bindings = m_Parts.Bindings.takeRetired();
+        auto bindings = m_Parts.Bindings.TakeRetired();
         auto instructionHooks = m_Parts.InstructionHooks.takeRetired();
         const bool left = m_Parts.Activity.wait(timeout, thread);
         // A caller in a hook may be in one of those removed, which must outlive it.
         if (!left || (thread && thread->inHook()))
         {
-            m_Parts.Bindings.retire(std::move(bindings));
+            m_Parts.Bindings.Retire(std::move(bindings));
             m_Parts.InstructionHooks.retire(std::move(instructionHooks));
         }
         // The rest go here, outside the tables' locks.

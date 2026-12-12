@@ -1,73 +1,73 @@
 #pragma once
 
-#include <bjit/Execution.hpp>
+#include <bjit/guest/Execution.hpp>
 
 #include <cstddef>
 #include <cstdint>
 
-namespace bjit
+namespace bjit::execute
 {
-    // Work translated code leaves to the dispatcher, which does it and goes on at EIP.
+    /// Work translated code leaves to the dispatcher, which does it and goes on at EIP.
     enum class ServiceRequest : std::uint32_t
     {
-        None,
-        // RDTSC: EDX:EAX becomes the guest's time-stamp counter.
-        ReadTimeStampCounter
+        None,                ///< Nothing to do.
+        ReadTimeStampCounter ///< RDTSC: EDX:EAX becomes the guest's time-stamp counter.
     };
 
-    // The state of one guest thread while it is not running translated code. Translated code
-    // and the execution stubs address it through R15, so its layout is part of their ABI.
+    /// The state of one guest thread while it is not running translated code. Translated code
+    /// and the execution stubs address it through R15, so its layout is part of their ABI.
     struct ThreadContext
     {
-        // In i386 register encoding order: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
+        /// The general purpose registers, in i386 encoding order: EAX, ECX, EDX, EBX, ESP,
+        /// EBP, ESI, EDI.
         std::uint32_t GPR[8];
-        guest::Address EIP;
-        std::uint32_t EFLAGS;
-        // Zero, so that EFLAGS loads as the quadword popfq expects.
-        std::uint32_t EFLAGSHigh;
-        std::uint32_t MXCSR;
-        std::uint16_t FPUControl;
-        std::uint16_t HostFPUControl;
-        std::uint32_t HostMXCSR;
-        std::uint64_t HostRSP;
-        // The translated code that the enter stub jumps to.
-        std::uint64_t Target;
-        // The linkable jump the last exit left through, for the dispatcher to point at the
-        // block it went on to; zero when the exit was not a linkable one.
+        guest::Address EIP;           ///< Where the thread goes on.
+        std::uint32_t EFLAGS;         ///< The guest's flags.
+        std::uint32_t EFLAGSHigh;     ///< Zero, so that EFLAGS loads as the quadword popfq expects.
+        std::uint32_t MXCSR;          ///< The guest's MXCSR, which enter loads.
+        std::uint16_t FPUControl;     ///< The guest's x87 control word, which enter loads.
+        std::uint16_t HostFPUControl; ///< The host's x87 control word, which exit gives back.
+        std::uint32_t HostMXCSR;      ///< The host's MXCSR, which exit gives back.
+        std::uint64_t HostRSP;        ///< The host's RSP in enter's frame, which exit returns from.
+        std::uint64_t Target;         ///< The translated code that the enter stub jumps to.
+        /// The linkable jump the last exit left through, for the dispatcher to point at the
+        /// block it went on to; zero when the exit was not a linkable one.
         std::uint64_t ExitLink;
-        // The indirect branch table translated code looks targets up in, and the host code
-        // a target not in it goes to; see BlockLinker.
+        /// The indirect branch table translated code looks targets up in; see BlockLinker.
         std::uint64_t IndirectTable;
+        /// The host code an indirect branch goes to when its target is not in IndirectTable.
         std::uint64_t IndirectMiss;
-        // The guest's FS base: this thread's KPCR.
-        guest::Address KPCR;
-        StopReason Stop;
-        guest::Address FaultAddress;
-        FaultKind Fault;
-        ServiceRequest Service;
-        // An instruction hook's: the instruction after the hooked one, and the host code
-        // translated code goes on at once the hooks return.
+        guest::Address KPCR;         ///< The guest's FS base: this thread's KPCR.
+        guest::StopReason Stop;      ///< Why translated code stopped the thread, or None.
+        guest::Address FaultAddress; ///< The address a fault touched, for StopReason::Fault.
+        guest::FaultKind Fault;      ///< The fault, for StopReason::Fault.
+        ServiceRequest Service;      ///< Work left to the dispatcher, or None.
+        /// An instruction hook's: the instruction after the hooked one.
         guest::Address HookNext;
+        /// An instruction hook's: the host code translated code goes on at once the hooks
+        /// return.
         std::uint64_t HookResume;
-        // The dispatcher running the thread, which runs its instruction hooks.
+        /// The dispatcher running the thread, which runs its instruction hooks and bound host
+        /// functions.
         void* Owner;
-        // Translated code's RSP while host code runs from a stub, which runs it below the
-        // return frames there.
+        /// Translated code's RSP while host code runs from a stub, which runs it below the
+        /// return frames there.
         std::uint64_t ReturnStack;
-        // How far the return frames may grow: a stub that finds RSP below drops them, down
-        // to the enter stub's sentinel. See ExecutionStubTable.
+        /// How far the return frames may grow: a stub that finds RSP below drops them, down
+        /// to the enter stub's sentinel. See StubTable.
         std::uint64_t StackLimit;
+        /// The guest's XMM0 to XMM7.
         alignas(16) std::uint8_t XMM[8][16];
-        // The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
-        // FPR[(FPUTop + i) % 8].
+        /// The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
+        /// FPR[(FPUTop + i) % 8].
         alignas(16) std::uint8_t FPR[8][16];
-        std::uint32_t FPUTop;
-        // The x87 status word's C0 to C3, in their places; TOP is FPUTop.
+        std::uint32_t FPUTop; ///< The x87 stack's TOP.
+        /// The x87 status word's C0 to C3, in their places; TOP is FPUTop.
         std::uint16_t FPUStatus;
-        // Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
-        // abridged tag byte has them.
+        /// Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
+        /// abridged tag byte has them.
         std::uint8_t FPUTags;
-        std::uint8_t Reserved;
+        std::uint8_t Reserved; ///< Padding.
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);

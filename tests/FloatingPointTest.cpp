@@ -115,8 +115,8 @@ namespace bjit::tests
                 guest::Store<std::uint32_t>(Results + static_cast<guest::Address>(i * 4), 0);
             }
             const auto stop = recompiler.Run();
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
-            if (!stop || stop->Reason != StopReason::ThreadExit)
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            if (!stop || stop->Reason != guest::StopReason::ThreadExit)
             {
                 std::println(stderr, "{}: stopped at {:#x}", name, stop ? stop->Registers.EIP : 0);
                 return;

@@ -48,68 +48,68 @@ namespace
         std::println("kernel  {} imports", image.GetKernelImports().size());
     }
 
-    constexpr const char* reasonName(bjit::StopReason reason)
+    constexpr const char* reasonName(bjit::guest::StopReason reason)
     {
         switch (reason)
         {
-        case bjit::StopReason::None:
+        case bjit::guest::StopReason::None:
             return "none";
-        case bjit::StopReason::Fault:
+        case bjit::guest::StopReason::Fault:
             return "fault";
-        case bjit::StopReason::UnsupportedInstruction:
+        case bjit::guest::StopReason::UnsupportedInstruction:
             return "unsupported instruction";
-        case bjit::StopReason::UndecodableInstruction:
+        case bjit::guest::StopReason::UndecodableInstruction:
             return "undecodable instruction";
-        case bjit::StopReason::KernelCall:
+        case bjit::guest::StopReason::KernelCall:
             return "kernel call";
-        case bjit::StopReason::InvalidTarget:
+        case bjit::guest::StopReason::InvalidTarget:
             return "jump outside loaded code";
-        case bjit::StopReason::ThreadExit:
+        case bjit::guest::StopReason::ThreadExit:
             return "thread exit";
-        case bjit::StopReason::Terminated:
+        case bjit::guest::StopReason::Terminated:
             return "terminated";
         }
         return "unknown";
     }
 
-    constexpr const char* faultName(bjit::FaultKind kind)
+    constexpr const char* faultName(bjit::guest::FaultKind kind)
     {
         switch (kind)
         {
-        case bjit::FaultKind::AccessViolation:
+        case bjit::guest::FaultKind::AccessViolation:
             return "access violation";
-        case bjit::FaultKind::IllegalInstruction:
+        case bjit::guest::FaultKind::IllegalInstruction:
             return "illegal instruction";
-        case bjit::FaultKind::Arithmetic:
+        case bjit::guest::FaultKind::Arithmetic:
             return "arithmetic fault";
         }
         return "unknown";
     }
 
-    void printStop(const bjit::StopInfo& stop)
+    void printStop(const bjit::guest::StopInfo& stop)
     {
         std::print("stopped: {}", reasonName(stop.Reason));
-        if (stop.Reason == bjit::StopReason::Fault)
+        if (stop.Reason == bjit::guest::StopReason::Fault)
         {
             std::print(" ({}", faultName(stop.Fault));
-            if (stop.Fault == bjit::FaultKind::AccessViolation)
+            if (stop.Fault == bjit::guest::FaultKind::AccessViolation)
             {
                 std::print(" at {:#010x}", stop.FaultAddress);
             }
             std::print(")");
         }
-        else if (stop.Reason == bjit::StopReason::KernelCall)
+        else if (stop.Reason == bjit::guest::StopReason::KernelCall)
         {
             std::print(" (ordinal {})", stop.KernelOrdinal);
         }
-        const bjit::RegisterState& r = stop.Registers;
+        const bjit::guest::RegisterState& r = stop.Registers;
         std::println("\n  eip {:08x}  {}", r.EIP, stop.Instruction.empty() ? "<not readable>" : stop.Instruction);
         std::println("  eax {:08x}  ecx {:08x}  edx {:08x}  ebx {:08x}", r.EAX, r.ECX, r.EDX, r.EBX);
         std::println("  esp {:08x}  ebp {:08x}  esi {:08x}  edi {:08x}  eflags {:08x}", r.ESP, r.EBP, r.ESI, r.EDI, r.EFLAGS);
     }
 
     // The guest's stack lives at its own address, so it stays readable after the stop.
-    void printStack(const bjit::RegisterState& registers, const bjit::xbe::File& image, std::uint32_t stackSize)
+    void printStack(const bjit::guest::RegisterState& registers, const bjit::xbe::File& image, std::uint32_t stackSize)
     {
         std::print("  stack");
         for (std::uint32_t i = 0; i < 12; i++)

@@ -55,7 +55,7 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
         m_Image(image),
@@ -80,7 +80,7 @@ namespace bjit
         for (std::uint32_t count = 0;; count++)
         {
             const std::size_t readable = m_Image.GetReadableBytes(address);
-            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.Contains(address)))
             {
                 return { address, false };
             }
@@ -135,7 +135,7 @@ namespace bjit
     {
         // What is bound is the kernel's or the host's, which reads none of the guest's
         // flags, and which the guest, as on the console, cannot count on to keep them.
-        if (m_Bindings.contains(entry))
+        if (m_Bindings.Contains(entry))
         {
             return false;
         }
@@ -166,7 +166,7 @@ namespace bjit
                 // A call through the kernel thunk table calls what its slot is bound to.
                 if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Image.IsKernelImportSlot(static_cast<guest::Address>(called.mem.disp.value)))
                 {
-                    if (m_Bindings.contains(guest::Load<std::uint32_t>(static_cast<guest::Address>(called.mem.disp.value))))
+                    if (m_Bindings.Contains(guest::Load<std::uint32_t>(static_cast<guest::Address>(called.mem.disp.value))))
                     {
                         continue;
                     }
@@ -180,7 +180,7 @@ namespace bjit
                 // returns with the flags it was called with; past either, the caller's own
                 // code goes on.
                 const guest::Address next = decoded.Address + decoded.Instruction.length;
-                if (target == next || m_Bindings.contains(static_cast<guest::Address>(target)))
+                if (target == next || m_Bindings.Contains(static_cast<guest::Address>(target)))
                 {
                     continue;
                 }

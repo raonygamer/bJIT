@@ -1,9 +1,9 @@
 #include "BenchmarkImage.hpp"
 #include "CodeGenerator.hpp"
 
-#include <bjit/Execution.hpp>
 #include <bjit/HookManager.hpp>
 #include <bjit/Magnum.hpp>
+#include <bjit/guest/Execution.hpp>
 #include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
@@ -154,23 +154,23 @@ namespace bjit::benchmarks
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
-            const GuestCallResult result = recompiler.Call(entry, stack);
+            const guest::CallResult result = recompiler.Call(entry, stack);
             const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-            return { seconds, result.EAX, result.Status == GuestCallStatus::Returned };
+            return { seconds, result.EAX, result.Status == guest::CallStatus::Returned };
         }
 
         void addHooks(guest::Machine& recompiler, const Program& program)
         {
-            const auto increment = [](CallFrame& frame)
+            const auto increment = [](guest::CallFrame& frame)
             {
-                frame.returns(frame.registerValue(Register::EAX) + 1);
+                frame.SetResult(frame.GetRegister(guest::Register::EAX) + 1);
             };
-            recompiler.BindFunction(program.BoundTarget, increment, CallingConvention::Cdecl, 0);
+            recompiler.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
             HookManager& hooks = recompiler.GetHookManager();
-            hooks.hookFunction(program.HookedTarget, increment, CallingConvention::Cdecl, 0);
-            hooks.hookReturn(program.ReturnedTarget, [](CallFrame&)
+            hooks.hookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
+            hooks.hookReturn(program.ReturnedTarget, [](guest::CallFrame&)
             {
-            }, CallingConvention::Cdecl, 0);
+            }, guest::CallingConvention::Cdecl, 0);
             hooks.hookInstruction(program.HookedInstruction, [](InstructionContext&)
             {
             });

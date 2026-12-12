@@ -1,0 +1,119 @@
+#pragma once
+
+#include <bjit/Error.hpp>
+
+#include <asmjit/core.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace bjit::execute
+{
+    struct ThreadContext;
+
+    /// The host code that switches between bJIT and translated code, for the host's
+    /// processor: amd64/StubTable.cpp, which says which registers hold what.
+    ///
+    /// enter saves the host's callee-saved state, loads the guest's registers and flags from
+    /// the context into the registers translated code keeps them in, with the context, the
+    /// guest's base and what translated code marks its writes with, and jumps to its Target.
+    /// Translated code leaves through exit, which stores the guest's registers and flags
+    /// back, restores the host state and returns from enter. Neither touches the guest's
+    /// stack.
+    ///
+    /// The host's stack pointer stays the host's: translated code runs below enter's frame,
+    /// and a guest call is a host call, so that its return is a host return, which the
+    /// processor predicts. Each return frame holds the host code that goes on after a call; a
+    /// return lands there, with the guest address it returned to in a register, which that
+    /// code checks. Below enter's frame lies the sentinel, a frame for returns with no host
+    /// call to return to, which looks that address up in the indirect branch table and stays
+    /// in place. Frames left by guest code that does not return, such as a longjmp, are
+    /// dropped whenever a stub finds them past StackLimit, and whenever the guest leaves for
+    /// the dispatcher.
+    class StubTable
+    {
+    public:
+        /// The enter stub: runs the context's Target until translated code leaves.
+        using EnterFunction = void (*)(ThreadContext*);
+
+        /// Host code that translated code runs, with the guest's state in the context: the
+        /// hooks of the instruction at EIP, or the host functions bound there. Returns 0 to go
+        /// on in translated code, or else to leave for the dispatcher, which goes on at EIP.
+        using HostRunner = std::uint32_t (*)(ThreadContext*);
+
+        /// Assembles the stubs and places them in the runtime's code.
+        ///
+        /// @param runtime Where the stubs' code goes.
+        /// @param guestBase guest::GetBase(), which is zero with identity addressing.
+        /// @param runHooks What the hook stub runs.
+        /// @param callHost What the call stub runs.
+        /// @return The stubs, Unsupported where they cannot be encoded, or OutOfMemory where
+        ///         the runtime cannot place them.
+        static Result<StubTable> Create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost);
+
+        /// Runs translated code from the context's Target until it leaves through exit.
+        ///
+        /// @param context The thread's state, loaded before and stored after.
+        void Enter(ThreadContext& context) const
+        {
+            enter(&context);
+        }
+
+        /// @return Where translated code jumps with the guest's state live and EIP already
+        ///         stored, to leave.
+        void* GetExitAddress() const noexcept
+        {
+            return exit;
+        }
+
+        /// @return Where indirect branches go when the target is not in the table: see
+        ///         BlockLinker.
+        void* GetMissAddress() const noexcept
+        {
+            return miss;
+        }
+
+        /// Where a hooked instruction's translation goes first, with the guest's registers
+        /// live and EIP, HookNext and HookResume stored. It stores the guest's state in the
+        /// context, runs the hooks below the return frames, loads the state back and goes on
+        /// at HookResume, or leaves as exit does.
+        ///
+        /// @return The hook stub.
+        void* GetHookAddress() const noexcept
+        {
+            return hook;
+        }
+
+        /// Where a bound address's translation goes, with the guest's registers live and EIP
+        /// stored: as the hook stub, but it then returns to the EIP the host functions left,
+        /// as the guest's return does.
+        ///
+        /// @return The call stub.
+        void* GetCallAddress() const noexcept
+        {
+            return call;
+        }
+
+        /// A part of the stubs' code, for profilers.
+        struct Part
+        {
+            const char* Name;     ///< The part's symbol name.
+            std::uintptr_t Start; ///< Where its code starts.
+            std::size_t Size;     ///< Its code's size in bytes.
+        };
+
+        /// @return The stubs' code, by part: enter, exit, the indirect miss, the sentinel, the
+        ///         hook stub and the call stub.
+        std::array<Part, 6> GetParts() const noexcept;
+
+    private:
+        EnterFunction enter = nullptr; ///< The enter stub; see Enter.
+        void* exit = nullptr;          ///< See GetExitAddress.
+        void* miss = nullptr;          ///< See GetMissAddress.
+        void* hook = nullptr;          ///< See GetHookAddress.
+        void* call = nullptr;          ///< See GetCallAddress.
+        void* sentinel = nullptr;      ///< The sentinel's host code.
+        void* codeEnd = nullptr;       ///< Where the stubs' code ends.
+    };
+}

@@ -48,7 +48,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 
 - **Bindings.** Kernel exports and guest functions bound to host functions (stdcall, cdecl and fastcall), and kernel data exports resolved.
 - **Callbacks.** Calling guest code from a host function on the same thread, for callbacks such as APCs, DPCs and exception handlers, including code that unwinds past the host function.
-- **Calls from any thread.** `Recompiler::call` calls guest functions from any host thread, with stack and register arguments.
+- **Calls from any thread.** `guest::Machine::Call` calls guest functions from any host thread, with stack and register arguments.
   - From a host function or a hook, it runs on that guest thread and gives its registers back as they were.
   - Any other host thread is attached on its first call, with a guest thread ID, a context and a stack the kernel lays out (or bJIT, without one). It runs the guest's code itself until it returns, with no queue or switch to another thread, and is detached as it exits.
 - **Threads.** Starting and stopping guest threads, with stacks and processor control regions the kernel lays out.
@@ -65,7 +65,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 
 ### Hooks
 
-For an embedder or a mod that changes the guest's own behaviour, the Recompiler's `HookManager` (`<bjit/HookManager.hpp>`) hooks the guest's code at its own addresses, with no hooking library.
+For an embedder or a mod that changes the guest's own behaviour, the `guest::Machine`'s `HookManager` (`<bjit/HookManager.hpp>`) hooks the guest's code at its own addresses, with no hooking library.
 
 **Instruction hooks** run host code before a guest instruction, every time a thread reaches it.
 
@@ -74,7 +74,7 @@ For an embedder or a mod that changes the guest's own behaviour, the Recompiler'
 
 **Function hooks** replace a guest function.
 
-- They can run what they replaced through `CallFrame::callOriginal`: the hook added before them, a bound host function, or the guest's own code, which runs linked like any other.
+- They can run what they replaced through `guest::CallFrame::CallOriginal`: the hook added before them, a bound host function, or the guest's own code, which runs linked like any other.
 - Hooks on one function chain, and a return hook runs host code after the function returns, with its result and arguments.
 
 | Call | Cost over the guest's own |
@@ -97,15 +97,15 @@ A translation rule (`<bjit/TranslationRule.hpp>`) translates a run of guest inst
 - Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
 - Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits. Where it declines, the instructions are translated as they are.
 - Rules apply on amd64 hosts.
-- Rules are added and removed at any time with `addTranslationRule` and `removeTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
+- Rules are added and removed at any time with `AddTranslationRule` and `RemoveTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.
 
 ### Code tools
 
-The Recompiler also:
+The `guest::Machine` also:
 
-- writes guest code and translates it again (`writeCode`), and drops translations on request (`retranslate`);
+- writes guest code and translates it again (`WriteCode`), and drops translations on request (`Retranslate`);
 - finds the guest instruction behind translated host code, and the translation of an address;
 - disassembles guest instructions;
 - starts a watched guest instruction's translations with a five-byte patch point, and reports each one before any thread runs it, for a hooking library such as safetyhook to place a mid-function hook there.
@@ -128,7 +128,7 @@ In the background mode, blocks are first translated as they are and count their 
 
 ### Logging
 
-`Recompiler::setLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits.
+`guest::Machine::SetLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits.
 
 A category that is off costs nothing but a check. Builds without the `BJIT_LOGGING` option, which only debug builds have by default, leave the log out altogether.
 
@@ -151,7 +151,7 @@ The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 | [cmake/](cmake/) | Dependency setup and toolchains |
 | [vendor/](vendor/) | Zydis and AsmJit submodules |
 
-`--dump-translation FOLDER` (`Recompiler::setTranslationDump`) writes each translation to a folder of its own, named after its entry (`0x00011370`, `0x00011370.2` for the next): `source.asm`, the guest's code, and `target.asm`, the host's. Each instruction names its line in the other file by `file:line`. `linkings.json` lists every translation with the guest addresses it exits to, and every exit linked to another translation as the guest ran. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted in `dropped.txt` rather than make translation wait for the disk.
+`--dump-translation FOLDER` (`guest::Machine::SetTranslationDump`) writes each translation to a folder of its own, named after its entry (`0x00011370`, `0x00011370.2` for the next): `source.asm`, the guest's code, and `target.asm`, the host's. Each instruction names its line in the other file by `file:line`. `linkings.json` lists every translation with the guest addresses it exits to, and every exit linked to another translation as the guest ran. A thread of its own writes them; past 256 MB waiting, blocks are dropped and counted in `dropped.txt` rather than make translation wait for the disk.
 
 ## Building
 

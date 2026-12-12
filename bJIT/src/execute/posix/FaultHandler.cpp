@@ -11,134 +11,163 @@
 #include <format>
 #include <ucontext.h>
 
-namespace bjit
+namespace bjit::execute
 {
     namespace
     {
-        constexpr std::array<int, 4> s_Signals = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
+        /// The signals the handler takes: those a fault in translated code raises.
+        constexpr std::array<int, 4> Signals = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
 
-        // How far below the stack pointer a write of translated code's own reaches: a call's
-        // return frame, or flags pushed.
+        /// How far below the stack pointer a write of translated code's own reaches: a call's
+        /// return frame, or flags pushed.
         constexpr std::uintptr_t HostStackReach = 64;
 
-        // The registers of the interrupted code that the handler reads and changes, and
-        // where the stack pointer goes to drop the return frames: right above the
-        // sentinel's, which is 8 bytes. See ExecutionStubTable.
+        /// Where the stack pointer goes, below HostRSP, to drop the return frames: right above
+        /// the sentinel's, which is 8 bytes. See ExecutionStubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
 
-        std::uintptr_t& programCounter(ucontext_t& machine)
+        /// The interrupted code's program counter, which the handler reads and changes.
+        ///
+        /// @param machine The interrupted code's machine context.
+        /// @return RIP in it.
+        std::uintptr_t& GetProgramCounter(ucontext_t& machine)
         {
             return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RIP]);
         }
 
-        std::uintptr_t& stackPointer(ucontext_t& machine)
+        /// The interrupted code's stack pointer, which the handler reads and changes.
+        ///
+        /// @param machine The interrupted code's machine context.
+        /// @return RSP in it.
+        std::uintptr_t& GetStackPointer(ucontext_t& machine)
         {
             return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RSP]);
         }
 
-        // R15.
-        std::uintptr_t contextRegister(const ucontext_t& machine)
+        /// The interrupted code's R15, which holds the thread's context in translated code.
+        ///
+        /// @param machine The interrupted code's machine context.
+        /// @return R15's value.
+        std::uintptr_t GetContextRegister(const ucontext_t& machine)
         {
             return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[REG_R15]);
         }
 
-        const CodeCache* s_Cache = nullptr;
-        void* s_ExitStub = nullptr;
-        std::array<struct sigaction, s_Signals.size()> s_Previous{};
+        /// The code cache whose translated code the installed handler handles faults in, or null
+        /// when none is installed.
+        const CodeCache* Cache = nullptr;
+        /// The stub a fault in translated code leaves through to the dispatcher.
+        void* ExitStub = nullptr;
+        /// The actions the handler replaced, one per signal in Signals.
+        std::array<struct sigaction, Signals.size()> Previous{};
 
-        FaultKind faultKind(int signal)
+        /// The fault a signal stands for.
+        ///
+        /// @param signal The signal.
+        /// @return IllegalInstruction for SIGILL, Arithmetic for SIGFPE, else AccessViolation.
+        guest::FaultKind ToFaultKind(int signal)
         {
             switch (signal)
             {
             case SIGILL:
-                return FaultKind::IllegalInstruction;
+                return guest::FaultKind::IllegalInstruction;
             case SIGFPE:
-                return FaultKind::Arithmetic;
+                return guest::FaultKind::Arithmetic;
             default:
-                return FaultKind::AccessViolation;
+                return guest::FaultKind::AccessViolation;
             }
         }
 
-        void handleSignal(int signal, siginfo_t* info, void* raw)
+        /// Handles a fault signal.
+        ///
+        /// A fault in translated code stops the guest with it and resumes at ExitStub, unless it is
+        /// a write of translated code's own past the end of the host stack: then the return frames
+        /// are dropped and the write is made again. A signal elsewhere goes back to the previous
+        /// action, which takes it when the instruction runs again.
+        ///
+        /// @param signal The signal.
+        /// @param info What raised it, with the faulting address.
+        /// @param raw The interrupted code's `ucontext_t`.
+        void HandleSignal(int signal, siginfo_t* info, void* raw)
         {
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
-            if (s_Cache)
+            if (Cache)
             {
-                if (const auto address = s_Cache->guestAddressAt(programCounter(machine)))
+                if (const auto address = Cache->guestAddressAt(GetProgramCounter(machine)))
                 {
-                    auto* context = reinterpret_cast<ThreadContext*>(contextRegister(machine));
+                    auto* context = reinterpret_cast<ThreadContext*>(GetContextRegister(machine));
                     // Return frames left by guest code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
                     // again. See ExecutionStubTable.
-                    const std::uintptr_t stack = stackPointer(machine);
+                    const std::uintptr_t stack = GetStackPointer(machine);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                     {
-                        stackPointer(machine) = context->HostRSP - SentinelFrame;
+                        GetStackPointer(machine) = context->HostRSP - SentinelFrame;
                         return;
                     }
                     context->EIP = *address;
-                    context->Stop = StopReason::Fault;
-                    context->Fault = faultKind(signal);
+                    context->Stop = guest::StopReason::Fault;
+                    context->Fault = ToFaultKind(signal);
                     context->FaultAddress = static_cast<guest::Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
-                    programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
+                    GetProgramCounter(machine) = reinterpret_cast<std::uintptr_t>(ExitStub);
                     return;
                 }
             }
             // Not translated code: hand the signal on as if bJIT were not there.
-            for (std::size_t i = 0; i < s_Signals.size(); i++)
+            for (std::size_t i = 0; i < Signals.size(); i++)
             {
-                if (s_Signals[i] == signal)
+                if (Signals[i] == signal)
                 {
-                    sigaction(signal, &s_Previous[i], nullptr);
+                    sigaction(signal, &Previous[i], nullptr);
                 }
             }
         }
     }
 
-    Result<FaultHandler> FaultHandler::install(const CodeCache& cache, void* exitStub)
+    Result<FaultHandler> FaultHandler::Install(const CodeCache& cache, void* exitStub)
     {
-        if (s_Cache)
+        if (Cache)
         {
             return fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
         }
-        s_Cache = &cache;
-        s_ExitStub = exitStub;
+        Cache = &cache;
+        ExitStub = exitStub;
         struct sigaction action{};
-        action.sa_sigaction = handleSignal;
+        action.sa_sigaction = HandleSignal;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
         sigemptyset(&action.sa_mask);
-        for (std::size_t i = 0; i < s_Signals.size(); i++)
+        for (std::size_t i = 0; i < Signals.size(); i++)
         {
-            if (sigaction(s_Signals[i], &action, &s_Previous[i]) != 0)
+            if (sigaction(Signals[i], &action, &Previous[i]) != 0)
             {
                 const int error = errno;
                 for (std::size_t j = 0; j < i; j++)
                 {
-                    sigaction(s_Signals[j], &s_Previous[j], nullptr);
+                    sigaction(Signals[j], &Previous[j], nullptr);
                 }
-                s_Cache = nullptr;
-                s_ExitStub = nullptr;
+                Cache = nullptr;
+                ExitStub = nullptr;
                 return fail(ErrorCode::OutOfMemory, std::format("cannot install the fault handler: {}", std::strerror(error)));
             }
         }
         FaultHandler handler;
-        handler.m_Installed = true;
+        handler.installed = true;
         return handler;
     }
 
-    void FaultHandler::uninstall() noexcept
+    void FaultHandler::Uninstall() noexcept
     {
-        if (!m_Installed)
+        if (!installed)
         {
             return;
         }
-        for (std::size_t i = 0; i < s_Signals.size(); i++)
+        for (std::size_t i = 0; i < Signals.size(); i++)
         {
-            sigaction(s_Signals[i], &s_Previous[i], nullptr);
+            sigaction(Signals[i], &Previous[i], nullptr);
         }
-        s_Cache = nullptr;
-        s_ExitStub = nullptr;
-        m_Installed = false;
+        Cache = nullptr;
+        ExitStub = nullptr;
+        installed = false;
     }
 }

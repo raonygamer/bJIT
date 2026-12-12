@@ -10,9 +10,9 @@
 #include <cstring>
 #include <type_traits>
 
-namespace bjit
+namespace bjit::execute
 {
-    class ExecutionStubTable;
+    class StubTable;
 }
 
 namespace bjit::magnum
@@ -140,7 +140,7 @@ namespace bjit::guest
 
     private:
         friend class WriteWatch;
-        friend class bjit::ExecutionStubTable;
+        friend class bjit::execute::StubTable;
         friend class bjit::magnum::EntryCounterTable;
 
         /// The marks, placed so that the map's address is PageShift modulo 32: translated

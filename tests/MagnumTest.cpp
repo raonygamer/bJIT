@@ -124,7 +124,7 @@ namespace bjit::tests
             const magnum::Mode mode = magnum::mode();
             magnum::setMode(magnum::Mode::AtTranslation);
             const magnum::Statistics before = magnum::statistics();
-            std::optional<StopInfo> stop;
+            std::optional<guest::StopInfo> stop;
             {
                 guest::Machine recompiler;
                 const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
@@ -152,7 +152,7 @@ namespace bjit::tests
             {
                 return std::nullopt;
             }
-            BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             return Lanes{ stop->Registers.EAX, stop->Registers.EBX, stop->Registers.ECX, stop->Registers.EDX };
         }
 
@@ -248,7 +248,7 @@ namespace bjit::tests
             const magnum::Mode mode = magnum::mode();
             magnum::setMode(magnum::Mode::InBackground);
             const magnum::Statistics before = magnum::statistics();
-            std::optional<StopInfo> stop;
+            std::optional<guest::StopInfo> stop;
             {
                 guest::Machine recompiler;
                 const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
@@ -272,7 +272,7 @@ namespace bjit::tests
             magnum::setMode(mode);
             BJIT_CHECK(after.ReoptimizedBlocks - before.ReoptimizedBlocks == 1);
             BJIT_CHECK(after.RebuiltLoads - before.RebuiltLoads == 1);
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             // The sum of iterations down to 1, which the first translation and the optimized
             // one computed between them.
             constexpr std::uint64_t sum = std::uint64_t{ iterations } * (iterations + 1) / 2;

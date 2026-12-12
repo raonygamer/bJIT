@@ -73,12 +73,12 @@ namespace bjit::tests
             guest::Machine recompiler;
             BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = recompiler.Run();
-            BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             if (!stop)
             {
                 return;
             }
-            const RegisterState& out = stop->Registers;
+            const guest::RegisterState& out = stop->Registers;
             const std::uint32_t stored = guest::Load<std::uint32_t>(Buffer);
             const bool matches = out.EAX == expected.Out.EAX && out.EBX == expected.Out.EBX && out.ECX == expected.Out.ECX && out.EDX == expected.Out.EDX && (out.ESI & expected.FlagMask) == (expected.Flags & expected.FlagMask) && stored == expected.Memory;
             if (!matches)
@@ -107,7 +107,7 @@ namespace bjit::tests
             guest::Machine recompiler;
             BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = recompiler.Run();
-            const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
+            const bool matches = stop && stop->Reason == guest::StopReason::Fault && stop->Fault == guest::FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
             if (!matches)
             {
                 std::println(stderr, "{}: no divide error at {:#x}", name, SyntheticXBE::TextAddress + at);
