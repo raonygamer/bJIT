@@ -131,7 +131,7 @@ Do not add address translation, sandboxing or an emulated CPU state that stands 
 
 Metadata-driven widening of the guest's code to 64-bit pointers is planned: do not implement or prepare for it without being asked.
 
-`bJIT/` is the library and must keep building both as a shared library and as a static library embedded into another CMake project. `runner/` is a thin executable that links it statically; recompiler logic belongs in the library.
+`bJIT/` is the library and must keep building both as a shared library and as a static library embedded into another CMake project. `runner/` is a thin executable that links the shared library; recompiler logic belongs in the library.
 
 Zydis decodes and AsmJit emits. Both are vendored submodules under `vendor/` and are external components: do not modify them.
 
