@@ -1,0 +1,22 @@
+# bJIT's documentation: `doxygen` in the repository's root writes it to out/docs.
+# Only settings that differ from Doxygen's defaults are here.
+PROJECT_NAME           = bJIT
+OUTPUT_DIRECTORY       = out/docs
+INPUT                  = bJIT/include bJIT/src README.md
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp *.cpp *.md
+USE_MDFILE_AS_MAINPAGE = README.md
+STRIP_FROM_PATH        = .
+STRIP_FROM_INC_PATH    = bJIT/include bJIT/src
+JAVADOC_AUTOBRIEF      = YES
+EXTRACT_PRIVATE        = YES
+EXTRACT_STATIC         = YES
+EXTRACT_ANON_NSPACES   = YES
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_NO_PARAMDOC       = YES
+WARN_LOGFILE           = out/docs/warnings.txt
+QUIET                  = YES
+GENERATE_LATEX         = NO
+HTML_OUTPUT            = html
+SOURCE_BROWSER         = YES
