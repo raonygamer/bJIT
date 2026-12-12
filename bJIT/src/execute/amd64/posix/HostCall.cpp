@@ -14,4 +14,9 @@ namespace bjit::execute::amd64
     {
         assembler.call(function);
     }
+
+    bool AreUpperXMMPreserved() noexcept
+    {
+        return false;
+    }
 }

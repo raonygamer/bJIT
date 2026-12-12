@@ -19,4 +19,8 @@ namespace bjit::execute::amd64
     /// @param assembler Where the call is emitted.
     /// @param function The register that holds the function's address.
     void CallHost(asmjit::x86::Assembler& assembler, const asmjit::x86::Gp& function);
+
+    /// @return Whether host functions keep XMM8 to XMM15 as they found them: Microsoft x64
+    ///         has the callee preserve them, System V does not.
+    bool AreUpperXMMPreserved() noexcept;
 }

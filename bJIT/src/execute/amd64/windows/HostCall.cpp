@@ -23,4 +23,9 @@ namespace bjit::execute::amd64
         assembler.call(function);
         assembler.add(x86::rsp, ShadowSpace);
     }
+
+    bool AreUpperXMMPreserved() noexcept
+    {
+        return true;
+    }
 }

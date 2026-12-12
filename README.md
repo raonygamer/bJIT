@@ -70,7 +70,7 @@ For an embedder or a mod that changes the guest's own behaviour, the `guest::Mac
 **Instruction hooks** run host code before a guest instruction, every time a thread reaches it.
 
 - They can read and change the guest's registers, flags and XMM registers, skip the instruction or go on elsewhere, and call guest functions.
-- The translation jumps to a stub that saves the guest's state, including the x87 stack, runs the hooks on the host's stack and goes back into the translated code.
+- The translation jumps to a stub that saves the guest's state, runs the hooks on the host's stack and goes back into the translated code. The x87's registers are not saved: host code leaves them as it finds them, and may use those that hold no value. In BLACK, the x87 holds no value where host code runs; Direct3D's two push-buffer calls return without EMMS, leaving MMX's state, in which no register is free. `LogCategory::Hooks` tells which hooks find the x87 in use.
 
 **Function hooks** replace a guest function.
 

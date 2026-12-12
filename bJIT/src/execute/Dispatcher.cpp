@@ -1,7 +1,9 @@
 #include "execute/Dispatcher.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <immintrin.h>
 #include <span>
 #include <utility>
 
@@ -545,6 +547,10 @@ namespace bjit::execute
             // Removed since the translation was made; it is dropped already.
             return 0;
         }
+        if (sharedEnvironment.Diagnostics.enabled(LogCategory::Hooks))
+        {
+            ReportFloatingState(address);
+        }
         hook::InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<guest::XMMRegister, 8>(reinterpret_cast<guest::XMMRegister*>(context.XMM), 8), threadID, this);
         for (const translate::InstructionHookSet::Entry& entry : hooks->Hooks)
         {
@@ -563,6 +569,24 @@ namespace bjit::execute
             return Leave();
         }
         return 0;
+    }
+
+    void Dispatcher::ReportFloatingState(guest::Address address)
+    {
+        // Nothing between the hook stub and here uses the x87, so it is as the guest left it.
+        alignas(16) std::array<std::uint8_t, 512> area{};
+        _fxsave64(area.data());
+        const std::uint8_t used = area[4];
+        if (used == 0 || !floatingStateReported.insert(address).second)
+        {
+            return;
+        }
+        std::uint16_t status = 0;
+        std::memcpy(&status, area.data() + 2, sizeof(status));
+        const std::uint32_t top = (status >> 11) & 7;
+        // MMX's instructions tag every register as holding a value and set TOP to 0.
+        const bool mmx = used == 0xFF && top == 0;
+        sharedEnvironment.Diagnostics.print(LogCategory::Hooks, "Hook 0x{:08X}: the x87 in use, registers {:08b} hold values, TOP {}{}", address, used, top, mmx ? ", as MMX leaves it" : "");
     }
 
     Result<const translate::Block*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const

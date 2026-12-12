@@ -9,9 +9,13 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
@@ -168,8 +172,9 @@ namespace bjit::tests
         });
 
 #if defined(__x86_64__) || defined(_M_X64)
-        // x87 is translated on x86-64 hosts only.
-        const TestCase s_FloatingState("The x87 stack the hooked instruction sees survives its hooks", []
+        // x87 is translated on x86-64 hosts only. Host code leaves the guest's x87 registers
+        // as it finds them, and may use those free.
+        const TestCase s_FloatingState("The x87 stack the hooked instruction sees survives hooks that use its free registers", []
         {
             constexpr std::uint8_t main[] = {
                 0xD9, 0xE8,                         // fld1
@@ -194,6 +199,45 @@ namespace bjit::tests
             });
             BJIT_CHECK(eaxOf(run(recompiler)) == 2);
             BJIT_CHECK(product > 1);
+        });
+
+        const TestCase s_FloatingStateLogged("Instruction hooks that find the x87 in use are logged, MMX's state as such", []
+        {
+            constexpr std::uint8_t main[] = {
+                0xD9, 0xE8,       // fld1
+                0x90,             // nop (hooked: one value)
+                0xDD, 0xD8,       // fstp st(0)
+                0x90,             // nop (hooked: the x87 empty)
+                0x0F, 0xEF, 0xC0, // pxor mm0, mm0
+                0x90,             // nop (hooked: MMX's state)
+                0x0F, 0x77,       // emms
+                0xC3,             // ret
+            };
+            guest::Machine recompiler = loadCode(main);
+            std::mutex mutex;
+            std::vector<std::string> lines;
+            recompiler.SetLog([&](LogCategory, std::string_view line)
+            {
+                std::scoped_lock lock(mutex);
+                lines.emplace_back(line);
+            }, static_cast<LogCategories>(LogCategory::Hooks));
+            for (const guest::Address hooked : { SyntheticXBE::TextAddress + 2, SyntheticXBE::TextAddress + 5, SyntheticXBE::TextAddress + 9 })
+            {
+                recompiler.GetHookManager().HookInstruction(hooked, [](hook::InstructionContext&)
+                {
+                });
+            }
+            run(recompiler);
+            if (!logBuilt())
+            {
+                BJIT_CHECK(lines.empty());
+                return;
+            }
+            const std::vector<std::string> expected = {
+                "Hook 0x00011002: the x87 in use, registers 10000000 hold values, TOP 7",
+                "Hook 0x00011009: the x87 in use, registers 11111111 hold values, TOP 0, as MMX leaves it",
+            };
+            BJIT_CHECK(lines == expected);
         });
 #endif
 

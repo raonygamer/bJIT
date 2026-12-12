@@ -46,8 +46,12 @@ namespace bjit::execute
         /// The space for the saved XMM registers, plus 8 bytes because after 8 pushes the stack is
         /// 8 bytes off alignment.
         constexpr std::int32_t XMMSaveSize = SavedXMMCount * 16 + 8;
-        /// FXSAVE's area, which keeps the 16-byte alignment host code runs with.
-        constexpr std::int32_t FloatingStateSize = 512;
+        /// XMM8, the first of the registers past the guest's that translated code may keep
+        /// values in between instructions: Magnum's stack forwarding stashes in XMM12-15.
+        constexpr std::uint32_t FirstUpperXMM = 8;
+        /// The space hooks keep XMM8 to XMM15 in, which keeps the 16-byte alignment host code
+        /// runs with.
+        constexpr std::int32_t StashSaveSize = 8 * 16;
         /// How far below enter's frame return frames may reach: 16384 of them.
         constexpr std::int32_t ReturnStackBudget = 128 * 1024;
         /// ESP's index among the guest's general purpose registers.
@@ -191,9 +195,11 @@ namespace bjit::execute
         // hook and call: as exit, but host code runs below the return frames, 16-byte
         // aligned, and the guest's state is loaded back after it. Frames past StackLimit
         // are dropped first, down to the sentinel. A hook may run anywhere in the guest's
-        // code, where the x87 stack and XMM8-15, which hold stack values, may be live:
-        // those stay on the host stack. A call runs where the guest calls a function, with
-        // none of them live.
+        // code, where XMM8-15, which hold stack values, may be live: those stay on the host
+        // stack where host functions do not keep them. A call runs where the guest calls a
+        // function, with none of them live. Neither keeps the x87's registers: host code
+        // leaves them as it finds them, as BLACK's own does at a host boundary, where the
+        // x87 holds no value, or is left in MMX's state by Direct3D's push-buffer calls.
         Label leave = a.new_label();
         const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
         {
@@ -216,20 +222,26 @@ namespace bjit::execute
             }
             a.stmxcsr(GetField(offsetof(ThreadContext, MXCSR), 4));
             a.fnstcw(GetField(offsetof(ThreadContext, FPUControl), 2));
-            if (anywhere)
+            const bool keepStashes = anywhere && !amd64::AreUpperXMMPreserved();
+            if (keepStashes)
             {
-                a.sub(x86::rsp, FloatingStateSize);
-                a.fxsave64(x86::ptr(x86::rsp));
-                a.fninit();
+                a.sub(x86::rsp, StashSaveSize);
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    a.movaps(x86::ptr(x86::rsp, static_cast<std::int32_t>(i * 16)), x86::xmm(FirstUpperXMM + i));
+                }
             }
             a.ldmxcsr(GetField(offsetof(ThreadContext, HostMXCSR), 4));
             a.fldcw(GetField(offsetof(ThreadContext, HostFPUControl), 2));
             a.mov(amd64::GetHostArgument(0), Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
             amd64::CallHost(a, x86::rax);
-            if (anywhere)
+            if (keepStashes)
             {
-                a.fxrstor64(x86::ptr(x86::rsp));
+                for (std::uint32_t i = 0; i < 8; i++)
+                {
+                    a.movaps(x86::xmm(FirstUpperXMM + i), x86::ptr(x86::rsp, static_cast<std::int32_t>(i * 16)));
+                }
             }
             a.test(x86::eax, x86::eax);
             a.jnz(leave);

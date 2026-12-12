@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <optional>
+#include <unordered_set>
 
 namespace bjit::execute
 {
@@ -170,6 +171,13 @@ namespace bjit::execute
         /// @return 0 to go on in translated code at HookResume, 1 to leave it for the loop.
         std::uint32_t RunInstructionHooks();
 
+        /// Logs, under LogCategory::Hooks, the guest's x87 as the instruction hook at
+        /// @p address finds it, where it is in use: registers that hold values, or MMX's
+        /// state. Once per address on this thread.
+        ///
+        /// @param address The hooked instruction's address.
+        void ReportFloatingState(guest::Address address);
+
         /// Calls the chain bound at EIP.
         ///
         /// @return 0 to go on in translated code at the EIP it returned to, 1 to leave it for
@@ -221,6 +229,8 @@ namespace bjit::execute
         /// Set by a nested loop that the guest escaped, for the host call it escaped from.
         bool escaped = false;
         hook::Activity::Thread hookMark; ///< See GetHooks.
+        /// The hooks' addresses this thread logged the x87 in use at, see ReportFloatingState.
+        std::unordered_set<guest::Address> floatingStateReported;
         /// The bound address the loop's next pass runs the guest's code at, for CallOriginal.
         std::optional<guest::Address> bypassAddress;
         std::optional<guest::Address> innermostEscapeESP; ///< The innermost nested loop's escapeESP.

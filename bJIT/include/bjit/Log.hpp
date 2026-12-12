@@ -19,11 +19,15 @@ namespace bjit
         Invalidation = 1u << 2,
         // Exits linked to the blocks they reach. Frequent until the guest's code is warm.
         Linking = 1u << 3,
+        // Instruction hooks reached with the guest's x87 in use, which host code then must
+        // leave alone: once per hook's address and thread. Reading the x87 costs each hook
+        // while it is on.
+        Hooks = 1u << 4,
     };
 
     using LogCategories = std::uint32_t;
 
-    inline constexpr LogCategories AllLogCategories = 0xF;
+    inline constexpr LogCategories AllLogCategories = 0x1F;
 
     constexpr LogCategories operator|(LogCategory a, LogCategory b) noexcept
     {
