@@ -1,5 +1,6 @@
-# bJIT runs translated i386 code inside an x86-64 process; 32-bit and other hosts are not
-# supported.
+# bJIT runs translated i386 code inside a 64-bit process: x86-64 or AArch64. Sets
+# BJIT_HOST_ARCHITECTURE to amd64 or aarch64, the code translated code is, which names its
+# folders.
 include_guard(GLOBAL)
 include(CheckCXXSourceCompiles)
 
@@ -10,6 +11,18 @@ check_cxx_source_compiles("
 int main() { return 0; }
 " BJIT_TARGETS_AMD64)
 
-if(NOT BJIT_TARGETS_AMD64)
-    message(FATAL_ERROR "bJIT requires an x86-64 target.")
+check_cxx_source_compiles("
+#if !(defined(__aarch64__) || defined(_M_ARM64))
+#error not AArch64
+#endif
+int main() { return 0; }
+" BJIT_TARGETS_AARCH64)
+
+# Cached, so that every directory sees it, not only the first to include this.
+if(BJIT_TARGETS_AMD64)
+    set(BJIT_HOST_ARCHITECTURE amd64 CACHE INTERNAL "The code translated code is")
+elseif(BJIT_TARGETS_AARCH64)
+    set(BJIT_HOST_ARCHITECTURE aarch64 CACHE INTERNAL "The code translated code is")
+else()
+    message(FATAL_ERROR "bJIT requires an x86-64 or AArch64 target.")
 endif()

@@ -1,0 +1,261 @@
+#include "translate/Translator.hpp"
+
+#include "execute/BindingTable.hpp"
+#include "support/Log.hpp"
+#include "translate/BlockLinker.hpp"
+#include "translate/InstructionHookTable.hpp"
+#include "translate/RuleContext.hpp"
+#include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
+#include "translate/WatchTable.hpp"
+#include "xbe/ImageMapping.hpp"
+
+#include <bjit/Memory.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <span>
+#include <vector>
+
+// What translation does whatever the host: decoding blocks and following the flags through
+// them. Emitting their code is the host's: amd64/Translator.cpp or aarch64/Translator.cpp.
+namespace bjit
+{
+    namespace
+    {
+        constexpr std::uint32_t s_MaxBlockInstructions = 64;
+        // How many calls deep the flags are followed before they are taken to matter.
+        constexpr std::uint32_t MaxFollowedCalls = 3;
+
+        // The first blocks of the functions the flags are followed into, one for each call
+        // deep.
+        thread_local std::array<std::vector<DecodedInstruction>, MaxFollowedCalls> s_Callees;
+
+        // How many instructions of block from index rule may translate, as it asked for
+        // count: zero where count breaks TranslationRule::match's terms.
+        std::uint32_t ruledCount(std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        {
+            if (count == 0 || count > block.size() - index)
+            {
+                return 0;
+            }
+            for (std::uint32_t i = index; i < index + count; i++)
+            {
+                const DecodedInstruction& decoded = block[i];
+                if ((i != index && decoded.barrier()) || decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL || (i + 1 != index + count && endsBlock(decoded.Instruction)))
+                {
+                    return 0;
+                }
+            }
+            return count;
+        }
+    }
+
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
+        m_Decoder(decoder),
+        m_Runtime(runtime),
+        m_Mapping(mapping),
+        m_Bindings(bindings),
+        m_Watches(watches),
+        m_InstructionHooks(instructionHooks),
+        m_Rules(rules),
+        m_Log(log),
+        m_ExitStub(exitStub),
+        m_HookStub(hookStub),
+        m_CallStub(callStub),
+        m_Based(based),
+        m_Features(HostFeatures::detect())
+    {
+        ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
+    }
+
+    Translator::BlockEnd Translator::decode(Address entry, std::vector<DecodedInstruction>& decoded) const
+    {
+        decoded.clear();
+        Address address = entry;
+        for (std::uint32_t count = 0;; count++)
+        {
+            const std::size_t readable = m_Mapping.readableBytes(address);
+            if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
+            {
+                return { address, false };
+            }
+            DecodedInstruction& instruction = decoded.emplace_back();
+            instruction.Address = address;
+            instruction.Watched = m_Watches.contains(address);
+            instruction.Hooked = m_InstructionHooks.contains(address);
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
+            {
+                decoded.pop_back();
+                return { address, true };
+            }
+            address += instruction.Instruction.length;
+            // A call's return lands back in the block, see BlockBuilder::call.
+            if (endsBlock(instruction.Instruction) && instruction.Instruction.meta.category != ZYDIS_CATEGORY_CALL)
+            {
+                return { address, false };
+            }
+        }
+    }
+
+    void Translator::dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    {
+        TranslationDump* dump = m_Dump.load(std::memory_order_acquire);
+        if (!dump)
+        {
+            return;
+        }
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .Again = again };
+        const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
+        dumped.Code.assign(code, code + codeSize);
+        dumped.Guest.reserve(instructions.size());
+        for (const DecodedInstruction& instruction : instructions)
+        {
+            DumpedInstruction& guest = dumped.Guest.emplace_back();
+            guest.Address = instruction.Address;
+            guest.Length = instruction.Instruction.length;
+            std::copy_n(toPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
+        }
+        dump->submit(std::move(dumped));
+    }
+
+    void Translator::dumpLink(std::uintptr_t jump, const TranslatedBlock& target, bool linked) const
+    {
+        if (TranslationDump* dump = m_Dump.load(std::memory_order_acquire))
+        {
+            dump->submit(DumpedLink{ .Jump = jump, .Target = target.Entry, .TargetHostStart = target.HostStart, .Linked = linked });
+        }
+    }
+
+    bool Translator::flagsLiveAt(Address entry) const
+    {
+        // What is bound is the kernel's or the host's, which reads none of the guest's
+        // flags, and which the guest, as on the console, cannot count on to keep them.
+        if (m_Bindings.contains(entry))
+        {
+            return false;
+        }
+        thread_local std::vector<DecodedInstruction> s_Block;
+        static_cast<void>(decode(entry, s_Block));
+        return flagsLiveAtEntry(s_Block);
+    }
+
+    bool Translator::flagsLiveAtEntry(std::span<const DecodedInstruction> block) const
+    {
+        ZydisAccessedFlagsMask written = 0;
+        return followFlags(block, written, 0).value_or(true);
+    }
+
+    std::optional<bool> Translator::followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const
+    {
+        for (const DecodedInstruction& decoded : block)
+        {
+            const ZydisAccessedFlags* flags = decoded.Instruction.cpu_flags;
+            if (decoded.barrier() || flags == nullptr || (flags->tested & ArithmeticFlags & ~written) != 0)
+            {
+                return true;
+            }
+            if (decoded.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+            {
+                ZyanU64 target = 0;
+                const ZydisDecodedOperand& called = decoded.Operands[0];
+                // A call through the kernel thunk table calls what its slot is bound to.
+                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Mapping.isKernelImportSlot(static_cast<Address>(called.mem.disp.value)))
+                {
+                    if (m_Bindings.contains(load<std::uint32_t>(static_cast<Address>(called.mem.disp.value))))
+                    {
+                        continue;
+                    }
+                    return true;
+                }
+                if (called.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded.Instruction, &called, decoded.Address, &target)))
+                {
+                    return true;
+                }
+                // A call to the next instruction only pushes its address, and what is bound
+                // returns with the flags it was called with; past either, the caller's own
+                // code goes on.
+                const Address next = decoded.Address + decoded.Instruction.length;
+                if (target == next || m_Bindings.contains(static_cast<Address>(target)))
+                {
+                    continue;
+                }
+                if (depth == MaxFollowedCalls)
+                {
+                    return true;
+                }
+                std::vector<DecodedInstruction>& callee = s_Callees[depth];
+                static_cast<void>(decode(static_cast<Address>(target), callee));
+                if (const std::optional<bool> live = followFlags(callee, written, depth + 1))
+                {
+                    return live;
+                }
+                // Past a function that may not have written the flags, only where it
+                // returns from its first block does the caller's code go on with them.
+                if (callee.empty() || callee.back().Instruction.meta.category != ZYDIS_CATEGORY_RET)
+                {
+                    return true;
+                }
+                continue;
+            }
+            written |= (flags->modified | flags->set_0 | flags->set_1 | flags->undefined) & ArithmeticFlags;
+            if (written == ArithmeticFlags)
+            {
+                return false;
+            }
+        }
+        return std::nullopt;
+    }
+
+    void Translator::discard(std::uintptr_t hostStart) const noexcept
+    {
+        m_Runtime.release(reinterpret_cast<void*>(hostStart - IndirectEntrySize));
+    }
+
+    std::string Translator::describe(Address address) const
+    {
+        const std::size_t readable = m_Mapping.readableBytes(address);
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        {
+            return {};
+        }
+        char text[256];
+        if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&m_Formatter, &instruction, operands, instruction.operand_count_visible, text, sizeof(text), address, nullptr)))
+        {
+            return {};
+        }
+        return text;
+    }
+
+    std::vector<Translator::Ruling> Translator::rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const
+    {
+        std::vector<Ruling> rulings;
+        for (std::uint32_t index = 0; index < block.size(); index++)
+        {
+            const RuleContext context(block, index, m_Based, *this);
+            for (const RuleTable::Entry& entry : rules)
+            {
+                const std::uint32_t count = ruledCount(block, index, entry.Rule->match(context));
+                if (count == 0)
+                {
+                    continue;
+                }
+                rulings.push_back({ index, count, entry.Rule.get() });
+                for (std::uint32_t i = index; i < index + count; i++)
+                {
+                    block[i].Ruled = true;
+                }
+                m_Log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->name(), block[index].Address, count);
+                index += count - 1;
+                break;
+            }
+        }
+        return rulings;
+    }
+}
