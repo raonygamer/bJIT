@@ -40,6 +40,8 @@ Per-branch inline caches were measured against that table and dropped. The host'
 
 **Host functions** bound to guest addresses run from translated code too, through a stub that saves the guest's state, calls them on the host's stack and returns as the guest function would, through the same table. Guest code they call in turn stays in linked code until it returns.
 
+A binding says what its calls keep of the guest's state for it (`guest::BindingTraits`): the guest's XMM0 to XMM7, the host's MXCSR and x87 control word for host code, and EFLAGS. All three are kept by default. A function that, as the guest's calling convention allows, needs none of them, as the kernel's and Direct3D's do, says so, and its calls go through a stub that skips them: 8.4 ns a call against 11.4 ns in the benchmark. Function hooks keep all three.
+
 With BLACK, its video playback went from 5 to 17 fps to a steady 30, and its threads from most of a core to a few percent of one.
 
 ### What a kernel builds on

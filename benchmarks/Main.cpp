@@ -138,6 +138,7 @@ namespace bjit::benchmarks
             }) },
                 { "call plain (baseline)", &Program::CallPlain, n(100e6), callOne },
                 { "call host binding", &Program::CallBound, n(30e6), callOne },
+                { "call host binding, lean", &Program::CallBoundLean, n(30e6), callOne },
                 { "call hookFunction", &Program::CallHooked, n(30e6), callOne },
                 { "call hookReturn", &Program::CallReturned, n(30e6), callOne },
                 { "hookInstruction loop", &Program::InstructionLoop, n(30e6), [](std::uint32_t count)
@@ -170,6 +171,7 @@ namespace bjit::benchmarks
                 frame.SetResult(frame.GetRegister(guest::Register::EAX) + 1);
             };
             recompiler.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
+            recompiler.BindFunction(program.LeanBoundTarget, increment, guest::CallingConvention::Cdecl, 0, { .KeepXMM = false, .UseHostControl = false, .KeepFlags = false });
             hook::Manager& hooks = recompiler.GetHookManager();
             hooks.HookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
             hooks.HookReturn(program.ReturnedTarget, [](guest::CallFrame&)

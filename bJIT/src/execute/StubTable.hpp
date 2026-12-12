@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bjit/Error.hpp>
+#include <bjit/guest/HostCall.hpp>
 
 #include <asmjit/core.h>
 
@@ -85,14 +86,38 @@ namespace bjit::execute
             return hook;
         }
 
+        /// How many call stubs there are: one for each of the traits a call may have.
+        static constexpr std::uint32_t CallStubCount = 8;
+
+        /// @param index A call stub's index, below CallStubCount.
+        /// @return The traits it calls with.
+        static constexpr guest::BindingTraits GetCallTraits(std::uint32_t index) noexcept
+        {
+            return { .KeepXMM = (index & 1) != 0, .UseHostControl = (index & 2) != 0, .KeepFlags = (index & 4) != 0 };
+        }
+
+        /// @param traits A call's traits.
+        /// @return The index of the call stub that calls with them.
+        static constexpr std::uint32_t GetCallIndex(guest::BindingTraits traits) noexcept
+        {
+            return (traits.KeepXMM ? 1u : 0u) | (traits.UseHostControl ? 2u : 0u) | (traits.KeepFlags ? 4u : 0u);
+        }
+
         /// Where a bound address's translation goes, with the guest's registers live and EIP
         /// stored: as the hook stub, but it then returns to the EIP the host functions left,
-        /// as the guest's return does.
+        /// as the guest's return does, and keeps of the guest's state what @p traits say.
         ///
+        /// @param traits What the call keeps, see guest::BindingTraits.
         /// @return The call stub.
-        void* GetCallAddress() const noexcept
+        void* GetCallAddress(guest::BindingTraits traits) const noexcept
         {
-            return call;
+            return calls[GetCallIndex(traits)];
+        }
+
+        /// @return Every call stub, by GetCallIndex.
+        const std::array<void*, CallStubCount>& GetCallAddresses() const noexcept
+        {
+            return calls;
         }
 
         /// A part of the stubs' code, for profilers.
@@ -108,12 +133,12 @@ namespace bjit::execute
         std::array<Part, 6> GetParts() const noexcept;
 
     private:
-        EnterFunction enter = nullptr; ///< The enter stub; see Enter.
-        void* exit = nullptr;          ///< See GetExitAddress.
-        void* miss = nullptr;          ///< See GetMissAddress.
-        void* hook = nullptr;          ///< See GetHookAddress.
-        void* call = nullptr;          ///< See GetCallAddress.
-        void* sentinel = nullptr;      ///< The sentinel's host code.
-        void* codeEnd = nullptr;       ///< Where the stubs' code ends.
+        EnterFunction enter = nullptr;            ///< The enter stub; see Enter.
+        void* exit = nullptr;                     ///< See GetExitAddress.
+        void* miss = nullptr;                     ///< See GetMissAddress.
+        void* hook = nullptr;                     ///< See GetHookAddress.
+        std::array<void*, CallStubCount> calls{}; ///< See GetCallAddress.
+        void* sentinel = nullptr;                 ///< The sentinel's host code.
+        void* codeEnd = nullptr;                  ///< Where the stubs' code ends.
     };
 }

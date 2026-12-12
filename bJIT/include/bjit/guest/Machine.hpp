@@ -152,7 +152,8 @@ namespace bjit::guest
         /// @param convention How the guest passes its arguments.
         /// @param argumentCount How many 32-bit stack and register arguments it takes, which
         ///        callee-cleanup conventions remove.
-        BJIT_API void BindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        /// @param traits What its calls keep of the guest's state for it.
+        BJIT_API void BindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, BindingTraits traits = {});
 
         /// Removes a host function's binding.
         ///
@@ -167,8 +168,9 @@ namespace bjit::guest
         /// @param function The host function.
         /// @param convention How the guest passes its arguments.
         /// @param argumentCount As for BindFunction.
+        /// @param traits As for BindFunction.
         /// @return Nothing, or InvalidArgument where the ordinal is out of range.
-        BJIT_API Result<void> BindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API Result<void> BindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, BindingTraits traits = {});
 
         /// Removes a kernel function export's binding.
         ///

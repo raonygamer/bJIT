@@ -8,6 +8,10 @@
 #include <optional>
 #include <span>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
 
@@ -58,6 +62,46 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Registers.EBX == 0x33);
             BJIT_CHECK(stop && stop->Registers.ESP % 0x1000 == 0);
         });
+
+#if defined(__x86_64__) || defined(_M_X64)
+        const TestCase s_GuestControl("A binding without the host's control words runs with the guest's, through a guest call", []
+        {
+            std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
+            constexpr std::uint8_t main[] = {
+                0x68, 0x80, 0x9F, 0x00, 0x00,       // push 0x9f80: flush to zero
+                0x0F, 0xAE, 0x14, 0x24,             // ldmxcsr [esp]
+                0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
+                0x0F, 0xAE, 0x1C, 0x24,             // stmxcsr [esp]
+                0x5B,                               // pop ebx
+                0xFF, 0x15, 0x14, 0x11, 0x01, 0x00, // call [thunk of ordinal 0x31]
+                0xC3,                               // ret
+            };
+            std::copy(std::begin(main), std::end(main), code.begin());
+            code[0x40] = 0xC3;                      // ret
+            guest::Machine recompiler = loadCode(code);
+            const std::uint32_t host = _mm_getcsr();
+            std::optional<std::uint32_t> inGuestControl;
+            std::optional<std::uint32_t> inHostControl;
+            std::optional<guest::CallStatus> status;
+            constexpr guest::BindingTraits none{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
+            {
+                inGuestControl = _mm_getcsr();
+                status = frame.Call(s_FunctionAddress, {}).Status;
+            }, guest::CallingConvention::Stdcall, 0, none));
+            BJIT_CHECK(recompiler.BindKernelExport(0x31, [&](guest::CallFrame&)
+            {
+                inHostControl = _mm_getcsr();
+            }, guest::CallingConvention::Stdcall, 0));
+            const auto stop = recompiler.Run();
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(status == guest::CallStatus::Returned);
+            BJIT_CHECK(inGuestControl == 0x9F80u);
+            // The guest's after the guest call, and the host's for the next binding that asks.
+            BJIT_CHECK(stop && stop->Registers.EBX == 0x9F80u);
+            BJIT_CHECK(host != 0x9F80u && inHostControl == host);
+        });
+#endif
 
         const TestCase s_Escape("Guest code that unwinds past a host function continues where it went", []
         {

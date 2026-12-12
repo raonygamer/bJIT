@@ -21,6 +21,34 @@ namespace bjit::guest
         Fastcall
     };
 
+    /// What a bound function's calls keep of the guest's state for it, beyond the registers
+    /// they pass: each is kept unless the binding says the function does without it, as the
+    /// guest's calling convention lets a callee do. A function that does without each costs
+    /// about 30% less a call; the x87's registers are never kept, see
+    /// <bjit/guest/FloatingState.hpp>. The call keeps what the most demanding host function
+    /// at the address needs, and function hooks need all of it.
+    struct BindingTraits
+    {
+        /// Whether the guest's XMM0 to XMM7 are as before the call: stored before host code
+        /// runs and loaded after. Without, they are as host code left them. About 0.6 ns a
+        /// call.
+        bool KeepXMM = true;
+        /// Whether host code runs with the host's MXCSR and x87 control word, the guest's put
+        /// back after. Without, it runs with the guest's: BLACK's flushes SSE's denormal
+        /// results to zero. About 1 ns a call.
+        bool UseHostControl = true;
+        /// Whether EFLAGS are as before the call. Without, they are as host code left them,
+        /// the direction flag clear. About 2 ns a call.
+        bool KeepFlags = true;
+
+        /// @param other Other traits.
+        /// @return Traits that keep what either keeps.
+        constexpr BindingTraits operator|(const BindingTraits& other) const noexcept
+        {
+            return { .KeepXMM = KeepXMM || other.KeepXMM, .UseHostControl = UseHostControl || other.UseHostControl, .KeepFlags = KeepFlags || other.KeepFlags };
+        }
+    };
+
     /// The guest's general purpose registers, in i386 encoding order.
     enum class Register : std::uint8_t
     {

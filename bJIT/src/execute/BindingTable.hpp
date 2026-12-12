@@ -19,6 +19,7 @@ namespace bjit::execute
         guest::HostFunction Function;        ///< The host function.
         guest::CallingConvention Convention; ///< How the guest passes its arguments.
         std::uint32_t ArgumentCount;         ///< Stack arguments the callee removes; ignored for cdecl.
+        guest::BindingTraits Traits;         ///< What its calls keep of the guest's state for it.
     };
 
     /// The host functions at one guest address, the first bound and the hooks over it in the
@@ -37,6 +38,18 @@ namespace bjit::execute
         /// Whether the top layer is a hook, beside Key, which a lookup has just read.
         bool Hooked;
         std::vector<Layer> Layers; ///< The host functions, the first bound first; never empty.
+
+        /// @return What a call of the chain keeps of the guest's state: what its most
+        ///         demanding layer needs.
+        guest::BindingTraits GetTraits() const noexcept
+        {
+            guest::BindingTraits traits{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            for (const Layer& layer : Layers)
+            {
+                traits = traits | layer.Binding->Traits;
+            }
+            return traits;
+        }
     };
 
     /// The guest addresses that call host functions instead of guest code.

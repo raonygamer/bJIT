@@ -49,7 +49,7 @@ namespace bjit::hook
     ID Manager::HookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount)
     {
         const ID id = NextID(parts);
-        parts.Bindings.Hook(address, id, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        parts.Bindings.Hook(address, id, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = {} });
         Retranslate(parts, address, "function hooked");
         return id;
     }
@@ -80,12 +80,9 @@ namespace bjit::hook
         }
         if (const std::optional<guest::Address> address = parts.Bindings.Unhook(id))
         {
-            // Where nothing is left there, the translation of the address must be the
-            // guest's code again; the call runs whatever is left otherwise.
-            if (!parts.Bindings.Contains(*address))
-            {
-                Retranslate(parts, *address, "last function hook removed");
-            }
+            // The translation of the address is the guest's code again where nothing is left
+            // there, or else a call that keeps only what what is left needs.
+            Retranslate(parts, *address, parts.Bindings.Contains(*address) ? "function hook removed" : "last function hook removed");
             return {};
         }
         return fail(ErrorCode::NotFound, std::format("no hook {} is set", std::to_underlying(id)));

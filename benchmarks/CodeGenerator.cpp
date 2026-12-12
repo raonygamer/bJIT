@@ -562,11 +562,14 @@ namespace bjit::benchmarks
 
         const Label plain = generator.small(1);
         const Label bound = generator.small(1);
+        const Label leanBound = generator.small(1);
         const Label hooked = generator.small(1);
         const Label returned = generator.small(1);
         named.push_back({ &program.CallPlain, generator.caller(plain) });
         named.push_back({ &program.CallBound, generator.caller(bound) });
         named.push_back({ &program.BoundTarget, bound });
+        named.push_back({ &program.CallBoundLean, generator.caller(leanBound) });
+        named.push_back({ &program.LeanBoundTarget, leanBound });
         named.push_back({ &program.CallHooked, generator.caller(hooked) });
         named.push_back({ &program.HookedTarget, hooked });
         named.push_back({ &program.CallReturned, generator.caller(returned) });

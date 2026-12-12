@@ -26,11 +26,14 @@ namespace bjit::benchmarks
         guest::Address X87 = 0;              // fild, fmul, fistp through the stack
 
         // Kernels calling a small function of their own n times: plain, as a host binding,
-        // hooked with hookFunction, hooked with hookReturn; and a loop of n iterations
+        // as a host binding that keeps none of BindingTraits, hooked with hookFunction,
+        // hooked with hookReturn; and a loop of n iterations
         // whose instruction at HookedInstruction is hooked with hookInstruction.
         guest::Address CallPlain = 0;
         guest::Address CallBound = 0;
         guest::Address BoundTarget = 0;
+        guest::Address CallBoundLean = 0;
+        guest::Address LeanBoundTarget = 0;
         guest::Address CallHooked = 0;
         guest::Address HookedTarget = 0;
         guest::Address CallReturned = 0;

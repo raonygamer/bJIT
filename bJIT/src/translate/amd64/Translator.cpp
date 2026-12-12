@@ -2358,7 +2358,11 @@ namespace bjit::translate
             }
             assembled.IndirectCheck = *check;
             assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
-            assembler.jmp(imm(callStub));
+            // To the call stub that keeps what the host functions there need; all of it where
+            // they were unbound meanwhile, as the dispatcher then finds.
+            const execute::BindingChain* chain = bindings.Find(entry);
+            const guest::BindingTraits traits = chain ? chain->GetTraits() : guest::BindingTraits{};
+            assembler.jmp(imm(callStubs[execute::StubTable::GetCallIndex(traits)]));
         }
         code.reset_error_handler();
         if (errors.Failed)

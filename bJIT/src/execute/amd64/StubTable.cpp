@@ -201,9 +201,13 @@ namespace bjit::execute
         // leaves them as it finds them, as BLACK's own does at a host boundary, where the
         // x87 holds no value, or is left in MMX's state by Direct3D's push-buffer calls.
         Label leave = a.new_label();
-        const auto runHost = [&](HostRunner runner, bool anywhere, Label resume)
+        // A call keeps of the guest's state what its traits say, see guest::BindingTraits;
+        // a hook all of it.
+        const auto runHost = [&](HostRunner runner, bool anywhere, guest::BindingTraits traits, Label resume)
         {
             StoreRegisters(a);
+            // Stored whether or not they are put back: a guest call from the host function
+            // enters with them, the direction flag above all.
             a.pushfq();
             a.pop(x86::rax);
             a.mov(GetField(offsetof(ThreadContext, EFLAGS), 4), x86::eax);
@@ -216,10 +220,11 @@ namespace bjit::execute
             a.mov(GetField(offsetof(ThreadContext, ReturnStack), 8), x86::rsp);
             a.and_(x86::rsp, -16);
             a.cld();
-            for (std::uint32_t i = 0; i < 8; i++)
+            for (std::uint32_t i = 0; i < 8 && traits.KeepXMM; i++)
             {
                 a.movups(GetField(offsetof(ThreadContext, XMM) + i * 16, 16), x86::xmm(i));
             }
+            // Stored either way, for a guest call from the host function to enter with.
             a.stmxcsr(GetField(offsetof(ThreadContext, MXCSR), 4));
             a.fnstcw(GetField(offsetof(ThreadContext, FPUControl), 2));
             const bool keepStashes = anywhere && !amd64::AreUpperXMMPreserved();
@@ -231,11 +236,33 @@ namespace bjit::execute
                     a.movaps(x86::ptr(x86::rsp, static_cast<std::int32_t>(i * 16)), x86::xmm(FirstUpperXMM + i));
                 }
             }
-            a.ldmxcsr(GetField(offsetof(ThreadContext, HostMXCSR), 4));
-            a.fldcw(GetField(offsetof(ThreadContext, HostFPUControl), 2));
+            if (traits.UseHostControl)
+            {
+                a.ldmxcsr(GetField(offsetof(ThreadContext, HostMXCSR), 4));
+                a.fldcw(GetField(offsetof(ThreadContext, HostFPUControl), 2));
+            }
+            else
+            {
+                // Host code runs with the guest's control words, which a guest call from it
+                // would take for the host's as it enters, and give back as it exits: the
+                // host's are set aside meanwhile, and the guest's are current after.
+                a.sub(x86::rsp, 16);
+                a.mov(x86::eax, GetField(offsetof(ThreadContext, HostMXCSR), 4));
+                a.mov(x86::dword_ptr(x86::rsp), x86::eax);
+                a.movzx(x86::eax, GetField(offsetof(ThreadContext, HostFPUControl), 2));
+                a.mov(x86::dword_ptr(x86::rsp, 4), x86::eax);
+            }
             a.mov(amd64::GetHostArgument(0), Context);
             a.mov(x86::rax, reinterpret_cast<std::uint64_t>(runner));
             amd64::CallHost(a, x86::rax);
+            if (!traits.UseHostControl)
+            {
+                a.mov(x86::ecx, x86::dword_ptr(x86::rsp));
+                a.mov(GetField(offsetof(ThreadContext, HostMXCSR), 4), x86::ecx);
+                a.mov(x86::ecx, x86::dword_ptr(x86::rsp, 4));
+                a.mov(GetField(offsetof(ThreadContext, HostFPUControl), 2), x86::cx);
+                a.add(x86::rsp, 16);
+            }
             if (keepStashes)
             {
                 for (std::uint32_t i = 0; i < 8; i++)
@@ -245,17 +272,23 @@ namespace bjit::execute
             }
             a.test(x86::eax, x86::eax);
             a.jnz(leave);
-            a.ldmxcsr(GetField(offsetof(ThreadContext, MXCSR), 4));
-            a.fldcw(GetField(offsetof(ThreadContext, FPUControl), 2));
-            for (std::uint32_t i = 0; i < 8; i++)
+            if (traits.UseHostControl)
+            {
+                a.ldmxcsr(GetField(offsetof(ThreadContext, MXCSR), 4));
+                a.fldcw(GetField(offsetof(ThreadContext, FPUControl), 2));
+            }
+            for (std::uint32_t i = 0; i < 8 && traits.KeepXMM; i++)
             {
                 a.movups(x86::xmm(i), GetField(offsetof(ThreadContext, XMM) + i * 16, 16));
             }
             a.mov(x86::rsp, GetField(offsetof(ThreadContext, ReturnStack), 8));
             // The host code may have changed what translated code marks its writes with.
             a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(guest::WriteMarks::Marks.Pages));
-            a.push(GetField(offsetof(ThreadContext, EFLAGS), 8));
-            a.popfq();
+            if (traits.KeepFlags)
+            {
+                a.push(GetField(offsetof(ThreadContext, EFLAGS), 8));
+                a.popfq();
+            }
             // From here on, MOV, LEA, RET and JMP leave the flags as loaded.
             LoadRegisters(a, guestBase);
             a.jmp(resume);
@@ -264,19 +297,24 @@ namespace bjit::execute
         Label hook = a.new_label();
         Label hookResume = a.new_label();
         a.bind(hook);
-        runHost(runHooks, true, hookResume);
+        runHost(runHooks, true, guest::BindingTraits{}, hookResume);
         a.bind(hookResume);
         a.jmp(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(ThreadContext, HookResume))));
 
         // Back to the return frame at RSP, with the EIP the host functions left in R14D, as
         // the guest's return goes.
-        Label call = a.new_label();
-        Label callResume = a.new_label();
-        a.bind(call);
-        runHost(callHost, false, callResume);
-        a.bind(callResume);
-        a.mov(x86::r14d, GetField(offsetof(ThreadContext, EIP), 4));
-        a.ret();
+        // One for each of the traits a call may have, see GetCallAddress.
+        std::array<Label, CallStubCount> callLabels;
+        for (std::uint32_t index = 0; index < CallStubCount; index++)
+        {
+            callLabels[index] = a.new_label();
+            Label callResume = a.new_label();
+            a.bind(callLabels[index]);
+            runHost(callHost, false, GetCallTraits(index), callResume);
+            a.bind(callResume);
+            a.mov(x86::r14d, GetField(offsetof(ThreadContext, EIP), 4));
+            a.ret();
+        }
 
         // The guest's state is in the context, with EIP where it goes on.
         a.bind(leave);
@@ -298,7 +336,10 @@ namespace bjit::execute
         stubs.miss = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(miss);
         stubs.sentinel = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(sentinel);
         stubs.hook = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(hook);
-        stubs.call = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(call);
+        for (std::uint32_t index = 0; index < CallStubCount; index++)
+        {
+            stubs.calls[index] = static_cast<std::uint8_t*>(base) + code.label_offset_from_base(callLabels[index]);
+        }
         stubs.codeEnd = static_cast<std::uint8_t*>(base) + code.code_size();
         return stubs;
     }
@@ -316,8 +357,8 @@ namespace bjit::execute
             part("bjit_exit", exit, miss),
             part("bjit_indirect_miss", miss, sentinel),
             part("bjit_sentinel", sentinel, hook),
-            part("bjit_hook_stub", hook, call),
-            part("bjit_call_stub", call, codeEnd),
+            part("bjit_hook_stub", hook, calls[0]),
+            part("bjit_call_stubs", calls[0], codeEnd),
         };
     }
 }

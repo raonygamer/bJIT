@@ -190,7 +190,7 @@ namespace bjit::guest
         }
         Faults.emplace(std::move(*faults));
         Links.SetMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->GetMissAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->GetExitAddress(), Stubs->GetHookAddress(), Stubs->GetCallAddress(), guest::Arena::IsBased());
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->GetExitAddress(), Stubs->GetHookAddress(), Stubs->GetCallAddresses(), guest::Arena::IsBased());
         if (Cache.IsDescribing())
         {
             DescribeCode();
@@ -326,9 +326,9 @@ namespace bjit::guest
         return state->Threads.Wait();
     }
 
-    void Machine::BindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    void Machine::BindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, BindingTraits traits)
     {
-        state->Bindings.Bind(address, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        state->Bindings.Bind(address, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
         // Translated code that reaches the address must now come to the dispatcher.
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
         state->Links.Forget(removed);
@@ -350,7 +350,7 @@ namespace bjit::guest
         return {};
     }
 
-    Result<void> Machine::BindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    Result<void> Machine::BindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount, BindingTraits traits)
     {
         if (auto valid = CheckOrdinal(ordinal); !valid)
         {
@@ -361,7 +361,7 @@ namespace bjit::guest
         {
             static_cast<void>(state->SetThunks(ordinal, KernelThunkBase | ordinal));
         }
-        BindFunction(KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
+        BindFunction(KernelThunkBase | ordinal, std::move(function), convention, argumentCount, traits);
         return {};
     }
 
