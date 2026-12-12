@@ -36,9 +36,34 @@ Name a class for its role. A class that owns or manages things of a kind is name
 
 Name C++ files after the principal type or responsibility using PascalCase and the extensions `.hpp` and `.cpp`. For example, a code cache belongs in `bJIT/src/cache/CodeCache.hpp` and `CodeCache.cpp`. Put declarations in the header and implementation in the source.
 
-Code written once for each architecture or platform goes in a subfolder named for it, under the feature's folder, with the same file names in each, never in a suffix: `bJIT/src/translate/aarch64/Translator.cpp`, not `TranslatorA64.cpp`. Architectures are named `i386` (the guest's), `amd64`, `aarch64` and `aarch32`; platforms `posix` and `windows`.
+Code written once for each architecture or platform goes in a subfolder named for it, under the feature's folder, with the same file names in each, never in a suffix: `bJIT/src/execute/posix/FaultHandler.cpp`, not `FaultHandlerPosix.cpp`. Architectures are named `i386` (the guest's), `amd64`, `aarch64` and `aarch32`; platforms `posix` and `windows`.
 
 Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers, unless exposing them is useful and makes the API more flexible, as translation rules, which decode and emit with them, need. bJIT then links them publicly, as the shared libraries it ships beside itself, so that its embedders and their libraries use the same copy.
+
+## Documentation comments
+
+Document code with Doxygen comments. Every namespace, class, struct, enum and its values, function, type alias, constant and data member declared in a header has one, public or internal; so do declarations in a source file that other code in it relies on, such as an anonymous namespace's helpers. Plain `//` comments are for implementation notes inside function bodies, and for nothing that documents a declaration.
+
+- Write them as `///` line comments directly above the declaration. A data member or enum value may take a trailing `///<` on its own line instead, where the comment is short.
+- The first sentence is the summary: what the thing is or does, ending with a period. It is used as the brief description, so do not write `@brief`. Further paragraphs follow after a `///` line of their own.
+- Name every parameter with `@param name` and what it is, every template parameter with `@tparam`, and the result with `@return`, unless the function returns nothing. Say which values make it fail and how, with `@return` or a paragraph of its own.
+- Use `@note` for what a caller must not miss, such as threading or lifetime requirements, `@see` to point at related declarations, and `@p name` to refer to a parameter in running text.
+- Record each assumption about BLACK the code relies on, with its evidence, in the comment of the declaration that relies on it, under `@note`.
+- Describe behaviour and contracts: what it does, what it needs, what it guarantees and why. Do not restate the declaration's name or type, and do not narrate the code line by line.
+
+```cpp
+/// Translates one block of guest code into host code with the guest's semantics.
+///
+/// The block ends at the first branch, call or return, or after MaxBlockInstructions.
+///
+/// @param entry The guest address of the block's first instruction.
+/// @return The translated block, or an error where the code at @p entry cannot be
+///         decoded or the code arena is full.
+/// @note Called by the dispatcher only, with translation serialized.
+Result<TranslatedBlock> translateBlock(Address entry);
+```
+
+Code that predates this rule is converted when it is reworked.
 
 ## Memory layouts and addresses
 
@@ -70,7 +95,7 @@ Do not chain the conditional operator (`a ? x : b ? y : z`): clang-format always
 
 ## Logs
 
-Logs are for someone reading a terminal or a log file to find what happened, not prose addressed to a reader. The documentation style of comments does not apply to them.
+Logs are for someone reading a terminal or a log file to find what happened, not prose addressed to a reader. The [documentation comment](#documentation-comments) style does not apply to them.
 
 - Start with the subsystem as a lowercase tag, `vulkan:` or `[bKRNL file]`, then the event or state in as few words as carry it: `vulkan: HDR10 available`, not `vulkan: the window can show HDR10`.
 - Name things by their technical names, not by descriptions of them: `guest mapped at native addresses`, not `guest memory: at its own addresses`.
