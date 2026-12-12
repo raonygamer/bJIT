@@ -77,7 +77,7 @@ Dependencies are git submodules under `vendor/`, pinned to a release tag where u
 
 ## Building
 
-Compile with 80% of the machine's processor cores, rounded down and at least one, so that the rest of the machine stays responsive: for example `cmake --build <build directory> -j $(( $(nproc) * 4 / 5 ))`.
+Compile with every processor core: for example `cmake --build <build directory> -j $(nproc)`.
 
 ## Formatting
 
