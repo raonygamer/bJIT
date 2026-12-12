@@ -18,6 +18,10 @@
 #include <thread>
 #include <vector>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
 
@@ -316,6 +320,36 @@ namespace bjit::tests
             BJIT_CHECK(eaxOf(run(recompiler)) == 22);
             BJIT_CHECK(status == guest::CallStatus::Returned);
         });
+
+#if defined(__x86_64__) || defined(_M_X64)
+        const TestCase s_LeanFunctionHook("A function hook that keeps nothing runs with the guest's control words, and its original", []
+        {
+            constexpr std::uint8_t main[] = {
+                0x68, 0x80, 0x9F, 0x00, 0x00,       // push 0x9f80: flush to zero
+                0x0F, 0xAE, 0x14, 0x24,             // ldmxcsr [esp]
+                0x59,                               // pop ecx
+                0x6A, 0x06,                         // push 6
+                0x6A, 0x05,                         // push 5
+                0xE8, 0x2D, 0x00, 0x00, 0x00,       // call add
+                0x83, 0xC4, 0x08,                   // add esp, 8
+                0xC3,                               // ret
+            };
+            guest::Machine recompiler = loadCode(main, s_Add);
+            std::optional<std::uint32_t> control;
+            std::optional<guest::CallStatus> status;
+            constexpr guest::BindingTraits none{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            recompiler.GetHookManager().HookFunction(s_FunctionAddress, [&](guest::CallFrame& frame)
+            {
+                control = _mm_getcsr();
+                const guest::CallResult result = frame.CallOriginal();
+                status = result.Status;
+                frame.SetResult(result.EAX * 2);
+            }, guest::CallingConvention::Cdecl, 2, none);
+            BJIT_CHECK(eaxOf(run(recompiler)) == 22);
+            BJIT_CHECK(status == guest::CallStatus::Returned);
+            BJIT_CHECK(control == 0x9F80u);
+        });
+#endif
 
         const TestCase s_Chain("Function hooks chain, each calling the one before it", []
         {

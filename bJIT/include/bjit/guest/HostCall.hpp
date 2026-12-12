@@ -26,7 +26,7 @@ namespace bjit::guest
     /// guest's calling convention lets a callee do. A function that does without each costs
     /// about 30% less a call; the x87's registers are never kept, see
     /// <bjit/guest/FloatingState.hpp>. The call keeps what the most demanding host function
-    /// at the address needs, and function hooks need all of it.
+    /// at the address needs; function hooks keep all of it unless they say otherwise.
     struct BindingTraits
     {
         /// Whether the guest's XMM0 to XMM7 are as before the call: stored before host code

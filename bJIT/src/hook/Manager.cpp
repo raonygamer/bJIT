@@ -46,10 +46,10 @@ namespace bjit::hook
         return id;
     }
 
-    ID Manager::HookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount)
+    ID Manager::HookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount, guest::BindingTraits traits)
     {
         const ID id = NextID(parts);
-        parts.Bindings.Hook(address, id, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = {} });
+        parts.Bindings.Hook(address, id, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount, .Traits = traits });
         Retranslate(parts, address, "function hooked");
         return id;
     }

@@ -181,8 +181,12 @@ namespace bjit::hook
         ///        guest::Machine::BindFunction.
         /// @param argumentCount How many 32-bit stack and register arguments it takes, as for
         ///        guest::Machine::BindFunction.
+        /// @param traits What its calls keep of the guest's state, as for
+        ///        guest::Machine::BindFunction: all of it unless the hook says otherwise. One
+        ///        that keeps no XMM registers runs the original with those of the last
+        ///        crossing, not its caller's: only for a function that takes none as input.
         /// @return The hook's ID.
-        BJIT_API ID HookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API ID HookFunction(guest::Address address, guest::HostFunction function, guest::CallingConvention convention, std::uint32_t argumentCount, guest::BindingTraits traits = {});
 
         /// Calls a host function once a guest function has returned, with the frame of its
         /// call: the result in EAX and EDX, which it may change, and the arguments in place.
