@@ -9,5 +9,6 @@ namespace bjit::magnum
     /// @param t1Changes The instructions Magnum T1 changed.
     /// @param stashedStores The stack stores Magnum T2 also kept in a register.
     /// @param rebuiltLoads The stack loads Magnum T2 built from those registers.
-    void CountRewrites(std::uint64_t t1Changes, std::uint64_t stashedStores, std::uint64_t rebuiltLoads) noexcept;
+    /// @param mergedStackMoves The moves of ESP Magnum T2 merged into others.
+    void CountRewrites(std::uint64_t t1Changes, std::uint64_t stashedStores, std::uint64_t rebuiltLoads, std::uint64_t mergedStackMoves) noexcept;
 }

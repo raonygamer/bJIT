@@ -256,6 +256,13 @@ namespace bjit::translate
                 currentWritePlan = marks;
                 currentFlagsLiveAfter = flagsLiveAfter;
 
+                // Magnum T2: pushes, pops and direct calls in a row move ESP once, at the end.
+                deferStack = mergeStackMoves && IsStackMoveOnly(instruction, operands);
+                if (!deferStack)
+                {
+                    FlushStack();
+                }
+
                 // Guests run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
                 if (instruction.mnemonic == ZYDIS_MNEMONIC_WBINVD)
@@ -324,6 +331,43 @@ namespace bjit::translate
             std::uint32_t GetRebuiltLoads() const noexcept
             {
                 return rebuiltLoads;
+            }
+
+            /// @return How many moves of ESP the translation merged into others.
+            std::uint32_t GetMergedStackMoves() const noexcept
+            {
+                return mergedStackMoves;
+            }
+
+            /// Chooses whether Magnum T2 merges the moves of ESP of pushes, pops and direct
+            /// calls in a row into one, see IsStackMoveOnly.
+            ///
+            /// @param merge Whether it does: off by default.
+            void SetStackMerging(bool merge) noexcept
+            {
+                mergeStackMoves = merge;
+            }
+
+            /// Moves ESP by what the instructions translated since it last moved left it to
+            /// move, so that R9 is ESP again. Done before anything that reads R9 as ESP: any
+            /// instruction but those IsStackMoveOnly takes, hooks, watches, rules, and the
+            /// block's end. Moves of ESP after it are done at once, until the next instruction
+            /// IsStackMoveOnly takes.
+            void FlushStack()
+            {
+                deferStack = false;
+                if (pendingStackMoves == 0)
+                {
+                    return;
+                }
+                if (pendingStack != 0)
+                {
+                    assembler.lea(based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, pendingStack));
+                    pendingStackMoves--;
+                }
+                mergedStackMoves += pendingStackMoves;
+                pendingStack = 0;
+                pendingStackMoves = 0;
             }
 
             /// @return What the translation is emitted with, for translation rules: see
@@ -618,6 +662,7 @@ namespace bjit::translate
             /// @return EndBlock.
             Outcome Unsupported()
             {
+                FlushStack();
                 Stop(guest::StopReason::UnsupportedInstruction, currentAddress);
                 return Outcome::EndBlock;
             }
@@ -794,6 +839,31 @@ namespace bjit::translate
                 return true;
             }
 
+            /// Tells the instructions whose only use of ESP is to move it and address their own
+            /// stack slots, through MoveStack and GetStackSlot: those Magnum T2 merges the
+            /// moves of. A 32-bit PUSH of a register other than ESP or of an immediate, a
+            /// 32-bit POP into a register other than ESP, and a CALL to a direct target.
+            ///
+            /// @param instruction The decoded instruction.
+            /// @param operands Its decoded operands.
+            /// @return Whether it is one of them.
+            static bool IsStackMoveOnly(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands)
+            {
+                const ZydisDecodedOperand& operand = operands[0];
+                const bool otherRegister = operand.type == ZYDIS_OPERAND_TYPE_REGISTER && IsGPR32(operand.reg.value) && operand.reg.value != ZYDIS_REGISTER_ESP;
+                switch (instruction.mnemonic)
+                {
+                case ZYDIS_MNEMONIC_PUSH:
+                    return instruction.operand_width == 32 && (otherRegister || operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE);
+                case ZYDIS_MNEMONIC_POP:
+                    return instruction.operand_width == 32 && otherRegister;
+                case ZYDIS_MNEMONIC_CALL:
+                    return instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_FAR && operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+                default:
+                    return false;
+                }
+            }
+
             /// The stack pointer as translated code addresses the guest's stack with it: ESP,
             /// zero-extended, or with based addressing, ESP plus the base. Stack addresses
             /// never wrap around 4 GB.
@@ -808,7 +878,7 @@ namespace bjit::translate
             /// @return The 4-byte stack slot at ESP plus @p displacement.
             x86::Mem GetStackSlot(std::int32_t displacement) const
             {
-                return x86::dword_ptr(GetStackPointer(), displacement);
+                return x86::dword_ptr(GetStackPointer(), pendingStack + displacement);
             }
 
             /// Moves ESP; LEA keeps the guest's flags intact.
@@ -816,7 +886,14 @@ namespace bjit::translate
             /// @param delta How many bytes to add to it.
             void MoveStack(std::int32_t delta)
             {
-                assembler.lea(based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, delta));
+                // Deferred while the stack moves are being merged, or else done with those
+                // deferred before it.
+                pendingStack += delta;
+                pendingStackMoves++;
+                if (!deferStack)
+                {
+                    FlushStack();
+                }
             }
 
             /// Sets ESP to a guest address.
@@ -824,6 +901,10 @@ namespace bjit::translate
             /// @param value The 32-bit register that holds it.
             void SetStack(x86::Gp value)
             {
+                // ESP is set whole: what was deferred no longer applies.
+                mergedStackMoves += pendingStackMoves;
+                pendingStack = 0;
+                pendingStackMoves = 0;
                 if (based)
                 {
                     assembler.lea(x86::r9, x86::ptr(x86::r12, value.r64()));
@@ -1139,6 +1220,7 @@ namespace bjit::translate
                 }
                 MoveStack(-4);
                 assembler.mov(GetStackSlot(0), nextAddress);
+                FlushStack();
                 CallPushed(target, nextAddress, currentFlagsLiveAfter);
                 return Outcome::Continue;
             }
@@ -2007,6 +2089,15 @@ namespace bjit::translate
             std::array<bool, StackForwarding::StashRegisters> stashed{};
             std::uint32_t stashedStores = 0; ///< How many stores were stashed.
             std::uint32_t rebuiltLoads = 0;  ///< How many loads were rebuilt.
+            /// Whether Magnum T2 merges moves of ESP, see SetStackMerging.
+            bool mergeStackMoves = false;
+            /// Whether the instruction being translated defers its moves of ESP.
+            bool deferStack = false;
+            /// How far ESP is from R9: the moves deferred, which FlushStack does.
+            std::int32_t pendingStack = 0;
+            /// How many moves of ESP were deferred since it last moved.
+            std::uint32_t pendingStackMoves = 0;
+            std::uint32_t mergedStackMoves = 0; ///< How many moves of ESP were merged.
         };
 
         /// What a rule translates with: the block's builder, at the instructions it took.
@@ -2251,7 +2342,7 @@ namespace bjit::translate
 
     Result<std::optional<Assembled>> Translator::AssembleCall(guest::Address entry, const Options& options) const
     {
-        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = false }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = true, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = false }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = true, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .MergedStackMoves = 0, .Decoded = {}, .BeforeT1 = {} };
         CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -2352,7 +2443,7 @@ namespace bjit::translate
         }
         const std::vector<WritePlan> marks = WritePlan::Plan(decoded);
 
-        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = options.Bypass }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = false, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = options.Bypass }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = false, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .MergedStackMoves = 0, .Decoded = {}, .BeforeT1 = {} };
         CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -2361,6 +2452,7 @@ namespace bjit::translate
         x86::Assembler assembler(&code);
         Block& block = assembled.Translation;
         BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors);
+        builder.SetStackMerging(options.Optimize);
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, AreFlagsLiveAtEntry(decoded));
         if (!check)
         {
@@ -2398,8 +2490,14 @@ namespace bjit::translate
         {
             const translate::DecodedInstruction& instruction = decoded[index];
             const std::optional<guest::Address> hookedNext = instruction.Hooked ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
+            const bool ruled = ruling != rulings.end() && ruling->Index == index;
+            if (hookedNext || instruction.Watched || ruled)
+            {
+                // Hooks and watches see ESP, and rules address it, in R9.
+                builder.FlushStack();
+            }
             begin(instruction.Address, instruction.Watched, hookedNext);
-            if (ruling != rulings.end() && ruling->Index == index)
+            if (ruled)
             {
                 // The rule's translation, or else its instructions as they are.
                 const translate::BlockRuleContext context(decoded, index, based, *this);
@@ -2419,6 +2517,7 @@ namespace bjit::translate
         }
         if (!ended)
         {
+            builder.FlushStack();
             if (end.Undecodable)
             {
                 begin(end.Address, watches.Contains(end.Address), std::nullopt);
@@ -2439,6 +2538,7 @@ namespace bjit::translate
         assembled.T1 = std::move(t1);
         assembled.StashedStores = builder.GetStashedStores();
         assembled.RebuiltLoads = builder.GetRebuiltLoads();
+        assembled.MergedStackMoves = builder.GetMergedStackMoves();
         if (activeDump.load(std::memory_order_relaxed))
         {
             assembled.Decoded = decoded;
@@ -2470,6 +2570,7 @@ namespace bjit::translate
         const magnum::T1Result& t1 = assembled.T1;
         const std::uint64_t stashed = assembled.StashedStores;
         const std::uint64_t rebuilt = assembled.RebuiltLoads;
+        const std::uint64_t merged = assembled.MergedStackMoves;
         log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
         if (t1.Changes != 0 && log.enabled(LogCategory::Optimization))
         {
@@ -2480,11 +2581,11 @@ namespace bjit::translate
             }
             log.print(LogCategory::Optimization, "Magnum T1 0x{:08X}: {} instructions changed in {} rounds ({})", entry, t1.Changes, t1.Rounds, passes);
         }
-        if (stashed != 0 || rebuilt != 0)
+        if (stashed != 0 || rebuilt != 0 || merged != 0)
         {
-            log.print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
+            log.print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}, stack moves merged {}", entry, stashed, rebuilt, merged);
         }
-        magnum::CountRewrites(t1.Changes, stashed, rebuilt);
+        magnum::CountRewrites(t1.Changes, stashed, rebuilt, merged);
         if (!assembled.Decoded.empty())
         {
             DumpBlock(block, assembled.Decoded, assembled.BeforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size());

@@ -45,6 +45,9 @@ namespace bjit::magnum
         std::uint64_t StashedStores = 0;
         /// Stack loads Magnum T2 built from those registers.
         std::uint64_t RebuiltLoads = 0;
+        /// Moves of ESP Magnum T2 merged into others: pushes, pops and direct calls in a row
+        /// move it once.
+        std::uint64_t MergedStackMoves = 0;
     };
 
     /// @return The rewrites counted so far, for the whole process.

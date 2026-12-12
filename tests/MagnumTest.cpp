@@ -105,6 +105,71 @@ namespace bjit::tests
             0x0F, 0x28, 0x44, 0x24, 0x10,                   // movaps xmm0, [esp+0x10]
         };
 
+        // Pushes, a direct call and pops in a row, whose moves of ESP Magnum T2 merges. The
+        // callee reads its arguments; EBP ends as how far ESP is from where it began.
+        constexpr std::uint8_t s_StackRun[] = {
+            0x89, 0xE5,                   // mov ebp, esp
+            0xB8, 0x33, 0x33, 0x33, 0x33, // mov eax, 0x33333333
+            0xBB, 0x44, 0x44, 0x44, 0x44, // mov ebx, 0x44444444
+            0x68, 0x11, 0x11, 0x11, 0x11, // push 0x11111111
+            0x68, 0x22, 0x22, 0x22, 0x22, // push 0x22222222
+            0x50,                         // push eax
+            0x53,                         // push ebx
+            0xE8, 0x07, 0x00, 0x00, 0x00, // call callee
+            0x5A,                         // pop edx
+            0x5E,                         // pop esi
+            0x5F,                         // pop edi
+            0x5B,                         // pop ebx
+            0x29, 0xE5,                   // sub ebp, esp
+            0xC3,                         // ret
+            0x8B, 0x44, 0x24, 0x04,       // callee: mov eax, [esp+4]
+            0x8B, 0x4C, 0x24, 0x10,       //         mov ecx, [esp+0x10]
+            0xC3,                         //         ret
+        };
+        constexpr guest::Address s_StackRunPushEAX = SyntheticXBE::TextAddress + 22;
+
+        // Runs s_StackRun optimized, with an instruction watched where given, checks how many
+        // moves of ESP were merged, and checks the registers it ends with.
+        void runStackRun(std::optional<guest::Address> watched, std::uint64_t mergedStackMoves)
+        {
+            const magnum::Mode mode = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
+            const magnum::Statistics before = magnum::GetStatistics();
+            std::optional<guest::StopInfo> stop;
+            {
+                guest::Machine recompiler;
+                const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(s_StackRun)).value());
+                BJIT_CHECK(loaded);
+                if (watched)
+                {
+                    recompiler.WatchInstruction(*watched, [](guest::Address, void*)
+                    {
+                    });
+                }
+                if (loaded)
+                {
+                    auto result = recompiler.Run();
+                    BJIT_CHECK(result);
+                    if (result)
+                    {
+                        stop = *result;
+                    }
+                }
+            }
+            const magnum::Statistics after = magnum::GetStatistics();
+            magnum::SetMode(mode);
+            BJIT_CHECK(after.MergedStackMoves - before.MergedStackMoves == mergedStackMoves);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            if (!stop)
+            {
+                return;
+            }
+            const guest::RegisterState& registers = stop->Registers;
+            BJIT_CHECK(registers.EAX == 0x44444444 && registers.ECX == 0x11111111);
+            BJIT_CHECK(registers.EDX == 0x44444444 && registers.ESI == 0x33333333 && registers.EDI == 0x22222222 && registers.EBX == 0x11111111);
+            BJIT_CHECK(registers.EBP == 0);
+        }
+
         struct Lanes
         {
             std::uint32_t EAX;
@@ -217,6 +282,21 @@ namespace bjit::tests
         {
             const std::optional<Lanes> lanes = run(s_Lanes, 0, s_LanesLoad);
             BJIT_CHECK(lanes && lanes->EAX == 0x11111111 && lanes->EDX == 0x44444444);
+        });
+
+        const TestCase s_MergesStackMoves("Magnum moves ESP once for pushes, a call and pops in a row", []
+        {
+            // Four pushes and the call's move into one, and four pops into one. The first
+            // return comes back through the dispatcher, which translates the pops again as a
+            // block of their own: three more.
+            runStackRun(std::nullopt, 10);
+        });
+
+        const TestCase s_SplitsWatchedStackRuns("Magnum moves ESP before a watched push", []
+        {
+            // The watch sees ESP where the guest has it: two pushes, then two and the call, and
+            // the pops as without the watch.
+            runStackRun(s_StackRunPushEAX, 9);
         });
     }
 }

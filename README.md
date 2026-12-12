@@ -123,7 +123,7 @@ Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the h
 It works in two stages, each named in the log:
 
 - **Magnum T1** rewrites a block's i386 into i386 that does the same faster, before anything is lowered to the host. It runs its passes again and again until none changes anything. It leaves alone what hooks, watches, translation rules and the block's exit depend on, and it keeps every store. The guest's compiled code leaves little to gain at this level, so T1 runs no pass yet: a pass joins once it is measured to pay for itself.
-- **Magnum T2** works on the i386 that T1 left, and plans how the backend lowers it for the host. Its rewrite repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them.
+- **Magnum T2** works on the i386 that T1 left, and plans how the backend lowers it for the host. It has two rewrites. The first repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them. The second merges the moves of the guest's stack pointer. The guest's ESP lives in a host register, so each push or pop is a store or load plus a move of that register. Pushes, pops and direct calls in a row store and load where ESP will be and move it once, before anything else sees it, hooks and watches included.
 
 | Mode | Behaviour |
 | --- | --- |

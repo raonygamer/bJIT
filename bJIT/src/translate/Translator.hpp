@@ -69,6 +69,7 @@ namespace bjit::translate
         magnum::T1Result T1;                      ///< What Magnum T1 changed.
         std::uint64_t StashedStores = 0;          ///< The stores Magnum T2 stashed.
         std::uint64_t RebuiltLoads = 0;           ///< The loads Magnum T2 rebuilt.
+        std::uint64_t MergedStackMoves = 0;       ///< The moves of ESP Magnum T2 merged.
         /// Its guest instructions after Magnum T1: kept only while translations are dumped.
         std::vector<DecodedInstruction> Decoded;
         /// Its guest instructions before Magnum T1, where T1 changed them: kept only while
