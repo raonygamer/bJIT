@@ -17,7 +17,7 @@
 
 namespace bjit
 {
-    // Identifies a hook, to remove it with Recompiler::unhook. Never zero, and not reused.
+    // Identifies a hook, to remove it with guest::Machine::unhook. Never zero, and not reused.
     enum class HookID : std::uint64_t
     {
     };
@@ -125,7 +125,7 @@ namespace bjit
     // takes effect for translations made from then on, and drops those made before, so
     // that threads see it at their next entry; a thread already in a block runs it out.
     // Thread-safe; hooks may be added and removed while the guest runs, also from hooks.
-    // Owned by the Recompiler: see Recompiler::hookManager.
+    // Owned by the guest::Machine: see guest::Machine::GetHookManager.
     class HookManager
     {
     public:
@@ -135,7 +135,7 @@ namespace bjit
 
         // Calls function instead of the guest function at address. The function may run what
         // it replaces with CallFrame::callOriginal: the hook added before it at address, or
-        // the guest's code. argumentCount and convention are as Recompiler::bindFunction's.
+        // the guest's code. argumentCount and convention are as guest::Machine::BindFunction's.
         BJIT_API HookID hookFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
 
         // Calls after once the guest function at address has returned, with the frame of its
@@ -161,7 +161,7 @@ namespace bjit
         BJIT_API std::vector<HookID> instructionHooksAt(guest::Address address) const;
         BJIT_API std::vector<HookID> functionHooksAt(guest::Address address) const;
 
-        // For the Recompiler.
+        // For the guest::Machine.
         struct Parts;
 
         explicit HookManager(Parts& parts) noexcept :

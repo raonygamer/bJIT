@@ -31,7 +31,7 @@ namespace bjit
     }
 
     // Whether this build of bJIT has its log: without the BJIT_LOGGING build option, which
-    // only debug builds have by default, Recompiler::setLog sends nothing.
+    // only debug builds have by default, guest::Machine::SetLog sends nothing.
     BJIT_API bool logBuilt() noexcept;
 
     // Receives a line at a time, without a line end, on the thread whose work it tells of,

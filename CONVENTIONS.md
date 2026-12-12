@@ -38,7 +38,7 @@ Name C++ files after the principal type or responsibility using PascalCase and t
 
 Code written once for each architecture or platform goes in a subfolder named for it, under the feature's folder, with the same file names in each, never in a suffix: `bJIT/src/execute/posix/FaultHandler.cpp`, not `FaultHandlerPosix.cpp`. Architectures are named `i386` (the guest's), `amd64`, `aarch64` and `aarch32`; platforms `posix` and `windows`.
 
-Publish library headers under `<bjit/*.hpp>`, for example `<bjit/Recompiler.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers, unless exposing them is useful and makes the API more flexible, as translation rules, which decode and emit with them, need. bJIT then links them publicly, as the shared libraries it ships beside itself, so that its embedders and their libraries use the same copy.
+Publish library headers under `<bjit/*.hpp>`, for example `<bjit/guest/Machine.hpp>`. Decorate exported symbols with `BJIT_API`. Keep Zydis and AsmJit types out of public headers, unless exposing them is useful and makes the API more flexible, as translation rules, which decode and emit with them, need. bJIT then links them publicly, as the shared libraries it ships beside itself, so that its embedders and their libraries use the same copy.
 
 ## Documentation comments
 
@@ -110,9 +110,9 @@ When an agent or session message refers to a file, folder or line, write it as a
 
 | Reference | Form |
 | --- | --- |
-| File | `[Recompiler.hpp](bJIT/include/bjit/Recompiler.hpp)` |
-| Line | `[Recompiler.cpp:20](bJIT/src/Recompiler.cpp#L20)` |
-| Line range | `[Recompiler.cpp:20-27](bJIT/src/Recompiler.cpp#L20-L27)` |
+| File | `[Machine.hpp](bJIT/include/bjit/guest/Machine.hpp)` |
+| Line | `[Machine.cpp:20](bJIT/src/guest/Machine.cpp#L20)` |
+| Line range | `[Machine.cpp:20-27](bJIT/src/guest/Machine.cpp#L20-L27)` |
 | Folder | `[runner/](runner/)` |
 
 Do not use backticks or HTML tags in place of a link. Link documents in the repository to each other the same way, relative to the document. Name a file outside the repository by its complete absolute path.

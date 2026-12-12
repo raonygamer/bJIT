@@ -55,7 +55,7 @@ namespace bjit
     // its target up in BlockLinker's table. A block also ends before a bound address, so
     // that reaching it goes through the dispatcher. A block that counts its entries starts
     // by adding one to its counter, before its first instruction. A watched instruction's
-    // translation starts with a patch point; see Recompiler::watchInstruction. A hooked
+    // translation starts with a patch point; see guest::Machine::WatchInstruction. A hooked
     // instruction's starts by storing its address in EIP, the next one's in HookNext and
     // where it goes on in HookResume, and jumping to the hook stub; see HookManager.
     //

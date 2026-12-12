@@ -2,7 +2,7 @@
 
 #include "support/AddressMap.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <memory>
 #include <mutex>

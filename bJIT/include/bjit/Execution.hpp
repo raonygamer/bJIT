@@ -97,7 +97,7 @@ namespace bjit
         // started, without a start routine. Without it, bJIT lays out a standalone stack and
         // control region.
         std::function<Result<ThreadStart>(ThreadID)> ThreadAttached;
-        // The attached thread exited, or the Recompiler is destroyed.
+        // The attached thread exited, or the guest::Machine is destroyed.
         std::function<void(ThreadID)> ThreadDetached;
     };
 }

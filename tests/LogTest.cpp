@@ -2,7 +2,7 @@
 #include "SyntheticXBE.hpp"
 
 #include <bjit/Magnum.hpp>
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -39,14 +39,14 @@ namespace bjit::tests
             const magnum::Mode mode = magnum::mode();
             magnum::setMode(magnum::Mode::AtTranslation);
             {
-                Recompiler recompiler;
-                BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
-                recompiler.setLog([&](LogCategory category, std::string_view text)
+                guest::Machine recompiler;
+                BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+                recompiler.SetLog([&](LogCategory category, std::string_view text)
                 {
                     std::scoped_lock lock(mutex);
                     lines.push_back({ category, std::string(text) });
                 }, LogCategory::Translation | LogCategory::Optimization);
-                BJIT_CHECK(recompiler.run());
+                BJIT_CHECK(recompiler.Run());
             }
             magnum::setMode(mode);
             const auto has = [&](LogCategory category, std::string_view text)

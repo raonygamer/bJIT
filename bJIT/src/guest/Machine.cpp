@@ -1,0 +1,673 @@
+#include <bjit/guest/Machine.hpp>
+
+#include "execute/BindingTable.hpp"
+#include "execute/Dispatcher.hpp"
+#include "execute/ExecutionStubTable.hpp"
+#include "execute/FaultHandler.hpp"
+#include "execute/StandaloneThread.hpp"
+#include "execute/ThreadTable.hpp"
+#include "guest/Arena.hpp"
+#include "guest/Memory.hpp"
+#include "hook/HookParts.hpp"
+#include "magnum/Optimizer.hpp"
+#include "support/Log.hpp"
+#include "translate/BlockLinker.hpp"
+#include "translate/CodeCache.hpp"
+#include "translate/InstructionHookTable.hpp"
+#include "translate/RuleTable.hpp"
+#include "translate/TranslationDump.hpp"
+#include "translate/Translator.hpp"
+#include "translate/WatchTable.hpp"
+#include "xbe/Image.hpp"
+
+#include <bjit/Magnum.hpp>
+
+#include <Zydis/Zydis.h>
+#include <asmjit/core.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+
+namespace bjit
+{
+    namespace
+    {
+        /// Where the guest's 4 GB end: translated code lives above.
+        constexpr std::uint64_t GuestSpaceEnd = 0x100000000;
+        /// How large the range of translated code is: within a direct branch's reach of
+        /// bJIT's own code around it.
+        constexpr std::uint64_t CodeReach = guest::Arena::CodeReach;
+
+        // The range is strict: BlockLinker links blocks only with rel32 jumps.
+        static_assert(CodeReach < 0x80000000);
+
+        /// Where translated code is placed. It is the host's, so it may live anywhere except
+        /// where the guest expects its own memory: everything below 4 GB is the guest's.
+        /// Within that, it is placed around bJIT's helpers, in a range shorter than a direct
+        /// branch reaches (rel32's 2 GB), so that blocks reach each other and the execution
+        /// stubs with direct branches. In a process that loads bJIT below 4 GB the range is
+        /// kept above it, and calls to the helpers go through absolute addresses.
+        ///
+        /// @return AsmJit's allocator settings for that range.
+        asmjit::JitAllocator::CreateParams GetCodeAllocatorParams() noexcept
+        {
+            const auto anchor = reinterpret_cast<std::uintptr_t>(&GetCodeAllocatorParams);
+            const std::uint64_t half = CodeReach / 2;
+            const std::uint64_t start = anchor > GuestSpaceEnd + half ? anchor - half : GuestSpaceEnd;
+            const std::uint64_t end = start + CodeReach;
+
+            asmjit::JitAllocator::CreateParams params;
+            params.options = asmjit::JitAllocatorOptions::kStrictAddressRange;
+            params.address_range = { static_cast<std::uintptr_t>(start), static_cast<std::uintptr_t>(end) };
+            return params;
+        }
+
+        /// How many kernel ordinals the dispatcher recognizes in unbound thunk values.
+        constexpr std::uint32_t KernelOrdinalCount = 0x200;
+        /// What an unbound kernel thunk holds, ORed with its ordinal.
+        constexpr guest::Address KernelThunkBase = 0x80000000;
+
+        /// Checks that an ordinal is one the dispatcher recognizes.
+        ///
+        /// @param ordinal The ordinal.
+        /// @return Nothing, or InvalidArgument where it is 0 or not below KernelOrdinalCount.
+        Result<void> CheckOrdinal(std::uint32_t ordinal)
+        {
+            if (ordinal == 0 || ordinal >= KernelOrdinalCount)
+            {
+                return fail(ErrorCode::InvalidArgument, std::format("kernel ordinal {} is out of range", ordinal));
+            }
+            return {};
+        }
+    }
+
+    std::string_view GetVersion() noexcept
+    {
+        return BJIT_VERSION;
+    }
+}
+
+namespace bjit::guest
+{
+    /// Everything a Machine owns. Members are destroyed in reverse order: the threads
+    /// first, then what they run with.
+    struct Machine::State
+    {
+        ZydisDecoder Decoder{}; ///< Decodes the guest's i386 code.
+        /// Where AsmJit places translated code; see GetCodeAllocatorParams.
+        asmjit::JitAllocator::CreateParams AllocatorParams = GetCodeAllocatorParams();
+        asmjit::JitRuntime Runtime{ &AllocatorParams }; ///< Holds translated code.
+        std::optional<xbe::Image> Image;                ///< The executable, once loaded.
+        std::mutex SectionMutex;                        ///< Serializes section loads and unloads.
+        guest::Memory Memory;                           ///< The memory the kernel allocates.
+        BindingTable Bindings;                          ///< Host functions bound at guest addresses.
+        WatchTable Watches;                             ///< Watched instructions.
+        InstructionHookTable InstructionHooks;          ///< Hooks on single instructions.
+        RuleTable Rules;                                ///< Translation rules.
+        Log Diagnostics;                                ///< The log.
+        std::optional<ExecutionStubTable> Stubs;        ///< The host code between bJIT and translated code.
+        CodeCache Cache;                                ///< Translated blocks.
+        std::atomic<bool> StopRequested = false;        ///< See IsStopRequested.
+        /// Links blocks' exits to the blocks they reach.
+        BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
+        HookActivity Activity; ///< Which threads are inside hooks.
+        /// What the hook manager changes.
+        HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
+        HookManager Hooks{ HookParts };            ///< See GetHookManager.
+        ZydisFormatter Formatter{};                ///< Formats instructions for Disassemble.
+        TranslationDump Dump;                      ///< Outlives the translator, which tells it of blocks.
+        bool Dumping = false;                      ///< Whether SetTranslationDump was called.
+        std::optional<Translator> BlockTranslator; ///< Translates blocks.
+        std::optional<FaultHandler> Faults;        ///< Turns faults in translated code into stops.
+        /// Retranslates hot blocks; stopped once the guest threads have, which tell it of
+        /// their blocks.
+        std::optional<magnum::Optimizer> Optimizer;
+        std::optional<ExecutionEnvironment> Environment; ///< What guest threads run with.
+        std::mutex EnvironmentMutex;                     ///< Guards making Environment.
+        /// Environment, once made.
+        std::atomic<const ExecutionEnvironment*> ReadyEnvironment = nullptr;
+        /// The thread Run starts; kept after it stops, so that its memory stays
+        /// inspectable.
+        std::optional<StandaloneThread> MainThread;
+        /// The guest's threads.
+        ThreadTable Threads{ StopRequested, [this]
+        {
+            Links.unlinkAll();
+        } };
+
+        /// Creates what guest threads run with, once an executable is loaded. Host threads
+        /// that call guest code may be the first to need it.
+        ///
+        /// @return What they run with, or NotLoaded where no executable is.
+        Result<const ExecutionEnvironment*> GetEnvironment();
+
+        /// Describes the stubs in the code map, and has translations record their spans for
+        /// it. Holds EnvironmentMutex, with the environment made.
+        void DescribeCode();
+
+        /// Sets every kernel thunk table entry that imports an ordinal.
+        ///
+        /// @param ordinal The ordinal.
+        /// @param value What the entries hold from now on.
+        /// @return Nothing, NotLoaded where no executable is, or NotFound where it does not
+        ///         import the ordinal.
+        Result<void> SetThunks(std::uint32_t ordinal, guest::Address value);
+    };
+
+    Result<const ExecutionEnvironment*> Machine::State::GetEnvironment()
+    {
+        // Host threads that call guest code may be the first to need it.
+        if (const ExecutionEnvironment* ready = ReadyEnvironment.load(std::memory_order_acquire))
+        {
+            return ready;
+        }
+        std::scoped_lock lock(EnvironmentMutex);
+        if (Environment)
+        {
+            return &*Environment;
+        }
+        if (!Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        auto stubs = ExecutionStubTable::create(Runtime, guest::GetBase(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        if (!stubs)
+        {
+            return std::unexpected(std::move(stubs.error()));
+        }
+        Stubs.emplace(*stubs);
+        auto faults = FaultHandler::install(Cache, Stubs->exitAddress());
+        if (!faults)
+        {
+            return std::unexpected(std::move(faults.error()));
+        }
+        Faults.emplace(std::move(*faults));
+        Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), guest::Arena::IsBased());
+        if (Cache.describing())
+        {
+            DescribeCode();
+        }
+        if (Dumping)
+        {
+            BlockTranslator->dumpTo(Dump);
+        }
+        if (magnum::mode() == magnum::Mode::InBackground)
+        {
+            Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
+        }
+        const ExecutionEnvironment& made = Environment.emplace(ExecutionEnvironment{
+            .BlockTranslator = *BlockTranslator,
+            .Cache = Cache,
+            .Links = Links,
+            .Stubs = *Stubs,
+            .Bindings = Bindings,
+            .Watches = Watches,
+            .InstructionHooks = InstructionHooks,
+            .Diagnostics = Diagnostics,
+            .StopRequested = StopRequested,
+            .Hooks = Activity,
+            .Optimizer = Optimizer ? &*Optimizer : nullptr,
+            .TimeStampEpoch = std::chrono::steady_clock::now(),
+        });
+        ReadyEnvironment.store(&made, std::memory_order_release);
+        return &made;
+    }
+
+    void Machine::State::DescribeCode()
+    {
+        BlockTranslator->recordSpans();
+        for (const ExecutionStubTable::Part& part : Stubs->parts())
+        {
+            if (part.Size != 0)
+            {
+                Cache.describe(part.Name, part.Start, part.Size);
+            }
+        }
+    }
+
+    Result<void> Machine::State::SetThunks(std::uint32_t ordinal, guest::Address value)
+    {
+        if (!Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        bool found = false;
+        for (const xbe::KernelImport& import : Image->GetFile().GetKernelImports())
+        {
+            if (import.Ordinal == ordinal)
+            {
+                std::atomic_ref(*guest::ToPointer<std::uint32_t>(import.Slot)).store(value);
+                guest::WriteMarks::Note(import.Slot, sizeof(std::uint32_t));
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            return fail(ErrorCode::NotFound, std::format("the image does not import kernel ordinal {}", ordinal));
+        }
+        return {};
+    }
+
+    Machine::Machine() :
+        state(std::make_unique<State>())
+    {
+        if (!ZYAN_SUCCESS(ZydisDecoderInit(&state->Decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32)))
+        {
+            throw std::runtime_error("failed to initialize the i386 decoder");
+        }
+        ZydisFormatterInit(&state->Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
+    }
+
+    Machine::~Machine() = default;
+    Machine::Machine(Machine&&) noexcept = default;
+    Machine& Machine::operator=(Machine&&) noexcept = default;
+
+    Result<void> Machine::LoadXBE(const std::filesystem::path& path)
+    {
+        if (state->Image)
+        {
+            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+        }
+        auto image = xbe::File::Open(path);
+        if (!image)
+        {
+            return std::unexpected(std::move(image.error()));
+        }
+        return LoadXBE(std::move(*image));
+    }
+
+    Result<void> Machine::LoadXBE(xbe::File image)
+    {
+        if (state->Image)
+        {
+            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+        }
+        // Identity addressing where the image's range is free, based otherwise.
+        if (auto decided = guest::Arena::Decide(image.GetBaseAddress(), image.GetImageSize()); !decided)
+        {
+            return decided;
+        }
+        auto placed = xbe::Image::Map(std::move(image));
+        if (!placed)
+        {
+            return std::unexpected(std::move(placed.error()));
+        }
+        state->Image.emplace(std::move(*placed));
+        return {};
+    }
+
+    Result<StopInfo> Machine::Run()
+    {
+        auto environment = state->GetEnvironment();
+        if (!environment)
+        {
+            return std::unexpected(std::move(environment.error()));
+        }
+        const xbe::File& image = state->Image->GetFile();
+        state->MainThread.reset();
+        auto thread = StandaloneThread::create(image.GetEntryPoint(), image.GetStackCommit(), image.GetBaseAddress() + image.GetImageSize());
+        if (!thread)
+        {
+            return std::unexpected(std::move(thread.error()));
+        }
+        state->MainThread.emplace(std::move(*thread));
+        if (auto started = state->Threads.start(state->MainThread->start(), **environment); !started)
+        {
+            return std::unexpected(std::move(started.error()));
+        }
+        return state->Threads.wait();
+    }
+
+    void Machine::BindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    {
+        state->Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
+        // Translated code that reaches the address must now come to the dispatcher.
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
+        state->Links.forget(removed);
+        if (!removed.empty())
+        {
+            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: host function bound", removed.size(), address);
+        }
+    }
+
+    Result<void> Machine::UnbindFunction(guest::Address address)
+    {
+        if (!state->Bindings.unbind(address))
+        {
+            return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
+        }
+        // The address's translation calls what was bound there.
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
+        state->Links.forget(removed);
+        return {};
+    }
+
+    Result<void> Machine::BindKernelExport(std::uint32_t ordinal, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    {
+        if (auto valid = CheckOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        // Undo a data binding, so that the thunks lead to the function again.
+        if (state->Image)
+        {
+            static_cast<void>(state->SetThunks(ordinal, KernelThunkBase | ordinal));
+        }
+        BindFunction(KernelThunkBase | ordinal, std::move(function), convention, argumentCount);
+        return {};
+    }
+
+    Result<void> Machine::UnbindKernelExport(std::uint32_t ordinal)
+    {
+        if (auto valid = CheckOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        return UnbindFunction(KernelThunkBase | ordinal);
+    }
+
+    Result<void> Machine::BindKernelData(std::uint32_t ordinal, guest::Address address)
+    {
+        if (auto valid = CheckOrdinal(ordinal); !valid)
+        {
+            return valid;
+        }
+        return state->SetThunks(ordinal, address);
+    }
+
+    Result<void> Machine::SetExecutionCallbacks(ExecutionCallbacks callbacks)
+    {
+        return state->Threads.setCallbacks(std::move(callbacks));
+    }
+
+    Result<ThreadID> Machine::StartThread(const ThreadStart& start)
+    {
+        auto environment = state->GetEnvironment();
+        if (!environment)
+        {
+            return std::unexpected(std::move(environment.error()));
+        }
+        return state->Threads.start(start, **environment);
+    }
+
+    Result<StopInfo> Machine::WaitForStop()
+    {
+        return state->Threads.wait();
+    }
+
+    void Machine::RequestStop()
+    {
+        state->Threads.requestStop();
+    }
+
+    bool Machine::IsStopRequested() const noexcept
+    {
+        return state->StopRequested.load();
+    }
+
+    ThreadID Machine::GetCurrentThread() noexcept
+    {
+        return ThreadTable::current();
+    }
+
+    GuestCallResult Machine::Call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    {
+        if (Dispatcher* const active = Dispatcher::active())
+        {
+            return active->call(function, stack, registers);
+        }
+        auto environment = state->GetEnvironment();
+        if (!environment)
+        {
+            return { GuestCallStatus::Stopped, 0, 0 };
+        }
+        const xbe::File& image = state->Image->GetFile();
+        return state->Threads.callAttached(**environment, image.GetBaseAddress() + image.GetImageSize(), function, stack, registers);
+    }
+
+    Result<guest::Address> Machine::ReserveMemory(guest::Address low, guest::Address high, std::uint32_t size)
+    {
+        return state->Memory.Reserve(low, high, size);
+    }
+
+    Result<guest::Address> Machine::ReserveMemoryAt(guest::Address base, std::uint32_t size)
+    {
+        return state->Memory.ReserveAt(base, size);
+    }
+
+    Result<guest::Address> Machine::ReserveMirroredMemoryAt(guest::Address base, guest::Address mirror, std::uint32_t size)
+    {
+        return state->Memory.ReserveMirroredAt(base, mirror, size);
+    }
+
+    Result<void> Machine::CommitMemory(guest::Address address, std::uint32_t size)
+    {
+        return state->Memory.Commit(address, size);
+    }
+
+    Result<void> Machine::DecommitMemory(guest::Address address, std::uint32_t size)
+    {
+        return state->Memory.Decommit(address, size);
+    }
+
+    Result<void> Machine::ReleaseMemory(guest::Address base)
+    {
+        return state->Memory.Release(base);
+    }
+
+    Result<void> Machine::TrackWrites(guest::Address address, std::uint32_t size)
+    {
+        return state->Memory.TrackWrites(address, size);
+    }
+
+    Result<void> Machine::TakeWrites(guest::Address address, std::uint32_t size, std::vector<guest::AddressRange>& written)
+    {
+        return state->Memory.TakeWrites(address, size, written);
+    }
+
+    void Machine::WatchInstruction(guest::Address address, TranslationListener listener)
+    {
+        state->Watches.watch(address, std::move(listener));
+        // Translations made before have no patch point.
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
+        state->Links.forget(removed);
+        if (!removed.empty())
+        {
+            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
+        }
+    }
+
+    std::vector<void*> Machine::GetPatchPoints(guest::Address address) const
+    {
+        return state->Cache.patchPointsOf(address);
+    }
+
+    HookManager& Machine::GetHookManager() noexcept
+    {
+        return state->Hooks;
+    }
+
+    const HookManager& Machine::GetHookManager() const noexcept
+    {
+        return state->Hooks;
+    }
+
+    TranslationRuleID Machine::AddTranslationRule(std::shared_ptr<const TranslationRule> rule)
+    {
+        const std::string name(rule->name());
+        const TranslationRuleID id = state->Rules.add(std::move(rule));
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(0, 0xFFFFFFFFu);
+        state->Links.forget(removed);
+        state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} added", removed.size(), name);
+        return id;
+    }
+
+    Result<void> Machine::RemoveTranslationRule(TranslationRuleID id)
+    {
+        if (!state->Rules.remove(id))
+        {
+            return fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
+        }
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(0, 0xFFFFFFFFu);
+        state->Links.forget(removed);
+        state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
+        return {};
+    }
+
+    void Machine::Retranslate(guest::Address address, std::uint32_t size)
+    {
+        const guest::Address end = size > 0xFFFFFFFFu - address ? 0xFFFFFFFFu : address + size;
+        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, end);
+        state->Links.forget(removed);
+        if (!removed.empty())
+        {
+            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
+        }
+    }
+
+    Result<void> Machine::WriteCode(guest::Address address, std::span<const std::uint8_t> bytes)
+    {
+        if (!state->Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (bytes.empty())
+        {
+            return {};
+        }
+        if (state->Image->GetReadableBytes(address) < bytes.size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
+        }
+        std::memcpy(guest::ToPointer<void>(address), bytes.data(), bytes.size());
+        guest::WriteMarks::Note(address, static_cast<std::uint32_t>(bytes.size()));
+        Retranslate(address, static_cast<std::uint32_t>(bytes.size()));
+        return {};
+    }
+
+    std::optional<guest::Address> Machine::GetGuestAddressAt(const void* host) const noexcept
+    {
+        return state->Cache.guestAddressAt(reinterpret_cast<std::uintptr_t>(host));
+    }
+
+    std::optional<Translation> Machine::GetTranslationAt(guest::Address entry) const
+    {
+        const TranslatedBlock* block = state->Cache.find(entry);
+        if (!block)
+        {
+            return std::nullopt;
+        }
+        return Translation{
+            .Entry = block->Entry,
+            .Code = reinterpret_cast<const void*>(block->HostStart),
+            .Size = block->HostSize,
+            .Instructions = static_cast<std::uint32_t>(block->Instructions.size()),
+        };
+    }
+
+    std::optional<DisassembledInstruction> Machine::Disassemble(guest::Address address) const
+    {
+        const std::size_t readable = state->Image ? state->Image->GetReadableBytes(address) : 0;
+        ZydisDecodedInstruction instruction;
+        ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&state->Decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        {
+            return std::nullopt;
+        }
+        char text[256];
+        if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&state->Formatter, &instruction, operands, instruction.operand_count_visible, text, sizeof(text), address, nullptr)))
+        {
+            return std::nullopt;
+        }
+        return DisassembledInstruction{ .Address = address, .Length = instruction.length, .Text = text };
+    }
+
+    void Machine::SetLog(LogSink sink, LogCategories categories)
+    {
+        state->Diagnostics.set(std::move(sink), categories);
+    }
+
+    Result<void> Machine::SetCodeMap(const std::filesystem::path& path)
+    {
+        std::scoped_lock lock(state->EnvironmentMutex);
+        if (!state->Cache.describeTo(path))
+        {
+            return fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
+        }
+        if (state->Environment)
+        {
+            state->DescribeCode();
+        }
+        return {};
+    }
+
+    Result<void> Machine::SetTranslationDump(const std::filesystem::path& folder)
+    {
+        std::scoped_lock lock(state->EnvironmentMutex);
+        if (state->Dumping || !state->Dump.open(folder))
+        {
+            return fail(ErrorCode::FileNotWritable, std::format("cannot dump translations to {}", folder.string()));
+        }
+        state->Dumping = true;
+        if (state->BlockTranslator)
+        {
+            state->BlockTranslator->dumpTo(state->Dump);
+        }
+        return {};
+    }
+
+    Result<void> Machine::LoadSection(std::size_t index)
+    {
+        if (!state->Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (index >= state->Image->GetFile().GetSections().size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+        }
+        std::scoped_lock lock(state->SectionMutex);
+        return state->Image->LoadSection(index);
+    }
+
+    Result<void> Machine::UnloadSection(std::size_t index)
+    {
+        if (!state->Image)
+        {
+            return fail(ErrorCode::NotLoaded, "no image is loaded");
+        }
+        if (index >= state->Image->GetFile().GetSections().size())
+        {
+            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+        }
+        std::scoped_lock lock(state->SectionMutex);
+        if (state->Image->IsSectionLoaded(index))
+        {
+            const xbe::Section& section = state->Image->GetFile().GetSections()[index];
+            state->Image->UnloadSection(index);
+            const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
+            state->Links.forget(removed);
+            if (!removed.empty())
+            {
+                state->Diagnostics.print(LogCategory::Invalidation, "dropped {} in section {}: unloaded", removed.size(), section.Name);
+            }
+        }
+        return {};
+    }
+
+    bool Machine::IsSectionLoaded(std::size_t index) const noexcept
+    {
+        return state->Image && index < state->Image->GetFile().GetSections().size() && state->Image->IsSectionLoaded(index);
+    }
+
+    const xbe::File* Machine::GetExecutable() const noexcept
+    {
+        return state->Image ? &state->Image->GetFile() : nullptr;
+    }
+}

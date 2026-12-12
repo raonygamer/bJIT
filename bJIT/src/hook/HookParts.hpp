@@ -14,7 +14,7 @@
 
 namespace bjit
 {
-    // What a HookManager changes: the Recompiler's.
+    // What a HookManager changes: the guest::Machine's.
     struct HookManager::Parts
     {
         BindingTable& Bindings;

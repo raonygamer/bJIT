@@ -1,7 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 #include <bjit/guest/Memory.hpp>
 
 #include <asmjit/x86.h>
@@ -104,8 +104,8 @@ namespace bjit::tests
             const std::vector<std::uint8_t> bytes(buffer.data(), buffer.data() + buffer.size());
             BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
 
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             for (std::size_t i = 0; i < inputs.size(); i++)
             {
                 guest::Store<std::uint32_t>(Inputs + static_cast<guest::Address>(i * 4), inputs[i]);
@@ -114,7 +114,7 @@ namespace bjit::tests
             {
                 guest::Store<std::uint32_t>(Results + static_cast<guest::Address>(i * 4), 0);
             }
-            const auto stop = recompiler.run();
+            const auto stop = recompiler.Run();
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop || stop->Reason != StopReason::ThreadExit)
             {

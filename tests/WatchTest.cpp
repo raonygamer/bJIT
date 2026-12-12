@@ -1,7 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <cstdint>
 #include <cstring>
@@ -32,16 +32,16 @@ namespace bjit::tests
         constexpr guest::Address s_Watched = SyntheticXBE::TextAddress + 5;
         constexpr std::uint8_t s_NoOp[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 
-        Recompiler loadCode(std::span<const std::uint8_t> code)
+        guest::Machine loadCode(std::span<const std::uint8_t> code)
         {
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
             return recompiler;
         }
 
-        std::optional<StopInfo> run(Recompiler& recompiler)
+        std::optional<StopInfo> run(guest::Machine& recompiler)
         {
-            auto stop = recompiler.run();
+            auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             return stop ? std::optional(*stop) : std::nullopt;
         }
@@ -66,9 +66,9 @@ namespace bjit::tests
 
         const TestCase s_PatchPoint("A watched instruction's translation starts with a patch point", []
         {
-            Recompiler recompiler = loadCode(s_Code);
+            guest::Machine recompiler = loadCode(s_Code);
             std::vector<void*> told;
-            recompiler.watchInstruction(s_Watched, [&](guest::Address address, void* point)
+            recompiler.WatchInstruction(s_Watched, [&](guest::Address address, void* point)
             {
                 BJIT_CHECK(address == s_Watched);
                 BJIT_CHECK(std::memcmp(point, s_NoOp, sizeof(s_NoOp)) == 0);
@@ -82,16 +82,16 @@ namespace bjit::tests
             BJIT_CHECK(stop->Reason == StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 3);
             BJIT_CHECK(told.size() == 1);
-            BJIT_CHECK(recompiler.patchPointsOf(s_Watched) == told);
-            BJIT_CHECK(recompiler.patchPointsOf(s_Watched + 1).empty());
+            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched) == told);
+            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched + 1).empty());
         });
 
         const TestCase s_Hook("Code written over a patch point sees and changes the guest's registers", []
         {
-            Recompiler recompiler = loadCode(s_Code);
+            guest::Machine recompiler = loadCode(s_Code);
             // add eax, 10: five bytes, the patch point's size.
             constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
-            recompiler.watchInstruction(s_Watched, [&](guest::Address, void* point)
+            recompiler.WatchInstruction(s_Watched, [&](guest::Address, void* point)
             {
                 patch(point, hook);
             });
@@ -101,19 +101,19 @@ namespace bjit::tests
 
         const TestCase s_Rewatch("Watching a translated instruction translates it again", []
         {
-            Recompiler recompiler = loadCode(s_Code);
+            guest::Machine recompiler = loadCode(s_Code);
             const auto before = run(recompiler);
             BJIT_CHECK(before && before->Registers.EBX == 3);
-            BJIT_CHECK(recompiler.patchPointsOf(s_Watched).empty());
+            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched).empty());
             int told = 0;
-            recompiler.watchInstruction(s_Watched, [&](guest::Address, void*)
+            recompiler.WatchInstruction(s_Watched, [&](guest::Address, void*)
             {
                 told++;
             });
             const auto after = run(recompiler);
             BJIT_CHECK(after && after->Registers.EBX == 3);
             BJIT_CHECK(told == 1);
-            BJIT_CHECK(recompiler.patchPointsOf(s_Watched).size() == 1);
+            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched).size() == 1);
         });
     }
 }

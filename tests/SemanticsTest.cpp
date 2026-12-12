@@ -1,7 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 #include <bjit/guest/Memory.hpp>
 
 #include <asmjit/x86.h>
@@ -70,9 +70,9 @@ namespace bjit::tests
             const std::vector<std::uint8_t> bytes(buffer.data(), buffer.data() + buffer.size());
             BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
 
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
-            const auto stop = recompiler.run();
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
+            const auto stop = recompiler.Run();
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop)
             {
@@ -104,9 +104,9 @@ namespace bjit::tests
             const asmjit::CodeBuffer& buffer = holder.text_section()->buffer();
             const std::vector<std::uint8_t> bytes(buffer.data(), buffer.data() + buffer.size());
 
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
-            const auto stop = recompiler.run();
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
+            const auto stop = recompiler.Run();
             const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
             if (!matches)
             {

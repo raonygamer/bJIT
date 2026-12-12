@@ -8,13 +8,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
 else()
     set(BJIT_LOGGING_DEFAULT OFF)
 endif()
-option(BJIT_LOGGING "Build Recompiler::setLog's lines in" ${BJIT_LOGGING_DEFAULT})
+option(BJIT_LOGGING "Build guest::Machine::SetLog's lines in" ${BJIT_LOGGING_DEFAULT})
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/HostArchitecture.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
-    src/Recompiler.cpp
+    src/guest/Machine.cpp
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
@@ -67,7 +67,7 @@ function(bjit_configure_library target)
             include/bjit/Log.hpp
             include/bjit/Magnum.hpp
             include/bjit/guest/Memory.hpp
-            include/bjit/Recompiler.hpp
+            include/bjit/guest/Machine.hpp
             include/bjit/TranslationRule.hpp
             include/bjit/xbe/File.hpp
     )

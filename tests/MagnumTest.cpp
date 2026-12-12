@@ -2,7 +2,7 @@
 #include "SyntheticXBE.hpp"
 
 #include <bjit/Magnum.hpp>
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -126,18 +126,18 @@ namespace bjit::tests
             const magnum::Statistics before = magnum::statistics();
             std::optional<StopInfo> stop;
             {
-                Recompiler recompiler;
-                const auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+                guest::Machine recompiler;
+                const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
                 BJIT_CHECK(loaded);
                 if (watched)
                 {
-                    recompiler.watchInstruction(*watched, [](guest::Address, void*)
+                    recompiler.WatchInstruction(*watched, [](guest::Address, void*)
                     {
                     });
                 }
                 if (loaded)
                 {
-                    auto result = recompiler.run();
+                    auto result = recompiler.Run();
                     BJIT_CHECK(result);
                     if (result)
                     {
@@ -250,17 +250,17 @@ namespace bjit::tests
             const magnum::Statistics before = magnum::statistics();
             std::optional<StopInfo> stop;
             {
-                Recompiler recompiler;
-                const auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+                guest::Machine recompiler;
+                const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
                 BJIT_CHECK(loaded);
-                recompiler.setLog([&](LogCategory, std::string_view text)
+                recompiler.SetLog([&](LogCategory, std::string_view text)
                 {
                     std::scoped_lock lock(mutex);
                     lines.emplace_back(text);
                 }, static_cast<LogCategories>(LogCategory::Optimization));
                 if (loaded)
                 {
-                    auto result = recompiler.run();
+                    auto result = recompiler.Run();
                     BJIT_CHECK(result);
                     if (result)
                     {

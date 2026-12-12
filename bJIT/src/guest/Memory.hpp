@@ -67,7 +67,7 @@ namespace bjit::guest
         /// @return Nothing, or NotFound where no reservation starts there.
         Result<void> Release(Address base);
 
-        /// Starts tracking writes to a range; see Recompiler::trackGuestWrites.
+        /// Starts tracking writes to a range; see Machine::TrackWrites.
         ///
         /// @param address Where the range starts.
         /// @param size Its size.
@@ -75,7 +75,7 @@ namespace bjit::guest
         Result<void> TrackWrites(Address address, std::uint32_t size);
 
         /// Takes the pages of a range written since last asked; see
-        /// Recompiler::takeGuestWrites.
+        /// Machine::TakeWrites.
         ///
         /// @param address Where the range starts.
         /// @param size Its size.

@@ -108,7 +108,7 @@ namespace bjit::guest
     ///
     /// Translated code marks the pages of each of its stores; host code marks those it
     /// writes through Store, and reports others through Note. WriteWatch takes the marks
-    /// when asked which pages were written; see Recompiler::trackGuestWrites.
+    /// when asked which pages were written; see Machine::TrackWrites.
     class WriteMarks
     {
     public:

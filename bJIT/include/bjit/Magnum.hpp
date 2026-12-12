@@ -26,9 +26,9 @@ namespace bjit::magnum
         // Blocks are optimized when they are first translated. The default.
         AtTranslation,
         // Blocks are translated as they are and count how often they are entered; a
-        // thread of the Recompiler's translates the hot ones again, optimized, and puts
+        // thread of the guest::Machine's translates the hot ones again, optimized, and puts
         // them in place of the first translations while the guest runs. Takes effect for
-        // a Recompiler whose guest starts with it set.
+        // a guest::Machine whose guest starts with it set.
         InBackground
     };
 

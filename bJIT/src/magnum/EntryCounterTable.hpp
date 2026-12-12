@@ -19,7 +19,7 @@ namespace bjit::magnum
     // optimization. The counters are static, next to guest::WriteMarks' map, so that translated
     // code reaches them from the register that holds the map.
     //
-    // For the one Recompiler that runs a guest: reset clears them for it.
+    // For the one guest::Machine that runs a guest: reset clears them for it.
     class EntryCounterTable
     {
     public:

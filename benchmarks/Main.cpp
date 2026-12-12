@@ -4,7 +4,7 @@
 #include <bjit/Execution.hpp>
 #include <bjit/HookManager.hpp>
 #include <bjit/Magnum.hpp>
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -150,23 +150,23 @@ namespace bjit::benchmarks
             bool Returned;
         };
 
-        Timed time(Recompiler& recompiler, guest::Address entry, std::uint32_t count)
+        Timed time(guest::Machine& recompiler, guest::Address entry, std::uint32_t count)
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
-            const GuestCallResult result = recompiler.call(entry, stack);
+            const GuestCallResult result = recompiler.Call(entry, stack);
             const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
             return { seconds, result.EAX, result.Status == GuestCallStatus::Returned };
         }
 
-        void addHooks(Recompiler& recompiler, const Program& program)
+        void addHooks(guest::Machine& recompiler, const Program& program)
         {
             const auto increment = [](CallFrame& frame)
             {
                 frame.returns(frame.registerValue(Register::EAX) + 1);
             };
-            recompiler.bindFunction(program.BoundTarget, increment, CallingConvention::Cdecl, 0);
-            HookManager& hooks = recompiler.hookManager();
+            recompiler.BindFunction(program.BoundTarget, increment, CallingConvention::Cdecl, 0);
+            HookManager& hooks = recompiler.GetHookManager();
             hooks.hookFunction(program.HookedTarget, increment, CallingConvention::Cdecl, 0);
             hooks.hookReturn(program.ReturnedTarget, [](CallFrame&)
             {
@@ -183,14 +183,14 @@ namespace bjit::benchmarks
             const double generation = std::chrono::duration<double>(Clock::now() - generating).count();
             std::println("bJIT synthetic benchmark · {} functions, {:.2f} MB of code, generated in {:.2f} s · seed {}", program.Functions, program.Code.size() / 1048576.0, generation, options.Seed);
 
-            Recompiler recompiler;
+            guest::Machine recompiler;
             auto image = xbe::File::Parse(BenchmarkImage::build(program.Code));
             if (!image)
             {
                 std::println(stderr, "cannot parse the image: {}", image.error().Message);
                 return 1;
             }
-            if (auto loaded = recompiler.loadXBE(std::move(*image)); !loaded)
+            if (auto loaded = recompiler.LoadXBE(std::move(*image)); !loaded)
             {
                 std::println(stderr, "cannot load the image: {}", loaded.error().Message);
                 return 1;
@@ -198,7 +198,7 @@ namespace bjit::benchmarks
             addHooks(recompiler, program);
             if (!options.Dump.empty())
             {
-                if (auto dumping = recompiler.setTranslationDump(options.Dump); !dumping)
+                if (auto dumping = recompiler.SetTranslationDump(options.Dump); !dumping)
                 {
                     std::println(stderr, "{}", dumping.error().Message);
                     return 1;

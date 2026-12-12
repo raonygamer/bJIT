@@ -1,8 +1,8 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
 #include <bjit/TranslationRule.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
 #include <array>
@@ -56,18 +56,18 @@ namespace bjit::tests
             Body m_Body;
         };
 
-        Recompiler loadCode(std::span<const std::uint8_t> main)
+        guest::Machine loadCode(std::span<const std::uint8_t> main)
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             std::ranges::copy(main, code.begin());
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
             return recompiler;
         }
 
-        std::optional<StopInfo> run(Recompiler& recompiler)
+        std::optional<StopInfo> run(guest::Machine& recompiler)
         {
-            auto stop = recompiler.run();
+            auto stop = recompiler.Run();
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             return stop ? std::optional(*stop) : std::nullopt;
         }
@@ -88,8 +88,8 @@ namespace bjit::tests
 
         const TestCase s_Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
-            Recompiler recompiler = loadCode(s_Add);
-            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
+            guest::Machine recompiler = loadCode(s_Add);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
                 const asmjit::x86::Gp eax = emitter.hostRegister(ZYDIS_REGISTER_EAX);
                 emitter.assembler().imul(eax, eax, 10);
@@ -102,8 +102,8 @@ namespace bjit::tests
 
         const TestCase s_Declined("A rule that declines leaves its instructions as they are", []
         {
-            Recompiler recompiler = loadCode(s_Add);
-            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter&)
+            guest::Machine recompiler = loadCode(s_Add);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter&)
             {
                 return false;
             }));
@@ -117,8 +117,8 @@ namespace bjit::tests
 
         const TestCase s_Ending("A rule ends the block its last instruction ends", []
         {
-            Recompiler recompiler = loadCode(s_Return);
-            recompiler.addTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
+            guest::Machine recompiler = loadCode(s_Return);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](TranslationEmitter& emitter)
             {
                 emitter.assembler().mov(emitter.hostRegister(ZYDIS_REGISTER_EAX), 9);
                 emitter.returnFromFunction(0);

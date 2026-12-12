@@ -1,7 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -21,8 +21,8 @@ namespace bjit::tests
         // requests a stop from another thread after that long.
         std::optional<StopInfo> run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
         {
-            Recompiler recompiler;
-            auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+            guest::Machine recompiler;
+            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
@@ -34,10 +34,10 @@ namespace bjit::tests
                 stopper = std::jthread([&recompiler, delay = *stopAfter]
                 {
                     std::this_thread::sleep_for(delay);
-                    recompiler.requestStop();
+                    recompiler.RequestStop();
                 });
             }
-            auto stop = recompiler.run();
+            auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {
@@ -372,18 +372,18 @@ namespace bjit::tests
             constexpr guest::Address Function = SyntheticXBE::TextAddress + 0x30;
             constexpr guest::Address Writer = SyntheticXBE::TextAddress + 0x40;
             static_assert(sizeof(Code) == Function - SyntheticXBE::TextAddress + 6);
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // After the second call, once the first put Function in the table.
-            recompiler.bindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            recompiler.BindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
             {
                 if (++*calls == 2)
                 {
                     constexpr std::uint8_t Two[] = { 0x02 };
-                    BJIT_CHECK(recompiler.writeCode(Function + 1, Two));
+                    BJIT_CHECK(recompiler.WriteCode(Function + 1, Two));
                 }
             }, CallingConvention::Cdecl, 0);
-            const auto stop = recompiler.run();
+            const auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {
@@ -407,19 +407,19 @@ namespace bjit::tests
             };
             constexpr guest::Address Function = SyntheticXBE::TextAddress + 0x40;
             constexpr guest::Address Value = SyntheticXBE::TextAddress + 0x0C;
-            Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
+            guest::Machine recompiler;
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // On the third call, which the second linked, so that it returns into the block
             // that called it.
-            recompiler.bindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
+            recompiler.BindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
             {
                 if (++*calls == 3)
                 {
                     constexpr std::uint8_t Two[] = { 0x02 };
-                    BJIT_CHECK(recompiler.writeCode(Value + 1, Two));
+                    BJIT_CHECK(recompiler.WriteCode(Value + 1, Two));
                 }
             }, CallingConvention::Cdecl, 0);
-            const auto stop = recompiler.run();
+            const auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {

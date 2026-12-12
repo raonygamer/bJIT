@@ -11,7 +11,7 @@
 namespace bjit::guest
 {
     /// Tracks writes to reserved memory: which pages were written since they were last
-    /// asked about. See Recompiler::trackGuestWrites.
+    /// asked about. See Machine::TrackWrites.
     ///
     /// Writes are marked in WriteMarks, by translated code after each of its stores and by
     /// host code; asking about pages takes their marks. A mirrored reservation's two views

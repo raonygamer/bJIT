@@ -1,7 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -17,14 +17,14 @@ namespace bjit::tests
         // Loads code as the entry point of a synthetic image and runs it.
         std::optional<StopInfo> run(std::span<const std::uint8_t> code)
         {
-            Recompiler recompiler;
-            auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+            guest::Machine recompiler;
+            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
                 return std::nullopt;
             }
-            auto stop = recompiler.run();
+            auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {

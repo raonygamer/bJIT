@@ -275,7 +275,7 @@ namespace bjit
         {
             return s_Attachment.Thread;
         }
-        // Attached to another Recompiler's table, which this one replaced.
+        // Attached to another guest::Machine's table, which this one replaced.
         s_Attachment.release();
 
         ThreadID id = 0;

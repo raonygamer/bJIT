@@ -1,4 +1,4 @@
-#include <bjit/Recompiler.hpp>
+#include <bjit/guest/Machine.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -129,22 +129,22 @@ int main(int argc, char** argv)
 {
     try
     {
-        bjit::Recompiler recompiler;
+        bjit::guest::Machine recompiler;
         if (argc < 2)
         {
-            std::println("bJIT {}", bjit::version());
+            std::println("bJIT {}", bjit::GetVersion());
             std::println("usage: bJITRunner <default.xbe> [--dump-translation FOLDER]");
             return EXIT_SUCCESS;
         }
-        if (auto result = recompiler.loadXBE(argv[1]); !result)
+        if (auto result = recompiler.LoadXBE(argv[1]); !result)
         {
             std::println(stderr, "bJITRunner: {}", result.error().Message);
             return EXIT_FAILURE;
         }
-        printImage(*recompiler.image());
+        printImage(*recompiler.GetExecutable());
         if (argc == 4 && std::string_view(argv[2]) == "--dump-translation")
         {
-            if (auto dumping = recompiler.setTranslationDump(argv[3]); !dumping)
+            if (auto dumping = recompiler.SetTranslationDump(argv[3]); !dumping)
             {
                 std::println(stderr, "bJITRunner: {}", dumping.error().Message);
                 return EXIT_FAILURE;
@@ -156,14 +156,14 @@ int main(int argc, char** argv)
             return EXIT_FAILURE;
         }
 
-        auto stop = recompiler.run();
+        auto stop = recompiler.Run();
         if (!stop)
         {
             std::println(stderr, "bJITRunner: {}", stop.error().Message);
             return EXIT_FAILURE;
         }
         printStop(*stop);
-        printStack(stop->Registers, *recompiler.image(), recompiler.image()->GetStackCommit());
+        printStack(stop->Registers, *recompiler.GetExecutable(), recompiler.GetExecutable()->GetStackCommit());
     }
     catch (const std::exception& error)
     {

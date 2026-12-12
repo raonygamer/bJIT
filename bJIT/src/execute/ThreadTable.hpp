@@ -52,7 +52,7 @@ namespace bjit
 
         // Calls function on the calling host thread, which is no guest thread: attached the
         // first time, with its memory placed from searchFrom on where no kernel lays it out.
-        // See Recompiler::call. The environment must outlive the table.
+        // See guest::Machine::Call. The environment must outlive the table.
         GuestCallResult callAttached(const ExecutionEnvironment& environment, guest::Address searchFrom, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
         // A host thread that calls guest code without being a guest thread: its context,

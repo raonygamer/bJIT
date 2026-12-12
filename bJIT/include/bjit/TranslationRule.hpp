@@ -14,7 +14,7 @@
 
 namespace bjit
 {
-    // Identifies a translation rule, to remove it with Recompiler::removeTranslationRule.
+    // Identifies a translation rule, to remove it with guest::Machine::RemoveTranslationRule.
     // Never zero, and not reused.
     enum class TranslationRuleID : std::uint64_t
     {
@@ -132,7 +132,7 @@ namespace bjit
     // translates; the first to take it translates it, and those it takes with it.
     //
     // match and translate run on the thread that translates the block, possibly several
-    // at once; they must not call into the Recompiler. They see the block as it is, so they
+    // at once; they must not call into the guest::Machine. They see the block as it is, so they
     // decide by what they see: the same block always gets the same answer.
     class TranslationRule
     {
