@@ -27,6 +27,11 @@ namespace bjit::hook
     ///
     /// The thread is the guest's, and its memory is at the guest's addresses. A context lives
     /// for one call of the hooks on the instruction.
+    ///
+    /// The guest's x87 and MMX registers stay in the host's while hooks run, and a hook
+    /// leaves them as it finds them: a hook that uses the x87 where the guest's may hold
+    /// values keeps them aside with guest::SaveFloatingState first and puts them back with
+    /// guest::LoadFloatingState, see <bjit/guest/FloatingState.hpp>.
     class InstructionContext
     {
     public:

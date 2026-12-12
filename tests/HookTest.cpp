@@ -1,6 +1,7 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
+#include <bjit/guest/FloatingState.hpp>
 #include <bjit/guest/Machine.hpp>
 
 #include <algorithm>
@@ -199,6 +200,66 @@ namespace bjit::tests
             });
             BJIT_CHECK(eaxOf(run(recompiler)) == 2);
             BJIT_CHECK(product > 1);
+        });
+
+        const TestCase s_FloatingStateKept("A hook keeps MMX's state aside to use the x87, and puts it back", []
+        {
+            constexpr std::uint8_t main[] = {
+                0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+                0x0F, 0x6E, 0xC0,             // movd mm0, eax
+                0x31, 0xC0,                   // xor eax, eax
+                0x90,                         // nop (hooked)
+                0x0F, 0x7E, 0xC0,             // movd eax, mm0
+                0x0F, 0x77,                   // emms
+                0xC3,                         // ret
+            };
+            guest::Machine recompiler = loadCode(main);
+            volatile long double product = 0;
+            recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
+            {
+                guest::FloatingState kept;
+                guest::SaveFloatingState(kept);
+                volatile long double values[8] = { 1.5L, 2.5L, 3.5L, 4.5L, 5.5L, 6.5L, 7.5L, 8.5L };
+                long double result = 1;
+                for (const volatile long double& value : values)
+                {
+                    result *= value;
+                }
+                product = result;
+                guest::LoadFloatingState(kept);
+            });
+            BJIT_CHECK(eaxOf(run(recompiler)) == 0x12345678);
+            // 1.5 * 2.5 * ... * 8.5, which a full x87 would have made a NaN.
+            BJIT_CHECK(product > 134607.0L && product < 134607.2L);
+        });
+
+        const TestCase s_FloatingStateEmptied("A hook empties MMX's state the guest no longer needs, to use the x87", []
+        {
+            constexpr std::uint8_t main[] = {
+                0x0F, 0xEF, 0xC0, // pxor mm0, mm0
+                0x90,             // nop (hooked)
+                0xD9, 0xE8,       // fld1
+                0x50,             // push eax
+                0xDB, 0x1C, 0x24, // fistp dword [esp]
+                0x58,             // pop eax
+                0xC3,             // ret
+            };
+            guest::Machine recompiler = loadCode(main);
+            volatile long double product = 0;
+            recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 3, [&](hook::InstructionContext&)
+            {
+                guest::EmptyFloatingState();
+                volatile long double values[8] = { 1.5L, 2.5L, 3.5L, 4.5L, 5.5L, 6.5L, 7.5L, 8.5L };
+                long double result = 1;
+                for (const volatile long double& value : values)
+                {
+                    result *= value;
+                }
+                product = result;
+            });
+            // The guest's own x87 works after it too, as it would after EMMS.
+            BJIT_CHECK(eaxOf(run(recompiler)) == 1);
+            BJIT_CHECK(product > 134607.0L && product < 134607.2L);
         });
 
         const TestCase s_FloatingStateLogged("Instruction hooks that find the x87 in use are logged, MMX's state as such", []
