@@ -26,22 +26,27 @@ namespace bjit::execute
         /// the sentinel's, which is 8 bytes. See execute::StubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
 
-        /// The interrupted code's program counter, which the handler reads and changes.
+        /// One of the interrupted code's general registers.
+        ///
+        /// The context keeps registers as greg_t, which is signed: they are converted, not
+        /// read through a pointer of another type, which the aliasing rules forbid.
         ///
         /// @param machine The interrupted code's machine context.
-        /// @return RIP in it.
-        std::uintptr_t& GetProgramCounter(ucontext_t& machine)
+        /// @param index The register's index in gregs, as REG_RIP.
+        /// @return The register's value.
+        std::uintptr_t GetRegister(const ucontext_t& machine, int index)
         {
-            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RIP]);
+            return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[index]);
         }
 
-        /// The interrupted code's stack pointer, which the handler reads and changes.
+        /// Changes one of the interrupted code's general registers, which it resumes with.
         ///
         /// @param machine The interrupted code's machine context.
-        /// @return RSP in it.
-        std::uintptr_t& GetStackPointer(ucontext_t& machine)
+        /// @param index The register's index in gregs, as REG_RIP.
+        /// @param value The register's new value.
+        void SetRegister(ucontext_t& machine, int index, std::uintptr_t value)
         {
-            return reinterpret_cast<std::uintptr_t&>(machine.uc_mcontext.gregs[REG_RSP]);
+            machine.uc_mcontext.gregs[index] = static_cast<greg_t>(value);
         }
 
         /// The interrupted code's R15, which holds the thread's context in translated code.
@@ -93,24 +98,24 @@ namespace bjit::execute
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             if (Cache)
             {
-                if (const auto address = Cache->GetGuestAddressAt(GetProgramCounter(machine)))
+                if (const auto address = Cache->GetGuestAddressAt(GetRegister(machine, REG_RIP)))
                 {
                     auto* context = reinterpret_cast<ThreadContext*>(GetContextRegister(machine));
                     // Return frames left by guest code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
                     // again. See execute::StubTable.
-                    const std::uintptr_t stack = GetStackPointer(machine);
+                    const std::uintptr_t stack = GetRegister(machine, REG_RSP);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                     {
-                        GetStackPointer(machine) = context->HostRSP - SentinelFrame;
+                        SetRegister(machine, REG_RSP, context->HostRSP - SentinelFrame);
                         return;
                     }
                     context->EIP = *address;
                     context->Stop = guest::StopReason::Fault;
                     context->Fault = ToFaultKind(signal);
                     context->FaultAddress = static_cast<guest::Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
-                    GetProgramCounter(machine) = reinterpret_cast<std::uintptr_t>(ExitStub);
+                    SetRegister(machine, REG_RIP, reinterpret_cast<std::uintptr_t>(ExitStub));
                     return;
                 }
             }
