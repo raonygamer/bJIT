@@ -142,18 +142,18 @@ namespace bjit::tests
             const magnum::Statistics before = magnum::GetStatistics();
             std::optional<guest::StopInfo> stop;
             {
-                guest::Machine recompiler;
-                const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(StackRun)).value());
+                guest::Machine machine;
+                const auto loaded = machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(StackRun)).value());
                 BJIT_CHECK(loaded);
                 if (watched)
                 {
-                    recompiler.WatchInstruction(*watched, [](guest::Address, void*)
+                    machine.WatchInstruction(*watched, [](guest::Address, void*)
                     {
                     });
                 }
                 if (loaded)
                 {
-                    auto result = recompiler.Run();
+                    auto result = machine.Run();
                     BJIT_CHECK(result);
                     if (result)
                     {
@@ -202,18 +202,18 @@ namespace bjit::tests
             const magnum::Statistics before = magnum::GetStatistics();
             std::optional<guest::StopInfo> stop;
             {
-                guest::Machine recompiler;
-                const auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
+                guest::Machine machine;
+                const auto loaded = machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
                 BJIT_CHECK(loaded);
                 if (watched)
                 {
-                    recompiler.WatchInstruction(*watched, [](guest::Address, void*)
+                    machine.WatchInstruction(*watched, [](guest::Address, void*)
                     {
                     });
                 }
                 if (loaded)
                 {
-                    auto result = recompiler.Run();
+                    auto result = machine.Run();
                     BJIT_CHECK(result);
                     if (result)
                     {

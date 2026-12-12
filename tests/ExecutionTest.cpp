@@ -21,14 +21,14 @@ namespace bjit::tests
         ///         failed, which is recorded as a failed check.
         std::optional<guest::StopInfo> Run(std::span<const std::uint8_t> code)
         {
-            guest::Machine recompiler;
-            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
+            guest::Machine machine;
+            auto loaded = machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
                 return std::nullopt;
             }
-            auto stop = recompiler.Run();
+            auto stop = machine.Run();
             BJIT_CHECK(stop);
             if (!stop)
             {

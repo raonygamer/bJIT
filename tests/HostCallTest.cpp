@@ -30,19 +30,19 @@ namespace bjit::tests
         /// @return The machine, with the image loaded or a failed check recorded.
         guest::Machine LoadCode(std::span<const std::uint8_t> code)
         {
-            guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
-            return recompiler;
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
+            return machine;
         }
 
         /// Runs the image loaded.
         ///
-        /// @param recompiler The machine with the image loaded.
+        /// @param machine The machine with the image loaded.
         /// @return Where the run stopped, or nothing where it failed, which is recorded as a
         ///         failed check.
-        std::optional<guest::StopInfo> Run(guest::Machine& recompiler)
+        std::optional<guest::StopInfo> Run(guest::Machine& machine)
         {
-            auto stop = recompiler.Run();
+            auto stop = machine.Run();
             BJIT_CHECK(stop);
             return stop ? std::optional(*stop) : std::nullopt;
         }
@@ -50,15 +50,15 @@ namespace bjit::tests
         /// Lays out a stack that returns to ThreadExitAddress, as a kernel would, with the
         /// FS base at the bottom of the same reservation.
         ///
-        /// @param recompiler The machine whose memory is reserved.
+        /// @param machine The machine whose memory is reserved.
         /// @param entry Where the thread starts.
         /// @return The thread's start, or nothing where the memory could not be reserved or
         ///         committed.
-        std::optional<guest::ThreadStart> ThreadAt(guest::Machine& recompiler, guest::Address entry)
+        std::optional<guest::ThreadStart> ThreadAt(guest::Machine& machine, guest::Address entry)
         {
-            auto base = recompiler.ReserveMemory(0x100000, 0x80000000, ThreadMemorySize);
+            auto base = machine.ReserveMemory(0x100000, 0x80000000, ThreadMemorySize);
             BJIT_CHECK(base);
-            if (!base || !recompiler.CommitMemory(*base, ThreadMemorySize))
+            if (!base || !machine.CommitMemory(*base, ThreadMemorySize))
             {
                 return std::nullopt;
             }
@@ -76,12 +76,12 @@ namespace bjit::tests
                 0x89, 0xC3,                         // mov ebx, eax
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
-            BJIT_CHECK(recompiler.BindKernelExport(1, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            BJIT_CHECK(machine.BindKernelExport(1, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.GetArgument(0) * 10 + frame.GetArgument(1));
             }, guest::CallingConvention::Stdcall, 2));
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;
@@ -99,13 +99,13 @@ namespace bjit::tests
                 0x83, 0xC4, 0x04,                   // add esp, 4
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
-            recompiler.BindFunction(FunctionAddress, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            machine.BindFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.GetArgument(0) * 2);
                 frame.GetRegister(guest::Register::ESI) = 0x1234;
             }, guest::CallingConvention::Cdecl, 1);
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;
@@ -124,12 +124,12 @@ namespace bjit::tests
                 0xFF, 0xD0,                         // call eax
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
-            recompiler.BindFunction(Function, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            machine.BindFunction(Function, [](guest::CallFrame& frame)
             {
                 frame.SetResult(7);
             }, guest::CallingConvention::Cdecl, 0);
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;
@@ -147,12 +147,12 @@ namespace bjit::tests
                 0xE8, 0x2F, 0x00, 0x00, 0x00,       // call function
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
-            recompiler.BindFunction(FunctionAddress, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            machine.BindFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult64((std::uint64_t(frame.GetArgument(0)) << 32) | (frame.GetArgument(1) * 10 + frame.GetArgument(2)));
             }, guest::CallingConvention::Fastcall, 3);
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;
@@ -170,12 +170,12 @@ namespace bjit::tests
                 0x90,                               // nop
                 0xF4,                               // bound: hlt, never run
             };
-            guest::Machine recompiler = LoadCode(Code);
-            recompiler.BindFunction(SyntheticXBE::TextAddress + 2, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            machine.BindFunction(SyntheticXBE::TextAddress + 2, [](guest::CallFrame& frame)
             {
                 frame.SetResult(42);
             }, guest::CallingConvention::Stdcall, 0);
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;
@@ -190,19 +190,19 @@ namespace bjit::tests
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xF4,                               // hlt, never run
             };
-            guest::Machine recompiler = LoadCode(Code);
-            BJIT_CHECK(recompiler.BindKernelExport(1, [](guest::CallFrame& frame)
+            guest::Machine machine = LoadCode(Code);
+            BJIT_CHECK(machine.BindKernelExport(1, [](guest::CallFrame& frame)
             {
                 frame.ExitThread();
             }, guest::CallingConvention::Stdcall, 0));
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
 
-            BJIT_CHECK(recompiler.UnbindKernelExport(1));
-            const auto unbound = Run(recompiler);
+            BJIT_CHECK(machine.UnbindKernelExport(1));
+            const auto unbound = Run(machine);
             BJIT_CHECK(unbound && unbound->Reason == guest::StopReason::KernelCall && unbound->KernelOrdinal == 1);
-            BJIT_CHECK(recompiler.UnbindKernelExport(1).error().Code == ErrorCode::NotFound);
-            BJIT_CHECK(recompiler.BindKernelExport(0x200, {}, guest::CallingConvention::Stdcall, 0).error().Code == ErrorCode::InvalidArgument);
+            BJIT_CHECK(machine.UnbindKernelExport(1).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.BindKernelExport(0x200, {}, guest::CallingConvention::Stdcall, 0).error().Code == ErrorCode::InvalidArgument);
         });
 
         const TestCase KernelData("A kernel data export resolves to the bound address", []
@@ -213,11 +213,11 @@ namespace bjit::tests
                 0xC3,                               // ret
             };
             constexpr guest::Address Data = SyntheticXBE::DataAddress + 0x80;
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             guest::Store<std::uint32_t>(Data, 0xCAFE);
-            BJIT_CHECK(recompiler.BindKernelData(49, Data));
-            BJIT_CHECK(recompiler.BindKernelData(2, Data).error().Code == ErrorCode::NotFound);
-            const auto stop = Run(recompiler);
+            BJIT_CHECK(machine.BindKernelData(49, Data));
+            BJIT_CHECK(machine.BindKernelData(2, Data).error().Code == ErrorCode::NotFound);
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit && stop->Registers.EAX == 0xCAFE);
         });
 
@@ -227,11 +227,11 @@ namespace bjit::tests
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             std::atomic<std::uint32_t> calls = 0;
             std::mutex mutex;
             std::vector<guest::StopInfo> stops;
-            BJIT_CHECK(recompiler.SetExecutionCallbacks({
+            BJIT_CHECK(machine.SetExecutionCallbacks({
                 .StopRequested = {},
                 .ThreadStopped = [&](const guest::StopInfo& stop)
                 {
@@ -239,27 +239,27 @@ namespace bjit::tests
                     stops.push_back(stop);
                 },
             }));
-            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
+            BJIT_CHECK(machine.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
                 BJIT_CHECK(guest::Machine::GetCurrentThread() == frame.GetThread());
                 calls++;
             }, guest::CallingConvention::Stdcall, 0));
 
-            const auto first = ThreadAt(recompiler, SyntheticXBE::TextAddress);
-            const auto second = ThreadAt(recompiler, SyntheticXBE::TextAddress);
+            const auto first = ThreadAt(machine, SyntheticXBE::TextAddress);
+            const auto second = ThreadAt(machine, SyntheticXBE::TextAddress);
             if (!first || !second)
             {
                 return;
             }
-            const auto firstID = recompiler.StartThread(*first);
-            const auto secondID = recompiler.StartThread(*second);
+            const auto firstID = machine.StartThread(*first);
+            const auto secondID = machine.StartThread(*second);
             BJIT_CHECK(firstID && secondID && *firstID != *secondID);
-            const auto stop = recompiler.WaitForStop();
+            const auto stop = machine.WaitForStop();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(calls == 2);
             BJIT_CHECK(stops.size() == 2);
             BJIT_CHECK(guest::Machine::GetCurrentThread() == 0);
-            BJIT_CHECK(recompiler.WaitForStop().error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.WaitForStop().error().Code == ErrorCode::NotFound);
         });
 
         const TestCase AbnormalStop("An abnormal stop ends the other threads", []
@@ -268,30 +268,30 @@ namespace bjit::tests
                 0xEB, 0xFE,                         // spin: jmp spin
                 0xF4,                               // hlt
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             std::atomic<std::uint32_t> stopRequests = 0;
             std::atomic<std::uint32_t> terminated = 0;
-            BJIT_CHECK(recompiler.SetExecutionCallbacks({
+            BJIT_CHECK(machine.SetExecutionCallbacks({
                 .StopRequested = [&] { stopRequests++; },
                 .ThreadStopped = [&](const guest::StopInfo& stop)
                 {
                     terminated += stop.Reason == guest::StopReason::Terminated;
                 },
             }));
-            const auto spinning = ThreadAt(recompiler, SyntheticXBE::TextAddress);
-            const auto halting = ThreadAt(recompiler, SyntheticXBE::TextAddress + 2);
+            const auto spinning = ThreadAt(machine, SyntheticXBE::TextAddress);
+            const auto halting = ThreadAt(machine, SyntheticXBE::TextAddress + 2);
             if (!spinning || !halting)
             {
                 return;
             }
-            BJIT_CHECK(recompiler.StartThread(*spinning));
-            const auto haltingID = recompiler.StartThread(*halting);
-            const auto stop = recompiler.WaitForStop();
+            BJIT_CHECK(machine.StartThread(*spinning));
+            const auto haltingID = machine.StartThread(*halting);
+            const auto stop = machine.WaitForStop();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::UnsupportedInstruction);
             BJIT_CHECK(stop && haltingID && stop->Thread == *haltingID);
             BJIT_CHECK(terminated == 1);
             BJIT_CHECK(stopRequests == 1);
-            BJIT_CHECK(!recompiler.IsStopRequested());
+            BJIT_CHECK(!machine.IsStopRequested());
         });
 
         const TestCase RequestStop("A host function can stop the guest", []
@@ -300,16 +300,16 @@ namespace bjit::tests
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xEB, 0xFE,                         // spin: jmp spin
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             std::optional<ErrorCode> startError;
             std::optional<ErrorCode> waitError;
-            BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame&)
+            BJIT_CHECK(machine.BindKernelExport(1, [&](guest::CallFrame&)
             {
-                recompiler.RequestStop();
-                startError = recompiler.StartThread({ .EntryPoint = SyntheticXBE::TextAddress, .StackPointer = 0, .FSBase = 0 }).error().Code;
-                waitError = recompiler.WaitForStop().error().Code;
+                machine.RequestStop();
+                startError = machine.StartThread({ .EntryPoint = SyntheticXBE::TextAddress, .StackPointer = 0, .FSBase = 0 }).error().Code;
+                waitError = machine.WaitForStop().error().Code;
             }, guest::CallingConvention::Stdcall, 0));
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::Terminated);
             BJIT_CHECK(startError == ErrorCode::Running);
             BJIT_CHECK(waitError == ErrorCode::Running);
@@ -317,55 +317,55 @@ namespace bjit::tests
 
         const TestCase GuestMemory("Guest memory is reserved, committed and released at guest addresses", []
         {
-            guest::Machine recompiler;
+            guest::Machine machine;
             // 64 KB, a multiple of every host's reservation granularity, so the end is exact.
-            auto base = recompiler.ReserveMemory(0x200000, 0x80000000, 0x10000);
+            auto base = machine.ReserveMemory(0x200000, 0x80000000, 0x10000);
             BJIT_CHECK(base);
             if (!base)
             {
                 return;
             }
             BJIT_CHECK(*base >= 0x200000);
-            BJIT_CHECK(recompiler.ReserveMemoryAt(*base, 0x1000).error().Code == ErrorCode::AddressInUse);
-            BJIT_CHECK(recompiler.CommitMemory(*base + 0x1800, 0x10));
+            BJIT_CHECK(machine.ReserveMemoryAt(*base, 0x1000).error().Code == ErrorCode::AddressInUse);
+            BJIT_CHECK(machine.CommitMemory(*base + 0x1800, 0x10));
             guest::Store<std::uint32_t>(*base + 0x1800, 0x11223344);
             BJIT_CHECK(guest::Load<std::uint32_t>(*base + 0x1800) == 0x11223344);
             BJIT_CHECK(guest::Load<std::uint32_t>(*base + 0x1000) == 0);
-            BJIT_CHECK(recompiler.DecommitMemory(*base + 0x1000, 0x1000));
-            BJIT_CHECK(recompiler.CommitMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(machine.DecommitMemory(*base + 0x1000, 0x1000));
+            BJIT_CHECK(machine.CommitMemory(*base + 0x1000, 0x1000));
             BJIT_CHECK(guest::Load<std::uint32_t>(*base + 0x1800) == 0);
-            BJIT_CHECK(recompiler.CommitMemory(*base + 0xF000, 0x2000).error().Code == ErrorCode::NotFound);
-            BJIT_CHECK(recompiler.ReleaseMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
-            BJIT_CHECK(recompiler.ReleaseMemory(*base));
-            auto again = recompiler.ReserveMemoryAt(*base, 0x1000);
+            BJIT_CHECK(machine.CommitMemory(*base + 0xF000, 0x2000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.ReleaseMemory(*base + 0x1000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.ReleaseMemory(*base));
+            auto again = machine.ReserveMemoryAt(*base, 0x1000);
             BJIT_CHECK(again && *again == *base);
         });
 
         const TestCase MirroredMemory("Mirrored guest memory is one memory at two addresses", []
         {
-            guest::Machine recompiler;
+            guest::Machine machine;
             constexpr guest::Address Base = 0x40000000;
             constexpr guest::Address Mirror = 0x50000000;
-            auto reserved = recompiler.ReserveMirroredMemoryAt(Base, Mirror, 0x20000);
+            auto reserved = machine.ReserveMirroredMemoryAt(Base, Mirror, 0x20000);
             BJIT_CHECK(reserved && *reserved == Base);
             if (!reserved)
             {
                 return;
             }
-            BJIT_CHECK(recompiler.ReserveMemoryAt(Mirror, 0x10000).error().Code == ErrorCode::AddressInUse);
+            BJIT_CHECK(machine.ReserveMemoryAt(Mirror, 0x10000).error().Code == ErrorCode::AddressInUse);
             // Committed through the mirror, written through the base, read through both.
-            BJIT_CHECK(recompiler.CommitMemory(Mirror + 0x1000, 0x1000));
+            BJIT_CHECK(machine.CommitMemory(Mirror + 0x1000, 0x1000));
             guest::Store<std::uint32_t>(Base + 0x1004, 0xCAFEF00D);
             BJIT_CHECK(guest::Load<std::uint32_t>(Mirror + 0x1004) == 0xCAFEF00D);
             guest::Store<std::uint32_t>(Mirror + 0x1008, 0x12345678);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x1008) == 0x12345678);
             // Decommitted pages come back zeroed at both addresses.
-            BJIT_CHECK(recompiler.DecommitMemory(Base + 0x1000, 0x1000));
-            BJIT_CHECK(recompiler.CommitMemory(Base + 0x1000, 0x1000));
+            BJIT_CHECK(machine.DecommitMemory(Base + 0x1000, 0x1000));
+            BJIT_CHECK(machine.CommitMemory(Base + 0x1000, 0x1000));
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x1004) == 0);
             BJIT_CHECK(guest::Load<std::uint32_t>(Mirror + 0x1008) == 0);
-            BJIT_CHECK(recompiler.ReleaseMemory(Base));
-            auto again = recompiler.ReserveMemoryAt(Mirror, 0x10000);
+            BJIT_CHECK(machine.ReleaseMemory(Base));
+            auto again = machine.ReserveMemoryAt(Mirror, 0x10000);
             BJIT_CHECK(again && *again == Mirror);
         });
 
@@ -395,67 +395,67 @@ namespace bjit::tests
                 0xC7, 0x05, 0x08, 0x50, 0x00, 0x50, 0x01, 0x00, 0x00, 0x00, // mov dword [0x50005008], 1
                 0xC3,                                                       // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             constexpr guest::Address Base = 0x40000000;
             constexpr guest::Address Mirror = 0x50000000;
-            BJIT_CHECK(recompiler.ReserveMirroredMemoryAt(Base, Mirror, 0x10000));
-            BJIT_CHECK(recompiler.CommitMemory(Base, 0x8000));
+            BJIT_CHECK(machine.ReserveMirroredMemoryAt(Base, Mirror, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x8000));
             std::vector<guest::AddressRange> written;
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written).error().Code == ErrorCode::Unsupported);
-            BJIT_CHECK(recompiler.TrackWrites(Base, 0x10000));
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written));
             BJIT_CHECK(written.empty());
 
             // Host code, through each view.
             guest::Store<std::uint32_t>(Base + 0x1000, 1);
             guest::Store<std::uint32_t>(Mirror + 0x2000, 2);
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written));
             BJIT_CHECK((PagesOf(written) == std::vector<guest::Address>{ Base + 0x1000, Base + 0x2000 }));
             written.clear();
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written));
             BJIT_CHECK(written.empty());
 
             // Guest code, reported at the addresses of the view asked about.
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(guest::Load<std::uint32_t>(Mirror + 0x3004) == 0xAABBCCDD);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x5008) == 1);
-            BJIT_CHECK(recompiler.TakeWrites(Mirror, 0x8000, written));
+            BJIT_CHECK(machine.TakeWrites(Mirror, 0x8000, written));
             BJIT_CHECK((PagesOf(written) == std::vector<guest::Address>{ Mirror + 0x3000, Mirror + 0x5000 }));
             written.clear();
 
             // Decommitting counts as writing, and pages stay tracked once committed again.
-            BJIT_CHECK(recompiler.DecommitMemory(Base + 0x6000, 0x1000));
-            BJIT_CHECK(recompiler.CommitMemory(Base + 0x6000, 0x1000));
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written));
+            BJIT_CHECK(machine.DecommitMemory(Base + 0x6000, 0x1000));
+            BJIT_CHECK(machine.CommitMemory(Base + 0x6000, 0x1000));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written));
             BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + 0x6000 });
             written.clear();
             guest::Store<std::uint32_t>(Base + 0x6000, 3);
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x8000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x8000, written));
             BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + 0x6000 });
-            BJIT_CHECK(recompiler.ReleaseMemory(Base));
+            BJIT_CHECK(machine.ReleaseMemory(Base));
         });
 
         const TestCase TrackedWritesAcross("Write tracking spans reservations and skips what is not reserved", []
         {
-            guest::Machine recompiler;
+            guest::Machine machine;
             constexpr guest::Address First = 0x60000000;
             constexpr guest::Address Second = 0x60020000;
             constexpr guest::Address Untracked = 0x60040000;
             for (const guest::Address base : { First, Second, Untracked })
             {
-                BJIT_CHECK(recompiler.ReserveMemoryAt(base, 0x10000));
-                BJIT_CHECK(recompiler.CommitMemory(base, 0x10000));
+                BJIT_CHECK(machine.ReserveMemoryAt(base, 0x10000));
+                BJIT_CHECK(machine.CommitMemory(base, 0x10000));
             }
-            BJIT_CHECK(recompiler.TrackWrites(First, Untracked - First));
+            BJIT_CHECK(machine.TrackWrites(First, Untracked - First));
             guest::Store<std::uint32_t>(First + 0xF000, 1);
             guest::Store<std::uint32_t>(Second, 2);
             std::vector<guest::AddressRange> written;
-            BJIT_CHECK(recompiler.TakeWrites(First, Untracked - First, written));
+            BJIT_CHECK(machine.TakeWrites(First, Untracked - First, written));
             BJIT_CHECK((PagesOf(written) == std::vector<guest::Address>{ First + 0xF000, Second }));
             written.clear();
-            BJIT_CHECK(recompiler.TakeWrites(First, Untracked - First + 0x1000, written).error().Code == ErrorCode::Unsupported);
-            BJIT_CHECK(recompiler.TrackWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.TakeWrites(First, Untracked - First + 0x1000, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(machine.TrackWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
         });
 
         const TestCase StoresMarked("Guest stores mark the pages they write, and keep the flags", []
@@ -483,17 +483,17 @@ namespace bjit::tests
                 0x89, 0x82, 0xFE, 0x1F, 0x00, 0x00, // mov [edx + 0x1FFE], eax, across two pages
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             constexpr guest::Address Base = 0x40000000;
-            BJIT_CHECK(recompiler.ReserveMemoryAt(Base, 0x10000));
-            BJIT_CHECK(recompiler.CommitMemory(Base, 0x10000));
-            BJIT_CHECK(recompiler.TrackWrites(Base, 0x10000));
-            const auto stop = Run(recompiler);
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(guest::Load<std::uint8_t>(Base + 0xD004) == 1);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x4000) == Base + 0x4000);
             std::vector<guest::AddressRange> written;
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
             // Exactly the pages written: fills from their first byte to their last, in either
             // direction, and single stores the pages of their first and last bytes.
             std::vector<guest::Address> expected;
@@ -503,7 +503,7 @@ namespace bjit::tests
             }
             BJIT_CHECK(PagesOf(written) == expected);
             written.clear();
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
             BJIT_CHECK(written.empty());
         });
 
@@ -531,19 +531,19 @@ namespace bjit::tests
                 0x89, 0x46, 0x04,                   // mov [esi + 4], eax, at 0x4000F004
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = LoadCode(Code);
+            guest::Machine machine = LoadCode(Code);
             constexpr guest::Address Base = 0x40000000;
-            BJIT_CHECK(recompiler.ReserveMemoryAt(Base, 0x10000));
-            BJIT_CHECK(recompiler.CommitMemory(Base, 0x10000));
-            BJIT_CHECK(recompiler.TrackWrites(Base, 0x10000));
-            const auto stop = Run(recompiler);
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0x1FFC) == 0x11223344);
             BJIT_CHECK(guest::Load<std::uint8_t>(Base + 0x3000) == 1);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0xD000) == Base + 0xB000);
             BJIT_CHECK(guest::Load<std::uint32_t>(Base + 0xF004) == 0x11223344);
             std::vector<guest::AddressRange> written;
-            BJIT_CHECK(recompiler.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
             std::vector<guest::Address> expected;
             for (const guest::Address page : { 0x1000u, 0x2000u, 0x3000u, 0x5000u, 0x7000u, 0x9000u, 0xB000u, 0xD000u, 0xF000u })
             {
@@ -575,16 +575,16 @@ namespace bjit::tests
         {
             constexpr std::uint8_t Entry[] = { 0xC3 }; // ret
             const std::vector<std::uint8_t> code = WithSumFunction(Entry);
-            guest::Machine recompiler = LoadCode(code);
+            guest::Machine machine = LoadCode(code);
             constexpr std::uint32_t Stack[] = { 3, 4 };
             constexpr guest::RegisterValue Registers[] = { { guest::Register::ECX, 10 } };
             BJIT_CHECK(guest::Machine::GetCurrentThread() == 0);
-            const guest::CallResult first = recompiler.Call(FunctionAddress, Stack, Registers);
+            const guest::CallResult first = machine.Call(FunctionAddress, Stack, Registers);
             BJIT_CHECK(first.Status == guest::CallStatus::Returned && first.EAX == 17 && first.EDX == 0x99);
             const guest::ThreadID attached = guest::Machine::GetCurrentThread();
             BJIT_CHECK(attached != 0);
             // The thread stays attached for its later calls.
-            const guest::CallResult second = recompiler.Call(FunctionAddress, Stack);
+            const guest::CallResult second = machine.Call(FunctionAddress, Stack);
             BJIT_CHECK(second.Status == guest::CallStatus::Returned && second.EAX == 7);
             BJIT_CHECK(guest::Machine::GetCurrentThread() == attached);
         });
@@ -593,18 +593,18 @@ namespace bjit::tests
         {
             constexpr std::uint8_t Entry[] = { 0xC3 }; // ret
             const std::vector<std::uint8_t> code = WithSumFunction(Entry);
-            guest::Machine recompiler = LoadCode(code);
+            guest::Machine machine = LoadCode(code);
             std::mutex mutex;
             std::vector<guest::ThreadID> attached;
             std::vector<guest::ThreadID> detached;
-            BJIT_CHECK(recompiler.SetExecutionCallbacks({
+            BJIT_CHECK(machine.SetExecutionCallbacks({
                 .ThreadAttached = [&](guest::ThreadID id) -> Result<guest::ThreadStart>
             {
                 {
                     std::scoped_lock lock(mutex);
                     attached.push_back(id);
                 }
-                auto start = ThreadAt(recompiler, 0);
+                auto start = ThreadAt(machine, 0);
                 if (!start)
                 {
                     return Fail(ErrorCode::OutOfMemory, "no stack");
@@ -626,7 +626,7 @@ namespace bjit::tests
                     const std::uint32_t stack[] = { index, 1 };
                     for (int call = 0; call < 100; call++)
                     {
-                        const guest::CallResult result = recompiler.Call(FunctionAddress, stack);
+                        const guest::CallResult result = machine.Call(FunctionAddress, stack);
                         if (result.Status == guest::CallStatus::Returned && result.EAX == index + 1)
                         {
                             sums++;
@@ -656,16 +656,16 @@ namespace bjit::tests
                 0xC3,                               // ret
             };
             const std::vector<std::uint8_t> code = WithSumFunction(Entry);
-            guest::Machine recompiler = LoadCode(code);
+            guest::Machine machine = LoadCode(code);
             std::uint32_t called = 0;
-            recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
+            machine.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
             {
                 constexpr std::uint32_t Stack[] = { 20, 30 };
                 constexpr guest::RegisterValue Registers[] = { { guest::Register::ECX, 100 } };
-                const guest::CallResult result = recompiler.Call(FunctionAddress, Stack, Registers);
+                const guest::CallResult result = machine.Call(FunctionAddress, Stack, Registers);
                 called = result.Status == guest::CallStatus::Returned ? result.EAX : 0;
             });
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             if (!stop)
             {
                 return;

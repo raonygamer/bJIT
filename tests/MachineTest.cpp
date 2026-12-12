@@ -20,14 +20,14 @@ namespace bjit::tests
         {
             auto image = xbe::File::Parse(SyntheticXBE::Build());
             BJIT_CHECK(image);
-            guest::Machine recompiler;
-            auto result = recompiler.LoadXBE(std::move(*image));
+            guest::Machine machine;
+            auto result = machine.LoadXBE(std::move(*image));
             BJIT_CHECK(result);
             if (!result)
             {
                 return;
             }
-            BJIT_CHECK(recompiler.GetExecutable() && recompiler.GetExecutable()->GetEntryPoint() == SyntheticXBE::TextAddress);
+            BJIT_CHECK(machine.GetExecutable() && machine.GetExecutable()->GetEntryPoint() == SyntheticXBE::TextAddress);
             // Loading decides the addressing; based addressing puts guest memory 4 GB-aligned.
             BJIT_CHECK(guest::GetAddressing() != guest::Addressing::Automatic);
             if (guest::GetAddressing() == guest::Addressing::Based)
@@ -50,7 +50,7 @@ namespace bjit::tests
             guest::Store<std::uint32_t>(SyntheticXBE::DataAddress + 0x100, 0xDEADBEEF);
             BJIT_CHECK(guest::ToPointer<std::uint32_t>(SyntheticXBE::DataAddress + 0x100)[0] == 0xDEADBEEF);
 
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build()).value()).error().Code == ErrorCode::AlreadyLoaded);
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build()).value()).error().Code == ErrorCode::AlreadyLoaded);
         });
 
         const TestCase Exclusive("Only one guest::Machine holds the guest's addresses at a time", []
@@ -92,10 +92,10 @@ namespace bjit::tests
             // clang-format on
             const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-Code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
             {
-                guest::Machine recompiler;
-                BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
-                BJIT_CHECK(recompiler.SetCodeMap(path));
-                const auto stop = recompiler.Run();
+                guest::Machine machine;
+                BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+                BJIT_CHECK(machine.SetCodeMap(path));
+                const auto stop = machine.Run();
                 BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             }
             std::stringstream map;

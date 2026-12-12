@@ -20,7 +20,7 @@ namespace bjit
     ///
     /// @note Readers take no lock. Writers serialize on the map's mutex. The map does not own
     /// its values: whoever inserts one keeps it alive for as long as a reader may still hold
-    /// it, which for bJIT means for the life of the recompiler. Tables replaced by growth are
+    /// it, which for bJIT means for the life of the machine. Tables replaced by growth are
     /// kept too, since a reader may still be probing one.
     ///
     /// @tparam T The values' type.

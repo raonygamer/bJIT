@@ -176,15 +176,15 @@ namespace bjit::benchmarks
 
         /// Calls an entry and times the call.
         ///
-        /// @param recompiler The machine the program is loaded in.
+        /// @param machine The machine the program is loaded in.
         /// @param entry The entry called, cdecl.
         /// @param count The count it is given.
         /// @return The run.
-        Timed Time(guest::Machine& recompiler, guest::Address entry, std::uint32_t count)
+        Timed Time(guest::Machine& machine, guest::Address entry, std::uint32_t count)
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
-            const guest::CallResult result = recompiler.Call(entry, stack);
+            const guest::CallResult result = machine.Call(entry, stack);
             const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
             return { seconds, result.EAX, result.Status == guest::CallStatus::Returned };
         }
@@ -192,17 +192,17 @@ namespace bjit::benchmarks
         /// Binds and hooks the program's targets as its kernels expect: each binding and hook
         /// of a function adds one to EAX, and the other hooks do nothing.
         ///
-        /// @param recompiler The machine the program is loaded in.
+        /// @param machine The machine the program is loaded in.
         /// @param program The program.
-        void AddHooks(guest::Machine& recompiler, const Program& program)
+        void AddHooks(guest::Machine& machine, const Program& program)
         {
             const auto increment = [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.GetRegister(guest::Register::EAX) + 1);
             };
-            recompiler.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
-            recompiler.BindFunction(program.LeanBoundTarget, increment, guest::CallingConvention::Cdecl, 0, { .KeepXMM = false, .UseHostControl = false, .KeepFlags = false });
-            hook::Manager& hooks = recompiler.GetHookManager();
+            machine.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
+            machine.BindFunction(program.LeanBoundTarget, increment, guest::CallingConvention::Cdecl, 0, { .KeepXMM = false, .UseHostControl = false, .KeepFlags = false });
+            hook::Manager& hooks = machine.GetHookManager();
             hooks.HookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
             hooks.HookReturn(program.ReturnedTarget, [](guest::CallFrame&)
             {
@@ -224,10 +224,10 @@ namespace bjit::benchmarks
             const double generation = std::chrono::duration<double>(Clock::now() - generating).count();
             std::println("bJIT synthetic benchmark · {} functions, {:.2f} MB of code, generated in {:.2f} s · seed {}", program.Functions, program.Code.size() / 1048576.0, generation, options.Seed);
 
-            guest::Machine recompiler;
+            guest::Machine machine;
             if (options.Workers)
             {
-                static_cast<void>(recompiler.SetTranslationWorkers(*options.Workers));
+                static_cast<void>(machine.SetTranslationWorkers(*options.Workers));
             }
             auto image = xbe::File::Parse(BenchmarkImage::Build(program.Code));
             if (!image)
@@ -235,15 +235,15 @@ namespace bjit::benchmarks
                 std::println(stderr, "cannot parse the image: {}", image.error().Message);
                 return 1;
             }
-            if (auto loaded = recompiler.LoadXBE(std::move(*image)); !loaded)
+            if (auto loaded = machine.LoadXBE(std::move(*image)); !loaded)
             {
                 std::println(stderr, "cannot load the image: {}", loaded.error().Message);
                 return 1;
             }
-            AddHooks(recompiler, program);
+            AddHooks(machine, program);
             if (!options.Dump.empty())
             {
-                if (auto dumping = recompiler.SetTranslationDump(options.Dump); !dumping)
+                if (auto dumping = machine.SetTranslationDump(options.Dump); !dumping)
                 {
                     std::println(stderr, "{}", dumping.error().Message);
                     return 1;
@@ -259,12 +259,12 @@ namespace bjit::benchmarks
                     continue;
                 }
                 const guest::Address entry = program.*(micro.Entry);
-                const Timed cold = Time(recompiler, entry, 1000);
+                const Timed cold = Time(machine, entry, 1000);
                 double best = 1e300;
                 Timed warm{};
                 for (std::uint32_t repeat = 0; repeat < options.Repeats; repeat++)
                 {
-                    warm = Time(recompiler, entry, micro.Iterations);
+                    warm = Time(machine, entry, micro.Iterations);
                     best = std::min(best, warm.Seconds);
                 }
                 const bool correct = warm.Returned && cold.Returned && (!micro.Reference || (micro.Reference(micro.Iterations) == warm.Result && micro.Reference(1000) == cold.Result));
@@ -277,13 +277,13 @@ namespace bjit::benchmarks
                 return failures == 0 ? 0 : 1;
             }
             std::println("\nmacro program · {} roots a pass, each into middle and leaf functions", program.Roots);
-            const Timed cold = Time(recompiler, program.Driver, 1);
+            const Timed cold = Time(machine, program.Driver, 1);
             std::println("first pass, translating: {:>10.1f} ms  ({:.0f} functions/s translated and run)", cold.Seconds * 1e3, program.Functions / cold.Seconds);
             double best = 1e300;
             Timed warm{};
             for (std::uint32_t repeat = 0; repeat < options.Repeats; repeat++)
             {
-                warm = Time(recompiler, program.Driver, options.Passes);
+                warm = Time(machine, program.Driver, options.Passes);
                 best = std::min(best, warm.Seconds);
             }
             failures += warm.Returned && cold.Returned ? 0 : 1;

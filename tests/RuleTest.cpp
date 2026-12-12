@@ -78,18 +78,18 @@ namespace bjit::tests
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             std::ranges::copy(main, code.begin());
-            guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
-            return recompiler;
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
+            return machine;
         }
 
         /// Runs the image loaded, checking that its thread exits.
         ///
-        /// @param recompiler The machine with the image loaded.
+        /// @param machine The machine with the image loaded.
         /// @return Where the run stopped, or nothing where it failed.
-        std::optional<guest::StopInfo> Run(guest::Machine& recompiler)
+        std::optional<guest::StopInfo> Run(guest::Machine& machine)
         {
-            auto stop = recompiler.Run();
+            auto stop = machine.Run();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             return stop ? std::optional(*stop) : std::nullopt;
         }
@@ -116,26 +116,26 @@ namespace bjit::tests
 
         const TestCase Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
-            guest::Machine recompiler = LoadCode(Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
+            guest::Machine machine = LoadCode(Add);
+            machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
                 const asmjit::x86::Gp eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
                 emitter.GetAssembler().imul(eax, eax, 10);
                 return true;
             }));
-            const auto stop = Run(recompiler);
+            const auto stop = Run(machine);
             BJIT_CHECK(EAXOf(stop) == 50);
             BJIT_CHECK(stop && stop->Registers.EBX == 50);
         });
 
         const TestCase Declined("A rule that declines leaves its instructions as they are", []
         {
-            guest::Machine recompiler = LoadCode(Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter&)
+            guest::Machine machine = LoadCode(Add);
+            machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter&)
             {
                 return false;
             }));
-            BJIT_CHECK(EAXOf(Run(recompiler)) == 8);
+            BJIT_CHECK(EAXOf(Run(machine)) == 8);
         });
 
         /// Returns 7 in EAX, with the ret at Text + 5 for a rule to take.
@@ -146,14 +146,14 @@ namespace bjit::tests
 
         const TestCase Ending("A rule ends the block its last instruction ends", []
         {
-            guest::Machine recompiler = LoadCode(Return);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
+            guest::Machine machine = LoadCode(Return);
+            machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
                 emitter.GetAssembler().mov(emitter.GetHostRegister(ZYDIS_REGISTER_EAX), 9);
                 emitter.ReturnFromFunction(0);
                 return true;
             }));
-            BJIT_CHECK(EAXOf(Run(recompiler)) == 9);
+            BJIT_CHECK(EAXOf(Run(machine)) == 9);
         });
     }
 }

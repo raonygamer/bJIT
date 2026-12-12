@@ -338,7 +338,7 @@ namespace bjit::execute
             std::scoped_lock lock(attachmentTable->Mutex);
             if (attachmentTable->Closed)
             {
-                return Fail(ErrorCode::Running, "the recompiler is being destroyed");
+                return Fail(ErrorCode::Running, "the machine is being destroyed");
             }
             attachmentTable->Threads.emplace(id, std::move(thread));
         }

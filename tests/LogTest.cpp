@@ -40,14 +40,14 @@ namespace bjit::tests
             const magnum::Mode mode = magnum::GetMode();
             magnum::SetMode(magnum::Mode::AtTranslation);
             {
-                guest::Machine recompiler;
-                BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
-                recompiler.SetLog([&](LogCategory category, std::string_view text)
+                guest::Machine machine;
+                BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+                machine.SetLog([&](LogCategory category, std::string_view text)
                 {
                     std::scoped_lock lock(mutex);
                     lines.push_back({ category, std::string(text) });
                 }, LogCategory::Translation | LogCategory::Optimization);
-                BJIT_CHECK(recompiler.Run());
+                BJIT_CHECK(machine.Run());
             }
             magnum::SetMode(mode);
             const auto has = [&](LogCategory category, std::string_view text)
