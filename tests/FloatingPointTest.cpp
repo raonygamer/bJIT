@@ -105,7 +105,7 @@ namespace bjit::tests
             BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
 
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             for (std::size_t i = 0; i < inputs.size(); i++)
             {
                 store<std::uint32_t>(Inputs + static_cast<Address>(i * 4), inputs[i]);

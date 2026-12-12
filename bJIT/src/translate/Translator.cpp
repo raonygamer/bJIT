@@ -8,7 +8,7 @@
 #include "translate/RuleTable.hpp"
 #include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
-#include "xbe/ImageMapping.hpp"
+#include "xbe/Image.hpp"
 
 #include <bjit/Memory.hpp>
 
@@ -55,10 +55,10 @@ namespace bjit
         }
     }
 
-    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
+    Translator::Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based) :
         m_Decoder(decoder),
         m_Runtime(runtime),
-        m_Mapping(mapping),
+        m_Image(image),
         m_Bindings(bindings),
         m_Watches(watches),
         m_InstructionHooks(instructionHooks),
@@ -79,7 +79,7 @@ namespace bjit
         Address address = entry;
         for (std::uint32_t count = 0;; count++)
         {
-            const std::size_t readable = m_Mapping.readableBytes(address);
+            const std::size_t readable = m_Image.GetReadableBytes(address);
             if (count == s_MaxBlockInstructions || readable == 0 || (count != 0 && m_Bindings.contains(address)))
             {
                 return { address, false };
@@ -164,7 +164,7 @@ namespace bjit
                 ZyanU64 target = 0;
                 const ZydisDecodedOperand& called = decoded.Operands[0];
                 // A call through the kernel thunk table calls what its slot is bound to.
-                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Mapping.isKernelImportSlot(static_cast<Address>(called.mem.disp.value)))
+                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Image.IsKernelImportSlot(static_cast<Address>(called.mem.disp.value)))
                 {
                     if (m_Bindings.contains(load<std::uint32_t>(static_cast<Address>(called.mem.disp.value))))
                     {
@@ -218,7 +218,7 @@ namespace bjit
 
     std::string Translator::describe(Address address) const
     {
-        const std::size_t readable = m_Mapping.readableBytes(address);
+        const std::size_t readable = m_Image.GetReadableBytes(address);
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
         if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))

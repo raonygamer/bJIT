@@ -71,7 +71,7 @@ namespace bjit::tests
             BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
 
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = recompiler.run();
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
             if (!stop)
@@ -105,7 +105,7 @@ namespace bjit::tests
             const std::vector<std::uint8_t> bytes(buffer.data(), buffer.data() + buffer.size());
 
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(bytes)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             const auto stop = recompiler.run();
             const bool matches = stop && stop->Reason == StopReason::Fault && stop->Fault == FaultKind::Arithmetic && stop->Registers.EIP == SyntheticXBE::TextAddress + at && stop->Registers.EAX == in.EAX && stop->Registers.EDX == in.EDX;
             if (!matches)

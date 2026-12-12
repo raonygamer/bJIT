@@ -184,7 +184,7 @@ namespace bjit::benchmarks
             std::println("bJIT synthetic benchmark · {} functions, {:.2f} MB of code, generated in {:.2f} s · seed {}", program.Functions, program.Code.size() / 1048576.0, generation, options.Seed);
 
             Recompiler recompiler;
-            auto image = XBEImage::parse(BenchmarkImage::build(program.Code));
+            auto image = xbe::File::Parse(BenchmarkImage::build(program.Code));
             if (!image)
             {
                 std::println(stderr, "cannot parse the image: {}", image.error().Message);

@@ -18,7 +18,7 @@ namespace bjit::tests
         std::optional<StopInfo> run(std::span<const std::uint8_t> code)
         {
             Recompiler recompiler;
-            auto loaded = recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value());
+            auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {

@@ -6,7 +6,7 @@ set_target_properties(bJITRunner PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPEND
 if(MSVC)
     target_compile_options(bJITRunner PRIVATE /W4 /permissive-)
 else()
-    target_compile_options(bJITRunner PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(bJITRunner PRIVATE -Wall -Wextra -Wpedantic -Werror=shadow)
 endif()
 
 if(BJIT_BUILD_TESTS)

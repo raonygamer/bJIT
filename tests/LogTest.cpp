@@ -40,7 +40,7 @@ namespace bjit::tests
             magnum::setMode(magnum::Mode::AtTranslation);
             {
                 Recompiler recompiler;
-                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+                BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
                 recompiler.setLog([&](LogCategory category, std::string_view text)
                 {
                     std::scoped_lock lock(mutex);

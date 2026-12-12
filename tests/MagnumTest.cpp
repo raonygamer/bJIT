@@ -127,7 +127,7 @@ namespace bjit::tests
             std::optional<StopInfo> stop;
             {
                 Recompiler recompiler;
-                const auto loaded = recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value());
+                const auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
                 BJIT_CHECK(loaded);
                 if (watched)
                 {
@@ -251,7 +251,7 @@ namespace bjit::tests
             std::optional<StopInfo> stop;
             {
                 Recompiler recompiler;
-                const auto loaded = recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value());
+                const auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
                 BJIT_CHECK(loaded);
                 recompiler.setLog([&](LogCategory, std::string_view text)
                 {

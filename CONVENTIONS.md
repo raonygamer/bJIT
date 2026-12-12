@@ -4,19 +4,19 @@ Use C++23 for bJIT and its runner.
 
 | Construct | Convention | Example |
 | --- | --- | --- |
-| Namespace | Lowercase letters, no separators within a name | `bjit` |
-| Class, struct, enum | PascalCase | `Recompiler`, `CodeCache` |
-| Freestanding function with a plain, unqualified name declared directly in the global namespace | PascalCase | `::LoadImage` |
-| Free function in a named or anonymous namespace, including helpers with internal linkage | camelCase | `bjit::version`, `findBlock` |
-| Member function, including static member functions | camelCase | `translateBlock`, `getAddress` |
-| Public data member, including static members and function-pointer fields | PascalCase | `EntryPoint`, `Decoder` |
-| Non-public instance data | `m_` followed by PascalCase | `m_State` |
-| Non-public static members and internal variables with static storage | `s_` followed by PascalCase | `s_ActiveRecompiler` |
-| `constexpr` variable, at any scope: namespace, class, function or template | PascalCase, without `s_` | `MaxBlockInstructions`, `IndirectEntrySize` |
+| Namespace | Lowercase letters, no separators within a name | `bjit`, `bjit::xbe` |
+| Class, struct, enum, type alias | PascalCase | `Image`, `SectionFlags` |
+| Function of any kind: free, member or static | PascalCase | `xbe::Image::Map`, `LoadSection` |
+| Public data member | PascalCase | `Section::VirtualAddress` |
+| Private or protected data member | camelCase, without a prefix | `pageReferences` |
+| Static member, constant or variable with static storage, public or not | PascalCase, without a prefix | `PageSize`, `MaxSections` |
+| Enumerator | PascalCase | `Kind::Retail` |
+| Local variable and parameter | camelCase | `entryPoint` |
+| Macro | `BJIT_` followed by uppercase words joined by underscores | `BJIT_API` |
 
-A `constexpr` variable is named in PascalCase wherever it is declared, as a value fixed at compile time, rather than by the rules for its scope.
+Name an accessor for what it does: `Get` followed by what it returns, `Set` followed by what it changes, and `Is`, `Has` or `Can` for a question whose answer is true or false, as `GetFile`, `SetLog`, `IsSectionLoaded` and `Has`. Constructors, destructors, operators and externally mandated spellings such as `main` keep their language or ABI names.
 
-Reserve PascalCase function names for plain freestanding functions in the global namespace. Determine scope at the declaration, even when a call site uses an unqualified name. Constructors, destructors, operators and externally mandated entry point spellings such as `main` retain their language or ABI names.
+Private members and locals share camelCase, so a local or parameter must never take the name of a member it would hide. bJIT builds with `-Werror=shadow`, which refuses such code: name the parameter for its role instead, as `placedFile` for the File an Image keeps as `file`.
 
 Keep acronyms fully uppercase wherever they appear in identifiers and filenames. Examples include API, ABI, CPU, GPU, JIT, XBE and ID. The project is spelled bJIT. Namespace names and the `<bjit/...>` include directory stay lowercase, and macros use the `BJIT_` prefix. Preserve externally specified spellings in third-party interfaces, serialized keys and generated code.
 

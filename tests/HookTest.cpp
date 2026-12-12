@@ -45,7 +45,7 @@ namespace bjit::tests
             std::ranges::copy(main, code.begin());
             std::ranges::copy(function, code.begin() + 0x40);
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
             return recompiler;
         }
 

@@ -18,7 +18,7 @@ namespace bjit::tests
     {
         const TestCase s_Load("Recompiler maps an image at its own addresses", []
         {
-            auto image = XBEImage::parse(SyntheticXBE::build());
+            auto image = xbe::File::Parse(SyntheticXBE::build());
             BJIT_CHECK(image);
             Recompiler recompiler;
             auto result = recompiler.loadXBE(std::move(*image));
@@ -27,7 +27,7 @@ namespace bjit::tests
             {
                 return;
             }
-            BJIT_CHECK(recompiler.image() && recompiler.image()->entryPoint() == SyntheticXBE::TextAddress);
+            BJIT_CHECK(recompiler.image() && recompiler.image()->GetEntryPoint() == SyntheticXBE::TextAddress);
             // Loading decides the addressing; based addressing puts guest memory 4 GB-aligned.
             BJIT_CHECK(guestAddressing() != GuestAddressing::Automatic);
             if (guestAddressing() == GuestAddressing::Based)
@@ -50,15 +50,15 @@ namespace bjit::tests
             store<std::uint32_t>(SyntheticXBE::DataAddress + 0x100, 0xDEADBEEF);
             BJIT_CHECK(toPointer<std::uint32_t>(SyntheticXBE::DataAddress + 0x100)[0] == 0xDEADBEEF);
 
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()).error().Code == ErrorCode::AlreadyLoaded);
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value()).error().Code == ErrorCode::AlreadyLoaded);
         });
 
         const TestCase s_Exclusive("Only one Recompiler holds the guest's addresses at a time", []
         {
             Recompiler first;
-            BJIT_CHECK(first.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            BJIT_CHECK(first.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value()));
             Recompiler second;
-            auto result = second.loadXBE(XBEImage::parse(SyntheticXBE::build()).value());
+            auto result = second.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value());
             BJIT_CHECK(!result && result.error().Code == ErrorCode::AddressInUse);
             BJIT_CHECK(second.image() == nullptr);
         });
@@ -67,10 +67,10 @@ namespace bjit::tests
         {
             {
                 Recompiler first;
-                BJIT_CHECK(first.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+                BJIT_CHECK(first.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value()));
             }
             Recompiler second;
-            BJIT_CHECK(second.loadXBE(XBEImage::parse(SyntheticXBE::build()).value()));
+            BJIT_CHECK(second.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value()));
         });
         // Machine code is laid out one instruction per line, which the formatter would reflow.
         // clang-format off
@@ -93,7 +93,7 @@ namespace bjit::tests
             const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-Code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
             {
                 Recompiler recompiler;
-                BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
+                BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
                 BJIT_CHECK(recompiler.setCodeMap(path));
                 const auto stop = recompiler.run();
                 BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);

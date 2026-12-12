@@ -22,7 +22,7 @@ namespace bjit::tests
         std::optional<StopInfo> run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
         {
             Recompiler recompiler;
-            auto loaded = recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value());
+            auto loaded = recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
@@ -373,7 +373,7 @@ namespace bjit::tests
             constexpr Address Writer = SyntheticXBE::TextAddress + 0x40;
             static_assert(sizeof(Code) == Function - SyntheticXBE::TextAddress + 6);
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // After the second call, once the first put Function in the table.
             recompiler.bindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)
             {
@@ -408,7 +408,7 @@ namespace bjit::tests
             constexpr Address Function = SyntheticXBE::TextAddress + 0x40;
             constexpr Address Value = SyntheticXBE::TextAddress + 0x0C;
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(Code)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // On the third call, which the second linked, so that it returns into the block
             // that called it.
             recompiler.bindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](CallFrame&)

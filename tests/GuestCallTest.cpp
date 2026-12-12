@@ -21,7 +21,7 @@ namespace bjit::tests
         Recompiler loadCode(std::span<const std::uint8_t> code)
         {
             Recompiler recompiler;
-            BJIT_CHECK(recompiler.loadXBE(XBEImage::parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
             return recompiler;
         }
 

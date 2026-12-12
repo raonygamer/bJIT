@@ -43,8 +43,8 @@ set(BJIT_SOURCES
     src/translate/TranslationDump.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
-    src/xbe/ImageMapping.cpp
-    src/xbe/XBEImage.cpp
+    src/xbe/File.cpp
+    src/xbe/Image.cpp
 )
 list(APPEND BJIT_SOURCES src/execute/amd64/ExecutionStubTable.cpp src/translate/amd64/Translator.cpp)
 
@@ -70,7 +70,7 @@ function(bjit_configure_library target)
             include/bjit/Memory.hpp
             include/bjit/Recompiler.hpp
             include/bjit/TranslationRule.hpp
-            include/bjit/xbe/XBEImage.hpp
+            include/bjit/xbe/File.hpp
     )
     target_compile_features(${target} PUBLIC cxx_std_23)
     target_include_directories(${target} PRIVATE src)
@@ -87,7 +87,7 @@ function(bjit_configure_library target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror=shadow)
     endif()
 endfunction()
 

@@ -18,7 +18,7 @@
 #include "translate/TranslationDump.hpp"
 #include "translate/Translator.hpp"
 #include "translate/WatchTable.hpp"
-#include "xbe/ImageMapping.hpp"
+#include "xbe/Image.hpp"
 
 #include <bjit/Magnum.hpp>
 
@@ -84,9 +84,8 @@ namespace bjit
         ZydisDecoder Decoder{};
         asmjit::JitAllocator::CreateParams AllocatorParams = codeAllocatorParams();
         asmjit::JitRuntime Runtime{ &AllocatorParams };
-        // Declared before the mapping, which refers to it.
-        std::optional<XBEImage> Image;
-        std::optional<ImageMapping> Mapping;
+        // The executable, placed in guest memory once loaded.
+        std::optional<xbe::Image> Image;
         // Serializes section loads and unloads.
         std::mutex SectionMutex;
         GuestMemory Memory;
@@ -158,7 +157,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Mapping, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), GuestArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), GuestArena::based());
         if (Cache.describing())
         {
             describeCode();
@@ -208,7 +207,7 @@ namespace bjit
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         bool found = false;
-        for (const XBEKernelImport& import : Image->kernelImports())
+        for (const xbe::KernelImport& import : Image->GetFile().GetKernelImports())
         {
             if (import.Ordinal == ordinal)
             {
@@ -249,7 +248,7 @@ namespace bjit
         {
             return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
-        auto image = XBEImage::open(path);
+        auto image = xbe::File::Open(path);
         if (!image)
         {
             return std::unexpected(std::move(image.error()));
@@ -257,25 +256,23 @@ namespace bjit
         return loadXBE(std::move(*image));
     }
 
-    Result<void> Recompiler::loadXBE(XBEImage image)
+    Result<void> Recompiler::loadXBE(xbe::File image)
     {
         if (m_State->Image)
         {
             return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
         // Identity addressing where the image's range is free, based otherwise.
-        if (auto decided = GuestArena::decide(image.baseAddress(), image.imageSize()); !decided)
+        if (auto decided = GuestArena::decide(image.GetBaseAddress(), image.GetImageSize()); !decided)
         {
             return decided;
         }
-        const XBEImage& loaded = m_State->Image.emplace(std::move(image));
-        auto mapping = ImageMapping::map(loaded);
-        if (!mapping)
+        auto placed = xbe::Image::Map(std::move(image));
+        if (!placed)
         {
-            m_State->Image.reset();
-            return std::unexpected(std::move(mapping.error()));
+            return std::unexpected(std::move(placed.error()));
         }
-        m_State->Mapping.emplace(std::move(*mapping));
+        m_State->Image.emplace(std::move(*placed));
         return {};
     }
 
@@ -287,9 +284,9 @@ namespace bjit
         {
             return std::unexpected(std::move(environment.error()));
         }
-        const XBEImage& image = *state.Image;
+        const xbe::File& image = state.Image->GetFile();
         state.MainThread.reset();
-        auto thread = StandaloneThread::create(image.entryPoint(), image.stackCommit(), image.baseAddress() + image.imageSize());
+        auto thread = StandaloneThread::create(image.GetEntryPoint(), image.GetStackCommit(), image.GetBaseAddress() + image.GetImageSize());
         if (!thread)
         {
             return std::unexpected(std::move(thread.error()));
@@ -408,8 +405,8 @@ namespace bjit
         {
             return { GuestCallStatus::Stopped, 0, 0 };
         }
-        const XBEImage& image = *state.Image;
-        return state.Threads.callAttached(**environment, image.baseAddress() + image.imageSize(), function, stack, registers);
+        const xbe::File& image = state.Image->GetFile();
+        return state.Threads.callAttached(**environment, image.GetBaseAddress() + image.GetImageSize(), function, stack, registers);
     }
 
     Result<Address> Recompiler::reserveGuestMemory(Address low, Address high, std::uint32_t size)
@@ -519,7 +516,7 @@ namespace bjit
     Result<void> Recompiler::writeCode(Address address, std::span<const std::uint8_t> bytes)
     {
         State& state = *m_State;
-        if (!state.Mapping)
+        if (!state.Image)
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
@@ -527,7 +524,7 @@ namespace bjit
         {
             return {};
         }
-        if (state.Mapping->readableBytes(address) < bytes.size())
+        if (state.Image->GetReadableBytes(address) < bytes.size())
         {
             return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
         }
@@ -560,7 +557,7 @@ namespace bjit
     std::optional<DisassembledInstruction> Recompiler::disassemble(Address address) const
     {
         const State& state = *m_State;
-        const std::size_t readable = state.Mapping ? state.Mapping->readableBytes(address) : 0;
+        const std::size_t readable = state.Image ? state.Image->GetReadableBytes(address) : 0;
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
         if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&state.Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
@@ -618,12 +615,12 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        if (index >= state.Image->sections().size())
+        if (index >= state.Image->GetFile().GetSections().size())
         {
             return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
         }
         std::scoped_lock lock(state.SectionMutex);
-        return state.Mapping->loadSection(index);
+        return state.Image->LoadSection(index);
     }
 
     Result<void> Recompiler::unloadSection(std::size_t index)
@@ -633,15 +630,15 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        if (index >= state.Image->sections().size())
+        if (index >= state.Image->GetFile().GetSections().size())
         {
             return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
         }
         std::scoped_lock lock(state.SectionMutex);
-        if (state.Mapping->isSectionLoaded(index))
+        if (state.Image->IsSectionLoaded(index))
         {
-            const XBESection& section = state.Image->sections()[index];
-            state.Mapping->unloadSection(index);
+            const xbe::Section& section = state.Image->GetFile().GetSections()[index];
+            state.Image->UnloadSection(index);
             const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
             state.Links.forget(removed);
             if (!removed.empty())
@@ -655,11 +652,11 @@ namespace bjit
     bool Recompiler::isSectionLoaded(std::size_t index) const noexcept
     {
         const State& state = *m_State;
-        return state.Image && index < state.Image->sections().size() && state.Mapping->isSectionLoaded(index);
+        return state.Image && index < state.Image->GetFile().GetSections().size() && state.Image->IsSectionLoaded(index);
     }
 
-    const XBEImage* Recompiler::image() const noexcept
+    const xbe::File* Recompiler::image() const noexcept
     {
-        return m_State->Image ? &*m_State->Image : nullptr;
+        return m_State->Image ? &m_State->Image->GetFile() : nullptr;
     }
 }

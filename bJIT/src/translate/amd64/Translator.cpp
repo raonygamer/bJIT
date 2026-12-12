@@ -14,7 +14,7 @@
 #include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
 #include "translate/amd64/WriteMarks.hpp"
-#include "xbe/ImageMapping.hpp"
+#include "xbe/Image.hpp"
 
 #include <bjit/Execution.hpp>
 #include <bjit/Magnum.hpp>
@@ -1923,7 +1923,7 @@ namespace bjit
         {
             return translateCall(entry);
         }
-        if (m_Mapping.readableBytes(entry) == 0)
+        if (m_Image.GetReadableBytes(entry) == 0)
         {
             return std::nullopt;
         }

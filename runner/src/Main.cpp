@@ -19,33 +19,33 @@ namespace
         return result;
     }
 
-    constexpr const char* kindName(bjit::XBEKind kind)
+    constexpr const char* kindName(bjit::xbe::Kind kind)
     {
         switch (kind)
         {
-        case bjit::XBEKind::Retail:
+        case bjit::xbe::Kind::Retail:
             return "retail";
-        case bjit::XBEKind::Debug:
+        case bjit::xbe::Kind::Debug:
             return "debug";
-        case bjit::XBEKind::Chihiro:
+        case bjit::xbe::Kind::Chihiro:
             return "Chihiro";
         }
         return "unknown";
     }
 
-    void printImage(const bjit::XBEImage& image)
+    void printImage(const bjit::xbe::File& image)
     {
-        std::println("{} ({:08X}, {})", narrow(image.titleName()), image.titleID(), kindName(image.kind()));
-        std::println("image   {:#010x}-{:#010x}, entry {:#010x}, stack {:#x}", image.baseAddress(), image.baseAddress() + image.imageSize(), image.entryPoint(), image.stackCommit());
-        for (const bjit::XBESection& section : image.sections())
+        std::println("{} ({:08X}, {})", narrow(image.GetTitleName()), image.GetTitleID(), kindName(image.GetKind()));
+        std::println("image   {:#010x}-{:#010x}, entry {:#010x}, stack {:#x}", image.GetBaseAddress(), image.GetBaseAddress() + image.GetImageSize(), image.GetEntryPoint(), image.GetStackCommit());
+        for (const bjit::xbe::Section& section : image.GetSections())
         {
-            std::println("section {:10} {:#010x}-{:#010x} {}{}{}", section.Name, section.VirtualAddress, section.VirtualAddress + section.VirtualSize, section.has(bjit::XBESectionFlags::Preload) ? "preload " : "", section.has(bjit::XBESectionFlags::Executable) ? "exec " : "", section.has(bjit::XBESectionFlags::Writable) ? "write" : "");
+            std::println("section {:10} {:#010x}-{:#010x} {}{}{}", section.Name, section.VirtualAddress, section.VirtualAddress + section.VirtualSize, section.Has(bjit::xbe::SectionFlags::Preload) ? "preload " : "", section.Has(bjit::xbe::SectionFlags::Executable) ? "exec " : "", section.Has(bjit::xbe::SectionFlags::Writable) ? "write" : "");
         }
-        for (const bjit::XBELibrary& library : image.libraries())
+        for (const bjit::xbe::Library& library : image.GetLibraries())
         {
             std::println("library {:8} {}.{}.{}{}", library.Name, library.Major, library.Minor, library.Build, library.Debug ? " debug" : "");
         }
-        std::println("kernel  {} imports", image.kernelImports().size());
+        std::println("kernel  {} imports", image.GetKernelImports().size());
     }
 
     constexpr const char* reasonName(bjit::StopReason reason)
@@ -109,13 +109,13 @@ namespace
     }
 
     // The guest's stack lives at its own address, so it stays readable after the stop.
-    void printStack(const bjit::RegisterState& registers, const bjit::XBEImage& image, std::uint32_t stackSize)
+    void printStack(const bjit::RegisterState& registers, const bjit::xbe::File& image, std::uint32_t stackSize)
     {
         std::print("  stack");
         for (std::uint32_t i = 0; i < 12; i++)
         {
             const bjit::Address slot = registers.ESP + i * 4;
-            if (slot < image.baseAddress() + image.imageSize() || slot - registers.ESP >= stackSize)
+            if (slot < image.GetBaseAddress() + image.GetImageSize() || slot - registers.ESP >= stackSize)
             {
                 break;
             }
@@ -163,7 +163,7 @@ int main(int argc, char** argv)
             return EXIT_FAILURE;
         }
         printStop(*stop);
-        printStack(stop->Registers, *recompiler.image(), recompiler.image()->stackCommit());
+        printStack(stop->Registers, *recompiler.image(), recompiler.image()->GetStackCommit());
     }
     catch (const std::exception& error)
     {

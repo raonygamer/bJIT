@@ -22,7 +22,11 @@ namespace bjit
 {
     class BindingTable;
     class InstructionHookTable;
-    class ImageMapping;
+
+    namespace xbe
+    {
+        class Image;
+    }
     class WatchTable;
     class Log;
     class TranslationDump;
@@ -63,7 +67,7 @@ namespace bjit
         // based translates for based guest addressing; see ExecutionStubTable.
         // Hooked instructions' translations go to hookStub first; see ExecutionStubTable.
         // rules are asked about each instruction; see TranslationRule.
-        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const ImageMapping& mapping, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
+        Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
         Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
@@ -142,7 +146,7 @@ namespace bjit
 
         const ZydisDecoder& m_Decoder;
         asmjit::JitRuntime& m_Runtime;
-        const ImageMapping& m_Mapping;
+        const xbe::Image& m_Image;
         const BindingTable& m_Bindings;
         const WatchTable& m_Watches;
         const InstructionHookTable& m_InstructionHooks;

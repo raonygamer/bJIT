@@ -7,7 +7,7 @@
 #include <bjit/HostCall.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
-#include <bjit/xbe/XBEImage.hpp>
+#include <bjit/xbe/File.hpp>
 
 #include <cstddef>
 #include <filesystem>
@@ -66,12 +66,12 @@ namespace bjit
 
         // Maps the image at its base address with its preloaded sections.
         BJIT_API Result<void> loadXBE(const std::filesystem::path& path);
-        BJIT_API Result<void> loadXBE(XBEImage image);
+        BJIT_API Result<void> loadXBE(xbe::File image);
 
         // The loaded image, or null.
-        BJIT_API const XBEImage* image() const noexcept;
+        BJIT_API const xbe::File* image() const noexcept;
 
-        // Loads or unloads one of the image's sections, by its index in XBEImage::sections.
+        // Loads or unloads one of the image's sections, by its index in xbe::File::GetSections.
         // Sections are loaded once: loading a loaded section does nothing, and reference
         // counting across loads is the kernel's. Unloading discards translations of the
         // section's code, so a section loaded again is translated again.
