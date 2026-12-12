@@ -19,7 +19,7 @@ namespace bjit
 
         // Drops the translations over address, so that threads reach it through translations
         // made with what is hooked there now.
-        void retranslate(HookManager::Parts& parts, Address address, std::string_view why)
+        void retranslate(HookManager::Parts& parts, guest::Address address, std::string_view why)
         {
             const std::vector<const TranslatedBlock*> removed = parts.Cache.invalidate(address, address + 1);
             parts.Links.forget(removed);
@@ -30,7 +30,7 @@ namespace bjit
         }
     }
 
-    HookID HookManager::hookInstruction(Address address, InstructionHook hook)
+    HookID HookManager::hookInstruction(guest::Address address, InstructionHook hook)
     {
         const HookID id = nextID(m_Parts);
         m_Parts.InstructionHooks.add(address, id, std::move(hook));
@@ -38,7 +38,7 @@ namespace bjit
         return id;
     }
 
-    HookID HookManager::hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         const HookID id = nextID(m_Parts);
         m_Parts.Bindings.hook(address, id, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
@@ -46,7 +46,7 @@ namespace bjit
         return id;
     }
 
-    HookID HookManager::hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount)
+    HookID HookManager::hookReturn(guest::Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount)
     {
         return hookFunction(
             address,
@@ -65,12 +65,12 @@ namespace bjit
 
     Result<void> HookManager::unhook(HookID id)
     {
-        if (const std::optional<Address> address = m_Parts.InstructionHooks.remove(id))
+        if (const std::optional<guest::Address> address = m_Parts.InstructionHooks.remove(id))
         {
             retranslate(m_Parts, *address, "instruction hook removed");
             return {};
         }
-        if (const std::optional<Address> address = m_Parts.Bindings.unhook(id))
+        if (const std::optional<guest::Address> address = m_Parts.Bindings.unhook(id))
         {
             // Where nothing is left there, the translation of the address must be the
             // guest's code again; the call runs whatever is left otherwise.
@@ -83,7 +83,7 @@ namespace bjit
         return fail(ErrorCode::NotFound, std::format("no hook {} is set", std::to_underlying(id)));
     }
 
-    std::vector<HookID> HookManager::instructionHooksAt(Address address) const
+    std::vector<HookID> HookManager::instructionHooksAt(guest::Address address) const
     {
         std::vector<HookID> ids;
         if (const InstructionHookSet* set = m_Parts.InstructionHooks.find(address))
@@ -96,7 +96,7 @@ namespace bjit
         return ids;
     }
 
-    std::vector<HookID> HookManager::functionHooksAt(Address address) const
+    std::vector<HookID> HookManager::functionHooksAt(guest::Address address) const
     {
         std::vector<HookID> ids;
         if (const BindingChain* chain = m_Parts.Bindings.find(address))

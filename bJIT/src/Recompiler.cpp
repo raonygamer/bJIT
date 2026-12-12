@@ -6,10 +6,10 @@
 #include "execute/FaultHandler.hpp"
 #include "execute/StandaloneThread.hpp"
 #include "execute/ThreadTable.hpp"
+#include "guest/Arena.hpp"
+#include "guest/Memory.hpp"
 #include "hook/HookParts.hpp"
 #include "magnum/Optimizer.hpp"
-#include "memory/GuestArena.hpp"
-#include "memory/GuestMemory.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -39,7 +39,7 @@ namespace bjit
     {
         constexpr std::uint64_t s_GuestSpaceEnd = 0x100000000;
         // Leaves room for bJIT's own code around the anchor within a direct branch's reach.
-        constexpr std::uint64_t s_CodeReach = GuestArena::CodeReach;
+        constexpr std::uint64_t s_CodeReach = guest::Arena::CodeReach;
 
         // Translated code is the host's, so it may live anywhere except where the guest
         // expects its own memory: everything below 4 GB is the guest's. Within that constraint
@@ -66,7 +66,7 @@ namespace bjit
 
         // Kernel ordinals the dispatcher recognizes in unbound thunk values.
         constexpr std::uint32_t s_KernelOrdinalCount = 0x200;
-        constexpr Address s_KernelThunkBase = 0x80000000;
+        constexpr guest::Address s_KernelThunkBase = 0x80000000;
 
         Result<void> checkOrdinal(std::uint32_t ordinal)
         {
@@ -88,7 +88,7 @@ namespace bjit
         std::optional<xbe::Image> Image;
         // Serializes section loads and unloads.
         std::mutex SectionMutex;
-        GuestMemory Memory;
+        guest::Memory Memory;
         BindingTable Bindings;
         WatchTable Watches;
         InstructionHookTable InstructionHooks;
@@ -125,7 +125,7 @@ namespace bjit
         // Describes the stubs in the code map, and has translations record their spans for
         // it. Holds EnvironmentMutex, with the environment made.
         void describeCode();
-        Result<void> setThunks(std::uint32_t ordinal, Address value);
+        Result<void> setThunks(std::uint32_t ordinal, guest::Address value);
     };
 
     Result<const ExecutionEnvironment*> Recompiler::State::environment()
@@ -144,7 +144,7 @@ namespace bjit
         {
             return fail(ErrorCode::NotLoaded, "no image is loaded");
         }
-        auto stubs = ExecutionStubTable::create(Runtime, GuestSpace::base(), &Dispatcher::runHooks, &Dispatcher::callHost);
+        auto stubs = ExecutionStubTable::create(Runtime, guest::GetBase(), &Dispatcher::runHooks, &Dispatcher::callHost);
         if (!stubs)
         {
             return std::unexpected(std::move(stubs.error()));
@@ -157,7 +157,7 @@ namespace bjit
         }
         Faults.emplace(std::move(*faults));
         Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->missAddress()));
-        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), GuestArena::based());
+        BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->exitAddress(), Stubs->hookAddress(), Stubs->callAddress(), guest::Arena::IsBased());
         if (Cache.describing())
         {
             describeCode();
@@ -200,7 +200,7 @@ namespace bjit
         }
     }
 
-    Result<void> Recompiler::State::setThunks(std::uint32_t ordinal, Address value)
+    Result<void> Recompiler::State::setThunks(std::uint32_t ordinal, guest::Address value)
     {
         if (!Image)
         {
@@ -211,8 +211,8 @@ namespace bjit
         {
             if (import.Ordinal == ordinal)
             {
-                std::atomic_ref(*toPointer<std::uint32_t>(import.Slot)).store(value);
-                GuestWrites::note(import.Slot, sizeof(std::uint32_t));
+                std::atomic_ref(*guest::ToPointer<std::uint32_t>(import.Slot)).store(value);
+                guest::WriteMarks::Note(import.Slot, sizeof(std::uint32_t));
                 found = true;
             }
         }
@@ -263,7 +263,7 @@ namespace bjit
             return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
         // Identity addressing where the image's range is free, based otherwise.
-        if (auto decided = GuestArena::decide(image.GetBaseAddress(), image.GetImageSize()); !decided)
+        if (auto decided = guest::Arena::Decide(image.GetBaseAddress(), image.GetImageSize()); !decided)
         {
             return decided;
         }
@@ -299,7 +299,7 @@ namespace bjit
         return state.Threads.wait();
     }
 
-    void Recompiler::bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
+    void Recompiler::bindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount)
     {
         State& state = *m_State;
         state.Bindings.bind(address, HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
@@ -312,7 +312,7 @@ namespace bjit
         }
     }
 
-    Result<void> Recompiler::unbindFunction(Address address)
+    Result<void> Recompiler::unbindFunction(guest::Address address)
     {
         State& state = *m_State;
         if (!state.Bindings.unbind(address))
@@ -349,7 +349,7 @@ namespace bjit
         return unbindFunction(s_KernelThunkBase | ordinal);
     }
 
-    Result<void> Recompiler::bindKernelData(std::uint32_t ordinal, Address address)
+    Result<void> Recompiler::bindKernelData(std::uint32_t ordinal, guest::Address address)
     {
         if (auto valid = checkOrdinal(ordinal); !valid)
         {
@@ -393,7 +393,7 @@ namespace bjit
         return ThreadTable::current();
     }
 
-    GuestCallResult Recompiler::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Recompiler::call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         if (Dispatcher* const active = Dispatcher::active())
         {
@@ -409,47 +409,47 @@ namespace bjit
         return state.Threads.callAttached(**environment, image.GetBaseAddress() + image.GetImageSize(), function, stack, registers);
     }
 
-    Result<Address> Recompiler::reserveGuestMemory(Address low, Address high, std::uint32_t size)
+    Result<guest::Address> Recompiler::reserveGuestMemory(guest::Address low, guest::Address high, std::uint32_t size)
     {
-        return m_State->Memory.reserve(low, high, size);
+        return m_State->Memory.Reserve(low, high, size);
     }
 
-    Result<Address> Recompiler::reserveGuestMemoryAt(Address base, std::uint32_t size)
+    Result<guest::Address> Recompiler::reserveGuestMemoryAt(guest::Address base, std::uint32_t size)
     {
-        return m_State->Memory.reserveAt(base, size);
+        return m_State->Memory.ReserveAt(base, size);
     }
 
-    Result<Address> Recompiler::reserveMirroredGuestMemoryAt(Address base, Address mirror, std::uint32_t size)
+    Result<guest::Address> Recompiler::reserveMirroredGuestMemoryAt(guest::Address base, guest::Address mirror, std::uint32_t size)
     {
-        return m_State->Memory.reserveMirroredAt(base, mirror, size);
+        return m_State->Memory.ReserveMirroredAt(base, mirror, size);
     }
 
-    Result<void> Recompiler::commitGuestMemory(Address address, std::uint32_t size)
+    Result<void> Recompiler::commitGuestMemory(guest::Address address, std::uint32_t size)
     {
-        return m_State->Memory.commit(address, size);
+        return m_State->Memory.Commit(address, size);
     }
 
-    Result<void> Recompiler::decommitGuestMemory(Address address, std::uint32_t size)
+    Result<void> Recompiler::decommitGuestMemory(guest::Address address, std::uint32_t size)
     {
-        return m_State->Memory.decommit(address, size);
+        return m_State->Memory.Decommit(address, size);
     }
 
-    Result<void> Recompiler::releaseGuestMemory(Address base)
+    Result<void> Recompiler::releaseGuestMemory(guest::Address base)
     {
-        return m_State->Memory.release(base);
+        return m_State->Memory.Release(base);
     }
 
-    Result<void> Recompiler::trackGuestWrites(Address address, std::uint32_t size)
+    Result<void> Recompiler::trackGuestWrites(guest::Address address, std::uint32_t size)
     {
-        return m_State->Memory.trackWrites(address, size);
+        return m_State->Memory.TrackWrites(address, size);
     }
 
-    Result<void> Recompiler::takeGuestWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written)
+    Result<void> Recompiler::takeGuestWrites(guest::Address address, std::uint32_t size, std::vector<guest::AddressRange>& written)
     {
-        return m_State->Memory.takeWrites(address, size, written);
+        return m_State->Memory.TakeWrites(address, size, written);
     }
 
-    void Recompiler::watchInstruction(Address address, TranslationListener listener)
+    void Recompiler::watchInstruction(guest::Address address, TranslationListener listener)
     {
         State& state = *m_State;
         state.Watches.watch(address, std::move(listener));
@@ -462,7 +462,7 @@ namespace bjit
         }
     }
 
-    std::vector<void*> Recompiler::patchPointsOf(Address address) const
+    std::vector<void*> Recompiler::patchPointsOf(guest::Address address) const
     {
         return m_State->Cache.patchPointsOf(address);
     }
@@ -501,10 +501,10 @@ namespace bjit
         return {};
     }
 
-    void Recompiler::retranslate(Address address, std::uint32_t size)
+    void Recompiler::retranslate(guest::Address address, std::uint32_t size)
     {
         State& state = *m_State;
-        const Address end = size > 0xFFFFFFFFu - address ? 0xFFFFFFFFu : address + size;
+        const guest::Address end = size > 0xFFFFFFFFu - address ? 0xFFFFFFFFu : address + size;
         const std::vector<const TranslatedBlock*> removed = state.Cache.invalidate(address, end);
         state.Links.forget(removed);
         if (!removed.empty())
@@ -513,7 +513,7 @@ namespace bjit
         }
     }
 
-    Result<void> Recompiler::writeCode(Address address, std::span<const std::uint8_t> bytes)
+    Result<void> Recompiler::writeCode(guest::Address address, std::span<const std::uint8_t> bytes)
     {
         State& state = *m_State;
         if (!state.Image)
@@ -528,18 +528,18 @@ namespace bjit
         {
             return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
         }
-        std::memcpy(toPointer<void>(address), bytes.data(), bytes.size());
-        GuestWrites::note(address, static_cast<std::uint32_t>(bytes.size()));
+        std::memcpy(guest::ToPointer<void>(address), bytes.data(), bytes.size());
+        guest::WriteMarks::Note(address, static_cast<std::uint32_t>(bytes.size()));
         retranslate(address, static_cast<std::uint32_t>(bytes.size()));
         return {};
     }
 
-    std::optional<Address> Recompiler::guestAddressAt(const void* host) const noexcept
+    std::optional<guest::Address> Recompiler::guestAddressAt(const void* host) const noexcept
     {
         return m_State->Cache.guestAddressAt(reinterpret_cast<std::uintptr_t>(host));
     }
 
-    std::optional<Translation> Recompiler::translationAt(Address entry) const
+    std::optional<Translation> Recompiler::translationAt(guest::Address entry) const
     {
         const TranslatedBlock* block = m_State->Cache.find(entry);
         if (!block)
@@ -554,13 +554,13 @@ namespace bjit
         };
     }
 
-    std::optional<DisassembledInstruction> Recompiler::disassemble(Address address) const
+    std::optional<DisassembledInstruction> Recompiler::disassemble(guest::Address address) const
     {
         const State& state = *m_State;
         const std::size_t readable = state.Image ? state.Image->GetReadableBytes(address) : 0;
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&state.Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&state.Decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
         {
             return std::nullopt;
         }

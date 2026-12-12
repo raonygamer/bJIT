@@ -16,7 +16,7 @@ namespace bjit::magnum
     // How often blocks translated for Mode::InBackground were entered. Each such block adds
     // one to its counter where it starts, with a load, an LEA and a store, which leave the
     // flags alone; threads entering it at once may lose counts, which only delays its
-    // optimization. The counters are static, next to GuestWrites' map, so that translated
+    // optimization. The counters are static, next to guest::WriteMarks' map, so that translated
     // code reaches them from the register that holds the map.
     //
     // For the one Recompiler that runs a guest: reset clears them for it.

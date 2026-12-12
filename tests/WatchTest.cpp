@@ -29,7 +29,7 @@ namespace bjit::tests
             0x89, 0xC3,                   // mov ebx, eax
             0xC3,                         // ret
         };
-        constexpr Address s_Watched = SyntheticXBE::TextAddress + 5;
+        constexpr guest::Address s_Watched = SyntheticXBE::TextAddress + 5;
         constexpr std::uint8_t s_NoOp[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 
         Recompiler loadCode(std::span<const std::uint8_t> code)
@@ -68,7 +68,7 @@ namespace bjit::tests
         {
             Recompiler recompiler = loadCode(s_Code);
             std::vector<void*> told;
-            recompiler.watchInstruction(s_Watched, [&](Address address, void* point)
+            recompiler.watchInstruction(s_Watched, [&](guest::Address address, void* point)
             {
                 BJIT_CHECK(address == s_Watched);
                 BJIT_CHECK(std::memcmp(point, s_NoOp, sizeof(s_NoOp)) == 0);
@@ -91,7 +91,7 @@ namespace bjit::tests
             Recompiler recompiler = loadCode(s_Code);
             // add eax, 10: five bytes, the patch point's size.
             constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
-            recompiler.watchInstruction(s_Watched, [&](Address, void* point)
+            recompiler.watchInstruction(s_Watched, [&](guest::Address, void* point)
             {
                 patch(point, hook);
             });
@@ -106,7 +106,7 @@ namespace bjit::tests
             BJIT_CHECK(before && before->Registers.EBX == 3);
             BJIT_CHECK(recompiler.patchPointsOf(s_Watched).empty());
             int told = 0;
-            recompiler.watchInstruction(s_Watched, [&](Address, void*)
+            recompiler.watchInstruction(s_Watched, [&](guest::Address, void*)
             {
                 told++;
             });

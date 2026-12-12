@@ -121,7 +121,7 @@ namespace bjit
         {
             a.mov(x86::r12, guestBase);
         }
-        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
+        a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(guest::WriteMarks::Marks.Pages));
         // Flags last, as MOV and LEA leave them.
         a.push(field(offsetof(ThreadContext, EFLAGS), 8));
         a.popfq();
@@ -223,7 +223,7 @@ namespace bjit
             }
             a.mov(x86::rsp, field(offsetof(ThreadContext, ReturnStack), 8));
             // The host code may have changed what translated code marks its writes with.
-            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(GuestWrites::s_Marks.Pages));
+            a.mov(marks::Map.r64(), reinterpret_cast<std::uint64_t>(guest::WriteMarks::Marks.Pages));
             a.push(field(offsetof(ThreadContext, EFLAGS), 8));
             a.popfq();
             // From here on, MOV, LEA, RET and JMP leave the flags as loaded.

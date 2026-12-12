@@ -114,12 +114,12 @@ namespace
         std::print("  stack");
         for (std::uint32_t i = 0; i < 12; i++)
         {
-            const bjit::Address slot = registers.ESP + i * 4;
+            const bjit::guest::Address slot = registers.ESP + i * 4;
             if (slot < image.GetBaseAddress() + image.GetImageSize() || slot - registers.ESP >= stackSize)
             {
                 break;
             }
-            std::print(" {:08x}", bjit::load<std::uint32_t>(slot));
+            std::print(" {:08x}", bjit::guest::Load<std::uint32_t>(slot));
         }
         std::println();
     }

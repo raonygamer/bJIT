@@ -21,7 +21,7 @@ namespace bjit
             const InstructionHook* Hook;
         };
 
-        Address Key;
+        guest::Address Key;
         std::vector<Entry> Hooks;
     };
 
@@ -33,16 +33,16 @@ namespace bjit
     class InstructionHookTable
     {
     public:
-        void add(Address address, HookID id, InstructionHook hook);
+        void add(guest::Address address, HookID id, InstructionHook hook);
         // Removes the hook id; returns its address, or nothing where no such hook is set.
-        std::optional<Address> remove(HookID id);
+        std::optional<guest::Address> remove(HookID id);
 
-        const InstructionHookSet* find(Address address) const noexcept
+        const InstructionHookSet* find(guest::Address address) const noexcept
         {
             return m_Index.find(address);
         }
 
-        bool contains(Address address) const noexcept
+        bool contains(guest::Address address) const noexcept
         {
             return find(address) != nullptr;
         }
@@ -53,14 +53,14 @@ namespace bjit
         void retire(std::vector<std::unique_ptr<InstructionHook>> hooks);
 
     private:
-        static Address keyOf(const InstructionHookSet& set) noexcept
+        static guest::Address keyOf(const InstructionHookSet& set) noexcept
         {
             return set.Key;
         }
 
         // Publishes hooks as the set of address, or removes it where it is empty. Holds the
         // mutex.
-        void publish(Address address, std::vector<InstructionHookSet::Entry> hooks);
+        void publish(guest::Address address, std::vector<InstructionHookSet::Entry> hooks);
 
         std::mutex m_Mutex;
         AddressMap<InstructionHookSet, &InstructionHookTable::keyOf> m_Index;

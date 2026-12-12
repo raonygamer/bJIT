@@ -8,6 +8,7 @@
 #include <chrono>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -35,16 +36,16 @@ namespace bjit
         {
             std::string_view Name;
             std::vector<std::string> Text;
-            std::vector<std::pair<Address, std::size_t>> At;
+            std::vector<std::pair<guest::Address, std::size_t>> At;
 
-            void mark(Address address)
+            void mark(guest::Address address)
             {
                 At.emplace_back(address, Text.size());
             }
 
-            std::optional<std::size_t> lineOf(Address address) const
+            std::optional<std::size_t> lineOf(guest::Address address) const
             {
-                const auto found = std::ranges::find(At, address, &std::pair<Address, std::size_t>::first);
+                const auto found = std::ranges::find(At, address, &std::pair<guest::Address, std::size_t>::first);
                 return found == At.end() ? std::nullopt : std::optional<std::size_t>(found->second);
             }
         };
@@ -62,16 +63,16 @@ namespace bjit
 
         // The guest addresses a block's last instruction goes on to: its branch's target,
         // and the next instruction unless it always branches.
-        std::vector<Address> exitsOf(const ZydisDecoder& decoder, const DumpedInstruction& last)
+        std::vector<guest::Address> exitsOf(const ZydisDecoder& decoder, const DumpedInstruction& last)
         {
             ZydisDecodedInstruction decoded;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-            const Address next = last.Address + last.Length;
+            const guest::Address next = last.Address + last.Length;
             if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, last.Bytes.data(), last.Length, &decoded, operands)))
             {
                 return {};
             }
-            std::vector<Address> exits;
+            std::vector<guest::Address> exits;
             const ZydisInstructionCategory category = decoded.meta.category;
             const bool branches = category == ZYDIS_CATEGORY_UNCOND_BR || category == ZYDIS_CATEGORY_COND_BR || category == ZYDIS_CATEGORY_CALL;
             if (branches && decoded.operand_count_visible > 0 && operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && operands[0].imm.is_relative)
@@ -79,7 +80,7 @@ namespace bjit
                 ZyanU64 target = 0;
                 if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&decoded, &operands[0], last.Address, &target)))
                 {
-                    exits.push_back(static_cast<Address>(target));
+                    exits.push_back(static_cast<guest::Address>(target));
                 }
             }
             if (category != ZYDIS_CATEGORY_UNCOND_BR && category != ZYDIS_CATEGORY_RET)
@@ -89,7 +90,7 @@ namespace bjit
             return exits;
         }
 
-        std::string folderName(Address entry, std::uint32_t translation)
+        std::string folderName(guest::Address entry, std::uint32_t translation)
         {
             return translation == 1 ? std::format("0x{:08X}", entry) : std::format("0x{:08X}.{}", entry, translation);
         }
@@ -337,7 +338,7 @@ namespace bjit
             for (std::size_t i = 0; i < lines->Text.size(); i++)
             {
                 std::string suffix;
-                if (const auto marked = std::ranges::find(lines->At, i, &std::pair<Address, std::size_t>::second); marked != lines->At.end())
+                if (const auto marked = std::ranges::find(lines->At, i, &std::pair<guest::Address, std::size_t>::second); marked != lines->At.end())
                 {
                     for (const Lines* other : files)
                     {
@@ -391,7 +392,7 @@ namespace bjit
         {
             const Written& written = m_Written[i];
             std::string exits;
-            for (const Address exit : written.Exits)
+            for (const guest::Address exit : written.Exits)
             {
                 exits += std::format("{}\"0x{:08X}\"", exits.empty() ? "" : ", ", exit);
             }
@@ -409,7 +410,7 @@ namespace bjit
             if (from)
             {
                 // The guest instruction whose code the jump is in.
-                Address source = from->Entry;
+                guest::Address source = from->Entry;
                 for (const auto& [offset, address] : from->Instructions)
                 {
                     if (from->HostStart + offset > link.Jump)

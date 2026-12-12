@@ -41,11 +41,11 @@ namespace bjit::benchmarks
         constexpr std::uint32_t dataRawSize = 0x40;
 
         const std::uint32_t textSize = pageAlign(code.size() == 0 ? 1 : code.size());
-        const Address dataAddress = DataSection;
+        const guest::Address dataAddress = DataSection;
         const std::uint32_t dataVirtualSize = PageSize + DataSize;
         const std::uint32_t dataOffset = textOffset + textSize;
-        const Address kernelThunks = dataAddress + 0x10;
-        const Address tls = dataAddress + 0x20;
+        const guest::Address kernelThunks = dataAddress + 0x10;
+        const guest::Address tls = dataAddress + 0x20;
         const std::uint32_t imageSize = dataAddress + dataVirtualSize - BaseAddress;
 
         std::vector<std::byte> file(dataOffset + PageSize);
@@ -72,7 +72,7 @@ namespace bjit::benchmarks
         struct Section
         {
             std::uint32_t Flags;
-            Address VirtualAddress;
+            guest::Address VirtualAddress;
             std::uint32_t VirtualSize;
             std::uint32_t RawOffset;
             std::uint32_t RawSize;

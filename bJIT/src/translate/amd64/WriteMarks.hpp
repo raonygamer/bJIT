@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <asmjit/x86.h>
 
@@ -8,10 +8,10 @@
 
 namespace bjit
 {
-    // How translated code marks the pages its stores write in GuestWrites' map, without
+    // How translated code marks the pages its stores write in guest::WriteMarks' map, without
     // branches or changing the guest's flags: before the store, LEA computes the guest
     // address of its first byte into Page and of its last into Last, and SHRX shifts both
-    // into page numbers by Count; after it, a store of GuestWrites::Written at Map + Page
+    // into page numbers by Count; after it, a store of guest::WriteMarks::Written at Map + Page
     // and one at Map + Last mark exactly the pages written, the same one twice unless the
     // store crossed into the next. A byte store has no Last. Marking after the store means
     // whoever sees a mark also sees what was written.

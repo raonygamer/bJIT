@@ -269,7 +269,7 @@ namespace bjit
         return s_CurrentThread;
     }
 
-    Result<ThreadTable::AttachedThread*> ThreadTable::attach(const ExecutionEnvironment& environment, Address searchFrom)
+    Result<ThreadTable::AttachedThread*> ThreadTable::attach(const ExecutionEnvironment& environment, guest::Address searchFrom)
     {
         if (s_Attachment.Thread && s_Attachment.Table.lock() == m_Attachments)
         {
@@ -335,7 +335,7 @@ namespace bjit
         return record;
     }
 
-    GuestCallResult ThreadTable::callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult ThreadTable::callAttached(const ExecutionEnvironment& environment, guest::Address searchFrom, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         if (m_StopRequested.load())
         {

@@ -1,5 +1,5 @@
-#include "memory/AddressReservation.hpp"
-#include "memory/GuestArena.hpp"
+#include "guest/Reservation.hpp"
+#include "guest/Arena.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -7,20 +7,31 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-namespace bjit
+namespace bjit::guest
 {
     namespace
     {
-        bool aligned(Address base, std::size_t size)
+        /// Whether a range can be reserved: not empty, and aligned to the granularity.
+        ///
+        /// @param base Where it starts.
+        /// @param size Its size.
+        /// @return True where it can.
+        bool IsAligned(Address base, std::size_t size)
         {
-            return size != 0 && base % AddressReservation::granularity() == 0 && size % AddressReservation::granularity() == 0;
+            return size != 0 && base % Reservation::GetGranularity() == 0 && size % Reservation::GetGranularity() == 0;
         }
 
-        // Maps size bytes at exactly base, or fails with AddressInUse when something is there.
-        // With based addressing the range is claimed, and the mapping replaces the arena's.
-        Result<void> mapAt(Address base, std::size_t size, int flags, int file)
+        /// Maps a range at exactly its address, inaccessible. With based addressing the range is
+        /// claimed, and the mapping replaces the arena's.
+        ///
+        /// @param base Where it starts.
+        /// @param size Its size.
+        /// @param flags The mmap flags.
+        /// @param file The memory object to map, or -1.
+        /// @return Nothing, AddressInUse where something is mapped there, or OutOfMemory.
+        Result<void> MapAt(Address base, std::size_t size, int flags, int file)
         {
-            if (GuestArena::based())
+            if (Arena::IsBased())
             {
                 flags |= MAP_FIXED;
             }
@@ -30,7 +41,7 @@ namespace bjit
                 flags |= MAP_FIXED_NOREPLACE;
             }
 #endif
-            void* requested = toPointer<void>(base);
+            void* requested = ToPointer<void>(base);
             void* mapped = mmap(requested, size, PROT_NONE, flags, file, 0);
             if (mapped == MAP_FAILED)
             {
@@ -46,8 +57,11 @@ namespace bjit
             return {};
         }
 
-        // An anonymous memory object of size bytes, which reads as zeros until written.
-        int createMemoryObject(std::size_t size)
+        /// Creates an anonymous memory object, which reads as zeros until written.
+        ///
+        /// @param size Its size.
+        /// @return Its file descriptor, or -1 with errno set.
+        int CreateMemoryObject(std::size_t size)
         {
             const int file = memfd_create("bjit-guest-memory", MFD_CLOEXEC);
             if (file >= 0 && ftruncate(file, static_cast<off_t>(size)) != 0)
@@ -58,21 +72,24 @@ namespace bjit
             return file;
         }
 
-        // Gives a range back: to the arena with based addressing, else to the system.
-        void unmapAt(Address base, std::size_t size) noexcept
+        /// Gives a range back: to the arena with based addressing, else to the system.
+        ///
+        /// @param base Where it starts.
+        /// @param size Its size.
+        void UnmapAt(Address base, std::size_t size) noexcept
         {
-            if (GuestArena::based())
+            if (Arena::IsBased())
             {
-                mmap(toPointer<void>(base), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+                mmap(ToPointer<void>(base), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
             }
             else
             {
-                munmap(toPointer<void>(base), size);
+                munmap(ToPointer<void>(base), size);
             }
         }
     }
 
-    Result<std::uintptr_t> GuestArena::reserveArena(std::uintptr_t preferred)
+    Result<std::uintptr_t> Arena::ReserveArena(std::uintptr_t preferred)
     {
         constexpr int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
         void* wanted = reinterpret_cast<void*>(preferred - GuardBelow);
@@ -106,17 +123,17 @@ namespace bjit
         return base;
     }
 
-    Result<void> GuestArena::carve(std::uintptr_t, std::uint64_t)
+    Result<void> Arena::Carve(std::uintptr_t, std::uint64_t)
     {
         // A reservation's mappings replace the arena's in place.
         return {};
     }
 
-    void GuestArena::restore(std::uintptr_t, std::uint64_t) noexcept
+    void Arena::Restore(std::uintptr_t, std::uint64_t) noexcept
     {
     }
 
-    bool GuestArena::identityFree(Address base, std::size_t size) noexcept
+    bool Arena::IsIdentityFree(Address base, std::size_t size) noexcept
     {
         int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
 #ifdef MAP_FIXED_NOREPLACE
@@ -132,128 +149,128 @@ namespace bjit
         return mapped == requested;
     }
 
-    Result<AddressReservation> AddressReservation::reserve(Address base, std::size_t size)
+    Result<Reservation> Reservation::Reserve(Address base, std::size_t size)
     {
-        if (!aligned(base, size))
+        if (!IsAligned(base, size))
         {
             return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not page aligned", base, size));
         }
-        if (auto claimed = GuestArena::claim(base, size); !claimed)
+        if (auto claimed = Arena::Claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        if (auto mapped = mapAt(base, size, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1); !mapped)
+        if (auto mapped = MapAt(base, size, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1); !mapped)
         {
-            GuestArena::unclaim(base);
+            Arena::Unclaim(base);
             return std::unexpected(std::move(mapped.error()));
         }
-        return AddressReservation(base, size);
+        return Reservation(base, size);
     }
 
-    Result<AddressReservation> AddressReservation::reserveMirrored(Address base, Address mirror, std::size_t size)
+    Result<Reservation> Reservation::ReserveMirrored(Address base, Address mirror, std::size_t size)
     {
-        if (!aligned(base, size) || !aligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
+        if (!IsAligned(base, size) || !IsAligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
         {
             return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
-        if (auto claimed = GuestArena::claim(base, size); !claimed)
+        if (auto claimed = Arena::Claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        if (auto claimed = GuestArena::claim(mirror, size); !claimed)
+        if (auto claimed = Arena::Claim(mirror, size); !claimed)
         {
-            GuestArena::unclaim(base);
+            Arena::Unclaim(base);
             return std::unexpected(std::move(claimed.error()));
         }
         const auto unclaim = [&]
         {
-            GuestArena::unclaim(base);
-            GuestArena::unclaim(mirror);
+            Arena::Unclaim(base);
+            Arena::Unclaim(mirror);
         };
-        const int file = createMemoryObject(size);
+        const int file = CreateMemoryObject(size);
         if (file < 0)
         {
             const int error = errno;
             unclaim();
             return fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: {}", base, size, std::strerror(error)));
         }
-        if (auto mapped = mapAt(base, size, MAP_SHARED, file); !mapped)
+        if (auto mapped = MapAt(base, size, MAP_SHARED, file); !mapped)
         {
             close(file);
             unclaim();
             return std::unexpected(std::move(mapped.error()));
         }
-        if (auto mapped = mapAt(mirror, size, MAP_SHARED, file); !mapped)
+        if (auto mapped = MapAt(mirror, size, MAP_SHARED, file); !mapped)
         {
-            unmapAt(base, size);
+            UnmapAt(base, size);
             close(file);
             unclaim();
             return std::unexpected(std::move(mapped.error()));
         }
-        return AddressReservation(base, size, mirror, file);
+        return Reservation(base, size, mirror, file);
     }
 
-    std::size_t AddressReservation::granularity() noexcept
+    std::size_t Reservation::GetGranularity() noexcept
     {
-        return pageSize();
+        return GetPageSize();
     }
 
-    std::size_t AddressReservation::pageSize() noexcept
+    std::size_t Reservation::GetPageSize() noexcept
     {
-        static const std::size_t s_PageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-        return s_PageSize;
+        static const std::size_t hostPageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+        return hostPageSize;
     }
 
-    Result<void> AddressReservation::commitHostPages(Address address, std::size_t size)
+    Result<void> Reservation::CommitPages(Address address, std::size_t bytes)
     {
-        for (const Address view : { address, m_Mirror ? address - m_Base + m_Mirror : Address(0) })
+        for (const Address view : { address, mirror ? address - base + mirror : Address(0) })
         {
-            if (view && mprotect(toPointer<void>(view), size, PROT_READ | PROT_WRITE) != 0)
+            if (view && mprotect(ToPointer<void>(view), bytes, PROT_READ | PROT_WRITE) != 0)
             {
-                return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: {}", view, size, std::strerror(errno)));
+                return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: {}", view, bytes, std::strerror(errno)));
             }
         }
         return {};
     }
 
-    void AddressReservation::decommitHostPages(Address address, std::size_t size) noexcept
+    void Reservation::DecommitPages(Address address, std::size_t bytes) noexcept
     {
-        if (!m_Mirror)
+        if (!mirror)
         {
             // Replacing the pages discards their contents and keeps the range reserved.
-            mmap(toPointer<void>(address), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            mmap(ToPointer<void>(address), bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
             return;
         }
         // The memory object gives the pages back, and they read as zeros once committed again.
-        const Address mirror = address - m_Base + m_Mirror;
+        const Address mirrorView = address - base + mirror;
 #ifdef __linux__
-        if (madvise(toPointer<void>(address), size, MADV_REMOVE) != 0)
+        if (madvise(ToPointer<void>(address), bytes, MADV_REMOVE) != 0)
 #endif
         {
-            mprotect(toPointer<void>(address), size, PROT_READ | PROT_WRITE);
-            std::memset(toPointer<void>(address), 0, size);
+            mprotect(ToPointer<void>(address), bytes, PROT_READ | PROT_WRITE);
+            std::memset(ToPointer<void>(address), 0, bytes);
         }
-        mprotect(toPointer<void>(address), size, PROT_NONE);
-        mprotect(toPointer<void>(mirror), size, PROT_NONE);
+        mprotect(ToPointer<void>(address), bytes, PROT_NONE);
+        mprotect(ToPointer<void>(mirrorView), bytes, PROT_NONE);
     }
 
-    void AddressReservation::release() noexcept
+    void Reservation::Release() noexcept
     {
-        if (m_Size != 0)
+        if (size != 0)
         {
-            unmapAt(m_Base, m_Size);
-            GuestArena::unclaim(m_Base);
-            if (m_Mirror)
+            UnmapAt(base, size);
+            Arena::Unclaim(base);
+            if (mirror)
             {
-                unmapAt(m_Mirror, m_Size);
-                GuestArena::unclaim(m_Mirror);
+                UnmapAt(mirror, size);
+                Arena::Unclaim(mirror);
             }
-            m_Size = 0;
+            size = 0;
         }
-        if (m_Backing != NoBacking)
+        if (backing != NoBacking)
         {
-            close(static_cast<int>(m_Backing));
-            m_Backing = NoBacking;
+            close(static_cast<int>(backing));
+            backing = NoBacking;
         }
     }
 }

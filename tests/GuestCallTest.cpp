@@ -15,7 +15,7 @@ namespace bjit::tests
 {
     namespace
     {
-        constexpr Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
+        constexpr guest::Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
         constexpr std::size_t s_OptionalSection = 2;
 
         Recompiler loadCode(std::span<const std::uint8_t> code)
@@ -124,7 +124,7 @@ namespace bjit::tests
             BJIT_CHECK(!recompiler.isSectionLoaded(s_OptionalSection));
             BJIT_CHECK(recompiler.loadSection(s_OptionalSection));
             BJIT_CHECK(recompiler.isSectionLoaded(s_OptionalSection));
-            BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::OptionalAddress) == 0xC2);
+            BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::OptionalAddress) == 0xC2);
             const auto loaded = recompiler.run();
             BJIT_CHECK(loaded && loaded->Reason == StopReason::ThreadExit);
 

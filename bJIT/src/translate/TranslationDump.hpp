@@ -2,7 +2,7 @@
 
 #include "translate/CodeCache.hpp"
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <array>
 #include <condition_variable>
@@ -25,7 +25,7 @@ namespace bjit
     // A guest instruction as it was translated: its bytes, read when it was.
     struct DumpedInstruction
     {
-        bjit::Address Address = 0;
+        bjit::guest::Address Address = 0;
         std::uint8_t Length = 0;
         std::array<std::uint8_t, 15> Bytes{};
     };
@@ -34,14 +34,14 @@ namespace bjit
     // placed, before links patched its exits.
     struct DumpedBlock
     {
-        Address Entry = 0;
+        guest::Address Entry = 0;
         // Where the host code starts, its indirect entry included, and where the block is
         // entered directly.
         std::uintptr_t CodeStart = 0;
         std::uintptr_t HostStart = 0;
         std::vector<std::uint8_t> Code;
         // As TranslatedBlock has them.
-        std::vector<std::pair<std::uint32_t, Address>> Instructions;
+        std::vector<std::pair<std::uint32_t, guest::Address>> Instructions;
         std::vector<CodeSpan> Spans;
         std::vector<DumpedInstruction> Guest;
         // Translated again for Magnum.
@@ -54,7 +54,7 @@ namespace bjit
     struct DumpedLink
     {
         std::uintptr_t Jump = 0;
-        Address Target = 0;
+        guest::Address Target = 0;
         std::uintptr_t TargetHostStart = 0;
         bool Linked = false;
     };
@@ -102,13 +102,13 @@ namespace bjit
         // What the writer keeps of a translation for linkings.json.
         struct Written
         {
-            Address Entry = 0;
+            guest::Address Entry = 0;
             std::string Folder;
             std::uintptr_t CodeStart = 0;
             std::size_t CodeSize = 0;
             std::uintptr_t HostStart = 0;
-            std::vector<std::pair<std::uint32_t, Address>> Instructions;
-            std::vector<Address> Exits;
+            std::vector<std::pair<std::uint32_t, guest::Address>> Instructions;
+            std::vector<guest::Address> Exits;
         };
 
         void run();
@@ -119,7 +119,7 @@ namespace bjit
         std::filesystem::path m_Folder;
         // The writer's: how many translations of each entry it wrote, what it wrote, by
         // where their code starts and where they are entered, and the links made.
-        std::unordered_map<Address, std::uint32_t> m_Count;
+        std::unordered_map<guest::Address, std::uint32_t> m_Count;
         std::vector<Written> m_Written;
         std::map<std::uintptr_t, std::size_t> m_ByCode;
         std::unordered_map<std::uintptr_t, std::size_t> m_ByHostStart;

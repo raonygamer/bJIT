@@ -28,7 +28,7 @@ namespace bjit::tests
         public:
             using Body = std::function<bool(TranslationEmitter&)>;
 
-            TestRule(Address address, std::uint32_t count, Body body) :
+            TestRule(guest::Address address, std::uint32_t count, Body body) :
                 m_Address(address),
                 m_Count(count),
                 m_Body(std::move(body))
@@ -51,7 +51,7 @@ namespace bjit::tests
             }
 
         private:
-            Address m_Address;
+            guest::Address m_Address;
             std::uint32_t m_Count;
             Body m_Body;
         };
@@ -77,7 +77,7 @@ namespace bjit::tests
             return stop ? stop->Registers.EAX : 0xDEADBEEF;
         }
 
-        constexpr Address s_Text = SyntheticXBE::TextAddress;
+        constexpr guest::Address s_Text = SyntheticXBE::TextAddress;
 
         constexpr std::uint8_t s_Add[] = {
             0xB8, 0x05, 0x00, 0x00, 0x00,       // mov eax, 5

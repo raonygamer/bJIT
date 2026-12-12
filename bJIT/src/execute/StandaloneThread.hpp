@@ -1,6 +1,6 @@
 #pragma once
 
-#include "memory/AddressReservation.hpp"
+#include "guest/Reservation.hpp"
 
 #include <bjit/Execution.hpp>
 
@@ -13,7 +13,7 @@ namespace bjit
     public:
         // Prepares a thread that starts at startAddress and returns to ThreadExitAddress.
         // Its memory is placed in the free guest space from searchFrom on.
-        static Result<StandaloneThread> create(Address startAddress, std::uint32_t stackSize, Address searchFrom);
+        static Result<StandaloneThread> create(guest::Address startAddress, std::uint32_t stackSize, guest::Address searchFrom);
 
         const ThreadStart& start() const noexcept
         {
@@ -23,8 +23,8 @@ namespace bjit
     private:
         StandaloneThread() = default;
 
-        AddressReservation m_Stack;
-        AddressReservation m_ControlRegion;
+        guest::Reservation m_Stack;
+        guest::Reservation m_ControlRegion;
         ThreadStart m_Start{};
     };
 }

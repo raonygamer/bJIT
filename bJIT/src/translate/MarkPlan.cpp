@@ -1,6 +1,6 @@
 #include "translate/MarkPlan.hpp"
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <algorithm>
 #include <optional>
@@ -9,7 +9,7 @@ namespace bjit
 {
     namespace
     {
-        constexpr std::int64_t s_PageSize = std::int64_t{ 1 } << GuestWrites::PageShift;
+        constexpr std::int64_t s_PageSize = std::int64_t{ 1 } << guest::WriteMarks::PageShift;
 
         ZydisRegister widened(ZydisRegister reg)
         {

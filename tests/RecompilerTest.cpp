@@ -29,26 +29,26 @@ namespace bjit::tests
             }
             BJIT_CHECK(recompiler.image() && recompiler.image()->GetEntryPoint() == SyntheticXBE::TextAddress);
             // Loading decides the addressing; based addressing puts guest memory 4 GB-aligned.
-            BJIT_CHECK(guestAddressing() != GuestAddressing::Automatic);
-            if (guestAddressing() == GuestAddressing::Based)
+            BJIT_CHECK(guest::GetAddressing() != guest::Addressing::Automatic);
+            if (guest::GetAddressing() == guest::Addressing::Based)
             {
-                BJIT_CHECK(GuestSpace::base() != 0 && GuestSpace::base() % (std::uint64_t{ 1 } << 32) == 0);
+                BJIT_CHECK(guest::GetBase() != 0 && guest::GetBase() % (std::uint64_t{ 1 } << 32) == 0);
             }
             else
             {
-                BJIT_CHECK(GuestSpace::base() == 0);
+                BJIT_CHECK(guest::GetBase() == 0);
             }
             // The headers are mapped at the base address, as guests expect.
-            BJIT_CHECK(std::memcmp(toPointer<void>(SyntheticXBE::BaseAddress), "XBEH", 4) == 0);
-            BJIT_CHECK(load<std::uint32_t>(SyntheticXBE::BaseAddress + 0x104) == SyntheticXBE::BaseAddress);
-            BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::TextAddress + 0x1F) == 0xC0);
+            BJIT_CHECK(std::memcmp(guest::ToPointer<void>(SyntheticXBE::BaseAddress), "XBEH", 4) == 0);
+            BJIT_CHECK(guest::Load<std::uint32_t>(SyntheticXBE::BaseAddress + 0x104) == SyntheticXBE::BaseAddress);
+            BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::TextAddress + 0x1F) == 0xC0);
             // .data shares a page with .text and keeps its file data, then zero fill.
-            BJIT_CHECK(load<std::uint32_t>(SyntheticXBE::KernelThunkAddress) == 0x80000001);
-            BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::DataAddress + 0x3F) == 0xC1);
-            BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::DataAddress + 0x40) == 0);
-            BJIT_CHECK(load<std::uint8_t>(SyntheticXBE::DataAddress + SyntheticXBE::DataVirtualSize - 1) == 0);
-            store<std::uint32_t>(SyntheticXBE::DataAddress + 0x100, 0xDEADBEEF);
-            BJIT_CHECK(toPointer<std::uint32_t>(SyntheticXBE::DataAddress + 0x100)[0] == 0xDEADBEEF);
+            BJIT_CHECK(guest::Load<std::uint32_t>(SyntheticXBE::KernelThunkAddress) == 0x80000001);
+            BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::DataAddress + 0x3F) == 0xC1);
+            BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::DataAddress + 0x40) == 0);
+            BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::DataAddress + SyntheticXBE::DataVirtualSize - 1) == 0);
+            guest::Store<std::uint32_t>(SyntheticXBE::DataAddress + 0x100, 0xDEADBEEF);
+            BJIT_CHECK(guest::ToPointer<std::uint32_t>(SyntheticXBE::DataAddress + 0x100)[0] == 0xDEADBEEF);
 
             BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build()).value()).error().Code == ErrorCode::AlreadyLoaded);
         });
@@ -76,9 +76,9 @@ namespace bjit::tests
         // clang-format off
         const TestCase s_CodeMap("A Code map names instructions apart from their marks and lookups, and the stubs", []
         {
-            constexpr Address Stored = SyntheticXBE::DataAddress + 0x80;
-            constexpr Address Function = SyntheticXBE::TextAddress + 18;
-            constexpr auto Byte = [](Address value, int shift)
+            constexpr guest::Address Stored = SyntheticXBE::DataAddress + 0x80;
+            constexpr guest::Address Function = SyntheticXBE::TextAddress + 18;
+            constexpr auto Byte = [](guest::Address value, int shift)
             {
                 return static_cast<std::uint8_t>(value >> shift);
             };
@@ -106,7 +106,7 @@ namespace bjit::tests
             {
                 return text.find(std::format(" {}\n", name)) != std::string::npos;
             };
-            constexpr Address Entry = SyntheticXBE::TextAddress;
+            constexpr guest::Address Entry = SyntheticXBE::TextAddress;
             BJIT_CHECK(named(std::format("guest_{:08x}", Entry)));
             BJIT_CHECK(named(std::format("guest_{:08x}.marks", Entry)));
             BJIT_CHECK(named(std::format("guest_{:08x}.indirect", Entry)));

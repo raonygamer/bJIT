@@ -16,14 +16,14 @@ namespace bjit::benchmarks
         using namespace asmjit;
 
         // The micro kernels' half of the working area, and the macro program's.
-        constexpr Address MicroData = BenchmarkImage::DataAddress;
+        constexpr guest::Address MicroData = BenchmarkImage::DataAddress;
         constexpr std::uint32_t HalfBytes = BenchmarkImage::DataSize / 2;
         constexpr std::uint32_t HalfDwords = HalfBytes / 4;
-        constexpr Address MacroData = MicroData + HalfBytes;
+        constexpr guest::Address MacroData = MicroData + HalfBytes;
         constexpr std::uint32_t MacroMask = HalfDwords - 1;
         constexpr std::uint32_t TableEntries = 256;
 
-        x86::Mem dword(Address base, const x86::Gp& index)
+        x86::Mem dword(guest::Address base, const x86::Gp& index)
         {
             return x86::ptr_abs(base, index, 2, 4);
         }
@@ -457,7 +457,7 @@ namespace bjit::benchmarks
         x86::Assembler a(&code);
         Generator generator(a, seed);
         Program program;
-        std::vector<std::pair<Address*, Label>> named;
+        std::vector<std::pair<guest::Address*, Label>> named;
 
         named.push_back({ &program.ALU, generator.kernel([&]
         {
@@ -661,7 +661,7 @@ namespace bjit::benchmarks
         check(code.copy_flattened_data(program.Code.data(), size, CopySectionFlags::kPadTargetBuffer));
         for (const auto& [address, label] : named)
         {
-            *address = static_cast<Address>(BenchmarkImage::TextAddress + code.label_offset_from_base(label));
+            *address = static_cast<guest::Address>(BenchmarkImage::TextAddress + code.label_offset_from_base(label));
         }
         program.Functions = roots + middles + leaves;
         program.Roots = roots;

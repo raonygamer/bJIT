@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -22,7 +22,7 @@ namespace bjit
     //
     // KeyOf(value) gives a value's address. Open addressing with linear probing; erased
     // slots hold a marker, so that probes for other keys go past them.
-    template <class T, Address (*KeyOf)(const T&)>
+    template <class T, guest::Address (*KeyOf)(const T&)>
     class AddressMap
     {
     public:
@@ -34,7 +34,7 @@ namespace bjit
         AddressMap(const AddressMap&) = delete;
         AddressMap& operator=(const AddressMap&) = delete;
 
-        const T* find(Address key) const noexcept
+        const T* find(guest::Address key) const noexcept
         {
             const Table& table = *m_Table.load(std::memory_order_acquire);
             for (std::size_t i = hashOf(key) & table.Mask;; i = (i + 1) & table.Mask)
@@ -91,7 +91,7 @@ namespace bjit
         }
 
         // Returns the value removed, if any. A reader may still be holding it.
-        const T* erase(Address key)
+        const T* erase(guest::Address key)
         {
             std::scoped_lock lock(m_Mutex);
             Table& table = *m_Current;
@@ -126,7 +126,7 @@ namespace bjit
             return reinterpret_cast<const T*>(alignof(T) > 1 ? 1 : 2);
         }
 
-        static std::size_t hashOf(Address key) noexcept
+        static std::size_t hashOf(guest::Address key) noexcept
         {
             // Fibonacci hashing spreads nearby addresses, which code addresses are.
             return static_cast<std::size_t>((static_cast<std::uint64_t>(key) * 0x9E3779B97F4A7C15ull) >> 32);

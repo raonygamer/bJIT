@@ -2,7 +2,7 @@
 
 #include "translate/CodeCache.hpp"
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <asmjit/core.h>
 
@@ -78,7 +78,7 @@ namespace bjit
         void forget(std::span<const TranslatedBlock* const> blocks);
 
     private:
-        static std::size_t indexOf(Address address) noexcept
+        static std::size_t indexOf(guest::Address address) noexcept
         {
             return address & (IndirectEntries - 1);
         }

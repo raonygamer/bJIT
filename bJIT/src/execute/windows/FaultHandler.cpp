@@ -69,7 +69,7 @@ namespace bjit
             context->FaultAddress = 0;
             if (kind == FaultKind::AccessViolation && exception->ExceptionRecord->NumberParameters >= 2)
             {
-                context->FaultAddress = static_cast<Address>(exception->ExceptionRecord->ExceptionInformation[1]);
+                context->FaultAddress = static_cast<guest::Address>(exception->ExceptionRecord->ExceptionInformation[1]);
             }
             registers->Rip = reinterpret_cast<DWORD64>(s_ExitStub);
             return EXCEPTION_CONTINUE_EXECUTION;

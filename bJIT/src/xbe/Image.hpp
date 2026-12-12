@@ -1,6 +1,6 @@
 #pragma once
 
-#include "memory/AddressReservation.hpp"
+#include "guest/Reservation.hpp"
 
 #include <bjit/xbe/File.hpp>
 
@@ -57,14 +57,14 @@ namespace bjit::xbe
         ///
         /// @param address The guest address.
         /// @return The bytes up to the section's end, or 0 where no loaded section has it.
-        std::size_t GetReadableBytes(Address address) const noexcept;
+        std::size_t GetReadableBytes(guest::Address address) const noexcept;
 
         /// Whether a guest address is an entry of the kernel thunk table, which holds what
         /// its import is bound to.
         ///
         /// @param address The guest address.
         /// @return True where it is the Slot of one of File::GetKernelImports.
-        bool IsKernelImportSlot(Address address) const noexcept;
+        bool IsKernelImportSlot(guest::Address address) const noexcept;
 
         /// Whether a section is loaded.
         ///
@@ -77,32 +77,32 @@ namespace bjit::xbe
 
     private:
         /// The size of a guest page, which the reservation maps onto the host's.
-        static constexpr std::uint32_t PageSize = CommitMap::GuestPageSize;
+        static constexpr std::uint32_t PageSize = guest::PageSize;
 
         /// Takes the executable and its reserved range, with nothing loaded.
         ///
         /// @param placedFile The executable.
         /// @param placedRange The range it is placed in.
-        Image(File placedFile, AddressReservation placedRange);
+        Image(File placedFile, guest::Reservation placedRange);
 
         /// Adds a reference to each guest page of a range, committing those that had none.
         ///
         /// @param address The range's guest address.
         /// @param size Its size.
         /// @return Nothing, or the reservation's error where pages cannot be committed.
-        Result<void> RetainPages(Address address, std::size_t size);
+        Result<void> RetainPages(guest::Address address, std::size_t size);
 
         /// Removes a reference from each guest page of a range, decommitting those left
         /// with none.
         ///
         /// @param address The range's guest address.
         /// @param size Its size.
-        void ReleasePages(Address address, std::size_t size);
+        void ReleasePages(guest::Address address, std::size_t size);
 
         /// The executable, behind a pointer so that it stays in place when the Image moves.
         std::unique_ptr<const File> file;
         /// The image's range.
-        AddressReservation reservation;
+        guest::Reservation reservation;
         /// How many loaded sections, or the headers, use each guest page of the range.
         std::vector<std::uint32_t> pageReferences;
         /// Whether each section is loaded; set once its data is in place.

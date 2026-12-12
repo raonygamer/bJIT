@@ -1,7 +1,7 @@
 #include "Check.hpp"
 
 #include <bjit/Magnum.hpp>
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <cstdio>
 #include <print>
@@ -56,7 +56,7 @@ int main(int argc, char** argv)
         }
         else if (argument == "--based")
         {
-            if (auto set = bjit::setGuestAddressing(bjit::GuestAddressing::Based); !set)
+            if (auto set = bjit::guest::SetAddressing(bjit::guest::Addressing::Based); !set)
             {
                 std::println(stderr, "cannot use based addressing: {}", set.error().Message);
                 return 1;

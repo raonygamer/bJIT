@@ -57,7 +57,7 @@ namespace bjit::tests
             0x66, 0x0F, 0x6E, 0xC9,                         // movd xmm1, ecx
             0x0F, 0x28, 0x44, 0x24, 0x10,                   // movaps xmm0, [esp+0x10]
         };
-        constexpr Address s_LanesLoad = SyntheticXBE::TextAddress + sizeof(s_Prologue) + sizeof(s_Lanes) - 5;
+        constexpr guest::Address s_LanesLoad = SyntheticXBE::TextAddress + sizeof(s_Prologue) + sizeof(s_Lanes) - 5;
 
         // A fifth slot takes the first one's stash register; a slot written again keeps its.
         constexpr std::uint8_t s_Evicted[] = {
@@ -115,7 +115,7 @@ namespace bjit::tests
 
         // Runs body between the prologue and the epilogue with blocks optimized as they are
         // translated, and checks how many loads were rebuilt.
-        std::optional<Lanes> run(std::span<const std::uint8_t> body, std::uint64_t rebuiltLoads, std::optional<Address> watched = std::nullopt)
+        std::optional<Lanes> run(std::span<const std::uint8_t> body, std::uint64_t rebuiltLoads, std::optional<guest::Address> watched = std::nullopt)
         {
             std::vector<std::uint8_t> code(std::begin(s_Prologue), std::end(s_Prologue));
             code.insert(code.end(), body.begin(), body.end());
@@ -131,7 +131,7 @@ namespace bjit::tests
                 BJIT_CHECK(loaded);
                 if (watched)
                 {
-                    recompiler.watchInstruction(*watched, [](Address, void*)
+                    recompiler.watchInstruction(*watched, [](guest::Address, void*)
                     {
                     });
                 }
@@ -239,7 +239,7 @@ namespace bjit::tests
                 0xC9,                                           // leave
                 0xC3,                                           // ret
             };
-            constexpr Address loopAddress = SyntheticXBE::TextAddress + sizeof(s_Prologue) + 7;
+            constexpr guest::Address loopAddress = SyntheticXBE::TextAddress + sizeof(s_Prologue) + 7;
             std::vector<std::uint8_t> code(std::begin(s_Prologue), std::end(s_Prologue));
             code.insert(code.end(), std::begin(loop), std::end(loop));
 

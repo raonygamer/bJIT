@@ -33,7 +33,7 @@ namespace bjit
             const HostBinding* Binding;
         };
 
-        Address Key;
+        guest::Address Key;
         // Whether the top layer is a hook, beside Key, which a lookup has just read.
         bool Hooked;
         std::vector<Layer> Layers;
@@ -51,35 +51,35 @@ namespace bjit
     {
     public:
         // Binds binding at address in place of everything there, hooks included.
-        void bind(Address address, HostBinding binding);
+        void bind(guest::Address address, HostBinding binding);
         // Adds binding over what is at address, as the hook id.
-        void hook(Address address, HookID id, HostBinding binding);
+        void hook(guest::Address address, HookID id, HostBinding binding);
         // Returns whether anything was bound at address.
-        bool unbind(Address address);
+        bool unbind(guest::Address address);
         // Removes the hook id; returns its address, or nothing where no such hook is bound.
-        std::optional<Address> unhook(HookID id);
+        std::optional<guest::Address> unhook(HookID id);
 
-        const BindingChain* find(Address address) const noexcept;
+        const BindingChain* find(guest::Address address) const noexcept;
 
         // Takes the functions of the hooks removed since it was last called, for them to go
         // once no thread runs them; retire gives back those that must stay.
         std::vector<std::unique_ptr<HostBinding>> takeRetired();
         void retire(std::vector<std::unique_ptr<HostBinding>> bindings);
 
-        bool contains(Address address) const noexcept
+        bool contains(guest::Address address) const noexcept
         {
             return find(address) != nullptr;
         }
 
     private:
-        static Address keyOf(const BindingChain& chain) noexcept
+        static guest::Address keyOf(const BindingChain& chain) noexcept
         {
             return chain.Key;
         }
 
         // Publishes layers as the chain at address, or removes the chain where it is empty.
         // Holds the mutex.
-        void publish(Address address, std::vector<BindingChain::Layer> layers);
+        void publish(guest::Address address, std::vector<BindingChain::Layer> layers);
 
         std::mutex m_Mutex;
         AddressMap<BindingChain, &BindingTable::keyOf> m_Index;

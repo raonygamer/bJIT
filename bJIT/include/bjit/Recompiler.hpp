@@ -29,7 +29,7 @@ namespace bjit
 
     // Told of a translation of a watched guest instruction: its address and the host code
     // of the translation's patch point. See Recompiler::watchInstruction.
-    using TranslationListener = MoveOnlyFunction<void(Address address, void* patchPoint) const>;
+    using TranslationListener = MoveOnlyFunction<void(guest::Address address, void* patchPoint) const>;
 
     // One guest instruction, as Recompiler::disassemble reads it.
     // See TranslationRule.hpp, which declares them whole.
@@ -38,7 +38,7 @@ namespace bjit
 
     struct DisassembledInstruction
     {
-        bjit::Address Address;
+        bjit::guest::Address Address;
         std::uint32_t Length;
         // In Intel syntax.
         std::string Text;
@@ -91,8 +91,8 @@ namespace bjit
         // that was translated before the binding and runs straight into address does not
         // see it, so bind before the guest runs. argumentCount is the number of 32-bit
         // stack and register arguments, which callee-cleanup conventions remove.
-        BJIT_API void bindFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
-        BJIT_API Result<void> unbindFunction(Address address);
+        BJIT_API void bindFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API Result<void> unbindFunction(guest::Address address);
 
         // Binds a kernel function export. Calls through the image's kernel thunk table reach
         // it, as ordinals below 512 stay at their thunk value, 0x80000000 | ordinal.
@@ -101,7 +101,7 @@ namespace bjit
 
         // Resolves a kernel data export: its thunk table entries are set to address, where
         // the guest will read the data. Needs a loaded image.
-        BJIT_API Result<void> bindKernelData(std::uint32_t ordinal, Address address);
+        BJIT_API Result<void> bindKernelData(std::uint32_t ordinal, guest::Address address);
 
         // Threads
 
@@ -142,7 +142,7 @@ namespace bjit
         // stopped, or it could not be attached, and Escaped where the guest unwound past the
         // call; a thread that stops abnormally in it stops the guest, as its own threads do.
         // Calls end before the Recompiler is destroyed.
-        BJIT_API GuestCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers = {});
+        BJIT_API GuestCallResult call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers = {});
 
         // Translations
 
@@ -162,11 +162,11 @@ namespace bjit
         // The listener runs on the thread that translated the instruction, with the
         // translation cache locked: it must not call into the Recompiler. The patch point
         // stays valid for the life of the Recompiler, also once its block is dropped.
-        BJIT_API void watchInstruction(Address address, TranslationListener listener);
+        BJIT_API void watchInstruction(guest::Address address, TranslationListener listener);
 
         // The patch points of the translations of a watched instruction that threads may
         // enter now. A thread may still run in a translation that was dropped before.
-        BJIT_API std::vector<void*> patchPointsOf(Address address) const;
+        BJIT_API std::vector<void*> patchPointsOf(guest::Address address) const;
 
         // Adds a rule that translates instructions in its own way, asked after those added
         // before. Translations made before are dropped, so that the rule sees every block
@@ -189,19 +189,19 @@ namespace bjit
         // the guest's code, or what its translation depends on. A thread already in a
         // dropped block runs it out, but a call it made there returns to the new
         // translation.
-        BJIT_API void retranslate(Address address, std::uint32_t size);
+        BJIT_API void retranslate(guest::Address address, std::uint32_t size);
 
         // Writes bytes over the guest's loaded code at address and retranslates it.
-        BJIT_API Result<void> writeCode(Address address, std::span<const std::uint8_t> bytes);
+        BJIT_API Result<void> writeCode(guest::Address address, std::span<const std::uint8_t> bytes);
 
         // The guest instruction whose translation holds the host code at host, if any.
-        BJIT_API std::optional<Address> guestAddressAt(const void* host) const noexcept;
+        BJIT_API std::optional<guest::Address> guestAddressAt(const void* host) const noexcept;
 
         // The translation threads enter at entry now, if there is one.
-        BJIT_API std::optional<Translation> translationAt(Address entry) const;
+        BJIT_API std::optional<Translation> translationAt(guest::Address entry) const;
 
         // The loaded guest instruction at address, if it decodes.
-        BJIT_API std::optional<DisassembledInstruction> disassemble(Address address) const;
+        BJIT_API std::optional<DisassembledInstruction> disassemble(guest::Address address) const;
 
         // Diagnostics
 
@@ -231,36 +231,36 @@ namespace bjit
 
         // Reserves size bytes at the lowest free address within [low, high), or at base.
         // Reservations are rounded up to the host's allocation granularity.
-        BJIT_API Result<Address> reserveGuestMemory(Address low, Address high, std::uint32_t size);
-        BJIT_API Result<Address> reserveGuestMemoryAt(Address base, std::uint32_t size);
+        BJIT_API Result<guest::Address> reserveGuestMemory(guest::Address low, guest::Address high, std::uint32_t size);
+        BJIT_API Result<guest::Address> reserveGuestMemoryAt(guest::Address base, std::uint32_t size);
         // Reserves size bytes at base whose pages are also seen at mirror, as one memory
         // seen at two addresses: what is committed, written or decommitted at one is so at
         // the other. Commits and decommits may name either range; release names base.
-        BJIT_API Result<Address> reserveMirroredGuestMemoryAt(Address base, Address mirror, std::uint32_t size);
+        BJIT_API Result<guest::Address> reserveMirroredGuestMemoryAt(guest::Address base, guest::Address mirror, std::uint32_t size);
         // Commits or decommits the 4 KB pages covering the range, which must lie in one
         // reservation. Committed pages read and write and start zeroed.
-        BJIT_API Result<void> commitGuestMemory(Address address, std::uint32_t size);
-        BJIT_API Result<void> decommitGuestMemory(Address address, std::uint32_t size);
-        BJIT_API Result<void> releaseGuestMemory(Address base);
+        BJIT_API Result<void> commitGuestMemory(guest::Address address, std::uint32_t size);
+        BJIT_API Result<void> decommitGuestMemory(guest::Address address, std::uint32_t size);
+        BJIT_API Result<void> releaseGuestMemory(guest::Address base);
 
         // Starts tracking writes to the 4 KB pages of the range that lie in reservations,
         // which the range may span: from now on, takeGuestWrites reports those of them that
         // are written, through either address of mirrored memory. Committing or decommitting
         // a page counts as writing it.
         //
-        // Writes are marked in GuestWrites' map as they are made, whether pages are tracked
+        // Writes are marked in guest::WriteMarks' map as they are made, whether pages are tracked
         // or not: by translated code after each store, except stores through ESP, as the
         // stack is not tracked; and by host code that writes through store, or reports what
-        // it wrote otherwise, or had the host's kernel write, through GuestWrites::note. Marks
+        // it wrote otherwise, or had the host's kernel write, through guest::WriteMarks::Note. Marks
         // are exact: a page is reported only where something was written to it.
-        BJIT_API Result<void> trackGuestWrites(Address address, std::uint32_t size);
+        BJIT_API Result<void> trackGuestWrites(guest::Address address, std::uint32_t size);
         // Appends to written the pages of the range written since tracking started or since
         // they were last reported, and tracks them again. Ranges are at the addresses of the
         // range given, whichever of a mirrored reservation's two it names, and may come in
         // any order. Fails with Unsupported where part of the range is reserved but not
         // tracked. Thread-safe, also with the guest's writes: a write that races with the
         // report is reported now or by the next one.
-        BJIT_API Result<void> takeGuestWrites(Address address, std::uint32_t size, std::vector<AddressRange>& written);
+        BJIT_API Result<void> takeGuestWrites(guest::Address address, std::uint32_t size, std::vector<guest::AddressRange>& written);
 
     private:
         struct State;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -13,7 +13,7 @@ namespace bjit
 
     // Returning to this address ends the thread. It lies in the Xbox flash ROM window,
     // which guests never execute, so a start routine may be given it as its return address.
-    constexpr Address ThreadExitAddress = 0xFFFFFFF0;
+    constexpr guest::Address ThreadExitAddress = 0xFFFFFFF0;
 
     // The rate of the guest's time-stamp counter, which RDTSC reads: the Xbox CPU's
     // 733.33 MHz clock, kept from the host's steady clock whatever the host CPU runs at.
@@ -55,7 +55,7 @@ namespace bjit
         std::uint32_t EBP;
         std::uint32_t ESI;
         std::uint32_t EDI;
-        Address EIP;
+        guest::Address EIP;
         std::uint32_t EFLAGS;
     };
 
@@ -66,7 +66,7 @@ namespace bjit
         RegisterState Registers;
         FaultKind Fault;
         // The address an access violation touched.
-        Address FaultAddress;
+        guest::Address FaultAddress;
         std::uint32_t KernelOrdinal;
         // The instruction at EIP, disassembled, when it is readable.
         std::string Instruction;
@@ -77,10 +77,10 @@ namespace bjit
     // return address.
     struct ThreadStart
     {
-        Address EntryPoint;
-        Address StackPointer;
+        guest::Address EntryPoint;
+        guest::Address StackPointer;
         // The thread's FS base, at which guests expect the kernel's KPCR.
-        Address FSBase;
+        guest::Address FSBase;
     };
 
     // Notifications from running guest threads. Each is called on the thread it concerns,

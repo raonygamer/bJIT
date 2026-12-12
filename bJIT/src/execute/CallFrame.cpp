@@ -16,7 +16,7 @@ namespace bjit
     {
     }
 
-    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, GuestCaller* caller, Address function, const void* chain, std::uint32_t layer) noexcept :
+    CallFrame::CallFrame(std::span<std::uint32_t, 8> registers, ThreadID thread, CallingConvention convention, GuestCaller* caller, guest::Address function, const void* chain, std::uint32_t layer) noexcept :
         m_Registers(registers),
         m_Caller(caller),
         m_Function(function),
@@ -52,10 +52,10 @@ namespace bjit
             }
             index -= 2;
         }
-        return load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + s_FirstArgumentOffset + index * 4);
+        return guest::Load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + s_FirstArgumentOffset + index * 4);
     }
 
-    GuestCallResult CallFrame::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult CallFrame::call(guest::Address function, std::span<const std::uint32_t> arguments)
     {
         if (!m_Caller || m_Ended)
         {
@@ -90,8 +90,8 @@ namespace bjit
         return m_Registers[static_cast<std::size_t>(reg)];
     }
 
-    Address CallFrame::returnAddress() const noexcept
+    guest::Address CallFrame::returnAddress() const noexcept
     {
-        return load<Address>(m_Registers[static_cast<std::size_t>(Register::ESP)]);
+        return guest::Load<guest::Address>(m_Registers[static_cast<std::size_t>(Register::ESP)]);
     }
 }

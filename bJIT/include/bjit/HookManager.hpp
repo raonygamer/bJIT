@@ -4,8 +4,8 @@
 #include <bjit/Execution.hpp>
 #include <bjit/Export.hpp>
 #include <bjit/HostCall.hpp>
-#include <bjit/Memory.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
+#include <bjit/guest/Memory.hpp>
 #include <chrono>
 
 #include <cstddef>
@@ -42,15 +42,15 @@ namespace bjit
     public:
         // The storage is the thread's: eight registers in i386 encoding order, EFLAGS and
         // XMM0 to XMM7.
-        BJIT_API InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept;
+        BJIT_API InstructionContext(guest::Address address, guest::Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept;
 
         // The hooked instruction, and the one after it.
-        Address address() const noexcept
+        guest::Address address() const noexcept
         {
             return m_Address;
         }
 
-        Address nextAddress() const noexcept
+        guest::Address nextAddress() const noexcept
         {
             return m_Next;
         }
@@ -79,7 +79,7 @@ namespace bjit
         BJIT_API std::uint32_t stackValue(std::uint32_t index) const noexcept;
 
         // Goes on at address instead of the hooked instruction, once the hooks there return.
-        void continueAt(Address address) noexcept
+        void continueAt(guest::Address address) noexcept
         {
             m_ContinueAt = address;
         }
@@ -90,14 +90,14 @@ namespace bjit
             m_ContinueAt = m_Next;
         }
 
-        std::optional<Address> continuation() const noexcept
+        std::optional<guest::Address> continuation() const noexcept
         {
             return m_ContinueAt;
         }
 
         // Calls the guest function at function, as CallFrame::call does; the hooked
         // instruction's registers are restored afterwards, except EAX and EDX.
-        BJIT_API GuestCallResult call(Address function, std::span<const std::uint32_t> arguments);
+        BJIT_API GuestCallResult call(guest::Address function, std::span<const std::uint32_t> arguments);
 
         // Whether a guest call escaped or stopped: the thread then goes where the guest went,
         // and the context no longer describes the hooked instruction.
@@ -107,14 +107,14 @@ namespace bjit
         }
 
     private:
-        Address m_Address;
-        Address m_Next;
+        guest::Address m_Address;
+        guest::Address m_Next;
         std::span<std::uint32_t, 8> m_Registers;
         std::uint32_t& m_Flags;
         std::span<XMMRegister, 8> m_XMM;
         ThreadID m_Thread;
         GuestCaller* m_Caller;
-        std::optional<Address> m_ContinueAt;
+        std::optional<guest::Address> m_ContinueAt;
         bool m_Ended = false;
     };
 
@@ -131,16 +131,16 @@ namespace bjit
     public:
         // Runs hook whenever a guest thread reaches the instruction at address, before it
         // runs. Hooks on one instruction run in the order they were added.
-        BJIT_API HookID hookInstruction(Address address, InstructionHook hook);
+        BJIT_API HookID hookInstruction(guest::Address address, InstructionHook hook);
 
         // Calls function instead of the guest function at address. The function may run what
         // it replaces with CallFrame::callOriginal: the hook added before it at address, or
         // the guest's code. argumentCount and convention are as Recompiler::bindFunction's.
-        BJIT_API HookID hookFunction(Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API HookID hookFunction(guest::Address address, HostFunction function, CallingConvention convention, std::uint32_t argumentCount);
 
         // Calls after once the guest function at address has returned, with the frame of its
         // call: the result in EAX and EDX, which it may change, and the arguments in place.
-        BJIT_API HookID hookReturn(Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
+        BJIT_API HookID hookReturn(guest::Address address, HostFunction after, CallingConvention convention, std::uint32_t argumentCount);
 
         // Removes a hook. Fails with NotFound where id is no hook, or one already removed.
         // A thread already in the hook runs it out: see waitForHooks.
@@ -158,8 +158,8 @@ namespace bjit
         BJIT_API bool waitForHooks(std::chrono::milliseconds timeout);
 
         // The hooks on the instruction or function at address, in the order they run.
-        BJIT_API std::vector<HookID> instructionHooksAt(Address address) const;
-        BJIT_API std::vector<HookID> functionHooksAt(Address address) const;
+        BJIT_API std::vector<HookID> instructionHooksAt(guest::Address address) const;
+        BJIT_API std::vector<HookID> functionHooksAt(guest::Address address) const;
 
         // For the Recompiler.
         struct Parts;
@@ -179,7 +179,7 @@ namespace bjit
     // A translation of the guest's code: the block that starts at an address.
     struct Translation
     {
-        Address Entry;
+        guest::Address Entry;
         // The block's host code, where the dispatcher enters it, and its size.
         const void* Code;
         std::size_t Size;

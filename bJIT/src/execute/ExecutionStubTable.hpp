@@ -40,7 +40,7 @@ namespace bjit
         // on in translated code, or else to leave for the dispatcher, which goes on at EIP.
         using HostRunner = std::uint32_t (*)(ThreadContext*);
 
-        // guestBase is GuestSpace::base(), which is zero with identity addressing.
+        // guestBase is guest::GetBase(), which is zero with identity addressing.
         static Result<ExecutionStubTable> create(asmjit::JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost);
 
         void enter(ThreadContext& context) const

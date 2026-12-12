@@ -10,7 +10,7 @@
 #include "translate/WatchTable.hpp"
 #include "xbe/Image.hpp"
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <algorithm>
 #include <array>
@@ -73,10 +73,10 @@ namespace bjit
         ZydisFormatterInit(&m_Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
 
-    Translator::BlockEnd Translator::decode(Address entry, std::vector<DecodedInstruction>& decoded) const
+    Translator::BlockEnd Translator::decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const
     {
         decoded.clear();
-        Address address = entry;
+        guest::Address address = entry;
         for (std::uint32_t count = 0;; count++)
         {
             const std::size_t readable = m_Image.GetReadableBytes(address);
@@ -88,7 +88,7 @@ namespace bjit
             instruction.Address = address;
             instruction.Watched = m_Watches.contains(address);
             instruction.Hooked = m_InstructionHooks.contains(address);
-            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction.Instruction, instruction.Operands.data())))
             {
                 decoded.pop_back();
                 return { address, true };
@@ -118,7 +118,7 @@ namespace bjit
             DumpedInstruction& guest = dumped.Guest.emplace_back();
             guest.Address = instruction.Address;
             guest.Length = instruction.Instruction.length;
-            std::copy_n(toPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
+            std::copy_n(guest::ToPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
         }
         dump->submit(std::move(dumped));
     }
@@ -131,7 +131,7 @@ namespace bjit
         }
     }
 
-    bool Translator::flagsLiveAt(Address entry) const
+    bool Translator::flagsLiveAt(guest::Address entry) const
     {
         // What is bound is the kernel's or the host's, which reads none of the guest's
         // flags, and which the guest, as on the console, cannot count on to keep them.
@@ -164,9 +164,9 @@ namespace bjit
                 ZyanU64 target = 0;
                 const ZydisDecodedOperand& called = decoded.Operands[0];
                 // A call through the kernel thunk table calls what its slot is bound to.
-                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Image.IsKernelImportSlot(static_cast<Address>(called.mem.disp.value)))
+                if (called.type == ZYDIS_OPERAND_TYPE_MEMORY && called.mem.base == ZYDIS_REGISTER_NONE && called.mem.index == ZYDIS_REGISTER_NONE && called.mem.segment == ZYDIS_REGISTER_DS && m_Image.IsKernelImportSlot(static_cast<guest::Address>(called.mem.disp.value)))
                 {
-                    if (m_Bindings.contains(load<std::uint32_t>(static_cast<Address>(called.mem.disp.value))))
+                    if (m_Bindings.contains(guest::Load<std::uint32_t>(static_cast<guest::Address>(called.mem.disp.value))))
                     {
                         continue;
                     }
@@ -179,8 +179,8 @@ namespace bjit
                 // A call to the next instruction only pushes its address, and what is bound
                 // returns with the flags it was called with; past either, the caller's own
                 // code goes on.
-                const Address next = decoded.Address + decoded.Instruction.length;
-                if (target == next || m_Bindings.contains(static_cast<Address>(target)))
+                const guest::Address next = decoded.Address + decoded.Instruction.length;
+                if (target == next || m_Bindings.contains(static_cast<guest::Address>(target)))
                 {
                     continue;
                 }
@@ -189,7 +189,7 @@ namespace bjit
                     return true;
                 }
                 std::vector<DecodedInstruction>& callee = s_Callees[depth];
-                static_cast<void>(decode(static_cast<Address>(target), callee));
+                static_cast<void>(decode(static_cast<guest::Address>(target), callee));
                 if (const std::optional<bool> live = followFlags(callee, written, depth + 1))
                 {
                     return live;
@@ -216,12 +216,12 @@ namespace bjit
         m_Runtime.release(reinterpret_cast<void*>(hostStart - IndirectEntrySize));
     }
 
-    std::string Translator::describe(Address address) const
+    std::string Translator::describe(guest::Address address) const
     {
         const std::size_t readable = m_Image.GetReadableBytes(address);
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, toPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
+        if (readable == 0 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&m_Decoder, guest::ToPointer<const void>(address), std::min<std::size_t>(readable, ZYDIS_MAX_INSTRUCTION_LENGTH), &instruction, operands)))
         {
             return {};
         }

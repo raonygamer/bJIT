@@ -1,5 +1,5 @@
-#include "memory/AddressReservation.hpp"
-#include "memory/GuestArena.hpp"
+#include "guest/Reservation.hpp"
+#include "guest/Arena.hpp"
 
 #include <cstring>
 #include <format>
@@ -21,87 +21,106 @@
 #define MEM_COALESCE_PLACEHOLDERS 0x00000001
 #endif
 
-namespace bjit
+namespace bjit::guest
 {
     namespace
     {
-        bool aligned(Address base, std::size_t size)
+        bool IsAligned(Address base, std::size_t size)
         {
-            return size != 0 && base % AddressReservation::granularity() == 0 && size % AddressReservation::granularity() == 0;
+            return size != 0 && base % Reservation::GetGranularity() == 0 && size % Reservation::GetGranularity() == 0;
         }
 
-        // The placeholder functions based addressing needs, from Windows 10 1803 on: looked up
-        // rather than linked, so that an older system still runs guests at identity addresses.
+        /// The placeholder functions based addressing needs, from Windows 10 1803 on: looked up
+        /// rather than linked, so that an older system still runs guests at identity addresses.
         struct Placeholders
         {
+            /// VirtualAlloc2's type.
             using VirtualAlloc2Function = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void*, ULONG);
+            /// MapViewOfFile3's type.
             using MapViewOfFile3Function = PVOID(WINAPI*)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, void*, ULONG);
+            /// UnmapViewOfFile2's type.
             using UnmapViewOfFile2Function = BOOL(WINAPI*)(HANDLE, PVOID, ULONG);
 
-            VirtualAlloc2Function virtualAlloc2 = nullptr;
-            MapViewOfFile3Function mapViewOfFile3 = nullptr;
-            UnmapViewOfFile2Function unmapViewOfFile2 = nullptr;
+            /// VirtualAlloc2, or null.
+            VirtualAlloc2Function Allocate2 = nullptr;
+            /// MapViewOfFile3, or null.
+            MapViewOfFile3Function MapView3 = nullptr;
+            /// UnmapViewOfFile2, or null.
+            UnmapViewOfFile2Function UnmapView2 = nullptr;
 
-            bool available() const noexcept
+            /// @return Whether all three were found.
+            bool IsAvailable() const noexcept
             {
-                return virtualAlloc2 && mapViewOfFile3 && unmapViewOfFile2;
+                return Allocate2 && MapView3 && UnmapView2;
             }
         };
 
-        const Placeholders& placeholders() noexcept
+        /// @return The placeholder functions, looked up once.
+        const Placeholders& GetPlaceholders() noexcept
         {
-            static const Placeholders s_Placeholders = []
+            static const Placeholders placeholders = []
             {
                 Placeholders functions;
                 if (HMODULE module = GetModuleHandleW(L"kernelbase.dll"))
                 {
-                    functions.virtualAlloc2 = reinterpret_cast<Placeholders::VirtualAlloc2Function>(reinterpret_cast<void*>(GetProcAddress(module, "VirtualAlloc2")));
-                    functions.mapViewOfFile3 = reinterpret_cast<Placeholders::MapViewOfFile3Function>(reinterpret_cast<void*>(GetProcAddress(module, "MapViewOfFile3")));
-                    functions.unmapViewOfFile2 = reinterpret_cast<Placeholders::UnmapViewOfFile2Function>(reinterpret_cast<void*>(GetProcAddress(module, "UnmapViewOfFile2")));
+                    functions.Allocate2 = reinterpret_cast<Placeholders::VirtualAlloc2Function>(reinterpret_cast<void*>(GetProcAddress(module, "VirtualAlloc2")));
+                    functions.MapView3 = reinterpret_cast<Placeholders::MapViewOfFile3Function>(reinterpret_cast<void*>(GetProcAddress(module, "MapViewOfFile3")));
+                    functions.UnmapView2 = reinterpret_cast<Placeholders::UnmapViewOfFile2Function>(reinterpret_cast<void*>(GetProcAddress(module, "UnmapViewOfFile2")));
                 }
                 return functions;
             }();
-            return s_Placeholders;
+            return placeholders;
         }
 
-        ErrorCode errorCode(DWORD error) noexcept
+        /// Classifies a failure to map memory.
+        ///
+        /// @param error The system's error.
+        /// @return OutOfMemory where memory ran out, AddressInUse otherwise.
+        ErrorCode ToErrorCode(DWORD error) noexcept
         {
             return error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_COMMITMENT_LIMIT ? ErrorCode::OutOfMemory : ErrorCode::AddressInUse;
         }
 
-        // Maps a view of section at base, replacing the arena's placeholder there with based
-        // addressing.
-        void* mapView(HANDLE section, Address base, std::size_t size) noexcept
+        /// Maps a view of a section at an address, replacing the arena's placeholder there with
+        /// based addressing.
+        ///
+        /// @param section The section.
+        /// @param base Where to map it.
+        /// @param size How much of it to map.
+        /// @return Where it was mapped, or null.
+        void* MapView(HANDLE section, Address base, std::size_t size) noexcept
         {
-            if (GuestArena::based())
+            if (Arena::IsBased())
             {
-                return placeholders().mapViewOfFile3(section, GetCurrentProcess(), toPointer<void>(base), 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
+                return GetPlaceholders().MapView3(section, GetCurrentProcess(), ToPointer<void>(base), 0, size, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
             }
-            return MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, size, toPointer<void>(base));
+            return MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, size, ToPointer<void>(base));
         }
 
-        // Unmaps a view, leaving the arena's placeholder in its place with based addressing.
-        void unmapView(Address base) noexcept
+        /// Unmaps a view, leaving the arena's placeholder in its place with based addressing.
+        ///
+        /// @param base Where the view starts.
+        void UnmapView(Address base) noexcept
         {
-            if (GuestArena::based())
+            if (Arena::IsBased())
             {
-                placeholders().unmapViewOfFile2(GetCurrentProcess(), toPointer<void>(base), MEM_PRESERVE_PLACEHOLDER);
+                GetPlaceholders().UnmapView2(GetCurrentProcess(), ToPointer<void>(base), MEM_PRESERVE_PLACEHOLDER);
             }
             else
             {
-                UnmapViewOfFile(toPointer<void>(base));
+                UnmapViewOfFile(ToPointer<void>(base));
             }
         }
     }
 
-    Result<std::uintptr_t> GuestArena::reserveArena(std::uintptr_t preferred)
+    Result<std::uintptr_t> Arena::ReserveArena(std::uintptr_t preferred)
     {
-        const Placeholders& functions = placeholders();
-        if (!functions.available())
+        const Placeholders& functions = GetPlaceholders();
+        if (!functions.IsAvailable())
         {
             return fail(ErrorCode::Unsupported, "based guest addressing needs Windows 10 version 1803 or later");
         }
-        if (functions.virtualAlloc2(GetCurrentProcess(), reinterpret_cast<void*>(preferred - GuardBelow), Span, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0))
+        if (functions.Allocate2(GetCurrentProcess(), reinterpret_cast<void*>(preferred - GuardBelow), Span, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0))
         {
             return preferred;
         }
@@ -109,7 +128,7 @@ namespace bjit
         // outside them are split off and released.
         const std::uint64_t span = Span;
         const std::uint64_t reserved = span + GuestSize;
-        void* raw = functions.virtualAlloc2(GetCurrentProcess(), nullptr, reserved, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+        void* raw = functions.Allocate2(GetCurrentProcess(), nullptr, reserved, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
         if (!raw)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: error {}", reserved, GetLastError()));
@@ -131,7 +150,7 @@ namespace bjit
         return base;
     }
 
-    Result<void> GuestArena::carve(std::uintptr_t start, std::uint64_t size)
+    Result<void> Arena::Carve(std::uintptr_t start, std::uint64_t size)
     {
         // Splits the range off as its own placeholder. Where it is one already, the split
         // fails and is not needed.
@@ -152,13 +171,13 @@ namespace bjit
         return {};
     }
 
-    void GuestArena::restore(std::uintptr_t start, std::uint64_t size) noexcept
+    void Arena::Restore(std::uintptr_t start, std::uint64_t size) noexcept
     {
         // Fails where the range is a single placeholder already, which is what it is for.
         VirtualFree(reinterpret_cast<void*>(start), size, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS);
     }
 
-    bool GuestArena::identityFree(Address base, std::size_t size) noexcept
+    bool Arena::IsIdentityFree(Address base, std::size_t size) noexcept
     {
         std::uintptr_t address = base;
         const std::uintptr_t end = address + size;
@@ -174,18 +193,18 @@ namespace bjit
         return true;
     }
 
-    Result<AddressReservation> AddressReservation::reserve(Address base, std::size_t size)
+    Result<Reservation> Reservation::Reserve(Address base, std::size_t size)
     {
-        if (!aligned(base, size))
+        if (!IsAligned(base, size))
         {
             return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not aligned to the allocation granularity", base, size));
         }
-        if (auto claimed = GuestArena::claim(base, size); !claimed)
+        if (auto claimed = Arena::Claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        void* requested = toPointer<void>(base);
-        void* mapped = GuestArena::based() ? placeholders().virtualAlloc2(GetCurrentProcess(), requested, size, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0) : VirtualAlloc(requested, size, MEM_RESERVE, PAGE_NOACCESS);
+        void* requested = ToPointer<void>(base);
+        void* mapped = Arena::IsBased() ? GetPlaceholders().Allocate2(GetCurrentProcess(), requested, size, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0) : VirtualAlloc(requested, size, MEM_RESERVE, PAGE_NOACCESS);
         if (mapped != requested)
         {
             const DWORD error = GetLastError();
@@ -193,31 +212,31 @@ namespace bjit
             {
                 VirtualFree(mapped, 0, MEM_RELEASE);
             }
-            GuestArena::unclaim(base);
-            return fail(errorCode(error), std::format("cannot reserve {:#x}+{:#x}: error {}", base, size, error));
+            Arena::Unclaim(base);
+            return fail(ToErrorCode(error), std::format("cannot reserve {:#x}+{:#x}: error {}", base, size, error));
         }
-        return AddressReservation(base, size);
+        return Reservation(base, size);
     }
 
-    Result<AddressReservation> AddressReservation::reserveMirrored(Address base, Address mirror, std::size_t size)
+    Result<Reservation> Reservation::ReserveMirrored(Address base, Address mirror, std::size_t size)
     {
-        if (!aligned(base, size) || !aligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
+        if (!IsAligned(base, size) || !IsAligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
         {
             return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
-        if (auto claimed = GuestArena::claim(base, size); !claimed)
+        if (auto claimed = Arena::Claim(base, size); !claimed)
         {
             return std::unexpected(std::move(claimed.error()));
         }
-        if (auto claimed = GuestArena::claim(mirror, size); !claimed)
+        if (auto claimed = Arena::Claim(mirror, size); !claimed)
         {
-            GuestArena::unclaim(base);
+            Arena::Unclaim(base);
             return std::unexpected(std::move(claimed.error()));
         }
         const auto unclaim = [&]
         {
-            GuestArena::unclaim(base);
-            GuestArena::unclaim(mirror);
+            Arena::Unclaim(base);
+            Arena::Unclaim(mirror);
         };
         // A pagefile-backed section whose pages are committed as they are used.
         const auto total = static_cast<std::uint64_t>(size);
@@ -228,91 +247,91 @@ namespace bjit
             unclaim();
             return fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: error {}", base, size, error));
         }
-        void* first = mapView(section, base, size);
-        void* second = first ? mapView(section, mirror, size) : nullptr;
+        void* first = MapView(section, base, size);
+        void* second = first ? MapView(section, mirror, size) : nullptr;
         if (!first || !second)
         {
             const DWORD error = GetLastError();
             if (first)
             {
-                unmapView(base);
+                UnmapView(base);
             }
             CloseHandle(section);
             unclaim();
-            return fail(errorCode(error), std::format("cannot mirror {:#x}+{:#x} at {:#x}: error {}", base, size, mirror, error));
+            return fail(ToErrorCode(error), std::format("cannot mirror {:#x}+{:#x} at {:#x}: error {}", base, size, mirror, error));
         }
-        return AddressReservation(base, size, mirror, reinterpret_cast<std::intptr_t>(section));
+        return Reservation(base, size, mirror, reinterpret_cast<std::intptr_t>(section));
     }
 
-    std::size_t AddressReservation::granularity() noexcept
+    std::size_t Reservation::GetGranularity() noexcept
     {
-        static const std::size_t s_Granularity = []
+        static const std::size_t hostGranularity = []
         {
             SYSTEM_INFO info;
             GetSystemInfo(&info);
             return static_cast<std::size_t>(info.dwAllocationGranularity);
         }();
-        return s_Granularity;
+        return hostGranularity;
     }
 
-    std::size_t AddressReservation::pageSize() noexcept
+    std::size_t Reservation::GetPageSize() noexcept
     {
-        static const std::size_t s_PageSize = []
+        static const std::size_t hostPageSize = []
         {
             SYSTEM_INFO info;
             GetSystemInfo(&info);
             return static_cast<std::size_t>(info.dwPageSize);
         }();
-        return s_PageSize;
+        return hostPageSize;
     }
 
-    Result<void> AddressReservation::commitHostPages(Address address, std::size_t size)
+    Result<void> Reservation::CommitPages(Address address, std::size_t bytes)
     {
         // A section's pages, once committed through one view, are committed in every view.
-        if (!VirtualAlloc(toPointer<void>(address), size, MEM_COMMIT, PAGE_READWRITE))
+        if (!VirtualAlloc(ToPointer<void>(address), bytes, MEM_COMMIT, PAGE_READWRITE))
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: error {}", address, size, GetLastError()));
+            return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: error {}", address, bytes, GetLastError()));
         }
         return {};
     }
 
-    void AddressReservation::decommitHostPages(Address address, std::size_t size) noexcept
+    void Reservation::DecommitPages(Address address, std::size_t bytes) noexcept
     {
-        if (!m_Mirror)
+        if (!mirror)
         {
-            VirtualFree(toPointer<void>(address), size, MEM_DECOMMIT);
+            VirtualFree(ToPointer<void>(address), bytes, MEM_DECOMMIT);
             return;
         }
         // A section's pages cannot be decommitted while it is mapped: they stay committed,
         // cleared, so that they read as zeros when committed again.
-        std::memset(toPointer<void>(address), 0, size);
+        std::memset(ToPointer<void>(address), 0, bytes);
     }
 
-    void AddressReservation::release() noexcept
+    void Reservation::Release() noexcept
     {
-        if (m_Size != 0)
+        if (size != 0)
         {
-            if (m_Mirror)
+            if (mirror)
             {
-                unmapView(m_Base);
-                unmapView(m_Mirror);
-                GuestArena::unclaim(m_Mirror);
+                UnmapView(base);
+                UnmapView(mirror);
+                Arena::Unclaim(mirror);
             }
-            else if (GuestArena::based())
+            else if (Arena::IsBased())
             {
-                VirtualFree(toPointer<void>(m_Base), m_Size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+                VirtualFree(ToPointer<void>(base), size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
             }
             else
             {
-                VirtualFree(toPointer<void>(m_Base), 0, MEM_RELEASE);
+                VirtualFree(ToPointer<void>(base), 0, MEM_RELEASE);
             }
-            GuestArena::unclaim(m_Base);
-            m_Size = 0;
+            Arena::Unclaim(base);
+            size = 0;
         }
-        if (m_Backing != NoBacking)
+        if (backing != NoBacking)
         {
-            CloseHandle(reinterpret_cast<HANDLE>(m_Backing));
-            m_Backing = NoBacking;
+            CloseHandle(reinterpret_cast<HANDLE>(backing));
+            backing = NoBacking;
         }
     }
 }

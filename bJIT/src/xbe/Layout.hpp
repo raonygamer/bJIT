@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -35,37 +35,37 @@ namespace bjit::xbe::layout
     /// The main header, at the start of the file.
     struct ImageHeader
     {
-        std::uint32_t Magic;                     ///< See layout::Magic.
-        std::uint8_t Signature[256];             ///< RSA signature of the headers.
-        Address BaseAddress;                     ///< Where the headers and sections go.
-        std::uint32_t HeaderSize;                ///< The size of all headers.
-        std::uint32_t ImageSize;                 ///< The size of the image in memory.
-        std::uint32_t ImageHeaderSize;           ///< The size of this header.
-        std::uint32_t TimeDate;                  ///< When it was built.
-        Address CertificateAddress;              ///< Where the Certificate is.
-        std::uint32_t SectionCount;              ///< How many SectionHeaders there are.
-        Address SectionHeadersAddress;           ///< Where the SectionHeaders are.
-        std::uint32_t InitFlags;                 ///< How the kernel prepares memory before starting it.
-        std::uint32_t EncodedEntryPoint;         ///< The entry point, XORed with a key.
-        Address TLSAddress;                      ///< Where the TLSDirectory is, or 0.
-        std::uint32_t StackCommit;               ///< The main thread's stack size.
-        std::uint32_t HeapReserve;               ///< From the PE file it was converted from.
-        std::uint32_t HeapCommit;                ///< From the PE file.
-        Address PEBaseAddress;                   ///< From the PE file.
-        std::uint32_t PEImageSize;               ///< From the PE file.
-        std::uint32_t PEChecksum;                ///< From the PE file.
-        std::uint32_t PETimeDate;                ///< From the PE file.
-        Address DebugPathAddress;                ///< The build's path, as a string.
-        Address DebugFileNameAddress;            ///< The build's file name, as a string.
-        Address DebugUnicodeFileNameAddress;     ///< The build's file name, in UTF-16.
-        std::uint32_t EncodedKernelThunkAddress; ///< The kernel thunk table's address, XORed with a key.
-        Address NonKernelImportsAddress;         ///< Imports from other executables; none in games.
-        std::uint32_t LibraryCount;              ///< How many LibraryVersions there are.
-        Address LibrariesAddress;                ///< Where the LibraryVersions are.
-        Address KernelLibraryAddress;            ///< The kernel library's LibraryVersion.
-        Address XAPILibraryAddress;              ///< XAPI's LibraryVersion.
-        Address LogoAddress;                     ///< The Microsoft logo shown at boot, compressed.
-        std::uint32_t LogoSize;                  ///< Its size.
+        std::uint32_t Magic;                        ///< See layout::Magic.
+        std::uint8_t Signature[256];                ///< RSA signature of the headers.
+        guest::Address BaseAddress;                 ///< Where the headers and sections go.
+        std::uint32_t HeaderSize;                   ///< The size of all headers.
+        std::uint32_t ImageSize;                    ///< The size of the image in memory.
+        std::uint32_t ImageHeaderSize;              ///< The size of this header.
+        std::uint32_t TimeDate;                     ///< When it was built.
+        guest::Address CertificateAddress;          ///< Where the Certificate is.
+        std::uint32_t SectionCount;                 ///< How many SectionHeaders there are.
+        guest::Address SectionHeadersAddress;       ///< Where the SectionHeaders are.
+        std::uint32_t InitFlags;                    ///< How the kernel prepares memory before starting it.
+        std::uint32_t EncodedEntryPoint;            ///< The entry point, XORed with a key.
+        guest::Address TLSAddress;                  ///< Where the TLSDirectory is, or 0.
+        std::uint32_t StackCommit;                  ///< The main thread's stack size.
+        std::uint32_t HeapReserve;                  ///< From the PE file it was converted from.
+        std::uint32_t HeapCommit;                   ///< From the PE file.
+        guest::Address PEBaseAddress;               ///< From the PE file.
+        std::uint32_t PEImageSize;                  ///< From the PE file.
+        std::uint32_t PEChecksum;                   ///< From the PE file.
+        std::uint32_t PETimeDate;                   ///< From the PE file.
+        guest::Address DebugPathAddress;            ///< The build's path, as a string.
+        guest::Address DebugFileNameAddress;        ///< The build's file name, as a string.
+        guest::Address DebugUnicodeFileNameAddress; ///< The build's file name, in UTF-16.
+        std::uint32_t EncodedKernelThunkAddress;    ///< The kernel thunk table's address, XORed with a key.
+        guest::Address NonKernelImportsAddress;     ///< Imports from other executables; none in games.
+        std::uint32_t LibraryCount;                 ///< How many LibraryVersions there are.
+        guest::Address LibrariesAddress;            ///< Where the LibraryVersions are.
+        guest::Address KernelLibraryAddress;        ///< The kernel library's LibraryVersion.
+        guest::Address XAPILibraryAddress;          ///< XAPI's LibraryVersion.
+        guest::Address LogoAddress;                 ///< The Microsoft logo shown at boot, compressed.
+        std::uint32_t LogoSize;                     ///< Its size.
     };
 
     static_assert(offsetof(ImageHeader, BaseAddress) == 0x104);
@@ -89,16 +89,16 @@ namespace bjit::xbe::layout
     /// One section's header.
     struct SectionHeader
     {
-        std::uint32_t Flags;               ///< SectionFlags, combined.
-        Address VirtualAddress;            ///< Where the section starts in memory.
-        std::uint32_t VirtualSize;         ///< Its size in memory.
-        std::uint32_t RawOffset;           ///< Where its data starts in the file.
-        std::uint32_t RawSize;             ///< How much data the file holds for it.
-        Address NameAddress;               ///< Its name, as a string.
-        std::uint32_t ReferenceCount;      ///< How many times it is loaded; for the kernel.
-        Address HeadReferenceCountAddress; ///< The count of its first page, shared with the section before.
-        Address TailReferenceCountAddress; ///< The count of its last page, shared with the section after.
-        std::uint8_t Digest[20];           ///< SHA-1 of its data.
+        std::uint32_t Flags;                      ///< SectionFlags, combined.
+        guest::Address VirtualAddress;            ///< Where the section starts in memory.
+        std::uint32_t VirtualSize;                ///< Its size in memory.
+        std::uint32_t RawOffset;                  ///< Where its data starts in the file.
+        std::uint32_t RawSize;                    ///< How much data the file holds for it.
+        guest::Address NameAddress;               ///< Its name, as a string.
+        std::uint32_t ReferenceCount;             ///< How many times it is loaded; for the kernel.
+        guest::Address HeadReferenceCountAddress; ///< The count of its first page, shared with the section before.
+        guest::Address TailReferenceCountAddress; ///< The count of its last page, shared with the section after.
+        std::uint8_t Digest[20];                  ///< SHA-1 of its data.
     };
 
     static_assert(sizeof(SectionHeader) == 0x38);
@@ -118,12 +118,12 @@ namespace bjit::xbe::layout
     /// The TLS directory: the template of each thread's own data.
     struct TLSDirectory
     {
-        Address DataStart;             ///< Where the initialized data starts.
-        Address DataEnd;               ///< Where it ends.
-        Address IndexAddress;          ///< Where the loader stores the TLS index.
-        Address CallbackAddress;       ///< The callbacks to run for each thread, or 0.
-        std::uint32_t ZeroFillSize;    ///< Zero bytes after the data.
-        std::uint32_t Characteristics; ///< Unused.
+        guest::Address DataStart;       ///< Where the initialized data starts.
+        guest::Address DataEnd;         ///< Where it ends.
+        guest::Address IndexAddress;    ///< Where the loader stores the TLS index.
+        guest::Address CallbackAddress; ///< The callbacks to run for each thread, or 0.
+        std::uint32_t ZeroFillSize;     ///< Zero bytes after the data.
+        std::uint32_t Characteristics;  ///< Unused.
     };
 
     static_assert(sizeof(TLSDirectory) == 0x18);

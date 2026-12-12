@@ -72,7 +72,7 @@ namespace bjit::xbe
 
     private:
         /// Where the Xbox's user space ends: the kernel is above it.
-        static constexpr Address UserSpaceEnd = 0x80000000;
+        static constexpr guest::Address UserSpaceEnd = 0x80000000;
         /// The most sections a file may have, so that a corrupt count fails cleanly.
         static constexpr std::uint32_t MaxSections = 256;
         /// The most kernel imports a file may have, so that a table without its
@@ -159,8 +159,8 @@ namespace bjit::xbe
             } };
             for (const auto& [kind, keys] : keySets)
             {
-                const Address entryPoint = header.EncodedEntryPoint ^ keys.EntryPoint;
-                const Address kernelThunk = header.EncodedKernelThunkAddress ^ keys.KernelThunk;
+                const guest::Address entryPoint = header.EncodedEntryPoint ^ keys.EntryPoint;
+                const guest::Address kernelThunk = header.EncodedKernelThunkAddress ^ keys.KernelThunk;
                 const Section* entrySection = FindSection(entryPoint);
                 if (entrySection && entrySection->Has(SectionFlags::Executable) && FindSection(kernelThunk))
                 {
@@ -239,7 +239,7 @@ namespace bjit::xbe
                 {
                     return fail(ErrorCode::InvalidImage, "kernel thunk table has no terminator");
                 }
-                const Address slot = kernelThunkAddress + i * 4;
+                const guest::Address slot = kernelThunkAddress + i * 4;
                 std::uint32_t entry;
                 if (!ReadImage(slot, &entry, sizeof(entry)))
                 {
@@ -287,7 +287,7 @@ namespace bjit::xbe
         /// @param address The range's guest address.
         /// @param size Its size.
         /// @return The range's bytes, or null where it is not wholly in the headers.
-        const std::byte* GetHeaderData(Address address, std::uint64_t size) const
+        const std::byte* GetHeaderData(guest::Address address, std::uint64_t size) const
         {
             if (address < header.BaseAddress || address - header.BaseAddress + size > header.HeaderSize)
             {
@@ -302,7 +302,7 @@ namespace bjit::xbe
         /// @param out Where to copy it.
         /// @param size How many bytes to copy.
         /// @return Whether the file holds all of them: false for zero-filled memory.
-        bool ReadImage(Address address, void* out, std::size_t size) const
+        bool ReadImage(guest::Address address, void* out, std::size_t size) const
         {
             if (const std::byte* data = GetHeaderData(address, size))
             {
@@ -324,7 +324,7 @@ namespace bjit::xbe
         ///
         /// @param address The guest address.
         /// @return The section, or null where it is in none.
-        const Section* FindSection(Address address) const
+        const Section* FindSection(guest::Address address) const
         {
             for (const Section& section : file.sections)
             {
@@ -340,7 +340,7 @@ namespace bjit::xbe
         ///
         /// @param address The name's guest address.
         /// @return The name, or an empty one where it is not in the headers.
-        std::string ReadName(Address address) const
+        std::string ReadName(guest::Address address) const
         {
             if (address < header.BaseAddress || address - header.BaseAddress >= header.HeaderSize)
             {
@@ -350,9 +350,9 @@ namespace bjit::xbe
             return std::string(begin, strnlen(begin, header.HeaderSize - (address - header.BaseAddress)));
         }
 
-        File& file;                     ///< The File being filled in.
-        layout::ImageHeader header{};   ///< A copy of the main header.
-        Address kernelThunkAddress = 0; ///< The decoded kernel thunk table address.
+        File& file;                            ///< The File being filled in.
+        layout::ImageHeader header{};          ///< A copy of the main header.
+        guest::Address kernelThunkAddress = 0; ///< The decoded kernel thunk table address.
     };
 
     Result<File> File::Open(const std::filesystem::path& path)

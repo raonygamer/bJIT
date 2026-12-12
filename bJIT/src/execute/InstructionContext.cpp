@@ -2,7 +2,7 @@
 
 namespace bjit
 {
-    InstructionContext::InstructionContext(Address address, Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept :
+    InstructionContext::InstructionContext(guest::Address address, guest::Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<XMMRegister, 8> xmm, ThreadID thread, GuestCaller* caller) noexcept :
         m_Address(address),
         m_Next(next),
         m_Registers(registers),
@@ -15,10 +15,10 @@ namespace bjit
 
     std::uint32_t InstructionContext::stackValue(std::uint32_t index) const noexcept
     {
-        return load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + index * 4);
+        return guest::Load<std::uint32_t>(m_Registers[static_cast<std::size_t>(Register::ESP)] + index * 4);
     }
 
-    GuestCallResult InstructionContext::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult InstructionContext::call(guest::Address function, std::span<const std::uint32_t> arguments)
     {
         if (!m_Caller || m_Ended)
         {

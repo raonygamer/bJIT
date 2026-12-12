@@ -1,8 +1,8 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <asmjit/x86.h>
 
@@ -30,7 +30,7 @@ namespace bjit::tests
         // But OF, which shifts by more than one leave undefined.
         constexpr std::uint32_t ShiftFlags = 0x0C5;
         // Where the cases' memory is: .data, past what the image puts there.
-        constexpr Address Buffer = SyntheticXBE::DataAddress + 0x100;
+        constexpr guest::Address Buffer = SyntheticXBE::DataAddress + 0x100;
 
         struct Registers
         {
@@ -79,7 +79,7 @@ namespace bjit::tests
                 return;
             }
             const RegisterState& out = stop->Registers;
-            const std::uint32_t stored = load<std::uint32_t>(Buffer);
+            const std::uint32_t stored = guest::Load<std::uint32_t>(Buffer);
             const bool matches = out.EAX == expected.Out.EAX && out.EBX == expected.Out.EBX && out.ECX == expected.Out.ECX && out.EDX == expected.Out.EDX && (out.ESI & expected.FlagMask) == (expected.Flags & expected.FlagMask) && stored == expected.Memory;
             if (!matches)
             {

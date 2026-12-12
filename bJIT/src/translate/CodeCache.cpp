@@ -29,12 +29,12 @@ namespace bjit
         }
     }
 
-    const TranslatedBlock* CodeCache::find(Address entry) const
+    const TranslatedBlock* CodeCache::find(guest::Address entry) const
     {
         return m_Index.find(entry);
     }
 
-    const TranslatedBlock* CodeCache::findBypass(Address entry) const
+    const TranslatedBlock* CodeCache::findBypass(guest::Address entry) const
     {
         return m_BypassIndex.find(entry);
     }
@@ -108,7 +108,7 @@ namespace bjit
 
     void CodeCache::describe(const TranslatedBlock& block)
     {
-        const auto line = [&](std::uint32_t start, std::uint32_t end, Address address, const char* part)
+        const auto line = [&](std::uint32_t start, std::uint32_t end, guest::Address address, const char* part)
         {
             if (end > start)
             {
@@ -139,7 +139,7 @@ namespace bjit
         std::fflush(m_Map.get());
     }
 
-    std::optional<Address> CodeCache::guestAddressAt(std::uintptr_t pc) const
+    std::optional<guest::Address> CodeCache::guestAddressAt(std::uintptr_t pc) const
     {
         if (pc < m_LowestHost.load(std::memory_order_acquire) || pc >= m_HighestHost.load(std::memory_order_acquire))
         {
@@ -168,7 +168,7 @@ namespace bjit
         return std::prev(instruction)->second;
     }
 
-    std::vector<const TranslatedBlock*> CodeCache::invalidate(Address begin, Address end)
+    std::vector<const TranslatedBlock*> CodeCache::invalidate(guest::Address begin, guest::Address end)
     {
         std::vector<const TranslatedBlock*> removed;
         std::unique_lock lock(m_Mutex);
@@ -199,7 +199,7 @@ namespace bjit
         return removed;
     }
 
-    std::vector<void*> CodeCache::patchPointsOf(Address address) const
+    std::vector<void*> CodeCache::patchPointsOf(guest::Address address) const
     {
         std::vector<void*> points;
         std::shared_lock lock(m_Mutex);

@@ -16,24 +16,24 @@ namespace bjit
     class WatchTable
     {
     public:
-        void watch(Address address, TranslationListener listener);
+        void watch(guest::Address address, TranslationListener listener);
 
-        bool contains(Address address) const noexcept
+        bool contains(guest::Address address) const noexcept
         {
             return m_Index.find(address) != nullptr;
         }
 
         // Tells the listeners of address of a translation's patch point.
-        void notify(Address address, void* patchPoint) const;
+        void notify(guest::Address address, void* patchPoint) const;
 
     private:
         struct Entry
         {
-            Address Key;
+            guest::Address Key;
             std::vector<TranslationListener> Listeners;
         };
 
-        static Address keyOf(const Entry& entry) noexcept
+        static guest::Address keyOf(const Entry& entry) noexcept
         {
             return entry.Key;
         }

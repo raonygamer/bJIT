@@ -80,7 +80,7 @@ namespace bjit
                     context->EIP = *address;
                     context->Stop = StopReason::Fault;
                     context->Fault = faultKind(signal);
-                    context->FaultAddress = static_cast<Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
+                    context->FaultAddress = static_cast<guest::Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
                     programCounter(machine) = reinterpret_cast<std::uintptr_t>(s_ExitStub);
                     return;
                 }

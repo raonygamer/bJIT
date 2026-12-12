@@ -44,7 +44,7 @@ namespace bjit::benchmarks
         struct Micro
         {
             std::string_view Name;
-            Address Program::* Entry;
+            guest::Address Program::* Entry;
             std::uint32_t Iterations;
             // The checksum of a run of n iterations, or null where none is known.
             std::function<std::uint32_t(std::uint32_t)> Reference;
@@ -150,7 +150,7 @@ namespace bjit::benchmarks
             bool Returned;
         };
 
-        Timed time(Recompiler& recompiler, Address entry, std::uint32_t count)
+        Timed time(Recompiler& recompiler, guest::Address entry, std::uint32_t count)
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
@@ -213,7 +213,7 @@ namespace bjit::benchmarks
                 {
                     continue;
                 }
-                const Address entry = program.*(micro.Entry);
+                const guest::Address entry = program.*(micro.Entry);
                 const Timed cold = time(recompiler, entry, 1000);
                 double best = 1e300;
                 Timed warm{};
@@ -274,7 +274,7 @@ int main(int argc, char** argv)
         bool parsed = true;
         if (argument == "--based")
         {
-            if (auto set = bjit::setGuestAddressing(bjit::GuestAddressing::Based); !set)
+            if (auto set = bjit::guest::SetAddressing(bjit::guest::Addressing::Based); !set)
             {
                 std::println(stderr, "cannot use based addressing: {}", set.error().Message);
                 return 1;

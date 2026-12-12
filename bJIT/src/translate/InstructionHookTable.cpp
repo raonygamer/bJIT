@@ -6,7 +6,7 @@
 
 namespace bjit
 {
-    void InstructionHookTable::add(Address address, HookID id, InstructionHook hook)
+    void InstructionHookTable::add(guest::Address address, HookID id, InstructionHook hook)
     {
         std::scoped_lock lock(m_Mutex);
         const InstructionHook& stored = *m_Hooks.emplace_back(std::make_unique<InstructionHook>(std::move(hook)));
@@ -16,7 +16,7 @@ namespace bjit
         publish(address, std::move(hooks));
     }
 
-    std::optional<Address> InstructionHookTable::remove(HookID id)
+    std::optional<guest::Address> InstructionHookTable::remove(HookID id)
     {
         std::scoped_lock lock(m_Mutex);
         for (const auto& set : m_Sets)
@@ -34,7 +34,7 @@ namespace bjit
             const InstructionHook* const removed = entry->Hook;
             std::vector<InstructionHookSet::Entry> hooks = set->Hooks;
             hooks.erase(hooks.begin() + (entry - set->Hooks.begin()));
-            const Address address = set->Key;
+            const guest::Address address = set->Key;
             publish(address, std::move(hooks));
             const auto stored = std::ranges::find(m_Hooks, removed, &std::unique_ptr<InstructionHook>::get);
             m_Retired.push_back(std::move(*stored));
@@ -56,7 +56,7 @@ namespace bjit
         std::ranges::move(hooks, std::back_inserter(m_Retired));
     }
 
-    void InstructionHookTable::publish(Address address, std::vector<InstructionHookSet::Entry> hooks)
+    void InstructionHookTable::publish(guest::Address address, std::vector<InstructionHookSet::Entry> hooks)
     {
         if (hooks.empty())
         {

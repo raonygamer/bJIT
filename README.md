@@ -18,7 +18,7 @@ x86-64 is the only host. The AArch64 backend that ran BLACK on Android is kept a
 - The guest's memory sits at its own fixed addresses below 4 GB, where they are free.
 - Otherwise, as under Wine, it sits in 4 GB reserved anywhere in the process, which translated code adds as a base.
 - Translated code lives above 4 GB.
-- `setGuestAddressing` forces either.
+- `guest::SetAddressing` forces either.
 
 Metadata-driven widening of guest code to 64-bit pointers is planned.
 
@@ -59,7 +59,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
 - **Write tracking.** Tracking which pages of guest memory are written, through either of its addresses, and by the host as well as the guest, so that an embedder can keep copies of guest data, such as a GPU's, and refresh only what changed.
   - Translated code marks exactly the pages each store writes in a map, after the store, with instructions that branch nowhere and leave the flags alone: three for a byte store, and five for a wider one, which marks the pages of its first and last bytes. SHRX shifts the addresses where the processor has BMI2.
   - Stores in a block through registers it does not change between them, within a page's length of each other, share one mark after the last of them.
-  - Host code marks what it writes through `store`, or reports it through `GuestWrites::note`.
+  - Host code marks what it writes through `guest::Store`, or reports it through `guest::WriteMarks::Note`.
   - Stores through ESP are not marked, as the stack is not tracked.
   - Asking which pages were written reads the map, with no system call, on every platform.
 

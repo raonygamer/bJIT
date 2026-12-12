@@ -70,13 +70,13 @@ namespace bjit
         Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
         // Translates the block at entry; empty when entry is not loaded guest code.
-        Result<std::optional<TranslatedBlock>> translate(Address entry, const TranslationOptions& options) const;
+        Result<std::optional<TranslatedBlock>> translate(guest::Address entry, const TranslationOptions& options) const;
 
         // Frees the code of a block that was never published to the cache.
         void discard(std::uintptr_t hostStart) const noexcept;
 
         // The instruction at address, disassembled, or empty when it is not readable.
-        std::string describe(Address address) const;
+        std::string describe(guest::Address address) const;
 
         // Whether code entered at block may read an arithmetic flag before writing it, so
         // that the flags it is entered with matter. A direct call is followed into its
@@ -89,7 +89,7 @@ namespace bjit
         // block that leaves other than by returning.
         bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
         // flagsLiveAtEntry for the block at entry; none are live where entry is bound.
-        bool flagsLiveAt(Address entry) const;
+        bool flagsLiveAt(guest::Address entry) const;
 
         // Records the spans of translations from now on, for a code map.
         void recordSpans() noexcept
@@ -113,7 +113,7 @@ namespace bjit
         // instruction there.
         struct BlockEnd
         {
-            bjit::Address Address;
+            bjit::guest::Address Address;
             bool Undecodable;
         };
 
@@ -130,10 +130,10 @@ namespace bjit
 
         // The translation of a bound address: on to the call stub, which runs what is bound
         // there and returns as the guest function would; see ExecutionStubTable.
-        Result<std::optional<TranslatedBlock>> translateCall(Address entry) const;
+        Result<std::optional<TranslatedBlock>> translateCall(guest::Address entry) const;
 
         // Decodes the block at entry, up to the first instruction that always ends it.
-        BlockEnd decode(Address entry, std::vector<DecodedInstruction>& decoded) const;
+        BlockEnd decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const;
 
         // Tells the dump, if any, of block, translated from instructions, its host code
         // codeSize bytes at codeStart.

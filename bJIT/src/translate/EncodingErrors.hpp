@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <asmjit/core.h>
 
@@ -27,7 +27,7 @@ namespace bjit
         bool Failed = false;
         std::string Message;
         // The guest instruction being translated, as the translator sets it.
-        Address Current = 0;
-        Address At = 0;
+        guest::Address Current = 0;
+        guest::Address At = 0;
     };
 }

@@ -6,14 +6,14 @@
 
 namespace bjit
 {
-    void BindingTable::bind(Address address, HostBinding binding)
+    void BindingTable::bind(guest::Address address, HostBinding binding)
     {
         std::scoped_lock lock(m_Mutex);
         const HostBinding& stored = *m_Bindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
         publish(address, { BindingChain::Layer{ HookID{}, &stored } });
     }
 
-    void BindingTable::hook(Address address, HookID id, HostBinding binding)
+    void BindingTable::hook(guest::Address address, HookID id, HostBinding binding)
     {
         std::scoped_lock lock(m_Mutex);
         const HostBinding& stored = *m_Bindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
@@ -23,13 +23,13 @@ namespace bjit
         publish(address, std::move(layers));
     }
 
-    bool BindingTable::unbind(Address address)
+    bool BindingTable::unbind(guest::Address address)
     {
         std::scoped_lock lock(m_Mutex);
         return m_Index.erase(address) != nullptr;
     }
 
-    std::optional<Address> BindingTable::unhook(HookID id)
+    std::optional<guest::Address> BindingTable::unhook(HookID id)
     {
         std::scoped_lock lock(m_Mutex);
         for (const auto& chain : m_Chains)
@@ -47,7 +47,7 @@ namespace bjit
             const HostBinding* const removed = layer->Binding;
             std::vector<BindingChain::Layer> layers = chain->Layers;
             layers.erase(layers.begin() + (layer - chain->Layers.begin()));
-            const Address address = chain->Key;
+            const guest::Address address = chain->Key;
             publish(address, std::move(layers));
             const auto stored = std::ranges::find(m_Bindings, removed, &std::unique_ptr<HostBinding>::get);
             m_Retired.push_back(std::move(*stored));
@@ -69,12 +69,12 @@ namespace bjit
         std::ranges::move(bindings, std::back_inserter(m_Retired));
     }
 
-    const BindingChain* BindingTable::find(Address address) const noexcept
+    const BindingChain* BindingTable::find(guest::Address address) const noexcept
     {
         return m_Index.find(address);
     }
 
-    void BindingTable::publish(Address address, std::vector<BindingChain::Layer> layers)
+    void BindingTable::publish(guest::Address address, std::vector<BindingChain::Layer> layers)
     {
         if (layers.empty())
         {

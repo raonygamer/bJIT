@@ -369,8 +369,8 @@ namespace bjit::tests
                 0xB8, 0x01, 0x00, 0x00, 0x00, // Function: mov eax, 1
                 0xC3,                         // ret
             };
-            constexpr Address Function = SyntheticXBE::TextAddress + 0x30;
-            constexpr Address Writer = SyntheticXBE::TextAddress + 0x40;
+            constexpr guest::Address Function = SyntheticXBE::TextAddress + 0x30;
+            constexpr guest::Address Writer = SyntheticXBE::TextAddress + 0x40;
             static_assert(sizeof(Code) == Function - SyntheticXBE::TextAddress + 6);
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
@@ -405,8 +405,8 @@ namespace bjit::tests
                 0x75, 0xF1,                   // jnz again
                 0xC3,                         // ret
             };
-            constexpr Address Function = SyntheticXBE::TextAddress + 0x40;
-            constexpr Address Value = SyntheticXBE::TextAddress + 0x0C;
+            constexpr guest::Address Function = SyntheticXBE::TextAddress + 0x40;
+            constexpr guest::Address Value = SyntheticXBE::TextAddress + 0x0C;
             Recompiler recompiler;
             BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
             // On the third call, which the second linked, so that it returns into the block

@@ -13,8 +13,8 @@ namespace bjit
     {
         // The kernel thunk table holds 0x80000000 | ordinal until kernel exports are bound,
         // so a call through it arrives here with the ordinal in the low bits.
-        constexpr Address s_KernelOrdinalBase = 0x80000000;
-        constexpr Address s_KernelOrdinalEnd = 0x80000200;
+        constexpr guest::Address s_KernelOrdinalBase = 0x80000000;
+        constexpr guest::Address s_KernelOrdinalEnd = 0x80000200;
         constexpr std::uint32_t s_DirectionFlag = 0x400;
 
         // The dispatcher running on this host thread: see Dispatcher::active.
@@ -89,7 +89,7 @@ namespace bjit
             std::uint64_t IndirectMiss;
             StopReason Stop;
             ServiceRequest Service;
-            Address HookNext;
+            guest::Address HookNext;
             std::uint64_t HookResume;
         };
 
@@ -124,7 +124,7 @@ namespace bjit
             }
 
             std::uint32_t GPR[8];
-            Address EIP;
+            guest::Address EIP;
             std::uint32_t EFLAGS;
             std::uint32_t MXCSR;
             std::uint16_t FPUControl;
@@ -163,7 +163,7 @@ namespace bjit
         return s_Active;
     }
 
-    GuestCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Dispatcher::call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         ThreadContext& context = *m_Context;
         const std::uint32_t eax = context.GPR[s_EAX];
@@ -189,7 +189,7 @@ namespace bjit
         return result;
     }
 
-    GuestCallResult Dispatcher::callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
+    GuestCallResult Dispatcher::callAttached(ThreadContext& context, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers)
     {
         m_Context = &context;
         context.Owner = this;
@@ -201,14 +201,14 @@ namespace bjit
         return result;
     }
 
-    Dispatcher::LoopEnd Dispatcher::loop(std::optional<Address> escapeESP)
+    Dispatcher::LoopEnd Dispatcher::loop(std::optional<guest::Address> escapeESP)
     {
         ThreadContext& context = *m_Context;
 
         struct Nesting
         {
-            std::optional<Address>& Current;
-            std::optional<Address> Outer;
+            std::optional<guest::Address>& Current;
+            std::optional<guest::Address> Outer;
 
             ~Nesting()
             {
@@ -228,7 +228,7 @@ namespace bjit
                 stop(StopReason::Terminated);
                 return LoopEnd::Stopped;
             }
-            const Address address = context.EIP;
+            const guest::Address address = context.EIP;
             const std::uintptr_t exitLink = std::exchange(context.ExitLink, 0);
             if (escapeESP)
             {
@@ -341,7 +341,7 @@ namespace bjit
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), m_Thread, binding.Convention, this, chain->Key, chain, layer);
-        const Address returnAddress = frame.returnAddress();
+        const guest::Address returnAddress = frame.returnAddress();
         binding.Function(frame);
         if (m_Stop)
         {
@@ -399,7 +399,7 @@ namespace bjit
         }
     }
 
-    GuestCallResult Dispatcher::call(Address function, std::span<const std::uint32_t> arguments)
+    GuestCallResult Dispatcher::call(guest::Address function, std::span<const std::uint32_t> arguments)
     {
         ThreadContext& context = *m_Context;
         if (m_Stop)
@@ -410,15 +410,15 @@ namespace bjit
         const GuestState guest(context);
         const std::uint32_t savedEFLAGS = context.EFLAGS;
 
-        const Address escapeESP = context.GPR[ESP];
-        Address stackPointer = escapeESP;
+        const guest::Address escapeESP = context.GPR[ESP];
+        guest::Address stackPointer = escapeESP;
         for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
         {
             stackPointer -= 4;
-            store(stackPointer, *it);
+            guest::Store(stackPointer, *it);
         }
         stackPointer -= 4;
-        store(stackPointer, NestedReturnAddress);
+        guest::Store(stackPointer, NestedReturnAddress);
         context.GPR[ESP] = stackPointer;
         context.EIP = function;
         // Guest functions expect the direction flag clear.
@@ -470,11 +470,11 @@ namespace bjit
 
         // The guest's own code, on the caller's stack: only the return address changes, to
         // come back here, and is put back afterwards.
-        const Address stackPointer = context.GPR[ESP];
-        const Address returnAddress = load<Address>(stackPointer);
-        const Address savedEIP = context.EIP;
+        const guest::Address stackPointer = context.GPR[ESP];
+        const guest::Address returnAddress = guest::Load<guest::Address>(stackPointer);
+        const guest::Address savedEIP = context.EIP;
         const HostState host(context);
-        store(stackPointer, NestedReturnAddress);
+        guest::Store(stackPointer, NestedReturnAddress);
         context.EIP = chain.Key;
         m_Bypass = chain.Key;
         const LoopEnd end = loop(stackPointer);
@@ -482,7 +482,7 @@ namespace bjit
         switch (end)
         {
         case LoopEnd::Returned:
-            store(stackPointer, returnAddress);
+            guest::Store(stackPointer, returnAddress);
             context.GPR[ESP] = stackPointer;
             context.EIP = savedEIP;
             return { GuestCallStatus::Returned, context.GPR[s_EAX], context.GPR[s_EDX] };
@@ -503,7 +503,7 @@ namespace bjit
     std::uint32_t Dispatcher::runInstructionHooks()
     {
         ThreadContext& context = *m_Context;
-        const Address address = context.EIP;
+        const guest::Address address = context.EIP;
         HookActivity::Scope marked(m_Hooks);
         const InstructionHookSet* hooks = m_Environment.InstructionHooks.find(address);
         if (m_Stop || escaped())
@@ -528,7 +528,7 @@ namespace bjit
                 return leave();
             }
         }
-        if (const std::optional<Address> target = state.continuation())
+        if (const std::optional<guest::Address> target = state.continuation())
         {
             context.EIP = *target;
             return leave();
@@ -536,7 +536,7 @@ namespace bjit
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::blockAt(Address address, bool bypass) const
+    Result<const TranslatedBlock*> Dispatcher::blockAt(guest::Address address, bool bypass) const
     {
         if (const TranslatedBlock* cached = bypass ? m_Environment.Cache.findBypass(address) : m_Environment.Cache.find(address))
         {

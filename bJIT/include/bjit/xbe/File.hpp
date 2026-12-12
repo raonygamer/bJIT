@@ -2,7 +2,7 @@
 
 #include <bjit/Error.hpp>
 #include <bjit/Export.hpp>
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -40,12 +40,12 @@ namespace bjit::xbe
     /// of the file that fills it.
     struct Section
     {
-        std::string Name;          ///< As the section header names it, such as `.text`.
-        Address VirtualAddress;    ///< Where it starts in guest memory.
-        std::uint32_t VirtualSize; ///< Its size in memory; zeros fill what the file leaves.
-        std::uint32_t RawOffset;   ///< Where its data starts in the file.
-        std::uint32_t RawSize;     ///< How much of it the file holds, at most VirtualSize.
-        std::uint32_t Flags;       ///< SectionFlags, combined.
+        std::string Name;              ///< As the section header names it, such as `.text`.
+        guest::Address VirtualAddress; ///< Where it starts in guest memory.
+        std::uint32_t VirtualSize;     ///< Its size in memory; zeros fill what the file leaves.
+        std::uint32_t RawOffset;       ///< Where its data starts in the file.
+        std::uint32_t RawSize;         ///< How much of it the file holds, at most VirtualSize.
+        std::uint32_t Flags;           ///< SectionFlags, combined.
 
         /// Whether the section has a flag.
         ///
@@ -70,7 +70,7 @@ namespace bjit::xbe
     /// One entry of the kernel thunk table, which the guest calls kernel functions through.
     struct KernelImport
     {
-        Address Slot;          ///< The entry's guest address, which holds the function's address once bound.
+        guest::Address Slot;   ///< The entry's guest address, which holds the function's address once bound.
         std::uint32_t Ordinal; ///< The kernel export it names.
     };
 
@@ -78,11 +78,11 @@ namespace bjit::xbe
     /// finds through the thread's control region.
     struct TLSDirectory
     {
-        Address DataStart;          ///< Where the initialized data to copy for each thread starts.
-        Address DataEnd;            ///< Where that data ends.
-        Address IndexAddress;       ///< Where the loader stores the executable's TLS index.
-        Address CallbackAddress;    ///< The callbacks to run for each thread, or 0.
-        std::uint32_t ZeroFillSize; ///< How many zero bytes follow the data for each thread.
+        guest::Address DataStart;       ///< Where the initialized data to copy for each thread starts.
+        guest::Address DataEnd;         ///< Where that data ends.
+        guest::Address IndexAddress;    ///< Where the loader stores the executable's TLS index.
+        guest::Address CallbackAddress; ///< The callbacks to run for each thread, or 0.
+        std::uint32_t ZeroFillSize;     ///< How many zero bytes follow the data for each thread.
     };
 
     /// An .xbe file as it is on disk: read whole, validated, and described.
@@ -111,7 +111,7 @@ namespace bjit::xbe
 
         /// @return Where the executable expects to be in guest memory: 0x10000 for every
         ///         Xbox executable.
-        Address GetBaseAddress() const noexcept
+        guest::Address GetBaseAddress() const noexcept
         {
             return baseAddress;
         }
@@ -123,7 +123,7 @@ namespace bjit::xbe
         }
 
         /// @return The guest address the executable starts at, decoded.
-        Address GetEntryPoint() const noexcept
+        guest::Address GetEntryPoint() const noexcept
         {
             return entryPoint;
         }
@@ -196,10 +196,10 @@ namespace bjit::xbe
         File() = default;
 
         std::vector<std::byte> bytes;             ///< The whole file.
-        Address baseAddress = 0;                  ///< See GetBaseAddress.
+        guest::Address baseAddress = 0;           ///< See GetBaseAddress.
         std::uint32_t imageSize = 0;              ///< See GetImageSize.
         std::uint32_t headerSize = 0;             ///< How many bytes of the file the headers take.
-        Address entryPoint = 0;                   ///< See GetEntryPoint.
+        guest::Address entryPoint = 0;            ///< See GetEntryPoint.
         Kind kind = Kind::Retail;                 ///< See GetKind.
         std::uint32_t titleID = 0;                ///< See GetTitleID.
         std::u16string titleName;                 ///< See GetTitleName.

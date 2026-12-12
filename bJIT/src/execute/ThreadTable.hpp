@@ -53,7 +53,7 @@ namespace bjit
         // Calls function on the calling host thread, which is no guest thread: attached the
         // first time, with its memory placed from searchFrom on where no kernel lays it out.
         // See Recompiler::call. The environment must outlive the table.
-        GuestCallResult callAttached(const ExecutionEnvironment& environment, Address searchFrom, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult callAttached(const ExecutionEnvironment& environment, guest::Address searchFrom, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
         // A host thread that calls guest code without being a guest thread: its context,
         // its dispatcher and, without a kernel, its memory.
@@ -61,7 +61,7 @@ namespace bjit
         {
             ThreadID ID = 0;
             ThreadContext Context{};
-            Address StackPointer = 0;
+            guest::Address StackPointer = 0;
             std::unique_ptr<Dispatcher> Runner;
             std::optional<StandaloneThread> Memory;
         };
@@ -88,7 +88,7 @@ namespace bjit
         };
 
         void runThread(Thread& thread, const ExecutionEnvironment& environment);
-        Result<AttachedThread*> attach(const ExecutionEnvironment& environment, Address searchFrom);
+        Result<AttachedThread*> attach(const ExecutionEnvironment& environment, guest::Address searchFrom);
         // A stop that is not a normal end of the thread, for the run's outcome.
         void stopAbnormally(Result<StopInfo> result);
         void finish(Thread& thread, Result<StopInfo> result);

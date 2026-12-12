@@ -1,8 +1,8 @@
 #include "Check.hpp"
 #include "SyntheticXBE.hpp"
 
-#include <bjit/Memory.hpp>
 #include <bjit/Recompiler.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <asmjit/x86.h>
 
@@ -29,9 +29,9 @@ namespace bjit::tests
 
         // Where the cases' inputs, results and scratch memory are: .data, past what the image
         // puts there.
-        constexpr Address Inputs = SyntheticXBE::DataAddress + 0x100;
-        constexpr Address Results = Inputs + 0x80;
-        constexpr Address Scratch = Inputs + 0x100;
+        constexpr guest::Address Inputs = SyntheticXBE::DataAddress + 0x100;
+        constexpr guest::Address Results = Inputs + 0x80;
+        constexpr guest::Address Scratch = Inputs + 0x100;
 
         std::uint32_t bits(float value)
         {
@@ -108,11 +108,11 @@ namespace bjit::tests
             BJIT_CHECK(recompiler.loadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
             for (std::size_t i = 0; i < inputs.size(); i++)
             {
-                store<std::uint32_t>(Inputs + static_cast<Address>(i * 4), inputs[i]);
+                guest::Store<std::uint32_t>(Inputs + static_cast<guest::Address>(i * 4), inputs[i]);
             }
             for (std::size_t i = 0; i < 32; i++)
             {
-                store<std::uint32_t>(Results + static_cast<Address>(i * 4), 0);
+                guest::Store<std::uint32_t>(Results + static_cast<guest::Address>(i * 4), 0);
             }
             const auto stop = recompiler.run();
             BJIT_CHECK(stop && stop->Reason == StopReason::ThreadExit);
@@ -124,7 +124,7 @@ namespace bjit::tests
             std::vector<std::uint32_t> results;
             for (std::size_t i = 0; i < expected.size() || (expected.empty() && i < 32); i++)
             {
-                results.push_back(load<std::uint32_t>(Results + static_cast<Address>(i * 4)));
+                results.push_back(guest::Load<std::uint32_t>(Results + static_cast<guest::Address>(i * 4)));
             }
             if (results != expected)
             {

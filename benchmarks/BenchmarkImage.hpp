@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -14,13 +14,13 @@ namespace bjit::benchmarks
     // DataAddress, after the kernel thunks and TLS the loader expects.
     struct BenchmarkImage
     {
-        static constexpr Address BaseAddress = 0x10000;
-        static constexpr Address TextAddress = 0x11000;
+        static constexpr guest::Address BaseAddress = 0x10000;
+        static constexpr guest::Address TextAddress = 0x11000;
         // .data, above the most code there may be, and its working area, whose size is a
         // power of two.
-        static constexpr Address DataSection = 0x01100000;
+        static constexpr guest::Address DataSection = 0x01100000;
         static constexpr std::uint32_t MostCode = DataSection - TextAddress;
-        static constexpr Address DataAddress = DataSection + 0x1000;
+        static constexpr guest::Address DataAddress = DataSection + 0x1000;
         static constexpr std::uint32_t DataSize = 32u << 20;
 
         static std::vector<std::byte> build(std::span<const std::uint8_t> code);

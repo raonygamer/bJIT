@@ -28,11 +28,10 @@ set(BJIT_SOURCES
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
     src/magnum/StackForwarding.cpp
-    src/memory/AddressReservation.cpp
-    src/memory/CommitMap.cpp
-    src/memory/GuestArena.cpp
-    src/memory/GuestMemory.cpp
-    src/memory/WriteWatch.cpp
+    src/guest/Arena.cpp
+    src/guest/Memory.cpp
+    src/guest/Reservation.cpp
+    src/guest/WriteWatch.cpp
     src/support/Log.cpp
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
@@ -53,7 +52,7 @@ if(WIN32)
 else()
     set(BJIT_PLATFORM posix)
 endif()
-list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/memory/${BJIT_PLATFORM}/AddressReservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
+list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/guest/${BJIT_PLATFORM}/Reservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 
 # The static and shared libraries compile separately because their export decoration differs.
@@ -67,7 +66,7 @@ function(bjit_configure_library target)
             include/bjit/HostCall.hpp
             include/bjit/Log.hpp
             include/bjit/Magnum.hpp
-            include/bjit/Memory.hpp
+            include/bjit/guest/Memory.hpp
             include/bjit/Recompiler.hpp
             include/bjit/TranslationRule.hpp
             include/bjit/xbe/File.hpp

@@ -22,7 +22,7 @@
 namespace bjit
 {
     // Guest calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
-    constexpr Address NestedReturnAddress = 0xFFFFFFF4;
+    constexpr guest::Address NestedReturnAddress = 0xFFFFFFF4;
 
     // What a dispatcher runs guest code with. Shared by all guest threads.
     struct ExecutionEnvironment
@@ -83,12 +83,12 @@ namespace bjit
         // Calls function with the stack and register arguments from host code on this
         // dispatcher's thread, and gives the thread's registers back as they were, EAX and
         // EDX among them.
-        GuestCallResult call(Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult call(guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
         // Runs a call on an attached thread, whose context is not running guest code: as
         // call, with the dispatcher active for the call's host functions and hooks. An
         // abnormal stop is in stopInfo afterwards.
-        GuestCallResult callAttached(ThreadContext& context, Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
+        GuestCallResult callAttached(ThreadContext& context, guest::Address function, std::span<const std::uint32_t> stack, std::span<const RegisterValue> registers);
 
         // How the thread stopped in the last call, where it did.
         const std::optional<Result<StopInfo>>& stopInfo() const noexcept
@@ -96,7 +96,7 @@ namespace bjit
             return m_Stop;
         }
 
-        GuestCallResult call(Address function, std::span<const std::uint32_t> arguments) override;
+        GuestCallResult call(guest::Address function, std::span<const std::uint32_t> arguments) override;
         GuestCallResult callOriginal(CallFrame& frame) override;
 
         // ExecutionStubTable's hook runner: runs the hooks of the instruction at the context's EIP
@@ -116,7 +116,7 @@ namespace bjit
 
         // Runs until the thread stops, or, nested with escapeESP, until the guest returns to
         // NestedReturnAddress or unwinds its stack above escapeESP.
-        LoopEnd loop(std::optional<Address> escapeESP);
+        LoopEnd loop(std::optional<guest::Address> escapeESP);
         // Runs the hooks at EIP; returns 0 to go on in translated code at HookResume, 1 to
         // leave it for the loop.
         std::uint32_t runInstructionHooks();
@@ -132,7 +132,7 @@ namespace bjit
         // Clears what translated code left pending, for the loop to go on at EIP.
         std::uint32_t leave() noexcept;
         void serve(ServiceRequest request);
-        Result<const TranslatedBlock*> blockAt(Address address, bool bypass) const;
+        Result<const TranslatedBlock*> blockAt(guest::Address address, bool bypass) const;
         void stop(StopReason reason);
 
         const ExecutionEnvironment& m_Environment;
@@ -144,8 +144,8 @@ namespace bjit
         bool m_Escaped = false;
         HookActivity::Thread m_Hooks;
         // The bound address the loop's next pass runs the guest's code at, for callOriginal.
-        std::optional<Address> m_Bypass;
+        std::optional<guest::Address> m_Bypass;
         // The innermost nested loop's escapeESP.
-        std::optional<Address> m_EscapeESP;
+        std::optional<guest::Address> m_EscapeESP;
     };
 }

@@ -181,7 +181,7 @@ namespace bjit
             // rewrite is what Magnum planned for the instruction, the block's index'th, or
             // null; marks, how its store marks the pages it writes. flagsLiveAfter is, for a
             // call, whether the flags a return comes back with may be read.
-            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks, bool flagsLiveAfter)
+            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, guest::Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks, bool flagsLiveAfter)
             {
                 m_Instruction = &instruction;
                 m_Operands = operands;
@@ -385,7 +385,7 @@ namespace bjit
             }
 
             // Leaves the block for the dispatcher, which goes on at address.
-            void exitTo(Address address)
+            void exitTo(guest::Address address)
             {
                 m_Assembler.mov(contextField(offsetof(ThreadContext, EIP)), address);
                 m_Assembler.jmp(imm(m_ExitStub));
@@ -393,7 +393,7 @@ namespace bjit
 
             // Goes on to the block at address: through the dispatcher until it links the jump
             // to that block. See BlockLinker.
-            void linkableExit(Address address)
+            void linkableExit(guest::Address address)
             {
                 alignLinkable();
                 Label jump = m_Assembler.new_label();
@@ -407,7 +407,7 @@ namespace bjit
                 m_Assembler.jmp(imm(m_ExitStub));
             }
 
-            void stop(StopReason reason, Address address)
+            void stop(StopReason reason, guest::Address address)
             {
                 m_Assembler.mov(contextField(offsetof(ThreadContext, Stop)), static_cast<std::uint32_t>(reason));
                 exitTo(address);
@@ -464,11 +464,11 @@ namespace bjit
             {
                 Label Entry;
                 ColdKind Kind;
-                Address Target = 0;
+                guest::Address Target = 0;
                 Label Site;
             };
 
-            Label cold(ColdKind kind, Address target = 0, Label site = {})
+            Label cold(ColdKind kind, guest::Address target = 0, Label site = {})
             {
                 Label label = m_Assembler.new_label();
                 m_Cold.push_back({ label, kind, target, site });
@@ -846,19 +846,19 @@ namespace bjit
                 return Outcome::Continue;
             }
 
-            std::optional<Address> branchTarget() const
+            std::optional<guest::Address> branchTarget() const
             {
                 ZyanU64 target = 0;
                 if (m_Operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(m_Instruction, &m_Operands[0], m_Address, &target)))
                 {
                     return std::nullopt;
                 }
-                return static_cast<Address>(target);
+                return static_cast<guest::Address>(target);
             }
 
             Outcome conditionalBranch()
             {
-                const std::optional<Address> target = branchTarget();
+                const std::optional<guest::Address> target = branchTarget();
                 if (!target)
                 {
                     return unsupported();
@@ -912,7 +912,7 @@ namespace bjit
 
             Outcome jump()
             {
-                if (const std::optional<Address> target = branchTarget())
+                if (const std::optional<guest::Address> target = branchTarget())
                 {
                     linkableExit(*target);
                     return Outcome::EndBlock;
@@ -931,7 +931,7 @@ namespace bjit
             // is cold; an indirect one calls what the table has for its target.
             Outcome call()
             {
-                const std::optional<Address> target = branchTarget();
+                const std::optional<guest::Address> target = branchTarget();
                 // An indirect target is evaluated before the return address is pushed.
                 if (!target && !loadFirstOperand(s_Scratch))
                 {
@@ -947,7 +947,7 @@ namespace bjit
             // The rest of a call, once its return address is pushed: to target, or to the
             // guest address in R14D where there is none. Its return goes on at next, where
             // flagsLiveAfter says whether the flags may be read.
-            void callPushed(std::optional<Address> target, Address next, bool flagsLiveAfter)
+            void callPushed(std::optional<guest::Address> target, guest::Address next, bool flagsLiveAfter)
             {
                 m_Next = next;
                 m_FlagsLiveAfter = flagsLiveAfter;
@@ -977,7 +977,7 @@ namespace bjit
             }
 
             // Goes on at taken where condition holds, at notTaken otherwise, as a Jcc does.
-            void branchOn(x86::CondCode condition, Address taken, Address notTaken)
+            void branchOn(x86::CondCode condition, guest::Address taken, guest::Address notTaken)
             {
                 Label holds = m_Assembler.new_label();
                 m_Assembler.j(condition, holds);
@@ -988,7 +988,7 @@ namespace bjit
 
             // Goes on at zero where ECX is zero, else as branchOn, or at taken without a
             // condition. JECXZ reaches only a short way, so it jumps over a jump.
-            void branchOnCount(Address zero, std::optional<x86::CondCode> condition, Address taken, Address notTaken)
+            void branchOnCount(guest::Address zero, std::optional<x86::CondCode> condition, guest::Address taken, guest::Address notTaken)
             {
                 Label isZero = m_Assembler.new_label();
                 Label notZero = m_Assembler.new_label();
@@ -1383,10 +1383,10 @@ namespace bjit
                     return;
                 }
                 m_Assembler.pushfq();
-                m_Assembler.shr(marks::Page, GuestWrites::PageShift);
+                m_Assembler.shr(marks::Page, guest::WriteMarks::PageShift);
                 if (last)
                 {
-                    m_Assembler.shr(marks::Last, GuestWrites::PageShift);
+                    m_Assembler.shr(marks::Last, guest::WriteMarks::PageShift);
                 }
                 m_Assembler.popfq();
             }
@@ -1394,10 +1394,10 @@ namespace bjit
             // After the store: the same page twice, unless it crossed into the next.
             void markPages(std::int32_t size)
             {
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), GuestWrites::Written);
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
                 if (size > 1)
                 {
-                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), GuestWrites::Written);
+                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), guest::WriteMarks::Written);
                 }
             }
 
@@ -1422,10 +1422,10 @@ namespace bjit
                 m_Assembler.lea(x86::r13d, x86::ptr(marks::Page, size - 1));
                 m_Assembler.mov(marks::Page, x86::r14d);
                 m_Assembler.bind(ordered);
-                m_Assembler.shr(marks::Page, GuestWrites::PageShift);
-                m_Assembler.shr(x86::r13d, GuestWrites::PageShift);
+                m_Assembler.shr(marks::Page, guest::WriteMarks::PageShift);
+                m_Assembler.shr(x86::r13d, guest::WriteMarks::PageShift);
                 m_Assembler.bind(next);
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), GuestWrites::Written);
+                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
                 m_Assembler.inc(marks::Page);
                 m_Assembler.cmp(marks::Page, x86::r13d);
                 m_Assembler.jbe(next);
@@ -1673,8 +1673,8 @@ namespace bjit
             bool m_FlagsLiveAfter = true;
             const ZydisDecodedInstruction* m_Instruction = nullptr;
             const ZydisDecodedOperand* m_Operands = nullptr;
-            Address m_Address = 0;
-            Address m_Next = 0;
+            guest::Address m_Address = 0;
+            guest::Address m_Next = 0;
             std::uint32_t m_Index = 0;
             const StackForwarding::Action* m_Rewrite = nullptr;
             MarkPlan m_Marks;
@@ -1760,7 +1760,7 @@ namespace bjit
                 return m_Builder.constant(bytes, alignment);
             }
 
-            void jumpTo(Address address) override
+            void jumpTo(guest::Address address) override
             {
                 m_Builder.linkableExit(address);
                 m_Ended = true;
@@ -1814,7 +1814,7 @@ namespace bjit
         // flags the block is entered with matter, the check leaves them as they are, at the
         // cost of a taken branch and of borrowing RCX meanwhile, in R13; elsewhere it
         // compares. Bytes not run are INT3.
-        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, Address entry, bool keepFlags)
+        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, guest::Address entry, bool keepFlags)
         {
             const std::size_t start = assembler.offset();
             const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(ThreadContext, IndirectMiss)));
@@ -1884,7 +1884,7 @@ namespace bjit
         thread_local std::vector<DecodedInstruction> s_Decoded;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translateCall(Address entry) const
+    Result<std::optional<TranslatedBlock>> Translator::translateCall(guest::Address entry) const
     {
         CodeHolder code;
         code.init(m_Runtime.environment());
@@ -1917,7 +1917,7 @@ namespace bjit
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translate(Address entry, const TranslationOptions& options) const
+    Result<std::optional<TranslatedBlock>> Translator::translate(guest::Address entry, const TranslationOptions& options) const
     {
         if (!options.Bypass && m_Bindings.contains(entry))
         {
@@ -1969,7 +1969,7 @@ namespace bjit
         }
         // A five-byte no-op, which a hook's jump replaces whole.
         static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
-        const auto begin = [&](Address address, bool watched, std::optional<Address> hookedNext)
+        const auto begin = [&](guest::Address address, bool watched, std::optional<guest::Address> hookedNext)
         {
             errors.Current = address;
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
@@ -1997,7 +1997,7 @@ namespace bjit
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const DecodedInstruction& instruction = decoded[index];
-            const std::optional<Address> hookedNext = instruction.Hooked ? std::optional<Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
+            const std::optional<guest::Address> hookedNext = instruction.Hooked ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             begin(instruction.Address, instruction.Watched, hookedNext);
             if (ruling != rulings.end() && ruling->Index == index)
             {

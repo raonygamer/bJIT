@@ -21,7 +21,7 @@ namespace bjit
     {
         // In i386 register encoding order: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
         std::uint32_t GPR[8];
-        Address EIP;
+        guest::Address EIP;
         std::uint32_t EFLAGS;
         // Zero, so that EFLAGS loads as the quadword popfq expects.
         std::uint32_t EFLAGSHigh;
@@ -40,14 +40,14 @@ namespace bjit
         std::uint64_t IndirectTable;
         std::uint64_t IndirectMiss;
         // The guest's FS base: this thread's KPCR.
-        Address KPCR;
+        guest::Address KPCR;
         StopReason Stop;
-        Address FaultAddress;
+        guest::Address FaultAddress;
         FaultKind Fault;
         ServiceRequest Service;
         // An instruction hook's: the instruction after the hooked one, and the host code
         // translated code goes on at once the hooks return.
-        Address HookNext;
+        guest::Address HookNext;
         std::uint64_t HookResume;
         // The dispatcher running the thread, which runs its instruction hooks.
         void* Owner;

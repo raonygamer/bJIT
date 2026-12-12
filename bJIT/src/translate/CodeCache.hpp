@@ -2,7 +2,7 @@
 
 #include "support/AddressMap.hpp"
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -56,20 +56,20 @@ namespace bjit
     // The translation of one block of guest code, entered at its first instruction.
     struct TranslatedBlock
     {
-        Address Entry;
+        guest::Address Entry;
         std::uintptr_t HostStart;
         std::size_t HostSize;
         // Where indirect branches enter it, at most IndirectEntrySize bytes before HostStart.
         std::uintptr_t IndirectStart;
         // Host code offset and guest address of each translated instruction, in order.
-        std::vector<std::pair<std::uint32_t, Address>> Instructions;
+        std::vector<std::pair<std::uint32_t, guest::Address>> Instructions;
         // What the instructions' code does besides their own work, in order: recorded only
         // while a code map is written.
         std::vector<CodeSpan> Spans;
         // The calls' checks where they return, see ReturnCheck.
         std::vector<ReturnCheck> ReturnChecks;
         // Host code offset and guest address of each watched instruction's patch point.
-        std::vector<std::pair<std::uint32_t, Address>> PatchPoints;
+        std::vector<std::pair<std::uint32_t, guest::Address>> PatchPoints;
         // The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
         // The guest's own code at a bound address, which only CallFrame::callOriginal runs:
@@ -88,8 +88,8 @@ namespace bjit
     class CodeCache
     {
     public:
-        const TranslatedBlock* find(Address entry) const;
-        const TranslatedBlock* findBypass(Address entry) const;
+        const TranslatedBlock* find(guest::Address entry) const;
+        const TranslatedBlock* findBypass(guest::Address entry) const;
 
         // Adds block unless its entry already has one, which another thread translated
         // first. Returns the cached block and whether it is the one given. Tells watches of
@@ -103,10 +103,10 @@ namespace bjit
         const TranslatedBlock* replace(const TranslatedBlock& old, TranslatedBlock block, const WatchTable& watches);
 
         // The patch points of address in the blocks threads can find.
-        std::vector<void*> patchPointsOf(Address address) const;
+        std::vector<void*> patchPointsOf(guest::Address address) const;
 
         // The guest instruction whose translation contains host address pc, if any.
-        std::optional<Address> guestAddressAt(std::uintptr_t pc) const;
+        std::optional<guest::Address> guestAddressAt(std::uintptr_t pc) const;
 
         // Describes the blocks added from now on in a perf map at path, as profilers read
         // /tmp/perf-<pid>.map: a line per instruction, guest_<address>, with the code its
@@ -126,14 +126,14 @@ namespace bjit
 
         // Stops finding blocks with instruction bytes in [begin, end), so that they are translated
         // again, and returns them. Their code stays, since a thread may still be leaving it.
-        std::vector<const TranslatedBlock*> invalidate(Address begin, Address end);
+        std::vector<const TranslatedBlock*> invalidate(guest::Address begin, guest::Address end);
 
     private:
         void describe(const TranslatedBlock& block);
         // Makes a block just stored known by its host code and to watches. Holds the lock.
         void publish(const TranslatedBlock& stored, const WatchTable& watches);
 
-        static Address entryOf(const TranslatedBlock& block) noexcept
+        static guest::Address entryOf(const TranslatedBlock& block) noexcept
         {
             return block.Entry;
         }

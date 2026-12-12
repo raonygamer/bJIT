@@ -21,12 +21,12 @@ namespace bjit::xbe
 
     Result<Image> Image::Map(File file)
     {
-        const std::size_t granularity = AddressReservation::granularity();
+        const std::size_t granularity = guest::Reservation::GetGranularity();
         if (granularity % PageSize != 0)
         {
             return fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is not a multiple of 4 KB", granularity));
         }
-        auto reservation = AddressReservation::reserve(file.GetBaseAddress(), AlignUp(file.GetImageSize(), std::max<std::size_t>(granularity, PageSize)));
+        auto reservation = guest::Reservation::Reserve(file.GetBaseAddress(), AlignUp(file.GetImageSize(), std::max<std::size_t>(granularity, PageSize)));
         if (!reservation)
         {
             return std::unexpected(std::move(reservation.error()));
@@ -39,8 +39,8 @@ namespace bjit::xbe
         {
             return std::unexpected(std::move(result.error()));
         }
-        std::memcpy(toPointer<void>(placed.GetBaseAddress()), headers.data(), headers.size());
-        GuestWrites::note(placed.GetBaseAddress(), static_cast<std::uint32_t>(headers.size()));
+        std::memcpy(guest::ToPointer<void>(placed.GetBaseAddress()), headers.data(), headers.size());
+        guest::WriteMarks::Note(placed.GetBaseAddress(), static_cast<std::uint32_t>(headers.size()));
 
         for (std::size_t i = 0; i < placed.GetSections().size(); i++)
         {
@@ -55,7 +55,7 @@ namespace bjit::xbe
         return image;
     }
 
-    Image::Image(File placedFile, AddressReservation placedRange) :
+    Image::Image(File placedFile, guest::Reservation placedRange) :
         file(std::make_unique<const File>(std::move(placedFile))),
         reservation(std::move(placedRange)),
         pageReferences(AlignUp(file->GetImageSize(), PageSize) / PageSize),
@@ -63,7 +63,7 @@ namespace bjit::xbe
     {
     }
 
-    bool Image::IsKernelImportSlot(Address address) const noexcept
+    bool Image::IsKernelImportSlot(guest::Address address) const noexcept
     {
         return std::ranges::any_of(file->GetKernelImports(), [&](const KernelImport& import)
         {
@@ -71,7 +71,7 @@ namespace bjit::xbe
         });
     }
 
-    std::size_t Image::GetReadableBytes(Address address) const noexcept
+    std::size_t Image::GetReadableBytes(guest::Address address) const noexcept
     {
         const std::span<const Section> sections = file->GetSections();
         for (std::size_t i = 0; i < sections.size(); i++)
@@ -98,9 +98,9 @@ namespace bjit::xbe
         }
         // A shared page may still hold an earlier load of this section, so clear the tail too.
         const std::span<const std::byte> data = file->GetSectionData(index);
-        std::memcpy(toPointer<void>(section.VirtualAddress), data.data(), data.size());
-        std::memset(toPointer<std::byte>(section.VirtualAddress) + data.size(), 0, section.VirtualSize - data.size());
-        GuestWrites::note(section.VirtualAddress, section.VirtualSize);
+        std::memcpy(guest::ToPointer<void>(section.VirtualAddress), data.data(), data.size());
+        std::memset(guest::ToPointer<std::byte>(section.VirtualAddress) + data.size(), 0, section.VirtualSize - data.size());
+        guest::WriteMarks::Note(section.VirtualAddress, section.VirtualSize);
         // Published after the data, so that translation never reads a half-loaded section.
         sectionLoaded[index].store(true, std::memory_order_release);
         return {};
@@ -117,7 +117,7 @@ namespace bjit::xbe
         ReleasePages(section.VirtualAddress, section.VirtualSize);
     }
 
-    Result<void> Image::RetainPages(Address address, std::size_t size)
+    Result<void> Image::RetainPages(guest::Address address, std::size_t size)
     {
         if (size == 0)
         {
@@ -138,8 +138,8 @@ namespace bjit::xbe
             {
                 end++;
             }
-            const Address start = file->GetBaseAddress() + Address(page * PageSize);
-            if (auto result = reservation.commit(start, (end - page) * PageSize); !result)
+            const guest::Address start = file->GetBaseAddress() + guest::Address(page * PageSize);
+            if (auto result = reservation.Commit(start, (end - page) * PageSize); !result)
             {
                 return result;
             }
@@ -152,7 +152,7 @@ namespace bjit::xbe
         return {};
     }
 
-    void Image::ReleasePages(Address address, std::size_t size)
+    void Image::ReleasePages(guest::Address address, std::size_t size)
     {
         if (size == 0)
         {
@@ -164,7 +164,7 @@ namespace bjit::xbe
         {
             if (--pageReferences[page] == 0)
             {
-                reservation.decommit(file->GetBaseAddress() + Address(page * PageSize), PageSize);
+                reservation.Decommit(file->GetBaseAddress() + guest::Address(page * PageSize), PageSize);
             }
         }
     }

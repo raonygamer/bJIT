@@ -20,7 +20,7 @@ namespace bjit::tests
 {
     namespace
     {
-        constexpr Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
+        constexpr guest::Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
 
         // cdecl: the sum of its two arguments; clears EBX.
         constexpr std::uint8_t s_Add[] = {
@@ -67,13 +67,13 @@ namespace bjit::tests
             0x89, 0xC3,                         // mov ebx, eax
             0xC3,                               // ret
         };
-        constexpr Address s_Hooked = SyntheticXBE::TextAddress + 5;
+        constexpr guest::Address s_Hooked = SyntheticXBE::TextAddress + 5;
 
         const TestCase s_Registers("An instruction hook sees and changes the guest's registers before the instruction", []
         {
             Recompiler recompiler = loadCode(s_AddTwo);
             std::optional<std::uint32_t> seen;
-            std::optional<Address> next;
+            std::optional<guest::Address> next;
             recompiler.hookManager().hookInstruction(s_Hooked, [&](InstructionContext& context)
             {
                 seen = context.registerValue(Register::EAX);

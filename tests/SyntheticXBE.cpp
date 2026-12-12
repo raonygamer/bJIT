@@ -59,7 +59,7 @@ namespace bjit::tests
         struct Section
         {
             std::uint32_t Flags;
-            Address VirtualAddress;
+            guest::Address VirtualAddress;
             std::uint32_t VirtualSize;
             std::uint32_t RawOffset;
             std::uint32_t RawSize;

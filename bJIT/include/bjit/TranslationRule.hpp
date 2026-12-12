@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bjit/Memory.hpp>
+#include <bjit/guest/Memory.hpp>
 
 #include <Zydis/Zydis.h>
 #include <asmjit/x86.h>
@@ -23,7 +23,7 @@ namespace bjit
     // One guest instruction of a block, as the translator decoded it.
     struct DecodedInstruction
     {
-        bjit::Address Address = 0;
+        bjit::guest::Address Address = 0;
         ZydisDecodedInstruction Instruction{};
         std::array<ZydisDecodedOperand, ZYDIS_MAX_OPERAND_COUNT> Operands{};
         // Its translation starts with a patch point, where a hook may change anything.
@@ -41,7 +41,7 @@ namespace bjit
         }
 
         // The address of the instruction after it.
-        bjit::Address next() const noexcept
+        bjit::guest::Address next() const noexcept
         {
             return Address + Instruction.length;
         }
@@ -70,7 +70,7 @@ namespace bjit
             return position < instructions.size() ? &instructions[position] : nullptr;
         }
 
-        // Whether the guest's memory is based: see GuestAddressing. Memory operands then
+        // Whether the guest's memory is based: see guest::Addressing. Memory operands then
         // add R12, the base, to the guest's 32-bit address.
         virtual bool based() const noexcept = 0;
 
@@ -118,7 +118,7 @@ namespace bjit
         virtual asmjit::x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
 
         // Ends the block: goes on at the guest's address, as a jump there would.
-        virtual void jumpTo(Address address) = 0;
+        virtual void jumpTo(guest::Address address) = 0;
         // Ends the block: returns from the guest's function, as RET release would.
         virtual void returnFromFunction(std::uint16_t release) = 0;
 
