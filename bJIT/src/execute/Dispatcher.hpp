@@ -27,9 +27,9 @@ namespace bjit::execute
     /// What a dispatcher runs guest code with. Shared by all guest threads.
     struct Environment
     {
-        const Translator& BlockTranslator;                    ///< Translates blocks the cache lacks.
-        CodeCache& Cache;                                     ///< The translated blocks.
-        BlockLinker& Links;                                   ///< Links exits and indirect branches to blocks.
+        const translate::Translator& BlockTranslator;         ///< Translates blocks the cache lacks.
+        translate::CodeCache& Cache;                          ///< The translated blocks.
+        translate::BlockLinker& Links;                        ///< Links exits and indirect branches to blocks.
         const StubTable& Stubs;                               ///< Enters translated code.
         const BindingTable& Bindings;                         ///< The host functions bound at guest addresses.
         const WatchTable& Watches;                            ///< The watched instructions, for the cache.
@@ -207,7 +207,7 @@ namespace bjit::execute
         ///        CallOriginal.
         /// @return The block, null where the address is not loaded guest code, or the error
         ///         of the translation.
-        Result<const TranslatedBlock*> GetBlockAt(guest::Address address, bool bypass) const;
+        Result<const translate::Block*> GetBlockAt(guest::Address address, bool bypass) const;
 
         /// Records how the thread stopped, with its registers and the instruction at EIP.
         ///

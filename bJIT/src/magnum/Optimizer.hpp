@@ -14,12 +14,16 @@
 
 namespace bjit
 {
-    class BlockLinker;
-    class CodeCache;
     class WatchTable;
     class Log;
+}
+
+namespace bjit::translate
+{
+    class BlockLinker;
+    class CodeCache;
     class Translator;
-    struct TranslatedBlock;
+    struct Block;
 }
 
 namespace bjit::magnum
@@ -44,7 +48,7 @@ namespace bjit::magnum
         // How often a scan also drops the blocks threads no longer find.
         static constexpr std::uint32_t PruneScans = 100;
 
-        Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested);
+        Optimizer(const translate::Translator& translator, translate::CodeCache& cache, translate::BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested);
         ~Optimizer();
         Optimizer(const Optimizer&) = delete;
         Optimizer& operator=(const Optimizer&) = delete;
@@ -53,29 +57,29 @@ namespace bjit::magnum
         std::optional<EntryCounter> counter() noexcept;
 
         // Watches a block that counts its entries, once the cache has it. Thread-safe.
-        void track(const TranslatedBlock& block);
+        void track(const translate::Block& block);
 
     private:
         void run(std::stop_token stop);
         // Translates block again with Magnum's rewrites and puts it in the old one's place.
-        void optimize(const TranslatedBlock& block);
+        void optimize(const translate::Block& block);
 
-        const Translator& m_Translator;
-        CodeCache& m_Cache;
-        BlockLinker& m_Links;
+        const translate::Translator& m_Translator;
+        translate::CodeCache& m_Cache;
+        translate::BlockLinker& m_Links;
         const WatchTable& m_Watches;
         const Log& m_Log;
         const std::atomic<bool>& m_StopRequested;
 
         // Blocks guest threads translated since the last scan.
         std::mutex m_Mutex;
-        std::vector<const TranslatedBlock*> m_Arrived;
+        std::vector<const translate::Block*> m_Arrived;
 
         // Blocks whose counters the scans read, with their slots, so that a scan reads no
         // block. Only the optimizer's thread uses it.
         struct Counted
         {
-            const TranslatedBlock* Block;
+            const translate::Block* Block;
             std::uint32_t Slot;
         };
 

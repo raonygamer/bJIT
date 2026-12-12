@@ -21,8 +21,8 @@ namespace bjit
         // made with what is hooked there now.
         void retranslate(HookManager::Parts& parts, guest::Address address, std::string_view why)
         {
-            const std::vector<const TranslatedBlock*> removed = parts.Cache.invalidate(address, address + 1);
-            parts.Links.forget(removed);
+            const std::vector<const translate::Block*> removed = parts.Cache.Invalidate(address, address + 1);
+            parts.Links.Forget(removed);
             if (!removed.empty())
             {
                 parts.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: {}", removed.size(), address, why);

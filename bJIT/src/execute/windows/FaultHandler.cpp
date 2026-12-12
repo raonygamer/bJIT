@@ -15,7 +15,7 @@ namespace bjit::execute
     {
         /// The code cache whose translated code the installed handler handles faults in, or null
         /// when none is installed.
-        const CodeCache* Cache = nullptr;
+        const translate::CodeCache* Cache = nullptr;
         /// The stub a fault in translated code leaves through to the dispatcher.
         void* ExitStub = nullptr;
         /// The vectored exception handler's registration, or null.
@@ -60,9 +60,9 @@ namespace bjit::execute
         {
             // Return frames left by guest code that did not return ran out of host stack:
             // they are dropped, down to the sentinel, and the write is made again. See
-            // ExecutionStubTable. The stack's guard page is not set again, so a thread recovers
+            // execute::StubTable. The stack's guard page is not set again, so a thread recovers
             // from this once.
-            if (Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && Cache->guestAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
+            if (Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && Cache->GetGuestAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
             {
                 CONTEXT* registers = exception->ContextRecord;
                 registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
@@ -74,7 +74,7 @@ namespace bjit::execute
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             CONTEXT* registers = exception->ContextRecord;
-            const auto address = Cache->guestAddressAt(static_cast<std::uintptr_t>(registers->Rip));
+            const auto address = Cache->GetGuestAddressAt(static_cast<std::uintptr_t>(registers->Rip));
             if (!address)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
@@ -93,7 +93,7 @@ namespace bjit::execute
         }
     }
 
-    Result<FaultHandler> FaultHandler::Install(const CodeCache& cache, void* exitStub)
+    Result<FaultHandler> FaultHandler::Install(const translate::CodeCache& cache, void* exitStub)
     {
         if (Cache)
         {

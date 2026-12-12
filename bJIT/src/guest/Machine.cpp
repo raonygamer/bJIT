@@ -13,9 +13,9 @@
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
+#include "translate/Dump.hpp"
 #include "translate/InstructionHookTable.hpp"
 #include "translate/RuleTable.hpp"
-#include "translate/TranslationDump.hpp"
 #include "translate/Translator.hpp"
 #include "translate/WatchTable.hpp"
 #include "xbe/Image.hpp"
@@ -111,19 +111,19 @@ namespace bjit::guest
         RuleTable Rules;                                ///< Translation rules.
         Log Diagnostics;                                ///< The log.
         std::optional<execute::StubTable> Stubs;        ///< The host code between bJIT and translated code.
-        CodeCache Cache;                                ///< Translated blocks.
+        translate::CodeCache Cache;                     ///< Translated blocks.
         std::atomic<bool> StopRequested = false;        ///< See IsStopRequested.
         /// Links blocks' exits to the blocks they reach.
-        BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
+        translate::BlockLinker Links{ Runtime.allocator(), Cache, StopRequested };
         HookActivity Activity; ///< Which threads are inside hooks.
         /// What the hook manager changes.
         HookManager::Parts HookParts{ .Bindings = Bindings, .InstructionHooks = InstructionHooks, .Cache = Cache, .Links = Links, .Diagnostics = Diagnostics, .Activity = Activity };
-        HookManager Hooks{ HookParts };              ///< See GetHookManager.
-        ZydisFormatter Formatter{};                  ///< Formats instructions for Disassemble.
-        TranslationDump Dump;                        ///< Outlives the translator, which tells it of blocks.
-        bool Dumping = false;                        ///< Whether SetTranslationDump was called.
-        std::optional<Translator> BlockTranslator;   ///< Translates blocks.
-        std::optional<execute::FaultHandler> Faults; ///< Turns faults in translated code into stops.
+        HookManager Hooks{ HookParts };                       ///< See GetHookManager.
+        ZydisFormatter Formatter{};                           ///< Formats instructions for Disassemble.
+        translate::Dump Dump;                                 ///< Outlives the translator, which tells it of blocks.
+        bool Dumping = false;                                 ///< Whether SetTranslationDump was called.
+        std::optional<translate::Translator> BlockTranslator; ///< Translates blocks.
+        std::optional<execute::FaultHandler> Faults;          ///< Turns faults in translated code into stops.
         /// Retranslates hot blocks; stopped once the guest threads have, which tell it of
         /// their blocks.
         std::optional<magnum::Optimizer> Optimizer;
@@ -137,7 +137,7 @@ namespace bjit::guest
         /// The guest's threads.
         execute::ThreadTable Threads{ StopRequested, [this]
         {
-            Links.unlinkAll();
+            Links.UnlinkAll();
         } };
 
         /// Creates what guest threads run with, once an executable is loaded. Host threads
@@ -187,15 +187,15 @@ namespace bjit::guest
             return std::unexpected(std::move(faults.error()));
         }
         Faults.emplace(std::move(*faults));
-        Links.setMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->GetMissAddress()));
+        Links.SetMissTarget(reinterpret_cast<std::uintptr_t>(Stubs->GetMissAddress()));
         BlockTranslator.emplace(Decoder, Runtime, *Image, Bindings, Watches, InstructionHooks, Rules, Diagnostics, Stubs->GetExitAddress(), Stubs->GetHookAddress(), Stubs->GetCallAddress(), guest::Arena::IsBased());
-        if (Cache.describing())
+        if (Cache.IsDescribing())
         {
             DescribeCode();
         }
         if (Dumping)
         {
-            BlockTranslator->dumpTo(Dump);
+            BlockTranslator->DumpTo(Dump);
         }
         if (magnum::mode() == magnum::Mode::InBackground)
         {
@@ -221,12 +221,12 @@ namespace bjit::guest
 
     void Machine::State::DescribeCode()
     {
-        BlockTranslator->recordSpans();
+        BlockTranslator->RecordSpans();
         for (const execute::StubTable::Part& part : Stubs->GetParts())
         {
             if (part.Size != 0)
             {
-                Cache.describe(part.Name, part.Start, part.Size);
+                Cache.Describe(part.Name, part.Start, part.Size);
             }
         }
     }
@@ -328,8 +328,8 @@ namespace bjit::guest
     {
         state->Bindings.Bind(address, execute::HostBinding{ .Function = std::move(function), .Convention = convention, .ArgumentCount = argumentCount });
         // Translated code that reaches the address must now come to the dispatcher.
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
+        state->Links.Forget(removed);
         if (!removed.empty())
         {
             state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: host function bound", removed.size(), address);
@@ -343,8 +343,8 @@ namespace bjit::guest
             return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
         }
         // The address's translation calls what was bound there.
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
+        state->Links.Forget(removed);
         return {};
     }
 
@@ -475,8 +475,8 @@ namespace bjit::guest
     {
         state->Watches.watch(address, std::move(listener));
         // Translations made before have no patch point.
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, address + 1);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
+        state->Links.Forget(removed);
         if (!removed.empty())
         {
             state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
@@ -485,7 +485,7 @@ namespace bjit::guest
 
     std::vector<void*> Machine::GetPatchPoints(guest::Address address) const
     {
-        return state->Cache.patchPointsOf(address);
+        return state->Cache.GetPatchPoints(address);
     }
 
     HookManager& Machine::GetHookManager() noexcept
@@ -502,8 +502,8 @@ namespace bjit::guest
     {
         const std::string name(rule->name());
         const TranslationRuleID id = state->Rules.add(std::move(rule));
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(0, 0xFFFFFFFFu);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
+        state->Links.Forget(removed);
         state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} added", removed.size(), name);
         return id;
     }
@@ -514,8 +514,8 @@ namespace bjit::guest
         {
             return fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
         }
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(0, 0xFFFFFFFFu);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
+        state->Links.Forget(removed);
         state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
         return {};
     }
@@ -523,8 +523,8 @@ namespace bjit::guest
     void Machine::Retranslate(guest::Address address, std::uint32_t size)
     {
         const guest::Address end = size > 0xFFFFFFFFu - address ? 0xFFFFFFFFu : address + size;
-        const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(address, end);
-        state->Links.forget(removed);
+        const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, end);
+        state->Links.Forget(removed);
         if (!removed.empty())
         {
             state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
@@ -553,12 +553,12 @@ namespace bjit::guest
 
     std::optional<guest::Address> Machine::GetGuestAddressAt(const void* host) const noexcept
     {
-        return state->Cache.guestAddressAt(reinterpret_cast<std::uintptr_t>(host));
+        return state->Cache.GetGuestAddressAt(reinterpret_cast<std::uintptr_t>(host));
     }
 
     std::optional<Translation> Machine::GetTranslationAt(guest::Address entry) const
     {
-        const TranslatedBlock* block = state->Cache.find(entry);
+        const translate::Block* block = state->Cache.Find(entry);
         if (!block)
         {
             return std::nullopt;
@@ -596,7 +596,7 @@ namespace bjit::guest
     Result<void> Machine::SetCodeMap(const std::filesystem::path& path)
     {
         std::scoped_lock lock(state->EnvironmentMutex);
-        if (!state->Cache.describeTo(path))
+        if (!state->Cache.DescribeTo(path))
         {
             return fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
         }
@@ -610,14 +610,14 @@ namespace bjit::guest
     Result<void> Machine::SetTranslationDump(const std::filesystem::path& folder)
     {
         std::scoped_lock lock(state->EnvironmentMutex);
-        if (state->Dumping || !state->Dump.open(folder))
+        if (state->Dumping || !state->Dump.Open(folder))
         {
             return fail(ErrorCode::FileNotWritable, std::format("cannot dump translations to {}", folder.string()));
         }
         state->Dumping = true;
         if (state->BlockTranslator)
         {
-            state->BlockTranslator->dumpTo(state->Dump);
+            state->BlockTranslator->DumpTo(state->Dump);
         }
         return {};
     }
@@ -651,8 +651,8 @@ namespace bjit::guest
         {
             const xbe::Section& section = state->Image->GetFile().GetSections()[index];
             state->Image->UnloadSection(index);
-            const std::vector<const TranslatedBlock*> removed = state->Cache.invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
-            state->Links.forget(removed);
+            const std::vector<const translate::Block*> removed = state->Cache.Invalidate(section.VirtualAddress, section.VirtualAddress + section.VirtualSize);
+            state->Links.Forget(removed);
             if (!removed.empty())
             {
                 state->Diagnostics.print(LogCategory::Invalidation, "dropped {} in section {}: unloaded", removed.size(), section.Name);

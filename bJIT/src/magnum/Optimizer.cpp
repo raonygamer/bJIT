@@ -12,7 +12,7 @@
 
 namespace bjit::magnum
 {
-    Optimizer::Optimizer(const Translator& translator, CodeCache& cache, BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested) :
+    Optimizer::Optimizer(const translate::Translator& translator, translate::CodeCache& cache, translate::BlockLinker& links, const WatchTable& watches, const Log& log, const std::atomic<bool>& stopRequested) :
         m_Translator(translator),
         m_Cache(cache),
         m_Links(links),
@@ -39,7 +39,7 @@ namespace bjit::magnum
         return EntryCounterTable::take();
     }
 
-    void Optimizer::track(const TranslatedBlock& block)
+    void Optimizer::track(const translate::Block& block)
     {
         std::scoped_lock lock(m_Mutex);
         m_Arrived.push_back(&block);
@@ -47,7 +47,7 @@ namespace bjit::magnum
 
     void Optimizer::run(std::stop_token stop)
     {
-        std::vector<const TranslatedBlock*> hot;
+        std::vector<const translate::Block*> hot;
         std::uint32_t scans = 0;
         for (;;)
         {
@@ -61,7 +61,7 @@ namespace bjit::magnum
                 {
                     return;
                 }
-                for (const TranslatedBlock* block : m_Arrived)
+                for (const translate::Block* block : m_Arrived)
                 {
                     m_Counting.push_back({ block, *block->CounterSlot });
                 }
@@ -78,13 +78,13 @@ namespace bjit::magnum
             const bool prune = ++scans % PruneScans == 0;
             std::erase_if(m_Counting, [&](const Counted& counted)
             {
-                const TranslatedBlock* block = counted.Block;
+                const translate::Block* block = counted.Block;
                 const std::uint32_t entries = EntryCounterTable::read(counted.Slot);
                 if (entries < HotEntries)
                 {
-                    return prune && m_Cache.find(block->Entry) != block;
+                    return prune && m_Cache.Find(block->Entry) != block;
                 }
-                if (m_Cache.find(block->Entry) != block)
+                if (m_Cache.Find(block->Entry) != block)
                 {
                     return true;
                 }
@@ -92,7 +92,7 @@ namespace bjit::magnum
                 hot.push_back(block);
                 return true;
             });
-            for (const TranslatedBlock* block : hot)
+            for (const translate::Block* block : hot)
             {
                 if (stop.stop_requested() || m_StopRequested.load(std::memory_order_relaxed))
                 {
@@ -103,23 +103,23 @@ namespace bjit::magnum
         }
     }
 
-    void Optimizer::optimize(const TranslatedBlock& block)
+    void Optimizer::optimize(const translate::Block& block)
     {
-        auto translated = m_Translator.translate(block.Entry, { .Optimize = true, .Again = true, .Counter = std::nullopt });
+        auto translated = m_Translator.Translate(block.Entry, { .Optimize = true, .Again = true, .Counter = std::nullopt });
         if (!translated || !*translated)
         {
             m_Log.print(LogCategory::Optimization, "kept 0x{:08X}: retranslation failed", block.Entry);
             return;
         }
         const std::uintptr_t hostStart = (*translated)->HostStart;
-        if (!m_Cache.replace(block, std::move(**translated), m_Watches))
+        if (!m_Cache.Replace(block, std::move(**translated), m_Watches))
         {
-            m_Translator.discard(hostStart);
+            m_Translator.Discard(hostStart);
             m_Log.print(LogCategory::Optimization, "discarded 0x{:08X}: invalidated during optimization", block.Entry);
             return;
         }
-        const std::array<const TranslatedBlock*, 1> replaced{ &block };
-        m_Links.forget(replaced);
+        const std::array<const translate::Block*, 1> replaced{ &block };
+        m_Links.Forget(replaced);
         countReoptimized();
     }
 }

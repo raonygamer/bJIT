@@ -23,7 +23,7 @@ namespace bjit::execute
         constexpr std::uintptr_t HostStackReach = 64;
 
         /// Where the stack pointer goes, below HostRSP, to drop the return frames: right above
-        /// the sentinel's, which is 8 bytes. See ExecutionStubTable.
+        /// the sentinel's, which is 8 bytes. See execute::StubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
 
         /// The interrupted code's program counter, which the handler reads and changes.
@@ -55,7 +55,7 @@ namespace bjit::execute
 
         /// The code cache whose translated code the installed handler handles faults in, or null
         /// when none is installed.
-        const CodeCache* Cache = nullptr;
+        const translate::CodeCache* Cache = nullptr;
         /// The stub a fault in translated code leaves through to the dispatcher.
         void* ExitStub = nullptr;
         /// The actions the handler replaced, one per signal in Signals.
@@ -93,12 +93,12 @@ namespace bjit::execute
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             if (Cache)
             {
-                if (const auto address = Cache->guestAddressAt(GetProgramCounter(machine)))
+                if (const auto address = Cache->GetGuestAddressAt(GetProgramCounter(machine)))
                 {
                     auto* context = reinterpret_cast<ThreadContext*>(GetContextRegister(machine));
                     // Return frames left by guest code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
-                    // again. See ExecutionStubTable.
+                    // again. See execute::StubTable.
                     const std::uintptr_t stack = GetStackPointer(machine);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
@@ -125,7 +125,7 @@ namespace bjit::execute
         }
     }
 
-    Result<FaultHandler> FaultHandler::Install(const CodeCache& cache, void* exitStub)
+    Result<FaultHandler> FaultHandler::Install(const translate::CodeCache& cache, void* exitStub)
     {
         if (Cache)
         {

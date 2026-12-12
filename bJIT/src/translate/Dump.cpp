@@ -1,4 +1,4 @@
-#include "translate/TranslationDump.hpp"
+#include "translate/Dump.hpp"
 
 #include "support/ThreadName.hpp"
 
@@ -13,44 +13,57 @@
 #include <string_view>
 #include <system_error>
 
-namespace bjit
+namespace bjit::translate
 {
     namespace
     {
-        constexpr std::string_view SourceFile = "source.asm";
-        constexpr std::string_view TargetFile = "target.asm";
-        constexpr std::string_view LinkingsFile = "linkings.json";
-        constexpr std::string_view DroppedFile = "dropped.txt";
+        constexpr std::string_view SourceFile = "source.asm";      ///< A translation's guest code.
+        constexpr std::string_view TargetFile = "target.asm";      ///< A translation's host code.
+        constexpr std::string_view LinkingsFile = "linkings.json"; ///< The translations and their links.
+        constexpr std::string_view DroppedFile = "dropped.txt";    ///< How many blocks were left out.
 #if defined(__x86_64__) || defined(_M_X64)
+        /// Whether the host code can be disassembled with Zydis: only where the host is x86-64.
         constexpr bool TargetDecodes = true;
 #else
+        /// Whether the host code can be disassembled with Zydis: only where the host is x86-64.
         constexpr bool TargetDecodes = false;
 #endif
-        // How long linkings.json may lag behind what changed.
+        /// How long linkings.json may lag behind what changed.
         constexpr auto LinkingsInterval = std::chrono::seconds(1);
 
+        /// The names of CodePart's values in target.asm, by value.
         constexpr std::string_view PartNameTable[] = { "write marks", "lookup", "return check", "rule" };
 
-        // A file's lines, and the line of each guest instruction in them, counted from 0.
+        /// A file's lines, and the line of each guest instruction in them, counted from 0.
         struct Lines
         {
-            std::string_view Name;
-            std::vector<std::string> Text;
-            std::vector<std::pair<guest::Address, std::size_t>> At;
+            std::string_view Name;                                  ///< The file's name.
+            std::vector<std::string> Text;                          ///< Its lines.
+            std::vector<std::pair<guest::Address, std::size_t>> At; ///< Each instruction's line.
 
-            void mark(guest::Address address)
+            /// Records that the next line is the instruction's.
+            ///
+            /// @param address The instruction's guest address.
+            void Mark(guest::Address address)
             {
                 At.emplace_back(address, Text.size());
             }
 
-            std::optional<std::size_t> lineOf(guest::Address address) const
+            /// @param address An instruction's guest address.
+            /// @return The instruction's line, or nothing where it has none.
+            std::optional<std::size_t> GetLine(guest::Address address) const
             {
                 const auto found = std::ranges::find(At, address, &std::pair<guest::Address, std::size_t>::first);
                 return found == At.end() ? std::nullopt : std::optional<std::size_t>(found->second);
             }
         };
 
-        std::string hex(std::span<const std::uint8_t> bytes, std::size_t width)
+        /// Formats bytes in hexadecimal, each followed by a space.
+        ///
+        /// @param bytes The bytes.
+        /// @param width How many bytes' room to pad the text to.
+        /// @return The text.
+        std::string Hex(std::span<const std::uint8_t> bytes, std::size_t width)
         {
             std::string text;
             for (const std::uint8_t byte : bytes)
@@ -61,9 +74,13 @@ namespace bjit
             return text;
         }
 
-        // The guest addresses a block's last instruction goes on to: its branch's target,
-        // and the next instruction unless it always branches.
-        std::vector<guest::Address> exitsOf(const ZydisDecoder& decoder, const DumpedInstruction& last)
+        /// The guest addresses a block's last instruction goes on to: its branch's target,
+        /// and the next instruction unless it always branches.
+        ///
+        /// @param decoder Decodes guest code.
+        /// @param last The block's last instruction.
+        /// @return The addresses; empty where it cannot be decoded.
+        std::vector<guest::Address> GetExits(const ZydisDecoder& decoder, const DumpedInstruction& last)
         {
             ZydisDecodedInstruction decoded;
             ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -90,28 +107,31 @@ namespace bjit
             return exits;
         }
 
-        std::string folderName(guest::Address entry, std::uint32_t translation)
+        /// @param entry A translation's entry.
+        /// @param translation Which translation of @p entry it is, counted from 1.
+        /// @return The name of its folder: the entry, with .2 and on after the first.
+        std::string GetFolderName(guest::Address entry, std::uint32_t translation)
         {
             return translation == 1 ? std::format("0x{:08X}", entry) : std::format("0x{:08X}.{}", entry, translation);
         }
     }
 
-    TranslationDump::~TranslationDump()
+    Dump::~Dump()
     {
         {
-            std::scoped_lock lock(m_Mutex);
-            m_Stopping = true;
+            std::scoped_lock lock(mutex);
+            writerStopping = true;
         }
-        m_Ready.notify_all();
-        if (m_Writer.joinable())
+        ready.notify_all();
+        if (writer.joinable())
         {
-            m_Writer.join();
+            writer.join();
         }
     }
 
-    bool TranslationDump::open(const std::filesystem::path& folder)
+    bool Dump::Open(const std::filesystem::path& folder)
     {
-        if (m_Writer.joinable())
+        if (writer.joinable())
         {
             return false;
         }
@@ -130,46 +150,46 @@ namespace bjit
                 std::filesystem::remove_all(entry.path(), error);
             }
         }
-        m_Folder = folder;
-        m_Writer = std::jthread([this]
+        rootFolder = folder;
+        writer = std::jthread([this]
         {
             nameThisThread("bJIT dump");
-            run();
+            Run();
         });
         return true;
     }
 
-    void TranslationDump::submit(DumpedBlock block)
+    void Dump::Submit(DumpedBlock block)
     {
-        const std::size_t size = sizeOf(block);
+        const std::size_t size = GetSize(block);
         {
-            std::scoped_lock lock(m_Mutex);
-            if (m_Queued + size > Backlog)
+            std::scoped_lock lock(mutex);
+            if (queued + size > Backlog)
             {
-                m_Dropped++;
+                droppedCount++;
                 return;
             }
-            m_Queued += size;
-            m_Queue.push_back(std::move(block));
+            queued += size;
+            queue.push_back(std::move(block));
         }
-        m_Ready.notify_one();
+        ready.notify_one();
     }
 
-    void TranslationDump::submit(const DumpedLink& link)
+    void Dump::Submit(const DumpedLink& link)
     {
         {
-            std::scoped_lock lock(m_Mutex);
-            m_Links.push_back(link);
+            std::scoped_lock lock(mutex);
+            queuedLinks.push_back(link);
         }
-        m_Ready.notify_one();
+        ready.notify_one();
     }
 
-    std::size_t TranslationDump::sizeOf(const DumpedBlock& block) noexcept
+    std::size_t Dump::GetSize(const DumpedBlock& block) noexcept
     {
         return sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
     }
 
-    void TranslationDump::run()
+    void Dump::Run()
     {
         bool changed = false;
         auto written = std::chrono::steady_clock::now();
@@ -180,32 +200,32 @@ namespace bjit
             std::uint64_t dropped = 0;
             bool stopping = false;
             {
-                std::unique_lock lock(m_Mutex);
+                std::unique_lock lock(mutex);
                 const auto pending = [this]
                 {
-                    return !m_Queue.empty() || !m_Links.empty() || m_Stopping;
+                    return !queue.empty() || !queuedLinks.empty() || writerStopping;
                 };
                 if (changed)
                 {
-                    m_Ready.wait_until(lock, written + LinkingsInterval, pending);
+                    ready.wait_until(lock, written + LinkingsInterval, pending);
                 }
                 else
                 {
-                    m_Ready.wait(lock, pending);
+                    ready.wait(lock, pending);
                 }
-                if (!m_Queue.empty())
+                if (!queue.empty())
                 {
-                    block = std::move(m_Queue.front());
-                    m_Queue.pop_front();
-                    m_Queued -= sizeOf(*block);
+                    block = std::move(queue.front());
+                    queue.pop_front();
+                    queued -= GetSize(*block);
                 }
-                links.swap(m_Links);
-                dropped = std::exchange(m_Dropped, 0);
-                stopping = m_Stopping && m_Queue.empty() && m_Links.empty();
+                links.swap(queuedLinks);
+                dropped = std::exchange(droppedCount, 0);
+                stopping = writerStopping && queue.empty() && queuedLinks.empty();
             }
             if (dropped != 0)
             {
-                std::FILE* file = std::fopen((m_Folder / DroppedFile).string().c_str(), "a");
+                std::FILE* file = std::fopen((rootFolder / DroppedFile).string().c_str(), "a");
                 if (file)
                 {
                     std::fprintf(file, "dropped %llu blocks: backlog full\n", static_cast<unsigned long long>(dropped));
@@ -214,18 +234,18 @@ namespace bjit
             }
             if (block)
             {
-                write(*block);
+                Write(*block);
                 changed = true;
             }
             if (!links.empty())
             {
-                m_Linked.insert(m_Linked.end(), links.begin(), links.end());
+                linked.insert(linked.end(), links.begin(), links.end());
                 changed = true;
             }
             const auto now = std::chrono::steady_clock::now();
             if (changed && (stopping || now - written >= LinkingsInterval))
             {
-                writeLinkings();
+                WriteLinkings();
                 changed = false;
                 written = now;
             }
@@ -236,11 +256,11 @@ namespace bjit
         }
     }
 
-    void TranslationDump::write(const DumpedBlock& block)
+    void Dump::Write(const DumpedBlock& block)
     {
-        const std::uint32_t translation = ++m_Count[block.Entry];
-        const std::string folder = folderName(block.Entry, translation);
-        const std::filesystem::path path = m_Folder / folder;
+        const std::uint32_t translation = ++count[block.Entry];
+        const std::string folder = GetFolderName(block.Entry, translation);
+        const std::filesystem::path path = rootFolder / folder;
         std::error_code error;
         std::filesystem::create_directories(path, error);
 
@@ -259,8 +279,8 @@ namespace bjit
             {
                 ZydisFormatterFormatInstruction(&formatter, &decoded, operands, decoded.operand_count_visible, text, sizeof(text), instruction.Address, nullptr);
             }
-            source.mark(instruction.Address);
-            source.Text.push_back(std::format("0x{:08X}  {} {}", instruction.Address, hex(std::span(instruction.Bytes).first(instruction.Length), 8), text));
+            source.Mark(instruction.Address);
+            source.Text.push_back(std::format("0x{:08X}  {} {}", instruction.Address, Hex(std::span(instruction.Bytes).first(instruction.Length), 8), text));
         }
 
         // The host's code, each instruction's after a line naming its address, and the parts
@@ -277,7 +297,7 @@ namespace bjit
         {
             for (; instruction != block.Instructions.end() && static_cast<std::int64_t>(instruction->first) <= offset; ++instruction)
             {
-                target.mark(instruction->second);
+                target.Mark(instruction->second);
                 target.Text.push_back(std::format("; 0x{:08X}", instruction->second));
             }
             for (; span != block.Spans.end() && static_cast<std::int64_t>(span->Start) <= offset; ++span)
@@ -318,7 +338,7 @@ namespace bjit
                 {
                     annotate(offset);
                 }
-                target.Text.push_back(std::format("  {:#x}  {}", block.CodeStart + at, hex(std::span(block.Code).subspan(at, 4), 4)));
+                target.Text.push_back(std::format("  {:#x}  {}", block.CodeStart + at, Hex(std::span(block.Code).subspan(at, 4), 4)));
             }
         }
         annotate(INT64_MAX);
@@ -346,7 +366,7 @@ namespace bjit
                         {
                             continue;
                         }
-                        if (const std::optional<std::size_t> line = other->lineOf(marked->first))
+                        if (const std::optional<std::size_t> line = other->GetLine(marked->first))
                         {
                             suffix += std::format("  {}:{}", other->Name, *line + 2);
                         }
@@ -358,7 +378,7 @@ namespace bjit
         }
 
         // What linkings.json tells of it.
-        Written& record = m_Written.emplace_back();
+        Written& record = writtenBlocks.emplace_back();
         record.Entry = block.Entry;
         record.Folder = folder;
         record.CodeStart = block.CodeStart;
@@ -367,30 +387,30 @@ namespace bjit
         record.Instructions = block.Instructions;
         if (!block.Guest.empty())
         {
-            record.Exits = exitsOf(decoder, block.Guest.back());
+            record.Exits = GetExits(decoder, block.Guest.back());
         }
-        m_ByCode[block.CodeStart] = m_Written.size() - 1;
-        m_ByHostStart[block.HostStart] = m_Written.size() - 1;
+        byCode[block.CodeStart] = writtenBlocks.size() - 1;
+        byHostStart[block.HostStart] = writtenBlocks.size() - 1;
     }
 
-    void TranslationDump::writeLinkings() const
+    void Dump::WriteLinkings() const
     {
         // The translation whose code holds host address code.
         const auto holding = [&](std::uintptr_t code) -> const Written*
         {
-            auto found = m_ByCode.upper_bound(code);
-            if (found == m_ByCode.begin())
+            auto found = byCode.upper_bound(code);
+            if (found == byCode.begin())
             {
                 return nullptr;
             }
-            const Written& written = m_Written[(--found)->second];
+            const Written& written = writtenBlocks[(--found)->second];
             return code < written.CodeStart + written.CodeSize ? &written : nullptr;
         };
 
         std::string text = "{\n  \"translations\": [";
-        for (std::size_t i = 0; i < m_Written.size(); i++)
+        for (std::size_t i = 0; i < writtenBlocks.size(); i++)
         {
-            const Written& written = m_Written[i];
+            const Written& written = writtenBlocks[i];
             std::string exits;
             for (const guest::Address exit : written.Exits)
             {
@@ -401,11 +421,11 @@ namespace bjit
             text += std::format("\"exits\": [{}] }}", exits);
         }
         text += "\n  ],\n  \"links\": [";
-        for (std::size_t i = 0; i < m_Linked.size(); i++)
+        for (std::size_t i = 0; i < linked.size(); i++)
         {
-            const DumpedLink& link = m_Linked[i];
+            const DumpedLink& link = linked[i];
             const Written* from = holding(link.Jump);
-            const auto to = m_ByHostStart.find(link.TargetHostStart);
+            const auto to = byHostStart.find(link.TargetHostStart);
             text += std::format("{}\n    {{ ", i == 0 ? "" : ",");
             if (from)
             {
@@ -421,12 +441,12 @@ namespace bjit
                 }
                 text += std::format("\"from\": \"{}\", \"instruction\": \"0x{:08X}\", ", from->Folder, source);
             }
-            text += std::format("\"jump\": \"{:#x}\", \"to\": \"{}\", \"target\": \"0x{:08X}\", \"linked\": {} }}", link.Jump, to != m_ByHostStart.end() ? m_Written[to->second].Folder : std::string(), link.Target, link.Linked ? "true" : "false");
+            text += std::format("\"jump\": \"{:#x}\", \"to\": \"{}\", \"target\": \"0x{:08X}\", \"linked\": {} }}", link.Jump, to != byHostStart.end() ? writtenBlocks[to->second].Folder : std::string(), link.Target, link.Linked ? "true" : "false");
         }
         text += "\n  ]\n}\n";
 
         // Whole or not at all, for whoever reads it while the guest runs.
-        const std::filesystem::path path = m_Folder / LinkingsFile;
+        const std::filesystem::path path = rootFolder / LinkingsFile;
         std::filesystem::path temporary = path;
         temporary += ".new";
         std::FILE* file = std::fopen(temporary.string().c_str(), "w");

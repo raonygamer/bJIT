@@ -18,151 +18,212 @@
 #include <string>
 #include <vector>
 
+namespace bjit
+{
+    class InstructionHookTable;
+    class WatchTable;
+    class Log;
+}
+
 namespace bjit::execute
 {
     class BindingTable;
 }
 
-namespace bjit
+namespace bjit::xbe
 {
-    class InstructionHookTable;
+    class Image;
+}
 
-    namespace xbe
-    {
-        class Image;
-    }
-    class WatchTable;
-    class Log;
-    class TranslationDump;
+namespace bjit::translate
+{
+    class Dump;
 
-    // How a block is translated.
-    struct TranslationOptions
+    /// How a block is translated.
+    struct Options
     {
-        // With Magnum's rewrites.
-        bool Optimize = false;
-        // Again, for Magnum, in place of a translation that ran: told of as re-jitted.
+        bool Optimize = false; ///< With Magnum's rewrites.
+        /// Again, for Magnum, in place of a translation that ran: told of as re-jitted.
         bool Again = false;
-        // Counting its entries there, for Magnum to find it hot.
+        /// Counting its entries there, for Magnum to find it hot.
         std::optional<magnum::EntryCounter> Counter;
-        // The guest's own code at a bound address, in place of the call to what is bound.
+        /// The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;
     };
 
-    // Translates blocks of the guest's i386 code into the host's code with i386 semantics:
-    // x86-64 code (amd64/Translator.cpp), whose comments say where translated code keeps the
-    // guest's state. The host's stack holds a
-    // return frame for each guest call, so that a guest return is a host return; see
-    // ExecutionStubTable.
-    //
-    // A block ends at a control transfer: a direct one
-    // leaves through a jump that BlockLinker links to the next block, an indirect one looks
-    // its target up in BlockLinker's table. A block also ends before a bound address, so
-    // that reaching it goes through the dispatcher. A block that counts its entries starts
-    // by adding one to its counter, before its first instruction. A watched instruction's
-    // translation starts with a patch point; see guest::Machine::WatchInstruction. A hooked
-    // instruction's starts by storing its address in EIP, the next one's in HookNext and
-    // where it goes on in HookResume, and jumping to the hook stub; see HookManager.
-    //
-    // Thread-safe: each translation assembles independently, and the runtime's allocator
-    // serializes placement.
+    /// Translates blocks of the guest's i386 code into the host's code with i386 semantics:
+    /// x86-64 code (amd64/Translator.cpp), whose comments say where translated code keeps the
+    /// guest's state. The host's stack holds a return frame for each guest call, so that a
+    /// guest return is a host return; see execute::StubTable.
+    ///
+    /// A block ends at a control transfer: a direct one leaves through a jump that BlockLinker
+    /// links to the next block, an indirect one looks its target up in BlockLinker's table. A
+    /// block also ends before a bound address, so that reaching it goes through the dispatcher.
+    /// A block that counts its entries starts by adding one to its counter, before its first
+    /// instruction. A watched instruction's translation starts with a patch point; see
+    /// guest::Machine::WatchInstruction. A hooked instruction's starts by storing its address
+    /// in EIP, the next one's in HookNext and where it goes on in HookResume, and jumping to the
+    /// hook stub; see HookManager.
+    ///
+    /// @note Thread-safe: each translation assembles independently, and the runtime's allocator
+    ///       serializes placement.
     class Translator
     {
     public:
-        // based translates for based guest addressing; see ExecutionStubTable.
-        // Hooked instructions' translations go to hookStub first; see ExecutionStubTable.
-        // rules are asked about each instruction; see TranslationRule.
+        /// Makes a translator.
+        ///
+        /// @param decoder Decodes the guest's code.
+        /// @param runtime Places the translated code.
+        /// @param image The loaded executable, whose code is translated.
+        /// @param bindings The host functions bound at guest addresses, whose translation calls
+        ///        them.
+        /// @param watches The watched instructions, whose translations start with a patch point.
+        /// @param instructionHooks The hooked instructions.
+        /// @param rules The translation rules, asked about each instruction; see TranslationRule.
+        /// @param log Where translation is logged.
+        /// @param exitStub Where translated code leaves for the dispatcher; see execute::StubTable.
+        /// @param hookStub Where hooked instructions' translations go first; see
+        ///        execute::StubTable.
+        /// @param callStub Where a bound address's translation goes on to call what is bound
+        ///        there; see execute::StubTable.
+        /// @param based Translates for based guest addressing; see execute::StubTable.
         Translator(const ZydisDecoder& decoder, asmjit::JitRuntime& runtime, const xbe::Image& image, const execute::BindingTable& bindings, const WatchTable& watches, const InstructionHookTable& instructionHooks, const RuleTable& rules, const Log& log, void* exitStub, void* hookStub, void* callStub, bool based);
 
-        // Translates the block at entry; empty when entry is not loaded guest code.
-        Result<std::optional<TranslatedBlock>> translate(guest::Address entry, const TranslationOptions& options) const;
+        /// Translates the block at @p entry.
+        ///
+        /// @param entry The guest address of the block's first instruction.
+        /// @param options How to translate it.
+        /// @return The block, not yet in the cache; empty where @p entry is not loaded guest
+        ///         code, or an error where it cannot be translated.
+        Result<std::optional<Block>> Translate(guest::Address entry, const Options& options) const;
 
-        // Frees the code of a block that was never published to the cache.
-        void discard(std::uintptr_t hostStart) const noexcept;
+        /// Frees the code of a block that was never published to the cache.
+        ///
+        /// @param hostStart The block's HostStart.
+        void Discard(std::uintptr_t hostStart) const noexcept;
 
-        // The instruction at address, disassembled, or empty when it is not readable.
-        std::string describe(guest::Address address) const;
+        /// Disassembles the instruction at @p address.
+        ///
+        /// @param address The instruction's guest address.
+        /// @return The instruction's text, or empty where it is not readable.
+        std::string Describe(guest::Address address) const;
 
-        // Whether code entered at block may read an arithmetic flag before writing it, so
-        // that the flags it is entered with matter. A direct call is followed into its
-        // target's first block, as functions may read the flags their caller's last call
-        // returned: the C runtime's sin and cos branch on a test one helper returns in ZF,
-        // in the next one they call. Past a function that returns from that block without
-        // writing them all, the caller's code is followed on. The flags are taken to matter
-        // where a hook may see them first, and where the code cannot be seen: past an
-        // indirect call other than through the kernel thunk table, calls too deep, or a
-        // block that leaves other than by returning.
-        bool flagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
-        // flagsLiveAtEntry for the block at entry; none are live where entry is bound.
-        bool flagsLiveAt(guest::Address entry) const;
+        /// Whether code entered at @p block may read an arithmetic flag before writing it, so
+        /// that the flags it is entered with matter.
+        ///
+        /// A direct call is followed into its target's first block, as functions may read the
+        /// flags their caller's last call returned: the C runtime's sin and cos branch on a test
+        /// one helper returns in ZF, in the next one they call. Past a function that returns
+        /// from that block without writing them all, the caller's code is followed on. The flags
+        /// are taken to matter where a hook may see them first, and where the code cannot be
+        /// seen: past an indirect call other than through the kernel thunk table, calls too
+        /// deep, or a block that leaves other than by returning.
+        ///
+        /// @param block The decoded block.
+        /// @return Whether the flags are live at its entry.
+        bool AreFlagsLiveAtEntry(std::span<const DecodedInstruction> block) const;
 
-        // Records the spans of translations from now on, for a code map.
-        void recordSpans() noexcept
+        /// AreFlagsLiveAtEntry for the block at @p entry; none are live where @p entry is bound.
+        ///
+        /// @param entry The guest address of the block.
+        /// @return Whether the flags are live there.
+        bool AreFlagsLiveAt(guest::Address entry) const;
+
+        /// Records the spans of translations from now on, for a code map.
+        void RecordSpans() noexcept
         {
-            m_RecordSpans.store(true, std::memory_order_relaxed);
+            recordSpans.store(true, std::memory_order_relaxed);
         }
 
-        // Has dump told of each translation from now on, with its spans.
-        void dumpTo(TranslationDump& dump) noexcept
+        /// Has @p dump told of each translation from now on, with its spans.
+        ///
+        /// @param dump The dump, which must outlive the translator's use of it.
+        void DumpTo(Dump& dump) noexcept
         {
-            m_Dump.store(&dump, std::memory_order_release);
-            recordSpans();
+            activeDump.store(&dump, std::memory_order_release);
+            RecordSpans();
         }
 
-        // Tells the dump, if any, that the exit at host address jump was linked to target's
-        // code, or left to the dispatcher where it could not be.
-        void dumpLink(std::uintptr_t jump, const TranslatedBlock& target, bool linked) const;
+        /// Tells the dump, if any, that an exit was linked to a block's code, or left to the
+        /// dispatcher where it could not be.
+        ///
+        /// @param jump The host address of the exit's jump.
+        /// @param target The block it leads to.
+        /// @param linked Whether it was linked.
+        void DumpLink(std::uintptr_t jump, const Block& target, bool linked) const;
 
     private:
-        // Where decoding stopped: the address the block goes on at, or the undecodable
-        // instruction there.
+        /// Where decoding stopped: the address the block goes on at, or the undecodable
+        /// instruction there.
         struct BlockEnd
         {
-            bjit::guest::Address Address;
-            bool Undecodable;
+            bjit::guest::Address Address; ///< The guest address decoding stopped at.
+            bool Undecodable;             ///< Whether the instruction there could not be decoded.
         };
 
-        // A rule's instructions in a block: Count from Index.
+        /// A rule's instructions in a block: Count from Index.
         struct Ruling
         {
-            std::uint32_t Index;
-            std::uint32_t Count;
-            const TranslationRule* Rule;
+            std::uint32_t Index;         ///< The index of its first instruction in the block.
+            std::uint32_t Count;         ///< How many instructions it translates.
+            const TranslationRule* Rule; ///< The rule.
         };
 
-        // Asks rules about each of block's instructions, and marks those they take.
-        std::vector<Ruling> rule(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
+        /// Asks @p rules about each of @p block's instructions, and marks those they take.
+        ///
+        /// @param block The decoded block, whose instructions taken get Ruled set.
+        /// @param rules The rules, asked in order; the first to match an instruction takes it.
+        /// @return The instructions each rule takes, in order.
+        std::vector<Ruling> ApplyRules(std::span<DecodedInstruction> block, const std::vector<RuleTable::Entry>& rules) const;
 
-        // The translation of a bound address: on to the call stub, which runs what is bound
-        // there and returns as the guest function would; see ExecutionStubTable.
-        Result<std::optional<TranslatedBlock>> translateCall(guest::Address entry) const;
+        /// Translates a bound address: on to the call stub, which runs what is bound there and
+        /// returns as the guest function would; see execute::StubTable.
+        ///
+        /// @param entry The bound guest address.
+        /// @return The block, or an error where it cannot be encoded or placed.
+        Result<std::optional<Block>> TranslateCall(guest::Address entry) const;
 
-        // Decodes the block at entry, up to the first instruction that always ends it.
-        BlockEnd decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const;
+        /// Decodes the block at @p entry, up to the first instruction that always ends it.
+        ///
+        /// @param entry The guest address of its first instruction.
+        /// @param decoded Receives the decoded instructions, cleared first.
+        /// @return Where decoding stopped.
+        BlockEnd Decode(guest::Address entry, std::vector<DecodedInstruction>& decoded) const;
 
-        // Tells the dump, if any, of block, translated from instructions, its host code
-        // codeSize bytes at codeStart.
-        void dump(const TranslatedBlock& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+        /// Tells the dump, if any, of a translated block.
+        ///
+        /// @param block The block.
+        /// @param instructions The guest instructions it was translated from.
+        /// @param codeStart Where its host code starts, the indirect entry included.
+        /// @param codeSize The size of its host code, in bytes.
+        /// @param again Whether it was translated again for Magnum.
+        void DumpBlock(const Block& block, std::span<const DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
-        // Follows the flags through block, depth calls in, with written those already
-        // written: true where one of the rest is read first, false where all are written
-        // first, none where the block ends first, with written then those it wrote too.
-        std::optional<bool> followFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
+        /// Follows the flags through @p block, @p depth calls in.
+        ///
+        /// @param block The decoded block.
+        /// @param written The flags already written; on return, those the block wrote too.
+        /// @param depth How many calls in the block is.
+        /// @return True where one of the flags not yet written is read first, false where all
+        ///         are written first, none where the block ends first.
+        std::optional<bool> FollowFlags(std::span<const DecodedInstruction> block, ZydisAccessedFlagsMask& written, std::uint32_t depth) const;
 
-        const ZydisDecoder& m_Decoder;
-        asmjit::JitRuntime& m_Runtime;
-        const xbe::Image& m_Image;
-        const execute::BindingTable& m_Bindings;
-        const WatchTable& m_Watches;
-        const InstructionHookTable& m_InstructionHooks;
-        const RuleTable& m_Rules;
-        const Log& m_Log;
-        void* m_ExitStub;
-        void* m_HookStub;
-        void* m_CallStub;
-        bool m_Based;
-        HostFeatures m_Features;
-        ZydisFormatter m_Formatter{};
-        std::atomic<bool> m_RecordSpans = false;
-        std::atomic<TranslationDump*> m_Dump = nullptr;
+        const ZydisDecoder& decoder;                  ///< Decodes the guest's code.
+        asmjit::JitRuntime& runtime;                  ///< Places the translated code.
+        const xbe::Image& image;                      ///< The loaded executable.
+        const execute::BindingTable& bindings;        ///< The host functions bound at guest addresses.
+        const WatchTable& watches;                    ///< The watched instructions.
+        const InstructionHookTable& instructionHooks; ///< The hooked instructions.
+        const RuleTable& ruleTable;                   ///< The translation rules.
+        const Log& log;                               ///< Where translation is logged.
+        /// Where translated code leaves for the dispatcher.
+        void* exitStub;
+        void* hookStub;                          ///< Where hooked instructions go first.
+        void* callStub;                          ///< Where bound addresses' translations go on to.
+        bool based;                              ///< Whether guest addressing is based.
+        HostFeatures features;                   ///< What the host's processor has.
+        ZydisFormatter formatter{};              ///< Formats instructions for Describe.
+        std::atomic<bool> recordSpans = false;   ///< Whether translations record their spans.
+        std::atomic<Dump*> activeDump = nullptr; ///< The dump told of translations, if any.
     };
 }

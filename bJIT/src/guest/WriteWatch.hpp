@@ -18,6 +18,9 @@ namespace bjit::guest
     /// have marks of their own, as the guest may write through either, so both are asked.
     ///
     /// @note Calls are serialized by the owner; the marks themselves are made on any thread.
+    /// @see WriteMarks, the map of marks, a byte per page; translate::WritePlan, which decides
+    ///      which stores of translated code mark, and how; translate::amd64::marks, the
+    ///      registers the emitted marking code uses.
     class WriteWatch
     {
     public:

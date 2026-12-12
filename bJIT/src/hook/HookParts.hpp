@@ -19,8 +19,8 @@ namespace bjit
     {
         execute::BindingTable& Bindings;
         InstructionHookTable& InstructionHooks;
-        CodeCache& Cache;
-        BlockLinker& Links;
+        translate::CodeCache& Cache;
+        translate::BlockLinker& Links;
         const Log& Diagnostics;
         HookActivity& Activity;
         std::atomic<std::uint64_t> LastID = 0;

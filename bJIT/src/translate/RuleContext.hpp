@@ -15,7 +15,7 @@ namespace bjit
     class RuleContext final : public TranslationContext
     {
     public:
-        RuleContext(std::span<const DecodedInstruction> block, std::uint32_t index, bool based, const Translator& translator) noexcept :
+        RuleContext(std::span<const DecodedInstruction> block, std::uint32_t index, bool based, const translate::Translator& translator) noexcept :
             m_Block(block),
             m_Index(index),
             m_Based(based),
@@ -41,13 +41,13 @@ namespace bjit
         bool flagsLiveAfter(std::uint32_t count) const override
         {
             const std::size_t after = std::min<std::size_t>(std::size_t{ m_Index } + count, m_Block.size());
-            return m_Translator.flagsLiveAtEntry(m_Block.subspan(after));
+            return m_Translator.AreFlagsLiveAtEntry(m_Block.subspan(after));
         }
 
     private:
         std::span<const DecodedInstruction> m_Block;
         std::uint32_t m_Index;
         bool m_Based;
-        const Translator& m_Translator;
+        const translate::Translator& m_Translator;
     };
 }

@@ -5,14 +5,16 @@
 #include <algorithm>
 #include <mutex>
 
-namespace bjit
+namespace bjit::translate
 {
     namespace
     {
-        // The longest x86 instruction, in bytes.
+        /// The longest x86 instruction, in bytes.
         constexpr std::uint64_t MaxInstructionLength = 15;
 
-        const char* partName(CodePart part) noexcept
+        /// @param part What a span of code does.
+        /// @return The suffix that names it in the perf map, after `guest_<address>`.
+        const char* GetPartName(CodePart part) noexcept
         {
             switch (part)
             {
@@ -29,95 +31,95 @@ namespace bjit
         }
     }
 
-    const TranslatedBlock* CodeCache::find(guest::Address entry) const
+    const Block* CodeCache::Find(guest::Address entry) const
     {
-        return m_Index.find(entry);
+        return index.find(entry);
     }
 
-    const TranslatedBlock* CodeCache::findBypass(guest::Address entry) const
+    const Block* CodeCache::FindBypass(guest::Address entry) const
     {
-        return m_BypassIndex.find(entry);
+        return bypassIndex.find(entry);
     }
 
-    std::pair<const TranslatedBlock&, bool> CodeCache::insert(TranslatedBlock block, const WatchTable& watches)
+    std::pair<const Block&, bool> CodeCache::Insert(Block block, const WatchTable& watches)
     {
-        std::unique_lock lock(m_Mutex);
-        if (const auto it = m_Blocks.find(keyOf(block)); it != m_Blocks.end())
+        std::unique_lock lock(mutex);
+        if (const auto it = blocks.find(GetKey(block)); it != blocks.end())
         {
             return { *it->second, false };
         }
-        auto owned = std::make_unique<TranslatedBlock>(std::move(block));
-        const TranslatedBlock& stored = *owned;
-        m_Blocks[keyOf(stored)] = std::move(owned);
-        publish(stored, watches);
-        indexOf(stored).insert(stored);
+        auto owned = std::make_unique<Block>(std::move(block));
+        const Block& stored = *owned;
+        blocks[GetKey(stored)] = std::move(owned);
+        Publish(stored, watches);
+        GetIndex(stored).insert(stored);
         return { stored, true };
     }
 
-    const TranslatedBlock* CodeCache::replace(const TranslatedBlock& old, TranslatedBlock block, const WatchTable& watches)
+    const Block* CodeCache::Replace(const Block& old, Block block, const WatchTable& watches)
     {
-        std::unique_lock lock(m_Mutex);
-        const auto it = m_Blocks.find(keyOf(old));
-        if (it == m_Blocks.end() || it->second.get() != &old || keyOf(block) != keyOf(old))
+        std::unique_lock lock(mutex);
+        const auto it = blocks.find(GetKey(old));
+        if (it == blocks.end() || it->second.get() != &old || GetKey(block) != GetKey(old))
         {
             return nullptr;
         }
-        auto owned = std::make_unique<TranslatedBlock>(std::move(block));
-        const TranslatedBlock& stored = *owned;
+        auto owned = std::make_unique<Block>(std::move(block));
+        const Block& stored = *owned;
         // The old block stays known by its host code, for faults in threads still in it.
-        m_Retired.push_back(std::exchange(it->second, std::move(owned)));
-        publish(stored, watches);
-        indexOf(stored).replace(stored);
+        retired.push_back(std::exchange(it->second, std::move(owned)));
+        Publish(stored, watches);
+        GetIndex(stored).replace(stored);
         return &stored;
     }
 
-    void CodeCache::publish(const TranslatedBlock& stored, const WatchTable& watches)
+    void CodeCache::Publish(const Block& stored, const WatchTable& watches)
     {
-        m_ByHostAddress[stored.HostStart] = &stored;
+        byHostAddress[stored.HostStart] = &stored;
         // Another thread translating the same entry waits on the lock, so none runs the
         // block before its hooks are in.
         for (const auto& [offset, address] : stored.PatchPoints)
         {
             watches.notify(address, reinterpret_cast<void*>(stored.HostStart + offset));
         }
-        m_LowestHost.store(std::min(m_LowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
-        m_HighestHost.store(std::max(m_HighestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
-        if (m_Map)
+        lowestHost.store(std::min(lowestHost.load(std::memory_order_relaxed), stored.HostStart), std::memory_order_release);
+        highestHost.store(std::max(highestHost.load(std::memory_order_relaxed), stored.HostStart + stored.HostSize), std::memory_order_release);
+        if (map)
         {
-            describe(stored);
+            Describe(stored);
         }
     }
 
-    bool CodeCache::describeTo(const std::filesystem::path& path)
+    bool CodeCache::DescribeTo(const std::filesystem::path& path)
     {
-        std::unique_lock lock(m_Mutex);
-        m_Map.reset(std::fopen(path.string().c_str(), "w"));
-        m_Describing.store(m_Map != nullptr, std::memory_order_relaxed);
-        return m_Map != nullptr;
+        std::unique_lock lock(mutex);
+        map.reset(std::fopen(path.string().c_str(), "w"));
+        describing.store(map != nullptr, std::memory_order_relaxed);
+        return map != nullptr;
     }
 
-    void CodeCache::describe(std::string_view name, std::uintptr_t start, std::size_t size)
+    void CodeCache::Describe(std::string_view name, std::uintptr_t start, std::size_t size)
     {
-        std::unique_lock lock(m_Mutex);
-        if (m_Map && size != 0)
+        std::unique_lock lock(mutex);
+        if (map && size != 0)
         {
-            std::fprintf(m_Map.get(), "%zx %zx %.*s\n", static_cast<std::size_t>(start), size, static_cast<int>(name.size()), name.data());
-            std::fflush(m_Map.get());
+            std::fprintf(map.get(), "%zx %zx %.*s\n", static_cast<std::size_t>(start), size, static_cast<int>(name.size()), name.data());
+            std::fflush(map.get());
         }
     }
 
-    void CodeCache::describe(const TranslatedBlock& block)
+    void CodeCache::Describe(const Block& block)
     {
         const auto line = [&](std::uint32_t start, std::uint32_t end, guest::Address address, const char* part)
         {
             if (end > start)
             {
-                std::fprintf(m_Map.get(), "%zx %x guest_%08x%s\n", static_cast<std::size_t>(block.HostStart + start), end - start, address, part);
+                std::fprintf(map.get(), "%zx %x guest_%08x%s\n", static_cast<std::size_t>(block.HostStart + start), end - start, address, part);
             }
         };
         if (block.IndirectStart != 0)
         {
-            std::fprintf(m_Map.get(), "%zx %zx guest_%08x.indirect\n", static_cast<std::size_t>(block.IndirectStart), static_cast<std::size_t>(block.HostStart - block.IndirectStart), block.Entry);
+            std::fprintf(map.get(), "%zx %zx guest_%08x.indirect\n", static_cast<std::size_t>(block.IndirectStart), static_cast<std::size_t>(block.HostStart - block.IndirectStart), block.Entry);
         }
         // Each instruction's code runs to the next one's; the last one's takes the block's
         // exit too. The spans within it are named apart.
@@ -130,28 +132,28 @@ namespace bjit
             for (; span != block.Spans.end() && span->Start < end; ++span)
             {
                 line(at, span->Start, address, "");
-                line(span->Start, span->End, address, partName(span->Part));
+                line(span->Start, span->End, address, GetPartName(span->Part));
                 at = span->End;
             }
             line(at, end, address, "");
         }
         // Read while the guest still runs.
-        std::fflush(m_Map.get());
+        std::fflush(map.get());
     }
 
-    std::optional<guest::Address> CodeCache::guestAddressAt(std::uintptr_t pc) const
+    std::optional<guest::Address> CodeCache::GetGuestAddressAt(std::uintptr_t pc) const
     {
-        if (pc < m_LowestHost.load(std::memory_order_acquire) || pc >= m_HighestHost.load(std::memory_order_acquire))
+        if (pc < lowestHost.load(std::memory_order_acquire) || pc >= highestHost.load(std::memory_order_acquire))
         {
             return std::nullopt;
         }
-        std::shared_lock lock(m_Mutex);
-        auto it = m_ByHostAddress.upper_bound(pc);
-        if (it == m_ByHostAddress.begin())
+        std::shared_lock lock(mutex);
+        auto it = byHostAddress.upper_bound(pc);
+        if (it == byHostAddress.begin())
         {
             return std::nullopt;
         }
-        const TranslatedBlock& block = *(--it)->second;
+        const Block& block = *(--it)->second;
         if (pc - block.HostStart >= block.HostSize || block.Instructions.empty())
         {
             return std::nullopt;
@@ -168,11 +170,11 @@ namespace bjit
         return std::prev(instruction)->second;
     }
 
-    std::vector<const TranslatedBlock*> CodeCache::invalidate(guest::Address begin, guest::Address end)
+    std::vector<const Block*> CodeCache::Invalidate(guest::Address begin, guest::Address end)
     {
-        std::vector<const TranslatedBlock*> removed;
-        std::unique_lock lock(m_Mutex);
-        for (auto it = m_Blocks.begin(); it != m_Blocks.end();)
+        std::vector<const Block*> removed;
+        std::unique_lock lock(mutex);
+        for (auto it = blocks.begin(); it != blocks.end();)
         {
             // Each instruction's bytes run to the next one's; the last one's, at most as long
             // as an instruction can be.
@@ -186,10 +188,10 @@ namespace bjit
             }
             if (overlaps)
             {
-                indexOf(*it->second).erase(it->second->Entry);
+                GetIndex(*it->second).erase(it->second->Entry);
                 removed.push_back(it->second.get());
-                m_Retired.push_back(std::move(it->second));
-                it = m_Blocks.erase(it);
+                retired.push_back(std::move(it->second));
+                it = blocks.erase(it);
             }
             else
             {
@@ -199,11 +201,11 @@ namespace bjit
         return removed;
     }
 
-    std::vector<void*> CodeCache::patchPointsOf(guest::Address address) const
+    std::vector<void*> CodeCache::GetPatchPoints(guest::Address address) const
     {
         std::vector<void*> points;
-        std::shared_lock lock(m_Mutex);
-        for (const auto& [entry, block] : m_Blocks)
+        std::shared_lock lock(mutex);
+        for (const auto& [entry, block] : blocks)
         {
             for (const auto& [offset, watched] : block->PatchPoints)
             {

@@ -6,7 +6,7 @@
 namespace bjit::magnum
 {
     // A counter of a block's entries: its slot, and its address as a displacement from
-    // marks::Map, through which translated code reaches it.
+    // translate::amd64::marks::Map, through which translated code reaches it.
     struct EntryCounter
     {
         std::uint32_t Slot;

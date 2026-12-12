@@ -6,13 +6,13 @@
 #include "magnum/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
+#include "translate/Dump.hpp"
 #include "translate/EncodingErrors.hpp"
 #include "translate/InstructionHookTable.hpp"
-#include "translate/MarkPlan.hpp"
 #include "translate/RuleContext.hpp"
 #include "translate/RuleTable.hpp"
-#include "translate/TranslationDump.hpp"
 #include "translate/WatchTable.hpp"
+#include "translate/WritePlan.hpp"
 #include "translate/amd64/WriteMarks.hpp"
 #include "xbe/Image.hpp"
 
@@ -32,80 +32,114 @@
 #include <span>
 #include <vector>
 
-// The x86-64 translation. Translated code keeps the guest's registers in the host's 32-bit
-// registers, but for ESP, which is in R9. 32-bit operations zero-extend, and stack
-// operations move 4 bytes. R15 holds the ThreadContext; R10 and R8 are what stores mark
-// the pages they write with, see amd64/WriteMarks.hpp; R11, R13, R14 and XMM8 to XMM11 are
-// scratch, and XMM12 to XMM15 hold Magnum's stashes within a block. RSP is the host's: a
-// guest call is a host call too, and a return a host return, see ExecutionStubTable.
-//
-// With identity addressing, memory operands use 32-bit address size, and R12 is scratch
-// too. With based addressing, R12 holds the guest's base, R9 is the guest's ESP plus the
-// base, and memory operands add the base to the guest's 32-bit address: see rebase.
-namespace bjit
+namespace bjit::translate
 {
+    /// The x86-64 translation.
+    ///
+    /// Translated code keeps the guest's registers in the host's 32-bit registers, but for
+    /// ESP, which is in R9. 32-bit operations zero-extend, and stack operations move 4 bytes.
+    /// R15 holds the execute::ThreadContext; R10 and R8 are what stores mark the pages they
+    /// write with, see amd64::marks; R11, R13, R14 and XMM8 to XMM11 are scratch, and XMM12 to
+    /// XMM15 hold Magnum's stashes within a block. RSP is the host's: a guest call is a host
+    /// call too, and a return a host return, see execute::StubTable.
+    ///
+    /// With identity addressing, memory operands use 32-bit address size, and R12 is scratch
+    /// too. With based addressing, R12 holds the guest's base, R9 is the guest's ESP plus the
+    /// base, and memory operands add the base to the guest's 32-bit address: see
+    /// BlockBuilder::Rebase.
     namespace
     {
         using namespace asmjit;
+        namespace marks = amd64::marks;
 
-        constexpr x86::Gp s_Context = x86::r15;
-        constexpr ZydisRegister s_Scratch = ZYDIS_REGISTER_R14D;
-        constexpr ZydisRegister s_Address = ZYDIS_REGISTER_R13D;
-        // With based addressing.
-        constexpr ZydisRegister s_Base = ZYDIS_REGISTER_R12;
-        // A displacement this short off a register is taken as a field of what the register
-        // points to, never as an address the register offsets, so that adding them does not
-        // wrap around 4 GB. Guest addresses are all above it.
-        constexpr std::int64_t s_ShortDisplacement = 0x10000;
+        /// The register that holds the thread's execute::ThreadContext.
+        constexpr x86::Gp Context = x86::r15;
+        /// The scratch register, R14D, as Zydis names it.
+        constexpr ZydisRegister Scratch = ZYDIS_REGISTER_R14D;
+        /// The register a guest address is computed into, R13D, as Zydis names it.
+        constexpr ZydisRegister Address = ZYDIS_REGISTER_R13D;
+        /// The register that holds the guest's base, with based addressing.
+        constexpr ZydisRegister Base = ZYDIS_REGISTER_R12;
+        /// The bound below which a displacement off a register is short.
+        ///
+        /// A displacement this short off a register is taken as a field of what the register
+        /// points to, never as an address the register offsets, so that adding them does not
+        /// wrap around 4 GB. Guest addresses are all above it.
+        constexpr std::int64_t ShortDisplacement = 0x10000;
 
-        constexpr ZyanU64 s_SegmentPrefixes = ZYDIS_ATTRIB_HAS_SEGMENT | ZYDIS_ATTRIB_HAS_SEGMENT_CS | ZYDIS_ATTRIB_HAS_SEGMENT_SS | ZYDIS_ATTRIB_HAS_SEGMENT_DS | ZYDIS_ATTRIB_HAS_SEGMENT_ES | ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS;
+        /// The attributes of every segment override prefix, which translated code drops.
+        constexpr ZyanU64 SegmentPrefixes = ZYDIS_ATTRIB_HAS_SEGMENT | ZYDIS_ATTRIB_HAS_SEGMENT_CS | ZYDIS_ATTRIB_HAS_SEGMENT_SS | ZYDIS_ATTRIB_HAS_SEGMENT_DS | ZYDIS_ATTRIB_HAS_SEGMENT_ES | ZYDIS_ATTRIB_HAS_SEGMENT_FS | ZYDIS_ATTRIB_HAS_SEGMENT_GS;
 
-        x86::Mem contextField(std::size_t offset)
+        /// A 32-bit field of the thread's context.
+        ///
+        /// @param offset The field's offset in execute::ThreadContext.
+        /// @return The field, as a memory operand off Context.
+        x86::Mem GetContextField(std::size_t offset)
         {
-            return x86::dword_ptr(s_Context, static_cast<std::int32_t>(offset));
+            return x86::dword_ptr(Context, static_cast<std::int32_t>(offset));
         }
 
-        bool isGPR32(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return Whether @p reg is one of the guest's 32-bit general registers, EAX to EDI.
+        bool IsGPR32(ZydisRegister reg)
         {
             return reg >= ZYDIS_REGISTER_EAX && reg <= ZYDIS_REGISTER_EDI;
         }
 
-        ZydisRegister widened(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return The largest register in 64-bit mode that encloses @p reg.
+        ZydisRegister Widened(ZydisRegister reg)
         {
             return ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, reg);
         }
 
-        bool isGPR64(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return Whether @p reg is a 64-bit general register.
+        bool IsGPR64(ZydisRegister reg)
         {
             return ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR64;
         }
 
-        bool isHighByte(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return Whether @p reg is AH, CH, DH or BH, which no instruction with a REX prefix
+        ///         can encode.
+        bool IsHighByte(ZydisRegister reg)
         {
             return reg == ZYDIS_REGISTER_AH || reg == ZYDIS_REGISTER_CH || reg == ZYDIS_REGISTER_DH || reg == ZYDIS_REGISTER_BH;
         }
 
-        bool isExtended(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return Whether @p reg is one of R8 to R15, whose encoding needs a REX prefix.
+        bool IsExtended(ZydisRegister reg)
         {
             return reg >= ZYDIS_REGISTER_R8 && reg <= ZYDIS_REGISTER_R15;
         }
 
-        // Whether the stack pointer is written in any of its sizes.
-        bool writesStackPointer(const ZydisDecodedOperand& operand)
+        /// Whether an operand writes the stack pointer, in any of its sizes.
+        ///
+        /// @param operand A decoded operand.
+        /// @return Whether @p operand is a register operand that writes ESP, SP or SPL.
+        bool WritesStackPointer(const ZydisDecodedOperand& operand)
         {
-            return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && widened(operand.reg.value) == ZYDIS_REGISTER_RSP;
+            return operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 && Widened(operand.reg.value) == ZYDIS_REGISTER_RSP;
         }
 
-        // The host register a guest register is in: its own, but ESP's, which is R9's low
-        // half.
-        x86::Gp hostGPR32(ZydisRegister reg)
+        /// The host register a guest register is in: its own, but ESP's, which is R9's low
+        /// half.
+        ///
+        /// @param reg One of the guest's 32-bit general registers.
+        /// @return The host's 32-bit register for @p reg.
+        x86::Gp GetHostGPR32(ZydisRegister reg)
         {
             return reg == ZYDIS_REGISTER_ESP ? x86::r9d : x86::gpd(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_EAX));
         }
 
-        // Puts the guest's stack pointer where translated code keeps it, in R9: as a
-        // register in its sizes, and as a memory operand's base, whose low half is ESP.
-        void renameStackPointer(ZydisEncoderRequest& encoderRequest)
+        /// Puts the guest's stack pointer where translated code keeps it, in R9: as a
+        /// register in its 32- and 16-bit sizes, and as a memory operand's base, whose low
+        /// half is ESP.
+        ///
+        /// @param encoderRequest The request whose operands are renamed.
+        void RenameStackPointer(ZydisEncoderRequest& encoderRequest)
         {
             for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
             {
@@ -125,7 +159,9 @@ namespace bjit
             }
         }
 
-        ZydisEncoderOperand registerOperand(ZydisRegister reg)
+        /// @param reg A register.
+        /// @return An encoder operand for @p reg.
+        ZydisEncoderOperand RegisterOperand(ZydisRegister reg)
         {
             ZydisEncoderOperand operand{};
             operand.type = ZYDIS_OPERAND_TYPE_REGISTER;
@@ -133,7 +169,9 @@ namespace bjit
             return operand;
         }
 
-        ZydisEncoderOperand immediateOperand(std::int64_t value)
+        /// @param value A signed immediate.
+        /// @return An encoder operand for @p value.
+        ZydisEncoderOperand ImmediateOperand(std::int64_t value)
         {
             ZydisEncoderOperand operand{};
             operand.type = ZYDIS_OPERAND_TYPE_IMMEDIATE;
@@ -141,7 +179,12 @@ namespace bjit
             return operand;
         }
 
-        ZydisEncoderRequest request(ZydisMnemonic mnemonic, std::initializer_list<ZydisEncoderOperand> operands)
+        /// An encoder request for an instruction in 64-bit mode.
+        ///
+        /// @param mnemonic The instruction.
+        /// @param operands Its operands, in order.
+        /// @return The request.
+        ZydisEncoderRequest Request(ZydisMnemonic mnemonic, std::initializer_list<ZydisEncoderOperand> operands)
         {
             ZydisEncoderRequest result{};
             result.machine_mode = ZYDIS_MACHINE_MODE_LONG_64;
@@ -155,42 +198,60 @@ namespace bjit
 
         using magnum::StackForwarding;
 
+        /// How the translation of an instruction leaves the block.
         enum class Outcome
         {
-            Continue,
-            EndBlock
+            Continue, ///< The block goes on with the next instruction.
+            EndBlock  ///< The instruction ended the block.
         };
 
-        // Emits the translation of one block.
+        /// Emits the translation of one block, instruction by instruction.
         class BlockBuilder
         {
         public:
-            // features are the host's: with BMI2, SHRX marks writes without the flags. spans,
-            // where not null, gets the spans of what the translation adds; returnChecks gets
-            // the calls' checks where they return.
-            BlockBuilder(x86::Assembler& assembler, void* exitStub, bool based, const HostFeatures& features, std::vector<CodeSpan>* spans, std::vector<ReturnCheck>& returnChecks) :
-                m_Assembler(assembler),
-                m_ExitStub(exitStub),
-                m_Based(based),
-                m_Features(features),
-                m_Spans(spans),
-                m_ReturnChecks(returnChecks)
+            /// Starts a block's translation.
+            ///
+            /// @param targetAssembler What the translation is emitted with.
+            /// @param exitStubAddress The stub through which translated code leaves for the
+            ///        dispatcher.
+            /// @param isBased Whether the guest's memory is based: see guest::Addressing.
+            /// @param hostFeatures The host's features: with BMI2, SHRX marks writes without the
+            ///        flags.
+            /// @param recordedSpans Where not null, gets the spans of what the translation adds.
+            /// @param recordedReturnChecks Gets the calls' checks where they return.
+            BlockBuilder(
+                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks
+            ) :
+                assembler(targetAssembler),
+                exitStub(exitStubAddress),
+                based(isBased),
+                features(hostFeatures),
+                spans(recordedSpans),
+                returnChecks(recordedReturnChecks)
             {
             }
 
-            // rewrite is what Magnum planned for the instruction, the block's index'th, or
-            // null; marks, how its store marks the pages it writes. flagsLiveAfter is, for a
-            // call, whether the flags a return comes back with may be read.
-            Outcome translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, guest::Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const MarkPlan& marks, bool flagsLiveAfter)
+            /// Emits the translation of one instruction.
+            ///
+            /// @param instruction The decoded instruction.
+            /// @param operands Its decoded operands, all of them.
+            /// @param address Its guest address.
+            /// @param index Its index in the block.
+            /// @param rewrite What Magnum planned for it, or null.
+            /// @param marks How its store marks the pages it writes.
+            /// @param flagsLiveAfter For a call, whether the flags a return comes back with may
+            ///        be read.
+            /// @return Whether the block goes on after it.
+            Outcome Translate(const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand* operands, guest::Address address, std::uint32_t index, const StackForwarding::Action* rewrite, const WritePlan& marks, bool flagsLiveAfter)
             {
-                m_Instruction = &instruction;
-                m_Operands = operands;
-                m_Address = address;
-                m_Next = address + instruction.length;
-                m_Index = index;
-                m_Rewrite = rewrite;
-                m_Marks = marks;
-                m_FlagsLiveAfter = flagsLiveAfter;
+                currentInstruction = &instruction;
+                currentOperands = operands;
+                currentAddress = address;
+                nextAddress = address + instruction.length;
+                currentIndex = index;
+                currentRewrite = rewrite;
+                currentWritePlan = marks;
+                currentFlagsLiveAfter = flagsLiveAfter;
 
                 // Guests run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
@@ -200,90 +261,111 @@ namespace bjit
                 }
                 if (instruction.mnemonic == ZYDIS_MNEMONIC_RDTSC)
                 {
-                    return readTimeStampCounter();
+                    return ReadTimeStampCounter();
                 }
                 if ((instruction.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) != 0 || instruction.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 switch (instruction.meta.category)
                 {
                 case ZYDIS_CATEGORY_COND_BR:
-                    return conditionalBranch();
+                    return ConditionalBranch();
                 case ZYDIS_CATEGORY_UNCOND_BR:
-                    return jump();
+                    return Jump();
                 case ZYDIS_CATEGORY_CALL:
-                    return call();
+                    return Call();
                 case ZYDIS_CATEGORY_RET:
-                    return ret();
+                    return Ret();
                 case ZYDIS_CATEGORY_INTERRUPT:
                 case ZYDIS_CATEGORY_SYSCALL:
                 case ZYDIS_CATEGORY_SYSTEM:
-                    return unsupported();
+                    return Unsupported();
                 default:
                     break;
                 }
                 switch (instruction.mnemonic)
                 {
                 case ZYDIS_MNEMONIC_PUSH:
-                    return push();
+                    return Push();
                 case ZYDIS_MNEMONIC_POP:
-                    return pop();
+                    return Pop();
                 case ZYDIS_MNEMONIC_PUSHFD:
-                    return pushFlags();
+                    return PushFlags();
                 case ZYDIS_MNEMONIC_POPFD:
-                    return popFlags();
+                    return PopFlags();
                 case ZYDIS_MNEMONIC_PUSHAD:
-                    return pushAll();
+                    return PushAll();
                 case ZYDIS_MNEMONIC_POPAD:
-                    return popAll();
+                    return PopAll();
                 case ZYDIS_MNEMONIC_LEAVE:
-                    return leave();
+                    return Leave();
                 case ZYDIS_MNEMONIC_ENTER:
                 case ZYDIS_MNEMONIC_PUSHF:
                 case ZYDIS_MNEMONIC_POPF:
                 case ZYDIS_MNEMONIC_PUSHA:
                 case ZYDIS_MNEMONIC_POPA:
-                    return unsupported();
+                    return Unsupported();
                 default:
-                    return rewritten();
+                    return Rewritten();
                 }
             }
 
-            std::uint32_t stashedStores() const noexcept
+            /// @return How many stores the translation copied into stash registers.
+            std::uint32_t GetStashedStores() const noexcept
             {
-                return m_StashedStores;
+                return stashedStores;
             }
 
-            std::uint32_t rebuiltLoads() const noexcept
+            /// @return How many loads the translation rebuilt from stash registers.
+            std::uint32_t GetRebuiltLoads() const noexcept
             {
-                return m_RebuiltLoads;
+                return rebuiltLoads;
             }
 
-            // For translation rules: see TranslationEmitter.
-
-            x86::Assembler& assembler() noexcept
+            /// @return What the translation is emitted with, for translation rules: see
+            ///         TranslationEmitter.
+            x86::Assembler& GetAssembler() noexcept
             {
-                return m_Assembler;
+                return assembler;
             }
 
-            const HostFeatures& features() const noexcept
+            /// @return The host's features, for translation rules.
+            const HostFeatures& GetFeatures() const noexcept
             {
-                return m_Features;
+                return features;
             }
 
-            bool based() const noexcept
+            /// @return Whether the guest's memory is based, for translation rules.
+            bool IsBased() const noexcept
             {
-                return m_Based;
+                return based;
             }
 
-            // Translates count instructions of block from index with rule. Ends the block
-            // where the rule did, or where the last instruction does and the rule did not.
-            // The rule's x86-64 translation of count instructions of block from index; none,
-            // having emitted nothing, where it has none.
-            std::optional<Outcome> ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
+            /// Translates instructions of the block with a translation rule.
+            ///
+            /// Ends the block where the rule did, or where the last instruction does and the
+            /// rule did not, stopping there as at an unsupported instruction.
+            ///
+            /// @param rule The rule that took the instructions.
+            /// @param context What the rule sees of the block.
+            /// @param block The block's instructions.
+            /// @param index The index of the first instruction the rule took.
+            /// @param count How many instructions it took.
+            /// @return Whether the block goes on after them; none, having emitted nothing,
+            ///         where the rule has no translation for them.
+            std::optional<Outcome> ApplyRule(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count);
 
-            std::optional<x86::Mem> memoryOf(const ZydisDecodedOperand& operand)
+            /// A guest memory operand as the host reaches it, in its size.
+            ///
+            /// It may emit code that computes the address into R13D first, so it is asked for
+            /// right before the access.
+            ///
+            /// @param operand A memory operand of the instruction.
+            /// @return The host's memory operand; none where @p operand is not a memory access,
+            ///         goes through a segment other than DS, SS and ES, or uses registers other
+            ///         than the guest's 32-bit general ones.
+            std::optional<x86::Mem> GetMemory(const ZydisDecodedOperand& operand)
             {
                 if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
                 {
@@ -296,29 +378,29 @@ namespace bjit
                 }
                 const ZydisRegister base = operand.mem.base;
                 const ZydisRegister index = operand.mem.index;
-                if ((base != ZYDIS_REGISTER_NONE && !isGPR32(base)) || (index != ZYDIS_REGISTER_NONE && !isGPR32(index)))
+                if ((base != ZYDIS_REGISTER_NONE && !IsGPR32(base)) || (index != ZYDIS_REGISTER_NONE && !IsGPR32(index)))
                 {
                     return std::nullopt;
                 }
                 const auto displacement = static_cast<std::int32_t>(operand.mem.disp.value);
                 const auto shift = static_cast<std::uint32_t>(std::countr_zero(static_cast<std::uint32_t>(std::max<std::uint8_t>(operand.mem.scale, 1))));
                 x86::Mem memory;
-                if (m_Based)
+                if (based)
                 {
-                    const bool shortDisplacement = displacement > -s_ShortDisplacement && displacement < s_ShortDisplacement;
+                    const bool shortDisplacement = displacement > -ShortDisplacement && displacement < ShortDisplacement;
                     if (index == ZYDIS_REGISTER_NONE && base == ZYDIS_REGISTER_ESP)
                     {
                         memory = x86::ptr(x86::r9, displacement);
                     }
                     else if (index == ZYDIS_REGISTER_NONE && base != ZYDIS_REGISTER_NONE && shortDisplacement)
                     {
-                        memory = x86::ptr(x86::r12, hostGPR32(base).r64(), 0, displacement);
+                        memory = x86::ptr(x86::r12, GetHostGPR32(base).r64(), 0, displacement);
                     }
                     else if (index == ZYDIS_REGISTER_NONE && base == ZYDIS_REGISTER_NONE && displacement >= 0)
                     {
                         memory = x86::ptr(x86::r12, displacement);
                     }
-                    else if (!addressInto(operand))
+                    else if (!AddressInto(operand))
                     {
                         return std::nullopt;
                     }
@@ -329,13 +411,13 @@ namespace bjit
                 }
                 else if (base != ZYDIS_REGISTER_NONE && index != ZYDIS_REGISTER_NONE)
                 {
-                    memory = x86::ptr(hostGPR32(base), hostGPR32(index), shift, displacement);
+                    memory = x86::ptr(GetHostGPR32(base), GetHostGPR32(index), shift, displacement);
                 }
                 else if (base != ZYDIS_REGISTER_NONE)
                 {
-                    memory = x86::ptr(hostGPR32(base), displacement);
+                    memory = x86::ptr(GetHostGPR32(base), displacement);
                 }
-                else if (!addressInto(operand))
+                else if (!AddressInto(operand))
                 {
                     return std::nullopt;
                 }
@@ -347,7 +429,13 @@ namespace bjit
                 return memory;
             }
 
-            bool markWritten(const ZydisDecodedOperand& operand)
+            /// Marks the pages a store through a guest memory operand wrote, after the store.
+            /// Stores through ESP need none.
+            ///
+            /// @param operand The memory operand stored through.
+            /// @return Whether it could, false where @p operand is not a memory access or its
+            ///         address cannot be encoded.
+            bool MarkWritten(const ZydisDecodedOperand& operand)
             {
                 if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
                 {
@@ -358,173 +446,210 @@ namespace bjit
                     return true;
                 }
                 const auto size = static_cast<std::int32_t>(operand.size / 8);
-                return span(CodePart::WriteMarks, [&]
+                return Span(CodePart::WriteMarks, [&]
                 {
-                    if (!preparePage(encoderMemory(operand, operand.mem.disp.value), size))
+                    if (!PreparePage(GetEncoderMemory(operand, operand.mem.disp.value), size))
                     {
                         return false;
                     }
-                    markPages(size);
+                    MarkPages(size);
                     return true;
                 });
             }
 
-            x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment)
+            /// Adds data for a rule's code to read, placed after the block's code by Finish.
+            ///
+            /// @param bytes The data, copied.
+            /// @param alignment Its alignment, at least 1.
+            /// @return A memory operand that reads it.
+            x86::Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment)
             {
-                const Label label = m_Assembler.new_label();
-                m_Constants.push_back({ label, { bytes.begin(), bytes.end() }, std::max<std::uint32_t>(alignment, 1) });
+                const Label label = assembler.new_label();
+                constants.push_back({ label, { bytes.begin(), bytes.end() }, std::max<std::uint32_t>(alignment, 1) });
                 return x86::ptr(label);
             }
 
-            // Returns as RET release does.
-            void returnFrom(std::uint16_t release)
+            /// Returns as RET does: pops the return address into R14D, and returns as the host
+            /// does.
+            ///
+            /// @param release How many bytes of arguments to release after the return address.
+            void ReturnFrom(std::uint16_t release)
             {
-                m_Assembler.mov(x86::r14d, stackSlot(0));
-                moveStack(4 + release);
-                m_Assembler.ret();
+                assembler.mov(x86::r14d, GetStackSlot(0));
+                MoveStack(4 + release);
+                assembler.ret();
             }
 
-            // Leaves the block for the dispatcher, which goes on at address.
-            void exitTo(guest::Address address)
+            /// Leaves the block for the dispatcher.
+            ///
+            /// @param address The guest address the dispatcher goes on at.
+            void ExitTo(guest::Address address)
             {
-                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), address);
-                m_Assembler.jmp(imm(m_ExitStub));
+                assembler.mov(GetContextField(offsetof(execute::ThreadContext, EIP)), address);
+                assembler.jmp(imm(exitStub));
             }
 
-            // Goes on to the block at address: through the dispatcher until it links the jump
-            // to that block. See BlockLinker.
-            void linkableExit(guest::Address address)
+            /// Goes on to another block: through the dispatcher until it links the jump to that
+            /// block. See BlockLinker.
+            ///
+            /// @param address The guest address of the block to go on to.
+            void LinkableExit(guest::Address address)
             {
-                alignLinkable();
-                Label jump = m_Assembler.new_label();
-                m_Assembler.bind(jump);
+                AlignLinkable();
+                Label jump = assembler.new_label();
+                assembler.bind(jump);
                 // JMP rel32 to the code right after it, until linked.
-                m_Assembler.embed_uint8(0xE9);
-                m_Assembler.embed_uint32(0);
-                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), address);
-                m_Assembler.lea(x86::r14, x86::ptr(jump));
-                m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
-                m_Assembler.jmp(imm(m_ExitStub));
+                assembler.embed_uint8(0xE9);
+                assembler.embed_uint32(0);
+                assembler.mov(GetContextField(offsetof(execute::ThreadContext, EIP)), address);
+                assembler.lea(x86::r14, x86::ptr(jump));
+                assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
+                assembler.jmp(imm(exitStub));
             }
 
-            void stop(guest::StopReason reason, guest::Address address)
+            /// Stops the guest's thread: leaves for the dispatcher with a reason to stop.
+            ///
+            /// @param reason Why it stops.
+            /// @param address The guest address it stops at.
+            void Stop(guest::StopReason reason, guest::Address address)
             {
-                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, Stop)), static_cast<std::uint32_t>(reason));
-                exitTo(address);
+                assembler.mov(GetContextField(offsetof(execute::ThreadContext, Stop)), static_cast<std::uint32_t>(reason));
+                ExitTo(address);
             }
 
-            // Emits the code the block runs only on its uncommon paths, after all the rest, so
-            // that the common ones fall through.
-            void finish()
+            /// Ends the block's code: emits the code the block runs only on its uncommon
+            /// paths, after all the rest, so that the common ones fall through, and then the
+            /// rules' constants.
+            void Finish()
             {
-                for (const ColdPath& cold : m_Cold)
+                for (const ColdPath& cold : coldPaths)
                 {
-                    m_Assembler.bind(cold.Entry);
+                    assembler.bind(cold.Entry);
                     switch (cold.Kind)
                     {
                     case ColdKind::UnlinkedCall:
                         // The return frame the call pushed is dropped with the others.
-                        m_Assembler.mov(contextField(offsetof(execute::ThreadContext, EIP)), cold.Target);
-                        m_Assembler.lea(x86::r14, x86::ptr(cold.Site));
-                        m_Assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
-                        m_Assembler.jmp(imm(m_ExitStub));
+                        assembler.mov(GetContextField(offsetof(execute::ThreadContext, EIP)), cold.Target);
+                        assembler.lea(x86::r14, x86::ptr(cold.Site));
+                        assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, ExitLink))), x86::r14);
+                        assembler.jmp(imm(exitStub));
                         break;
                     case ColdKind::ReturnMissKeepingFlags:
-                        m_Assembler.mov(x86::rcx, x86::r13);
-                        indirectExit();
+                        assembler.mov(x86::rcx, x86::r13);
+                        IndirectExit();
                         break;
                     case ColdKind::ReturnMiss:
-                        indirectExit();
+                        IndirectExit();
                         break;
                     }
                 }
-                m_Cold.clear();
+                coldPaths.clear();
                 // The rules' data, after all the code.
-                for (const Constant& constant : m_Constants)
+                for (const Constant& constant : constants)
                 {
-                    m_Assembler.align(AlignMode::kData, constant.Alignment);
-                    m_Assembler.bind(constant.At);
-                    m_Assembler.embed(constant.Bytes.data(), constant.Bytes.size());
+                    assembler.align(AlignMode::kData, constant.Alignment);
+                    assembler.bind(constant.At);
+                    assembler.embed(constant.Bytes.data(), constant.Bytes.size());
                 }
-                m_Constants.clear();
+                constants.clear();
             }
 
         private:
+            /// What an uncommon path does.
             enum class ColdKind : std::uint8_t
             {
-                // A direct call not linked yet: leaves for the dispatcher, which links it.
+                /// A direct call not linked yet: leaves for the dispatcher, which links it.
                 UnlinkedCall,
-                // A return to another address than the one after the call: looks it up.
+                /// A return to another address than the one after the call: looks it up.
                 ReturnMiss,
-                // The same, with RCX saved in R13 to restore first.
+                /// The same, with RCX saved in R13 to restore first.
                 ReturnMissKeepingFlags,
             };
 
+            /// An uncommon path, emitted by Finish.
             struct ColdPath
             {
-                Label Entry;
-                ColdKind Kind;
-                guest::Address Target = 0;
-                Label Site;
+                Label Entry;               ///< Where the common path jumps to it.
+                ColdKind Kind;             ///< What it does.
+                guest::Address Target = 0; ///< An unlinked call's guest target.
+                Label Site;                ///< An unlinked call's CALL, which the dispatcher links.
             };
 
-            Label cold(ColdKind kind, guest::Address target = 0, Label site = {})
+            /// Adds an uncommon path.
+            ///
+            /// @param kind What it does.
+            /// @param target An unlinked call's guest target.
+            /// @param site An unlinked call's CALL.
+            /// @return Where to jump to it.
+            Label Cold(ColdKind kind, guest::Address target = 0, Label site = {})
             {
-                Label label = m_Assembler.new_label();
-                m_Cold.push_back({ label, kind, target, site });
+                Label label = assembler.new_label();
+                coldPaths.push_back({ label, kind, target, site });
                 return label;
             }
 
-            // Pads so that the displacement of a linkable jump emitted next, after its opcode,
-            // is aligned, so that one store replaces it.
-            void alignLinkable()
+            /// Pads so that the displacement of a linkable jump emitted next, after its opcode,
+            /// is aligned, so that one store replaces it.
+            void AlignLinkable()
             {
-                while ((m_Assembler.offset() + 1) % 4 != 0)
+                while ((assembler.offset() + 1) % 4 != 0)
                 {
-                    m_Assembler.embed_uint8(0x90);
+                    assembler.embed_uint8(0x90);
                 }
             }
 
-            // The dispatcher keeps the counter at the Xbox CPU's rate, and goes on past it.
-            Outcome readTimeStampCounter()
+            /// Translates RDTSC: asks the dispatcher, which keeps the counter at the Xbox CPU's
+            /// rate, and goes on past it.
+            ///
+            /// @return EndBlock.
+            Outcome ReadTimeStampCounter()
             {
-                m_Assembler.mov(contextField(offsetof(execute::ThreadContext, Service)), static_cast<std::uint32_t>(execute::ServiceRequest::ReadTimeStampCounter));
-                exitTo(m_Next);
+                assembler.mov(GetContextField(offsetof(execute::ThreadContext, Service)), static_cast<std::uint32_t>(execute::ServiceRequest::ReadTimeStampCounter));
+                ExitTo(nextAddress);
                 return Outcome::EndBlock;
             }
 
-            Outcome unsupported()
+            /// Stops at the instruction, which is not translated.
+            ///
+            /// @return EndBlock.
+            Outcome Unsupported()
             {
-                stop(guest::StopReason::UnsupportedInstruction, m_Address);
+                Stop(guest::StopReason::UnsupportedInstruction, currentAddress);
                 return Outcome::EndBlock;
             }
 
         public:
-            // Goes on to the guest address in R14D: to the indirect entry the table has for it,
-            // which checks that it is the target's, or to the table's miss code, which leaves
-            // for the dispatcher. See BlockLinker.
-            void indirectExit()
+            /// Goes on to the guest address in R14D: to the indirect entry the table has for it,
+            /// which checks that it is the target's, or to the table's miss code, which leaves
+            /// for the dispatcher. See BlockLinker.
+            void IndirectExit()
             {
                 const SpanScope scope(*this, CodePart::IndirectLookup);
-                m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
-                m_Assembler.movzx(x86::r13d, x86::r14w);
+                assembler.mov(x86::r11, x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
+                assembler.movzx(x86::r13d, x86::r14w);
                 static_assert(BlockLinker::IndirectIndexBits == 16);
-                m_Assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
+                assembler.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
             }
 
         private:
-            bool emit(ZydisEncoderRequest& encoderRequest)
+            /// Encodes and emits an instruction, with the guest's stack pointer renamed to R9.
+            ///
+            /// Memory operands use 32-bit addressing, but for those Rebase made 64-bit.
+            ///
+            /// @param encoderRequest The instruction, changed in place.
+            /// @return Whether Zydis could encode it.
+            bool Emit(ZydisEncoderRequest& encoderRequest)
             {
                 std::array<std::uint8_t, ZYDIS_MAX_INSTRUCTION_LENGTH> bytes;
                 ZyanUSize length = bytes.size();
-                renameStackPointer(encoderRequest);
-                // 32-bit addressing, but for operands rebase made 64-bit.
+                RenameStackPointer(encoderRequest);
+                // 32-bit addressing, but for operands Rebase made 64-bit.
                 for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                 {
                     const ZydisEncoderOperand& operand = encoderRequest.operands[i];
                     if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY)
                     {
-                        const bool wide = isGPR64(operand.mem.base) || isGPR64(operand.mem.index);
+                        const bool wide = IsGPR64(operand.mem.base) || IsGPR64(operand.mem.index);
                         encoderRequest.address_size_hint = wide ? ZYDIS_ADDRESS_SIZE_HINT_64 : ZYDIS_ADDRESS_SIZE_HINT_32;
                     }
                 }
@@ -532,24 +657,28 @@ namespace bjit
                 {
                     return false;
                 }
-                m_Assembler.embed(bytes.data(), length);
+                assembler.embed(bytes.data(), length);
                 return true;
             }
 
-            // The original instruction as an encoder request for 64-bit mode, with its memory
-            // operand made addressable there. Fails for segments other than the flat ones and FS.
-            bool originalRequest(ZydisEncoderRequest& out)
+            /// The original instruction as an encoder request for 64-bit mode, with its memory
+            /// operand made addressable there.
+            ///
+            /// @param out Gets the request.
+            /// @return Whether it could; false for segments other than the flat ones and FS,
+            ///         or an implicit operand through FS.
+            bool OriginalRequest(ZydisEncoderRequest& out)
             {
-                if (!ZYAN_SUCCESS(ZydisEncoderDecodedInstructionToEncoderRequest(m_Instruction, m_Operands, m_Instruction->operand_count_visible, &out)))
+                if (!ZYAN_SUCCESS(ZydisEncoderDecodedInstructionToEncoderRequest(currentInstruction, currentOperands, currentInstruction->operand_count_visible, &out)))
                 {
                     return false;
                 }
                 out.machine_mode = ZYDIS_MACHINE_MODE_LONG_64;
-                out.prefixes &= ~s_SegmentPrefixes;
+                out.prefixes &= ~SegmentPrefixes;
 
-                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                for (std::uint8_t i = 0; i < currentInstruction->operand_count; i++)
                 {
-                    const ZydisDecodedOperand& operand = m_Operands[i];
+                    const ZydisDecodedOperand& operand = currentOperands[i];
                     if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
                     {
                         continue;
@@ -558,7 +687,7 @@ namespace bjit
                     {
                         return false;
                     }
-                    if (operand.mem.segment == ZYDIS_REGISTER_FS && !relocateFS(out.operands[i]))
+                    if (operand.mem.segment == ZYDIS_REGISTER_FS && !RelocateFS(out.operands[i]))
                     {
                         return false;
                     }
@@ -566,40 +695,50 @@ namespace bjit
                 return true;
             }
 
-            // The guest's FS is the thread's KPCR. The host's FS belongs to the host, so an
-            // FS-relative operand becomes an absolute one: R13D = KPCR + offset.
-            bool relocateFS(ZydisEncoderOperand& memory)
+            /// Makes an FS-relative operand an absolute one: R13D = KPCR + offset.
+            ///
+            /// The guest's FS is the thread's KPCR. The host's FS belongs to the host.
+            ///
+            /// @param memory The operand, changed in place to address through R13D.
+            /// @return Whether the LEA could be encoded.
+            bool RelocateFS(ZydisEncoderOperand& memory)
+
             {
-                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), memory });
+                ZydisEncoderRequest lea = Request(ZYDIS_MNEMONIC_LEA, { RegisterOperand(Address), memory });
                 lea.operands[1].mem.size = 4;
-                if (!emit(lea))
+                if (!Emit(lea))
                 {
                     return false;
                 }
                 // LEA keeps the guest's flags intact.
-                m_Assembler.mov(x86::r14d, contextField(offsetof(execute::ThreadContext, KPCR)));
-                m_Assembler.lea(x86::r13d, x86::ptr(x86::r13d, x86::r14d));
-                memory.mem.base = s_Address;
+                assembler.mov(x86::r14d, GetContextField(offsetof(execute::ThreadContext, KPCR)));
+                assembler.lea(x86::r13d, x86::ptr(x86::r13d, x86::r14d));
+                memory.mem.base = Address;
                 memory.mem.index = ZYDIS_REGISTER_NONE;
                 memory.mem.scale = 0;
                 memory.mem.displacement = 0;
                 return true;
             }
 
-            // With based addressing, makes operand, if it is a memory access, one that reaches
-            // the guest's memory: the guest's base plus its 32-bit address. The
-            // address is computed into R13D where it may wrap around 4 GB, and LEA's operand,
-            // which accesses nothing, keeps 32 bits. Emits what that needs, so it comes right
-            // before the instruction, where the registers it uses have their values.
-            // decoded is the instruction's operand it was made from.
-            bool rebase(ZydisEncoderOperand& operand, const ZydisDecodedOperand& decoded)
+            /// With based addressing, makes an operand, if it is a memory access, one that
+            /// reaches the guest's memory: the guest's base plus its 32-bit address.
+            ///
+            /// The address is computed into R13D where it may wrap around 4 GB, and LEA's
+            /// operand, which accesses nothing, keeps 32 bits. Emits what that needs, so it
+            /// comes right before the instruction, where the registers it uses have their
+            /// values.
+            ///
+            /// @param operand The encoder operand, changed in place.
+            /// @param decoded The instruction's operand it was made from.
+            /// @return Whether the LEA it needed could be encoded.
+            bool Rebase(ZydisEncoderOperand& operand, const ZydisDecodedOperand& decoded)
             {
-                if (!m_Based || operand.type != ZYDIS_OPERAND_TYPE_MEMORY || decoded.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                if (!based || operand.type != ZYDIS_OPERAND_TYPE_MEMORY || decoded.mem.type != ZYDIS_MEMOP_TYPE_MEM)
                 {
                     return true;
                 }
                 auto& memory = operand.mem;
-                const bool shortDisplacement = memory.displacement > -s_ShortDisplacement && memory.displacement < s_ShortDisplacement;
+                const bool shortDisplacement = memory.displacement > -ShortDisplacement && memory.displacement < ShortDisplacement;
                 if (memory.index == ZYDIS_REGISTER_NONE)
                 {
                     // R9 already is ESP plus the base, and stack addresses never wrap.
@@ -611,35 +750,39 @@ namespace bjit
                     // The guest's registers are zero-extended.
                     if (memory.base != ZYDIS_REGISTER_NONE && shortDisplacement)
                     {
-                        memory.index = widened(memory.base);
+                        memory.index = Widened(memory.base);
                         memory.scale = 1;
-                        memory.base = s_Base;
+                        memory.base = Base;
                         return true;
                     }
                     if (memory.base == ZYDIS_REGISTER_NONE && memory.displacement >= 0 && memory.displacement <= INT32_MAX)
                     {
-                        memory.base = s_Base;
+                        memory.base = Base;
                         return true;
                     }
                 }
-                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), operand });
+                ZydisEncoderRequest lea = Request(ZYDIS_MNEMONIC_LEA, { RegisterOperand(Address), operand });
                 lea.operands[1].mem.size = 4;
-                if (!emit(lea))
+                if (!Emit(lea))
                 {
                     return false;
                 }
-                memory.base = s_Base;
-                memory.index = widened(s_Address);
+                memory.base = Base;
+                memory.index = Widened(Address);
                 memory.scale = 1;
                 memory.displacement = 0;
                 return true;
             }
 
-            bool rebaseAll(ZydisEncoderRequest& out)
+            /// Rebases each operand of a request made from the instruction.
+            ///
+            /// @param out The request, changed in place.
+            /// @return Whether every operand could be rebased.
+            bool RebaseAll(ZydisEncoderRequest& out)
             {
                 for (std::uint8_t i = 0; i < out.operand_count; i++)
                 {
-                    if (!rebase(out.operands[i], m_Operands[i]))
+                    if (!Rebase(out.operands[i], currentOperands[i]))
                     {
                         return false;
                     }
@@ -647,448 +790,540 @@ namespace bjit
                 return true;
             }
 
-            // The stack pointer as translated code addresses the guest's stack with it: ESP,
-            // zero-extended, or with based addressing, ESP plus the base. Stack addresses
-            // never wrap around 4 GB.
-            static x86::Gp stackPointer()
+            /// The stack pointer as translated code addresses the guest's stack with it: ESP,
+            /// zero-extended, or with based addressing, ESP plus the base. Stack addresses
+            /// never wrap around 4 GB.
+            ///
+            /// @return R9.
+            static x86::Gp GetStackPointer()
             {
                 return x86::r9;
             }
 
-            x86::Mem stackSlot(std::int32_t displacement) const
+            /// @param displacement The slot's offset from ESP.
+            /// @return The 4-byte stack slot at ESP plus @p displacement.
+            x86::Mem GetStackSlot(std::int32_t displacement) const
             {
-                return x86::dword_ptr(stackPointer(), displacement);
+                return x86::dword_ptr(GetStackPointer(), displacement);
             }
 
-            // Moves ESP; LEA keeps the guest's flags intact.
-            void moveStack(std::int32_t delta)
+            /// Moves ESP; LEA keeps the guest's flags intact.
+            ///
+            /// @param delta How many bytes to add to it.
+            void MoveStack(std::int32_t delta)
             {
-                m_Assembler.lea(m_Based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, delta));
+                assembler.lea(based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, delta));
             }
 
-            // Sets ESP to the guest address in value.
-            void setStack(x86::Gp value)
+            /// Sets ESP to a guest address.
+            ///
+            /// @param value The 32-bit register that holds it.
+            void SetStack(x86::Gp value)
             {
-                if (m_Based)
+                if (based)
                 {
-                    m_Assembler.lea(x86::r9, x86::ptr(x86::r12, value.r64()));
+                    assembler.lea(x86::r9, x86::ptr(x86::r12, value.r64()));
                 }
                 else
                 {
-                    m_Assembler.mov(x86::r9d, value);
+                    assembler.mov(x86::r9d, value);
                 }
             }
 
-            // Loads the instruction's first operand into the scratch register.
-            bool loadFirstOperand(ZydisRegister destination)
+            /// Loads the instruction's first operand, 32 bits, into a register.
+            ///
+            /// @param destination The register, in practice Scratch.
+            /// @return Whether it could: false for registers other than the guest's 32-bit
+            ///         general ones, or memory the encoder cannot reach.
+            bool LoadFirstOperand(ZydisRegister destination)
             {
-                const ZydisDecodedOperand& operand = m_Operands[0];
+                const ZydisDecodedOperand& operand = currentOperands[0];
                 if (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
-                    ZydisEncoderRequest mov = request(ZYDIS_MNEMONIC_MOV, { registerOperand(destination), immediateOperand(static_cast<std::int32_t>(operand.imm.value.s)) });
-                    return emit(mov);
+                    ZydisEncoderRequest mov = Request(ZYDIS_MNEMONIC_MOV, { RegisterOperand(destination), ImmediateOperand(static_cast<std::int32_t>(operand.imm.value.s)) });
+                    return Emit(mov);
                 }
                 if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
                 {
-                    if (!isGPR32(operand.reg.value))
+                    if (!IsGPR32(operand.reg.value))
                     {
                         return false;
                     }
-                    ZydisEncoderRequest mov = request(ZYDIS_MNEMONIC_MOV, { registerOperand(destination), registerOperand(operand.reg.value) });
-                    return emit(mov);
+                    ZydisEncoderRequest mov = Request(ZYDIS_MNEMONIC_MOV, { RegisterOperand(destination), RegisterOperand(operand.reg.value) });
+                    return Emit(mov);
                 }
                 ZydisEncoderRequest original;
-                if (!originalRequest(original))
+                if (!OriginalRequest(original))
                 {
                     return false;
                 }
-                ZydisEncoderRequest mov = request(ZYDIS_MNEMONIC_MOV, { registerOperand(destination), original.operands[0] });
-                return rebase(mov.operands[1], operand) && emit(mov);
+                ZydisEncoderRequest mov = Request(ZYDIS_MNEMONIC_MOV, { RegisterOperand(destination), original.operands[0] });
+                return Rebase(mov.operands[1], operand) && Emit(mov);
             }
 
-            Outcome pushValue(x86::Gp value)
+            /// Pushes a 32-bit register onto the guest's stack.
+            ///
+            /// @param value The register.
+            /// @return Continue.
+            Outcome PushValue(x86::Gp value)
             {
-                moveStack(-4);
-                m_Assembler.mov(stackSlot(0), value);
+                MoveStack(-4);
+                assembler.mov(GetStackSlot(0), value);
                 return Outcome::Continue;
             }
 
-            Outcome push()
+            /// Translates a 32-bit PUSH.
+            ///
+            /// @return Whether the block goes on; it stops at other widths and at operands it
+            ///         cannot load.
+            Outcome Push()
             {
-                if (m_Instruction->operand_width != 32)
+                if (currentInstruction->operand_width != 32)
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 // A register other than ESP, or an immediate, is stored as it is; anything else
                 // is evaluated before ESP changes.
-                const ZydisDecodedOperand& operand = m_Operands[0];
-                if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && isGPR32(operand.reg.value) && operand.reg.value != ZYDIS_REGISTER_ESP)
+                const ZydisDecodedOperand& operand = currentOperands[0];
+                if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && IsGPR32(operand.reg.value) && operand.reg.value != ZYDIS_REGISTER_ESP)
                 {
-                    return pushValue(hostGPR32(operand.reg.value));
+                    return PushValue(GetHostGPR32(operand.reg.value));
                 }
                 if (operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
-                    moveStack(-4);
-                    m_Assembler.mov(stackSlot(0), static_cast<std::int32_t>(operand.imm.value.s));
+                    MoveStack(-4);
+                    assembler.mov(GetStackSlot(0), static_cast<std::int32_t>(operand.imm.value.s));
                     return Outcome::Continue;
                 }
-                if (!loadFirstOperand(s_Scratch))
+                if (!LoadFirstOperand(Scratch))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                return pushValue(x86::r14d);
+                return PushValue(x86::r14d);
             }
 
-            Outcome pop()
+            /// Translates a 32-bit POP, to a register or to memory, whose store marks its pages.
+            ///
+            /// @return Whether the block goes on; it stops at other widths and at operands it
+            ///         cannot encode.
+            Outcome Pop()
             {
-                if (m_Instruction->operand_width != 32)
+                if (currentInstruction->operand_width != 32)
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                const ZydisDecodedOperand& operand = m_Operands[0];
+                const ZydisDecodedOperand& operand = currentOperands[0];
                 if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
                 {
-                    if (!isGPR32(operand.reg.value))
+                    if (!IsGPR32(operand.reg.value))
                     {
-                        return unsupported();
+                        return Unsupported();
                     }
                     if (operand.reg.value == ZYDIS_REGISTER_ESP)
                     {
-                        m_Assembler.mov(x86::r14d, stackSlot(0));
-                        setStack(x86::r14d);
+                        assembler.mov(x86::r14d, GetStackSlot(0));
+                        SetStack(x86::r14d);
                     }
                     else
                     {
-                        m_Assembler.mov(hostGPR32(operand.reg.value), stackSlot(0));
-                        moveStack(4);
+                        assembler.mov(GetHostGPR32(operand.reg.value), GetStackSlot(0));
+                        MoveStack(4);
                     }
                     return Outcome::Continue;
                 }
                 // A memory destination is addressed with the incremented ESP.
                 ZydisEncoderRequest original;
-                if (!originalRequest(original))
+                if (!OriginalRequest(original))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                m_Assembler.mov(x86::r14d, stackSlot(0));
-                moveStack(4);
+                assembler.mov(x86::r14d, GetStackSlot(0));
+                MoveStack(4);
                 const bool marked = operand.mem.base != ZYDIS_REGISTER_ESP;
-                if (marked && !preparePage(original.operands[0], 4))
+                if (marked && !PreparePage(original.operands[0], 4))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                ZydisEncoderRequest store = request(ZYDIS_MNEMONIC_MOV, { original.operands[0], registerOperand(s_Scratch) });
-                if (!rebase(store.operands[0], operand) || !emit(store))
+                ZydisEncoderRequest store = Request(ZYDIS_MNEMONIC_MOV, { original.operands[0], RegisterOperand(Scratch) });
+                if (!Rebase(store.operands[0], operand) || !Emit(store))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 if (marked)
                 {
-                    markPages(4);
+                    MarkPages(4);
                 }
                 return Outcome::Continue;
             }
 
-            Outcome pushFlags()
+            /// Translates PUSHFD, through the host's stack.
+            ///
+            /// @return Continue.
+            Outcome PushFlags()
             {
-                m_Assembler.pushfq();
-                m_Assembler.pop(x86::r14);
-                return pushValue(x86::r14d);
+                assembler.pushfq();
+                assembler.pop(x86::r14);
+                return PushValue(x86::r14d);
             }
 
-            Outcome popFlags()
+            /// Translates POPFD, through the host's stack.
+            ///
+            /// @return Continue.
+            Outcome PopFlags()
             {
-                m_Assembler.mov(x86::r14d, stackSlot(0));
-                moveStack(4);
-                m_Assembler.push(x86::r14);
-                m_Assembler.popfq();
+                assembler.mov(x86::r14d, GetStackSlot(0));
+                MoveStack(4);
+                assembler.push(x86::r14);
+                assembler.popfq();
                 return Outcome::Continue;
             }
 
-            // EAX, ECX, EDX, EBX, the original ESP, EBP, ESI, EDI, from the top down.
-            Outcome pushAll()
+            /// Translates PUSHAD: EAX, ECX, EDX, EBX, the original ESP, EBP, ESI, EDI, from the
+            /// top down.
+            ///
+            /// @return Continue.
+            Outcome PushAll()
             {
-                moveStack(-32);
+                MoveStack(-32);
                 for (std::uint32_t i = 0; i < 8; i++)
                 {
-                    const x86::Mem slot = stackSlot(std::int32_t(28 - i * 4));
+                    const x86::Mem slot = GetStackSlot(std::int32_t(28 - i * 4));
                     if (i == 4)
                     {
-                        m_Assembler.lea(x86::r14d, x86::ptr(stackPointer(), 32));
-                        m_Assembler.mov(slot, x86::r14d);
+                        assembler.lea(x86::r14d, x86::ptr(GetStackPointer(), 32));
+                        assembler.mov(slot, x86::r14d);
                     }
                     else
                     {
-                        m_Assembler.mov(slot, x86::gpd(i));
+                        assembler.mov(slot, x86::gpd(i));
                     }
                 }
                 return Outcome::Continue;
             }
 
-            Outcome popAll()
+            /// Translates POPAD, which skips the saved ESP.
+            ///
+            /// @return Continue.
+            Outcome PopAll()
             {
                 for (std::uint32_t i = 0; i < 8; i++)
                 {
                     if (i != 4)
                     {
-                        m_Assembler.mov(x86::gpd(i), stackSlot(std::int32_t(28 - i * 4)));
+                        assembler.mov(x86::gpd(i), GetStackSlot(std::int32_t(28 - i * 4)));
                     }
                 }
-                moveStack(32);
+                MoveStack(32);
                 return Outcome::Continue;
             }
 
-            Outcome leave()
+            /// Translates LEAVE.
+            ///
+            /// @return Continue.
+            Outcome Leave()
             {
-                setStack(x86::ebp);
-                m_Assembler.mov(x86::ebp, stackSlot(0));
-                moveStack(4);
+                SetStack(x86::ebp);
+                assembler.mov(x86::ebp, GetStackSlot(0));
+                MoveStack(4);
                 return Outcome::Continue;
             }
 
-            std::optional<guest::Address> branchTarget() const
+            /// @return The guest target of a relative branch; none where the instruction's
+            ///         first operand is not an immediate.
+            std::optional<guest::Address> GetBranchTarget() const
             {
                 ZyanU64 target = 0;
-                if (m_Operands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(m_Instruction, &m_Operands[0], m_Address, &target)))
+                if (currentOperands[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(currentInstruction, &currentOperands[0], currentAddress, &target)))
                 {
                     return std::nullopt;
                 }
                 return static_cast<guest::Address>(target);
             }
 
-            Outcome conditionalBranch()
+            /// Translates a conditional branch, JECXZ or LOOP: linkable exits to the next
+            /// instruction and to the target.
+            ///
+            /// @return EndBlock; it also stops at JCXZ, a 16-bit LOOP, or a target it cannot
+            ///         compute.
+            Outcome ConditionalBranch()
             {
-                const std::optional<guest::Address> target = branchTarget();
+                const std::optional<guest::Address> target = GetBranchTarget();
                 if (!target)
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                Label taken = m_Assembler.new_label();
-                switch (m_Instruction->mnemonic)
+                Label taken = assembler.new_label();
+                switch (currentInstruction->mnemonic)
                 {
                 case ZYDIS_MNEMONIC_JECXZ:
-                    m_Assembler.jecxz(x86::ecx, taken);
+                    assembler.jecxz(x86::ecx, taken);
                     break;
                 case ZYDIS_MNEMONIC_LOOP:
                 case ZYDIS_MNEMONIC_LOOPE:
                 case ZYDIS_MNEMONIC_LOOPNE: {
-                    if (m_Instruction->address_width != 32)
+                    if (currentInstruction->address_width != 32)
                     {
-                        return unsupported();
+                        return Unsupported();
                     }
                     // LOOP leaves the flags alone, so the count goes through LEA and JECXZ.
-                    Label done = m_Assembler.new_label();
-                    m_Assembler.lea(x86::ecx, x86::ptr(x86::ecx, -1));
-                    m_Assembler.jecxz(x86::ecx, done);
-                    if (m_Instruction->mnemonic == ZYDIS_MNEMONIC_LOOPE)
+                    Label done = assembler.new_label();
+                    assembler.lea(x86::ecx, x86::ptr(x86::ecx, -1));
+                    assembler.jecxz(x86::ecx, done);
+                    if (currentInstruction->mnemonic == ZYDIS_MNEMONIC_LOOPE)
                     {
-                        m_Assembler.jz(taken);
+                        assembler.jz(taken);
                     }
-                    else if (m_Instruction->mnemonic == ZYDIS_MNEMONIC_LOOPNE)
+                    else if (currentInstruction->mnemonic == ZYDIS_MNEMONIC_LOOPNE)
                     {
-                        m_Assembler.jnz(taken);
+                        assembler.jnz(taken);
                     }
                     else
                     {
-                        m_Assembler.jmp(taken);
+                        assembler.jmp(taken);
                     }
-                    m_Assembler.bind(done);
+                    assembler.bind(done);
                     break;
                 }
                 default:
-                    if (m_Instruction->mnemonic == ZYDIS_MNEMONIC_JCXZ)
+                    if (currentInstruction->mnemonic == ZYDIS_MNEMONIC_JCXZ)
                     {
-                        return unsupported();
+                        return Unsupported();
                     }
                     // Jcc encodes its condition in the low opcode bits, as AsmJit numbers them.
-                    m_Assembler.j(static_cast<x86::CondCode>(m_Instruction->opcode & 0x0F), taken);
+                    assembler.j(static_cast<x86::CondCode>(currentInstruction->opcode & 0x0F), taken);
                     break;
                 }
-                linkableExit(m_Next);
-                m_Assembler.bind(taken);
-                linkableExit(*target);
+                LinkableExit(nextAddress);
+                assembler.bind(taken);
+                LinkableExit(*target);
                 return Outcome::EndBlock;
             }
 
-            Outcome jump()
+            /// Translates JMP: a linkable exit to a direct target, or an indirect exit.
+            ///
+            /// @return EndBlock.
+            Outcome Jump()
             {
-                if (const std::optional<guest::Address> target = branchTarget())
+                if (const std::optional<guest::Address> target = GetBranchTarget())
                 {
-                    linkableExit(*target);
+                    LinkableExit(*target);
                     return Outcome::EndBlock;
                 }
-                if (!loadFirstOperand(s_Scratch))
+                if (!LoadFirstOperand(Scratch))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                indirectExit();
+                IndirectExit();
                 return Outcome::EndBlock;
             }
 
-            // A host call too, so that the guest's return is a host return, which the
-            // processor predicts. The block goes on after it, where the return lands: see
-            // returnCheck. A direct call is linkable, as a jump is, though its unlinked path
-            // is cold; an indirect one calls what the table has for its target.
-            Outcome call()
+            /// Translates CALL as a host call too, so that the guest's return is a host
+            /// return, which the processor predicts.
+            ///
+            /// The block goes on after it, where the return lands: see EmitReturnCheck. A
+            /// direct call is linkable, as a jump is, though its unlinked path is cold; an
+            /// indirect one calls what the table has for its target.
+            ///
+            /// @return Continue, or EndBlock where its target cannot be loaded.
+            Outcome Call()
             {
-                const std::optional<guest::Address> target = branchTarget();
+                const std::optional<guest::Address> target = GetBranchTarget();
                 // An indirect target is evaluated before the return address is pushed.
-                if (!target && !loadFirstOperand(s_Scratch))
+                if (!target && !LoadFirstOperand(Scratch))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                moveStack(-4);
-                m_Assembler.mov(stackSlot(0), m_Next);
-                callPushed(target, m_Next, m_FlagsLiveAfter);
+                MoveStack(-4);
+                assembler.mov(GetStackSlot(0), nextAddress);
+                CallPushed(target, nextAddress, currentFlagsLiveAfter);
                 return Outcome::Continue;
             }
 
         public:
-            // The rest of a call, once its return address is pushed: to target, or to the
-            // guest address in R14D where there is none. Its return goes on at next, where
-            // flagsLiveAfter says whether the flags may be read.
-            void callPushed(std::optional<guest::Address> target, guest::Address next, bool flagsLiveAfter)
+            /// Emits the rest of a call, once its return address is pushed.
+            ///
+            /// A call to the next instruction, which pops its own address rather than
+            /// returning, only pushes it.
+            ///
+            /// @param target The call's guest target; none for the guest address in R14D.
+            /// @param next Where its return goes on.
+            /// @param flagsLiveAfter Whether the flags may be read there.
+            void CallPushed(std::optional<guest::Address> target, guest::Address next, bool flagsLiveAfter)
             {
-                m_Next = next;
-                m_FlagsLiveAfter = flagsLiveAfter;
+                nextAddress = next;
+                currentFlagsLiveAfter = flagsLiveAfter;
                 // A call to the next instruction, which pops its own address rather than
                 // returning, only pushes it.
-                if (target == m_Next)
+                if (target == nextAddress)
                 {
                     return;
                 }
                 if (target)
                 {
-                    alignLinkable();
-                    Label site = m_Assembler.new_label();
-                    m_Assembler.bind(site);
+                    AlignLinkable();
+                    Label site = assembler.new_label();
+                    assembler.bind(site);
                     // CALL rel32, to the unlinked path until linked.
-                    m_Assembler.call(cold(ColdKind::UnlinkedCall, *target, site));
+                    assembler.call(Cold(ColdKind::UnlinkedCall, *target, site));
                 }
                 else
                 {
                     const SpanScope scope(*this, CodePart::IndirectLookup);
-                    m_Assembler.mov(x86::r11, x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
-                    m_Assembler.movzx(x86::r13d, x86::r14w);
+                    assembler.mov(x86::r11, x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectTable))));
+                    assembler.movzx(x86::r13d, x86::r14w);
                     static_assert(BlockLinker::IndirectIndexBits == 16);
-                    m_Assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
+                    assembler.call(x86::qword_ptr(x86::r11, x86::r13, 3));
                 }
-                returnCheck();
+                EmitReturnCheck();
             }
 
-            // Goes on at taken where condition holds, at notTaken otherwise, as a Jcc does.
-            void branchOn(x86::CondCode condition, guest::Address taken, guest::Address notTaken)
+            /// Branches as a Jcc does, through linkable exits.
+            ///
+            /// @param condition The condition.
+            /// @param taken Where to go on where it holds.
+            /// @param notTaken Where to go on otherwise.
+            void BranchOn(x86::CondCode condition, guest::Address taken, guest::Address notTaken)
             {
-                Label holds = m_Assembler.new_label();
-                m_Assembler.j(condition, holds);
-                linkableExit(notTaken);
-                m_Assembler.bind(holds);
-                linkableExit(taken);
+                Label holds = assembler.new_label();
+                assembler.j(condition, holds);
+                LinkableExit(notTaken);
+                assembler.bind(holds);
+                LinkableExit(taken);
             }
 
-            // Goes on at zero where ECX is zero, else as branchOn, or at taken without a
-            // condition. JECXZ reaches only a short way, so it jumps over a jump.
-            void branchOnCount(guest::Address zero, std::optional<x86::CondCode> condition, guest::Address taken, guest::Address notTaken)
+            /// Branches on ECX, as JECXZ and LOOP do. JECXZ reaches only a short way, so it
+            /// jumps over a jump.
+            ///
+            /// @param zero Where to go on where ECX is zero.
+            /// @param condition Otherwise, the condition to branch on as BranchOn does; none
+            ///        to go on at @p taken.
+            /// @param taken Where to go on where @p condition holds, or has none.
+            /// @param notTaken Where to go on where it does not.
+            void BranchOnCount(guest::Address zero, std::optional<x86::CondCode> condition, guest::Address taken, guest::Address notTaken)
             {
-                Label isZero = m_Assembler.new_label();
-                Label notZero = m_Assembler.new_label();
-                m_Assembler.jecxz(x86::ecx, isZero);
-                m_Assembler.jmp(notZero);
-                m_Assembler.bind(isZero);
-                linkableExit(zero);
-                m_Assembler.bind(notZero);
+                Label isZero = assembler.new_label();
+                Label notZero = assembler.new_label();
+                assembler.jecxz(x86::ecx, isZero);
+                assembler.jmp(notZero);
+                assembler.bind(isZero);
+                LinkableExit(zero);
+                assembler.bind(notZero);
                 if (condition)
                 {
-                    branchOn(*condition, taken, notTaken);
+                    BranchOn(*condition, taken, notTaken);
                 }
                 else
                 {
-                    linkableExit(taken);
+                    LinkableExit(taken);
                 }
             }
 
-            // Write marks for a store of size bytes at the guest address LEA computes from
-            // address: its pages before it, and their marks after it.
-            void preparePagesOf(x86::Mem address, std::int32_t size)
+            /// Write marks for a store at the guest address LEA computes from a memory
+            /// operand: its pages, before it. MarkPagesOf marks them after it.
+            ///
+            /// @param address The store's memory operand.
+            /// @param size How many bytes it stores.
+            void PreparePagesOf(x86::Mem address, std::int32_t size)
             {
                 address.set_size(4);
-                m_Assembler.lea(marks::Page, address);
-                toPages(size);
+                assembler.lea(marks::Page, address);
+                ToPages(size);
             }
 
-            void markPagesOf(std::int32_t size)
+            /// Marks the pages PreparePagesOf computed, after the store.
+            ///
+            /// @param size How many bytes it stored.
+            void MarkPagesOf(std::int32_t size)
             {
-                markPages(size);
+                MarkPages(size);
             }
 
-            void prepareRangeOf(const x86::Gp& start)
+            /// Write marks for a repeated string instruction: where its base starts, before
+            /// it. MarkRangeOf marks the range after it.
+            ///
+            /// @param start The register its base starts in.
+            void PrepareRangeOf(const x86::Gp& start)
             {
-                m_Assembler.mov(marks::Page, start.r32());
+                assembler.mov(marks::Page, start.r32());
             }
 
-            void markRangeOf(const x86::Gp& end, std::int32_t size)
+            /// Marks the pages a repeated string instruction wrote, after it: see MarkRange.
+            ///
+            /// @param end The register its base ended in.
+            /// @param size The size of its elements, in bytes.
+            void MarkRangeOf(const x86::Gp& end, std::int32_t size)
+
             {
-                markRange(end.r32(), size);
+                MarkRange(end.r32(), size);
             }
 
         private:
-            // Where a call returns, with the guest address the return came back to in R14D:
-            // on in the block where it is the one after the call, else to what the table has
-            // for it. Where the flags may be read after the call, the check leaves them as
-            // they are, borrowing RCX, at the cost of a taken branch.
-            void returnCheck()
+            /// Emits the check where a call returns, with the guest address the return came
+            /// back to in R14D: on in the block where it is the one after the call, else to
+            /// what the table has for it.
+            ///
+            /// Where the flags may be read after the call, the check leaves them as they are,
+            /// borrowing RCX, at the cost of a taken branch. The checked value is aligned and
+            /// recorded in the ReturnCheck list, with the value that retires the check.
+            void EmitReturnCheck()
             {
                 const SpanScope scope(*this, CodePart::ReturnCheck);
                 // The checked value's offset in its instruction, after REX, opcode and ModRM.
                 constexpr std::size_t ValueOffset = 3;
                 const auto pad = [&]
                 {
-                    while ((m_Assembler.offset() + ValueOffset) % 4 != 0)
+                    while ((assembler.offset() + ValueOffset) % 4 != 0)
                     {
-                        m_Assembler.embed_uint8(0x90);
+                        assembler.embed_uint8(0x90);
                     }
                 };
                 const auto record = [&](std::uint32_t retired)
                 {
-                    m_ReturnChecks.push_back({ static_cast<std::uint32_t>(m_Assembler.offset() + ValueOffset - IndirectEntrySize), retired });
+                    returnChecks.push_back({ static_cast<std::uint32_t>(assembler.offset() + ValueOffset - IndirectEntrySize), retired });
                 };
                 // No guest code lies at the address a retired check accepts.
                 constexpr std::uint32_t Nowhere = 0xFFFFFFFF;
-                if (m_FlagsLiveAfter)
+                if (currentFlagsLiveAfter)
                 {
-                    m_Assembler.mov(x86::r13, x86::rcx);
+                    assembler.mov(x86::r13, x86::rcx);
                     pad();
                     record(0u - Nowhere);
-                    // LEA ECX, [R14 + disp32]: ECX is zero where R14D is m_Next.
+                    // LEA ECX, [R14 + disp32]: ECX is zero where R14D is nextAddress.
                     static constexpr std::uint8_t Lea[] = { 0x41, 0x8D, 0x8E };
-                    m_Assembler.embed(Lea, sizeof(Lea));
-                    m_Assembler.embed_uint32(0u - m_Next);
-                    Label hit = m_Assembler.new_label();
-                    m_Assembler.short_().jecxz(x86::ecx, hit);
-                    m_Assembler.jmp(cold(ColdKind::ReturnMissKeepingFlags));
-                    m_Assembler.bind(hit);
-                    m_Assembler.mov(x86::rcx, x86::r13);
+                    assembler.embed(Lea, sizeof(Lea));
+                    assembler.embed_uint32(0u - nextAddress);
+                    Label hit = assembler.new_label();
+                    assembler.short_().jecxz(x86::ecx, hit);
+                    assembler.jmp(Cold(ColdKind::ReturnMissKeepingFlags));
+                    assembler.bind(hit);
+                    assembler.mov(x86::rcx, x86::r13);
                     return;
                 }
                 pad();
                 record(Nowhere);
                 // CMP R14D, imm32.
                 static constexpr std::uint8_t Cmp[] = { 0x41, 0x81, 0xFE };
-                m_Assembler.embed(Cmp, sizeof(Cmp));
-                m_Assembler.embed_uint32(m_Next);
-                m_Assembler.jne(cold(ColdKind::ReturnMiss));
+                assembler.embed(Cmp, sizeof(Cmp));
+                assembler.embed_uint32(nextAddress);
+                assembler.jne(Cold(ColdKind::ReturnMiss));
             }
 
-            // Returns as the host does, to the return check of the call that made the return
-            // frame, or to the sentinel, with the return address in R14D.
-            Outcome ret()
+            /// Translates RET: returns as the host does, to the return check of the call that
+            /// made the return frame, or to the sentinel, with the return address in R14D.
+            ///
+            /// @return EndBlock.
+            Outcome Ret()
             {
-                returnFrom(m_Instruction->operand_count_visible > 0 ? static_cast<std::uint16_t>(m_Operands[0].imm.value.u) : std::uint16_t{ 0 });
+                ReturnFrom(currentInstruction->operand_count_visible > 0 ? static_cast<std::uint16_t>(currentOperands[0].imm.value.u) : std::uint16_t{ 0 });
                 return Outcome::EndBlock;
             }
 
-            // A guest memory operand for the encoder, with displacement.
-            static ZydisEncoderOperand encoderMemory(const ZydisDecodedOperand& operand, std::int64_t displacement)
+            /// A guest memory operand for the encoder, 4 bytes in size.
+            ///
+            /// @param operand The decoded memory operand, whose base, index and scale it takes.
+            /// @param displacement Its displacement.
+            /// @return The encoder operand.
+            static ZydisEncoderOperand GetEncoderMemory(const ZydisDecodedOperand& operand, std::int64_t displacement)
             {
                 ZydisEncoderOperand memory{};
                 memory.type = ZYDIS_OPERAND_TYPE_MEMORY;
@@ -1100,189 +1335,211 @@ namespace bjit
                 return memory;
             }
 
-            // R13D = the guest's 32-bit address of operand, wrapping as the guest's does.
-            bool addressInto(const ZydisDecodedOperand& operand)
+            /// R13D = the guest's 32-bit address of a memory operand, wrapping as the guest's
+            /// does.
+            ///
+            /// @param operand The decoded memory operand.
+            /// @return Whether the LEA could be encoded.
+            bool AddressInto(const ZydisDecodedOperand& operand)
             {
-                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(s_Address), encoderMemory(operand, operand.mem.disp.value) });
-                return emit(lea);
+                ZydisEncoderRequest lea = Request(ZYDIS_MNEMONIC_LEA, { RegisterOperand(Address), GetEncoderMemory(operand, operand.mem.disp.value) });
+                return Emit(lea);
             }
 
-            // The instruction with what Magnum planned for it.
-            Outcome rewritten()
+            /// Translates any other instruction, re-encoded, with what Magnum planned for it.
+            ///
+            /// @return Whether the block goes on.
+            Outcome Rewritten()
             {
-                if (m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Rebuild && rebuildLoad())
+                if (currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Rebuild && RebuildLoad())
                 {
                     return Outcome::Continue;
                 }
-                const Outcome outcome = reencode();
-                if (outcome == Outcome::Continue && m_Rewrite && m_Rewrite->Kind == StackForwarding::Rewrite::Stash)
+                const Outcome outcome = Reencode();
+                if (outcome == Outcome::Continue && currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Stash)
                 {
-                    stashStore();
+                    StashStore();
                 }
                 return outcome;
             }
 
-            static x86::Vec stashRegister(std::int32_t stash)
+            /// @param stash A stash's index.
+            /// @return The XMM register that holds it.
+            static x86::Vec StashRegister(std::int32_t stash)
             {
                 return x86::xmm(static_cast<std::uint32_t>(StackForwarding::FirstStash + stash));
             }
 
-            static x86::Vec guestXMM(ZydisRegister reg)
+            /// @param reg One of the guest's XMM registers.
+            /// @return The host's XMM register that holds it: the same one.
+            static x86::Vec GetGuestXMM(ZydisRegister reg)
             {
                 return x86::xmm(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_XMM0));
             }
 
-            // Copies the value the store just wrote into its stash register. Moves between
-            // registers leave the guest's flags alone.
-            void stashStore()
+            /// Copies the value the store just wrote into its stash register. Moves between
+            /// registers leave the guest's flags alone.
+            void StashStore()
             {
-                const x86::Vec stash = stashRegister(m_Rewrite->Stash);
-                const ZydisDecodedOperand& source = m_Operands[1];
+                const x86::Vec stash = StashRegister(currentRewrite->Stash);
+                const ZydisDecodedOperand& source = currentOperands[1];
                 if (source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
-                    m_Assembler.mov(x86::r14d, static_cast<std::uint32_t>(source.imm.value.u));
-                    m_Assembler.movd(stash, x86::r14d);
+                    assembler.mov(x86::r14d, static_cast<std::uint32_t>(source.imm.value.u));
+                    assembler.movd(stash, x86::r14d);
                 }
-                else if (isGPR32(source.reg.value))
+                else if (IsGPR32(source.reg.value))
                 {
-                    m_Assembler.movd(stash, hostGPR32(source.reg.value));
+                    assembler.movd(stash, GetHostGPR32(source.reg.value));
                 }
                 else
                 {
-                    m_Assembler.movaps(stash, guestXMM(source.reg.value));
+                    assembler.movaps(stash, GetGuestXMM(source.reg.value));
                 }
-                m_StashedBy[m_Rewrite->Stash] = m_Index;
-                m_Stashed[m_Rewrite->Stash] = true;
-                m_StashedStores++;
+                stashedBy[currentRewrite->Stash] = currentIndex;
+                stashed[currentRewrite->Stash] = true;
+                stashedStores++;
             }
 
-            // Builds the 16-byte load from the stash registers and 4-byte loads of the other
-            // lanes, which the host forwards from any store: lanes 0 and 1 are interleaved
-            // into the destination, lanes 2 and 3 into XMM10, which then fills its high
-            // half. Fails, before emitting anything, unless this translation stashed every
-            // lane the plan takes from a stash register.
-            bool rebuildLoad()
+            /// Builds the 16-byte load from the stash registers and 4-byte loads of the other
+            /// lanes, which the host forwards from any store: lanes 0 and 1 are interleaved
+            /// into the destination, lanes 2 and 3 into XMM10, which then fills its high half.
+            ///
+            /// @return Whether it did; false, before emitting anything, unless this
+            ///         translation stashed every lane the plan takes from a stash register.
+            bool RebuildLoad()
             {
                 for (std::uint8_t lane = 0; lane < StackForwarding::LaneCount; lane++)
                 {
-                    const std::int8_t stash = m_Rewrite->Lanes[lane];
-                    if (stash != StackForwarding::FromMemory && (!m_Stashed[stash] || m_StashedBy[stash] != m_Rewrite->StashedBy[lane]))
+                    const std::int8_t stash = currentRewrite->Lanes[lane];
+                    if (stash != StackForwarding::FromMemory && (!stashed[stash] || stashedBy[stash] != currentRewrite->StashedBy[lane]))
                     {
                         return false;
                     }
                 }
-                const x86::Vec destination = guestXMM(m_Operands[0].reg.value);
-                const auto displacement = static_cast<std::int32_t>(m_Operands[1].mem.disp.value);
+                const x86::Vec destination = GetGuestXMM(currentOperands[0].reg.value);
+                const auto displacement = static_cast<std::int32_t>(currentOperands[1].mem.disp.value);
                 // Lane's value: its stash register, or temporary loaded from memory.
                 const auto lane = [&](std::uint8_t index, x86::Vec temporary)
                 {
-                    const std::int8_t stash = m_Rewrite->Lanes[index];
+                    const std::int8_t stash = currentRewrite->Lanes[index];
                     if (stash != StackForwarding::FromMemory)
                     {
-                        return stashRegister(stash);
+                        return StashRegister(stash);
                     }
-                    m_Assembler.movss(temporary, stackSlot(displacement + index * 4));
+                    assembler.movss(temporary, GetStackSlot(displacement + index * 4));
                     return temporary;
                 };
                 const auto first = [&](std::uint8_t index, x86::Vec target)
                 {
-                    const std::int8_t stash = m_Rewrite->Lanes[index];
+                    const std::int8_t stash = currentRewrite->Lanes[index];
                     if (stash != StackForwarding::FromMemory)
                     {
-                        m_Assembler.movaps(target, stashRegister(stash));
+                        assembler.movaps(target, StashRegister(stash));
                     }
                     else
                     {
-                        m_Assembler.movss(target, stackSlot(displacement + index * 4));
+                        assembler.movss(target, GetStackSlot(displacement + index * 4));
                     }
                 };
                 first(0, destination);
-                m_Assembler.unpcklps(destination, lane(1, x86::xmm9));
+                assembler.unpcklps(destination, lane(1, x86::xmm9));
                 first(2, x86::xmm10);
-                m_Assembler.unpcklps(x86::xmm10, lane(3, x86::xmm11));
-                m_Assembler.movlhps(destination, x86::xmm10);
-                m_RebuiltLoads++;
+                assembler.unpcklps(x86::xmm10, lane(3, x86::xmm11));
+                assembler.movlhps(destination, x86::xmm10);
+                rebuiltLoads++;
                 return true;
             }
 
-            Outcome reencode()
+            /// Re-encodes the instruction for the host, rebased where memory is based, and
+            /// marks the pages its store writes as the instruction's WritePlan says.
+            ///
+            /// @return Whether the block goes on; it stops at what cannot be encoded.
+            Outcome Reencode()
             {
                 ZydisEncoderRequest encoderRequest;
-                if (!originalRequest(encoderRequest))
+                if (!OriginalRequest(encoderRequest))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                const Writes written = writes();
-                const bool own = m_Marks.Mark == MarkPlan::Kind::Own || written.Operand < 0;
-                if (own && !span(CodePart::WriteMarks, [&]
+                const Writes written = GetWrites();
+                const bool own = currentWritePlan.Mark == WritePlan::Kind::Own || written.Operand < 0;
+                if (own && !Span(CodePart::WriteMarks, [&]
                 {
-                    return prepareMarks(written, encoderRequest);
+                    return PrepareMarks(written, encoderRequest);
                 }))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 Outcome outcome = Outcome::Continue;
-                if (m_Based)
+                if (based)
                 {
-                    outcome = reencodeBased(encoderRequest);
+                    outcome = ReencodeBased(encoderRequest);
                 }
                 else
                 {
                     std::optional<x86::Gp> borrowed;
-                    if (!borrowAddress(encoderRequest, borrowed) || !emit(encoderRequest))
+                    if (!BorrowAddress(encoderRequest, borrowed) || !Emit(encoderRequest))
                     {
-                        outcome = unsupported();
+                        outcome = Unsupported();
                     }
                     else if (borrowed)
                     {
-                        m_Assembler.mov(*borrowed, x86::r14);
+                        assembler.mov(*borrowed, x86::r14);
                     }
                 }
                 if (outcome == Outcome::Continue && own)
                 {
                     const SpanScope scope(*this, CodePart::WriteMarks);
-                    finishMarks(written);
+                    FinishMarks(written);
                 }
-                else if (outcome == Outcome::Continue && m_Marks.Mark == MarkPlan::Kind::Span && !span(CodePart::WriteMarks, [&]
+                else if (outcome == Outcome::Continue && currentWritePlan.Mark == WritePlan::Kind::Span && !Span(CodePart::WriteMarks, [&]
                 {
-                    return markSpan(written);
+                    return MarkSpan(written);
                 }))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 return outcome;
             }
 
-            // What the instruction writes of guest memory, other than its stack: a memory
-            // operand, by its index, or the base register of an implicit one such as a
-            // string instruction's; repeated, the range from where the base started, by
-            // elements of Size bytes.
+            /// What the instruction writes of guest memory, other than its stack.
+            ///
+            /// A memory operand, by its index, or the base register of an implicit one such as
+            /// a string instruction's; repeated, the range from where the base started, by
+            /// elements of Size bytes.
             struct Writes
             {
+                /// The written visible memory operand's index, or -1.
                 std::int32_t Operand = -1;
+                /// The base register of the written implicit or repeated memory operand.
                 ZydisRegister Implicit = ZYDIS_REGISTER_NONE;
+                /// Whether a REP prefix repeats the write.
                 bool Repeated = false;
+                /// The size of the write, or of each repeated element, in bytes.
                 std::int32_t Size = 0;
 
-                bool any() const noexcept
+                /// @return Whether the instruction writes guest memory at all.
+                bool Any() const noexcept
                 {
                     return Operand >= 0 || Implicit != ZYDIS_REGISTER_NONE;
                 }
             };
 
-            Writes writes() const
+            /// @return What the instruction writes of guest memory, other than its stack.
+            Writes GetWrites() const
             {
                 Writes found;
-                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                for (std::uint8_t i = 0; i < currentInstruction->operand_count; i++)
                 {
-                    const ZydisDecodedOperand& operand = m_Operands[i];
+                    const ZydisDecodedOperand& operand = currentOperands[i];
                     if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM || (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) == 0 || operand.mem.base == ZYDIS_REGISTER_ESP)
                     {
                         continue;
                     }
-                    found.Repeated = (m_Instruction->attributes & ZYDIS_ATTRIB_HAS_REP) != 0 && isGPR32(operand.mem.base);
+                    found.Repeated = (currentInstruction->attributes & ZYDIS_ATTRIB_HAS_REP) != 0 && IsGPR32(operand.mem.base);
                     found.Size = operand.size / 8;
-                    if (i < m_Instruction->operand_count_visible && !found.Repeated)
+                    if (i < currentInstruction->operand_count_visible && !found.Repeated)
                     {
                         found.Operand = i;
                     }
@@ -1294,162 +1551,190 @@ namespace bjit
                 return found;
             }
 
-            // Before the instruction, whose writes to its registers would change it: the pages
-            // of its store's first and last bytes into marks::Page and marks::Last, or for a
-            // repeated one, where its base starts. See amd64/WriteMarks.hpp.
-            bool prepareMarks(const Writes& written, const ZydisEncoderRequest& encoderRequest)
+            /// Before the instruction, whose writes to its registers would change it: the pages
+            /// of its store's first and last bytes into marks::Page and marks::Last, or for a
+            /// repeated one, where its base starts. See amd64::marks.
+            ///
+            /// @param written What the instruction writes.
+            /// @param encoderRequest The instruction, before it is rebased.
+            /// @return Whether it could: false for an implicit base other than the guest's
+            ///         32-bit general registers, or an address that cannot be encoded.
+            bool PrepareMarks(const Writes& written, const ZydisEncoderRequest& encoderRequest)
             {
                 if (written.Operand >= 0)
                 {
-                    return preparePage(encoderRequest.operands[written.Operand], written.Size);
+                    return PreparePage(encoderRequest.operands[written.Operand], written.Size);
                 }
                 if (written.Implicit != ZYDIS_REGISTER_NONE)
                 {
-                    if (!isGPR32(written.Implicit))
+                    if (!IsGPR32(written.Implicit))
                     {
                         return false;
                     }
-                    m_Assembler.mov(marks::Page, hostGPR32(written.Implicit));
+                    assembler.mov(marks::Page, GetHostGPR32(written.Implicit));
                     if (!written.Repeated)
                     {
-                        toPages(written.Size);
+                        ToPages(written.Size);
                     }
                 }
                 return true;
             }
 
-            void finishMarks(const Writes& written)
+            /// After the instruction, marks the pages PrepareMarks prepared.
+            ///
+            /// @param written What the instruction writes.
+            void FinishMarks(const Writes& written)
             {
                 if (written.Repeated)
                 {
-                    markRange(hostGPR32(written.Implicit), written.Size);
+                    MarkRange(GetHostGPR32(written.Implicit), written.Size);
                 }
-                else if (written.any())
+                else if (written.Any())
                 {
-                    markPages(written.Size);
+                    MarkPages(written.Size);
                 }
             }
 
-            // After the last of the stores that share their marks, those of the span MarkPlan
-            // gathered, through the registers they all used.
-            bool markSpan(const Writes& written)
+            /// After the last of the stores that share their marks, marks the pages of the span
+            /// WritePlan gathered, through the registers they all used.
+            ///
+            /// @param written What the instruction writes: a visible memory operand.
+            /// @return Whether the address could be encoded.
+            bool MarkSpan(const Writes& written)
             {
-                const ZydisDecodedOperand& store = m_Operands[written.Operand];
+                const ZydisDecodedOperand& store = currentOperands[written.Operand];
                 ZydisEncoderOperand memory{};
                 memory.type = ZYDIS_OPERAND_TYPE_MEMORY;
                 memory.mem.base = store.mem.base;
                 memory.mem.index = store.mem.index;
                 memory.mem.scale = store.mem.index == ZYDIS_REGISTER_NONE ? 0 : store.mem.scale;
-                memory.mem.displacement = m_Marks.First;
-                if (!preparePage(memory, m_Marks.Size))
+                memory.mem.displacement = currentWritePlan.First;
+                if (!PreparePage(memory, currentWritePlan.Size))
                 {
                     return false;
                 }
-                markPages(m_Marks.Size);
+                MarkPages(currentWritePlan.Size);
                 return true;
             }
 
-            // marks::Page and marks::Last = the pages of the first and last bytes of a store
-            // of size bytes to memory, a guest memory operand.
-            bool preparePage(const ZydisEncoderOperand& memory, std::int32_t size)
+            /// marks::Page and marks::Last = the pages of the first and last bytes of a store.
+            ///
+            /// @param memory The store's guest memory operand.
+            /// @param size How many bytes it stores.
+            /// @return Whether the LEA could be encoded.
+            bool PreparePage(const ZydisEncoderOperand& memory, std::int32_t size)
             {
-                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(ZYDIS_REGISTER_R11D), memory });
+                ZydisEncoderRequest lea = Request(ZYDIS_MNEMONIC_LEA, { RegisterOperand(ZYDIS_REGISTER_R11D), memory });
                 lea.operands[1].mem.size = 4;
-                if (!emit(lea))
+                if (!Emit(lea))
                 {
                     return false;
                 }
-                toPages(size);
+                ToPages(size);
                 return true;
             }
 
-            // From the address of a store of size bytes in marks::Page, the pages of its first
-            // and last bytes; a byte store has no last. SHR changes the flags, which stay on
-            // the host's stack meanwhile.
-            void toPages(std::int32_t size)
+            /// From the address of a store in marks::Page, the pages of its first and last
+            /// bytes; a byte store has no last. Without BMI2, SHR changes the flags, which stay
+            /// on the host's stack meanwhile.
+            ///
+            /// @param size How many bytes it stores.
+            void ToPages(std::int32_t size)
             {
                 const bool last = size > 1;
                 if (last)
                 {
-                    m_Assembler.lea(marks::Last, x86::ptr(marks::Page, size - 1));
+                    assembler.lea(marks::Last, x86::ptr(marks::Page, size - 1));
                 }
-                if (m_Features.BMI2)
+                if (features.BMI2)
                 {
-                    m_Assembler.shrx(marks::Page, marks::Page, marks::Count);
+                    assembler.shrx(marks::Page, marks::Page, marks::Count);
                     if (last)
                     {
-                        m_Assembler.shrx(marks::Last, marks::Last, marks::Count);
+                        assembler.shrx(marks::Last, marks::Last, marks::Count);
                     }
                     return;
                 }
-                m_Assembler.pushfq();
-                m_Assembler.shr(marks::Page, guest::WriteMarks::PageShift);
+                assembler.pushfq();
+                assembler.shr(marks::Page, guest::WriteMarks::PageShift);
                 if (last)
                 {
-                    m_Assembler.shr(marks::Last, guest::WriteMarks::PageShift);
+                    assembler.shr(marks::Last, guest::WriteMarks::PageShift);
                 }
-                m_Assembler.popfq();
+                assembler.popfq();
             }
 
-            // After the store: the same page twice, unless it crossed into the next.
-            void markPages(std::int32_t size)
+            /// Marks the pages ToPages computed, after the store: the same page twice, unless
+            /// it crossed into the next.
+            ///
+            /// @param size How many bytes it stored.
+            void MarkPages(std::int32_t size)
             {
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
+                assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
                 if (size > 1)
                 {
-                    m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), guest::WriteMarks::Written);
+                    assembler.mov(x86::byte_ptr(marks::Map, marks::Last.r64()), guest::WriteMarks::Written);
                 }
             }
 
-            // Marks the pages a repeated string instruction wrote, its base having started
-            // at marks::Page and ended at end: [start, end) forwards, and backwards the
-            // elements from end's next to start's. Byte marks, so that nothing past them is
-            // marked. The loop is the one branch writes take, as long as the copy or fill
-            // itself.
-            void markRange(x86::Gp end, std::int32_t size)
+            /// Marks the pages a repeated string instruction wrote, its base having started at
+            /// marks::Page and ended at @p end: `[start, end)` forwards, and backwards the
+            /// elements from end's next to start's.
+            ///
+            /// Byte marks, so that nothing past them is marked. The loop is the one branch
+            /// writes take, as long as the copy or fill itself.
+            ///
+            /// @param end The register the base ended in.
+            /// @param size The size of the elements, in bytes.
+            void MarkRange(x86::Gp end, std::int32_t size)
             {
-                Label backwards = m_Assembler.new_label();
-                Label ordered = m_Assembler.new_label();
-                Label next = m_Assembler.new_label();
-                m_Assembler.pushfq();
-                m_Assembler.mov(x86::r13d, end);
-                m_Assembler.cmp(marks::Page, x86::r13d);
-                m_Assembler.ja(backwards);
-                m_Assembler.lea(x86::r13d, x86::ptr(x86::r13d, -1));
-                m_Assembler.jmp(ordered);
-                m_Assembler.bind(backwards);
-                m_Assembler.lea(x86::r14d, x86::ptr(x86::r13d, size));
-                m_Assembler.lea(x86::r13d, x86::ptr(marks::Page, size - 1));
-                m_Assembler.mov(marks::Page, x86::r14d);
-                m_Assembler.bind(ordered);
-                m_Assembler.shr(marks::Page, guest::WriteMarks::PageShift);
-                m_Assembler.shr(x86::r13d, guest::WriteMarks::PageShift);
-                m_Assembler.bind(next);
-                m_Assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
-                m_Assembler.inc(marks::Page);
-                m_Assembler.cmp(marks::Page, x86::r13d);
-                m_Assembler.jbe(next);
-                m_Assembler.popfq();
+                Label backwards = assembler.new_label();
+                Label ordered = assembler.new_label();
+                Label next = assembler.new_label();
+                assembler.pushfq();
+                assembler.mov(x86::r13d, end);
+                assembler.cmp(marks::Page, x86::r13d);
+                assembler.ja(backwards);
+                assembler.lea(x86::r13d, x86::ptr(x86::r13d, -1));
+                assembler.jmp(ordered);
+                assembler.bind(backwards);
+                assembler.lea(x86::r14d, x86::ptr(x86::r13d, size));
+                assembler.lea(x86::r13d, x86::ptr(marks::Page, size - 1));
+                assembler.mov(marks::Page, x86::r14d);
+                assembler.bind(ordered);
+                assembler.shr(marks::Page, guest::WriteMarks::PageShift);
+                assembler.shr(x86::r13d, guest::WriteMarks::PageShift);
+                assembler.bind(next);
+                assembler.mov(x86::byte_ptr(marks::Map, marks::Page.r64()), guest::WriteMarks::Written);
+                assembler.inc(marks::Page);
+                assembler.cmp(marks::Page, x86::r13d);
+                assembler.jbe(next);
+                assembler.popfq();
             }
 
-            // With based addressing: memory operands are rebased; an ESP the instruction
-            // writes is computed in R14D and set from there; and the registers that implicit
-            // memory operands such as string instructions' use get the base added for the
-            // instruction, which then uses 64-bit addressing, and taken off again.
-            Outcome reencodeBased(ZydisEncoderRequest& encoderRequest)
+            /// Re-encodes the instruction with based addressing.
+            ///
+            /// Memory operands are rebased; an ESP the instruction writes is computed in R14D
+            /// and set from there; and the registers that implicit memory operands such as
+            /// string instructions' use get the base added for the instruction, which then uses
+            /// 64-bit addressing, and taken off again.
+            ///
+            /// @param encoderRequest The instruction, changed in place.
+            /// @return Whether the block goes on; it stops at what it cannot combine or encode.
+            Outcome ReencodeBased(ZydisEncoderRequest& encoderRequest)
             {
                 bool stackWritten = false;
                 std::array<ZydisRegister, 2> implicitBases{};
                 std::size_t implicitCount = 0;
-                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                for (std::uint8_t i = 0; i < currentInstruction->operand_count; i++)
                 {
-                    const ZydisDecodedOperand& operand = m_Operands[i];
-                    const bool visible = i < m_Instruction->operand_count_visible;
-                    if (writesStackPointer(operand))
+                    const ZydisDecodedOperand& operand = currentOperands[i];
+                    const bool visible = i < currentInstruction->operand_count_visible;
+                    if (WritesStackPointer(operand))
                     {
                         if (!visible || operand.reg.value != ZYDIS_REGISTER_ESP)
                         {
-                            return unsupported();
+                            return Unsupported();
                         }
                         stackWritten = true;
                     }
@@ -1458,15 +1743,15 @@ namespace bjit
                         continue;
                     }
                     const ZydisRegister base = operand.mem.base;
-                    if (!isGPR32(base) || base == ZYDIS_REGISTER_ESP)
+                    if (!IsGPR32(base) || base == ZYDIS_REGISTER_ESP)
                     {
-                        return unsupported();
+                        return Unsupported();
                     }
                     if (std::find(implicitBases.begin(), implicitBases.begin() + implicitCount, base) == implicitBases.begin() + implicitCount)
                     {
                         if (implicitCount == implicitBases.size())
                         {
-                            return unsupported();
+                            return Unsupported();
                         }
                         implicitBases[implicitCount++] = base;
                     }
@@ -1475,73 +1760,77 @@ namespace bjit
                 {
                     if (implicitCount != 0)
                     {
-                        return unsupported();
+                        return Unsupported();
                     }
-                    m_Assembler.mov(x86::r14d, x86::r9d);
+                    assembler.mov(x86::r14d, x86::r9d);
                     for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                     {
                         ZydisEncoderOperand& operand = encoderRequest.operands[i];
                         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && operand.reg.value == ZYDIS_REGISTER_ESP)
                         {
-                            operand.reg.value = s_Scratch;
+                            operand.reg.value = Scratch;
                         }
                     }
                 }
-                if (!rebaseAll(encoderRequest))
+                if (!RebaseAll(encoderRequest))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
-                if (borrowedAddress(encoderRequest) && (stackWritten || implicitCount != 0))
+                if (GetBorrowedAddress(encoderRequest) && (stackWritten || implicitCount != 0))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 std::optional<x86::Gp> borrowed;
-                if (!borrowAddress(encoderRequest, borrowed))
+                if (!BorrowAddress(encoderRequest, borrowed))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 for (std::size_t i = 0; i < implicitCount; i++)
                 {
-                    const x86::Gp reg = hostGPR32(implicitBases[i]).r64();
-                    m_Assembler.lea(reg, x86::ptr(reg, x86::r12));
+                    const x86::Gp reg = GetHostGPR32(implicitBases[i]).r64();
+                    assembler.lea(reg, x86::ptr(reg, x86::r12));
                 }
                 if (implicitCount != 0)
                 {
                     encoderRequest.address_size_hint = ZYDIS_ADDRESS_SIZE_HINT_64;
                 }
-                if (!emit(encoderRequest))
+                if (!Emit(encoderRequest))
                 {
-                    return unsupported();
+                    return Unsupported();
                 }
                 // The base's low half is zero, so the low half is the guest's address.
                 for (std::size_t i = 0; i < implicitCount; i++)
                 {
-                    const x86::Gp reg = hostGPR32(implicitBases[i]);
-                    m_Assembler.mov(reg, reg);
+                    const x86::Gp reg = GetHostGPR32(implicitBases[i]);
+                    assembler.mov(reg, reg);
                 }
                 if (borrowed)
                 {
-                    m_Assembler.mov(*borrowed, x86::r14);
+                    assembler.mov(*borrowed, x86::r14);
                 }
                 if (stackWritten)
                 {
-                    setStack(x86::r14d);
+                    SetStack(x86::r14d);
                 }
                 return Outcome::Continue;
             }
 
-            // The memory operand whose address needs a REX prefix, which AH, CH, DH and BH
-            // cannot be encoded along: one through R9, R12 or R13, or ESP, which becomes R9.
-            ZydisEncoderOperand* borrowedAddress(ZydisEncoderRequest& encoderRequest) const
+            /// The memory operand whose address needs a REX prefix, which AH, CH, DH and BH
+            /// cannot be encoded along: one through R9, R12 or R13, or ESP, which becomes R9.
+            ///
+            /// @param encoderRequest The instruction.
+            /// @return The operand, or null where the instruction uses no high byte register
+            ///         or no such operand.
+            ZydisEncoderOperand* GetBorrowedAddress(ZydisEncoderRequest& encoderRequest) const
             {
-                if (!usesHighByte())
+                if (!UsesHighByte())
                 {
                     return nullptr;
                 }
                 for (std::uint8_t i = 0; i < encoderRequest.operand_count; i++)
                 {
                     ZydisEncoderOperand& operand = encoderRequest.operands[i];
-                    if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && (isExtended(operand.mem.base) || isExtended(operand.mem.index) || operand.mem.base == ZYDIS_REGISTER_ESP))
+                    if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY && (IsExtended(operand.mem.base) || IsExtended(operand.mem.index) || operand.mem.base == ZYDIS_REGISTER_ESP))
                     {
                         return &operand;
                     }
@@ -1549,41 +1838,48 @@ namespace bjit
                 return nullptr;
             }
 
-            // Puts borrowedAddress's address in a guest register the instruction does not
-            // use, kept meanwhile in R14, for the caller to put back after the instruction.
-            bool borrowAddress(ZydisEncoderRequest& encoderRequest, std::optional<x86::Gp>& borrowed)
+            /// Puts the address of GetBorrowedAddress's operand in a guest register the
+            /// instruction does not use, kept meanwhile in R14, for the caller to put back
+            /// after the instruction.
+            ///
+            /// @param encoderRequest The instruction, whose operand is changed in place.
+            /// @param borrowed Gets the borrowed register, where one was needed.
+            /// @return Whether it could, also where none was needed; false where no register is
+            ///         free or the LEA cannot be encoded.
+            bool BorrowAddress(ZydisEncoderRequest& encoderRequest, std::optional<x86::Gp>& borrowed)
             {
-                ZydisEncoderOperand* const operand = borrowedAddress(encoderRequest);
+                ZydisEncoderOperand* const operand = GetBorrowedAddress(encoderRequest);
                 if (!operand)
                 {
                     return true;
                 }
-                const std::optional<ZydisRegister> free = unusedRegister();
+                const std::optional<ZydisRegister> free = GetUnusedRegister();
                 if (!free)
                 {
                     return false;
                 }
-                borrowed = hostGPR32(*free).r64();
-                m_Assembler.mov(x86::r14, *borrowed);
+                borrowed = GetHostGPR32(*free).r64();
+                assembler.mov(x86::r14, *borrowed);
                 // The guest's 32-bit address, zero-extended, or with the base, the host's.
-                ZydisEncoderRequest lea = request(ZYDIS_MNEMONIC_LEA, { registerOperand(m_Based ? widened(*free) : *free), *operand });
-                lea.operands[1].mem.size = m_Based ? 8 : 4;
-                if (!emit(lea))
+                ZydisEncoderRequest lea = Request(ZYDIS_MNEMONIC_LEA, { RegisterOperand(based ? Widened(*free) : *free), *operand });
+                lea.operands[1].mem.size = based ? 8 : 4;
+                if (!Emit(lea))
                 {
                     return false;
                 }
-                operand->mem.base = widened(*free);
+                operand->mem.base = Widened(*free);
                 operand->mem.index = ZYDIS_REGISTER_NONE;
                 operand->mem.scale = 0;
                 operand->mem.displacement = 0;
                 return true;
             }
 
-            bool usesHighByte() const
+            /// @return Whether a register operand of the instruction is AH, CH, DH or BH.
+            bool UsesHighByte() const
             {
-                for (std::uint8_t i = 0; i < m_Instruction->operand_count; i++)
+                for (std::uint8_t i = 0; i < currentInstruction->operand_count; i++)
                 {
-                    if (m_Operands[i].type == ZYDIS_OPERAND_TYPE_REGISTER && isHighByte(m_Operands[i].reg.value))
+                    if (currentOperands[i].type == ZYDIS_OPERAND_TYPE_REGISTER && IsHighByte(currentOperands[i].reg.value))
                     {
                         return true;
                     }
@@ -1591,22 +1887,23 @@ namespace bjit
                 return false;
             }
 
-            // A guest register, other than ESP, that none of the instruction's operands use.
-            std::optional<ZydisRegister> unusedRegister() const
+            /// @return A guest register, other than ESP, that none of the instruction's
+            ///         operands use; none where they use them all.
+            std::optional<ZydisRegister> GetUnusedRegister() const
             {
                 for (const ZydisRegister candidate : { ZYDIS_REGISTER_EBP, ZYDIS_REGISTER_ESI, ZYDIS_REGISTER_EDI, ZYDIS_REGISTER_EDX, ZYDIS_REGISTER_ECX, ZYDIS_REGISTER_EBX, ZYDIS_REGISTER_EAX })
                 {
                     bool used = false;
-                    for (std::uint8_t i = 0; i < m_Instruction->operand_count && !used; i++)
+                    for (std::uint8_t i = 0; i < currentInstruction->operand_count && !used; i++)
                     {
-                        const ZydisDecodedOperand& operand = m_Operands[i];
+                        const ZydisDecodedOperand& operand = currentOperands[i];
                         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
                         {
-                            used = widened(operand.reg.value) == widened(candidate);
+                            used = Widened(operand.reg.value) == Widened(candidate);
                         }
                         else if (operand.type == ZYDIS_OPERAND_TYPE_MEMORY)
                         {
-                            used = widened(operand.mem.base) == widened(candidate) || widened(operand.mem.index) == widened(candidate);
+                            used = Widened(operand.mem.base) == Widened(candidate) || Widened(operand.mem.index) == Widened(candidate);
                         }
                     }
                     if (!used)
@@ -1617,23 +1914,28 @@ namespace bjit
                 return std::nullopt;
             }
 
-            // Records the code emitted while it lives as a span of part.
+            /// Records the code emitted while it lives as a CodeSpan of one part, where the
+            /// builder records spans.
             class SpanScope
             {
             public:
-                SpanScope(BlockBuilder& builder, CodePart part) noexcept :
-                    m_Builder(builder),
-                    m_Start(builder.m_Assembler.offset()),
-                    m_Part(part)
+                /// Starts the span at the code emitted next.
+                ///
+                /// @param owner The builder whose code it records.
+                /// @param codePart What the code is for.
+                SpanScope(BlockBuilder& owner, CodePart codePart) noexcept :
+                    builder(owner),
+                    start(owner.assembler.offset()),
+                    part(codePart)
                 {
                 }
 
                 ~SpanScope()
                 {
-                    const std::size_t end = m_Builder.m_Assembler.offset();
-                    if (m_Builder.m_Spans && end > m_Start)
+                    const std::size_t end = builder.assembler.offset();
+                    if (builder.spans && end > start)
                     {
-                        m_Builder.m_Spans->push_back({ static_cast<std::uint32_t>(m_Start - IndirectEntrySize), static_cast<std::uint32_t>(end - IndirectEntrySize), m_Part });
+                        builder.spans->push_back({ static_cast<std::uint32_t>(start - IndirectEntrySize), static_cast<std::uint32_t>(end - IndirectEntrySize), part });
                     }
                 }
 
@@ -1641,97 +1943,127 @@ namespace bjit
                 SpanScope& operator=(const SpanScope&) = delete;
 
             private:
-                BlockBuilder& m_Builder;
-                std::size_t m_Start;
-                CodePart m_Part;
+                BlockBuilder& builder; ///< The builder whose code it records.
+                std::size_t start;     ///< The assembler's offset where it started.
+                CodePart part;         ///< What the code is for.
             };
 
+            /// Emits code as a span of one part.
+            ///
+            /// @tparam Emit A callable that emits the code and returns whether it could.
+            /// @param part What the code is for.
+            /// @param emit Emits it.
+            /// @return What @p emit returns.
             template <typename Emit>
-            bool span(CodePart part, const Emit& emit)
+            bool Span(CodePart part, const Emit& emit)
             {
                 const SpanScope scope(*this, part);
                 return emit();
             }
 
-            x86::Assembler& m_Assembler;
-            void* m_ExitStub;
-            bool m_Based;
-            HostFeatures m_Features;
-            std::vector<CodeSpan>* m_Spans;
-            std::vector<ReturnCheck>& m_ReturnChecks;
-            std::vector<ColdPath> m_Cold;
+            x86::Assembler& assembler;              ///< What the translation is emitted with.
+            void* exitStub;                         ///< The stub that leaves for the dispatcher.
+            bool based;                             ///< Whether the guest's memory is based.
+            HostFeatures features;                  ///< The host's features.
+            std::vector<CodeSpan>* spans;           ///< Gets the code's spans, where not null.
+            std::vector<ReturnCheck>& returnChecks; ///< Gets the calls' return checks.
+            std::vector<ColdPath> coldPaths;        ///< The uncommon paths Finish emits.
 
-            // Data a rule's code reads, placed after the block's code.
+            /// Data a rule's code reads, placed after the block's code.
             struct Constant
             {
-                Label At;
-                std::vector<std::byte> Bytes;
-                std::uint32_t Alignment;
+                Label At;                     ///< Where it is placed.
+                std::vector<std::byte> Bytes; ///< The data.
+                std::uint32_t Alignment;      ///< Its alignment, at least 1.
             };
 
-            std::vector<Constant> m_Constants;
-            bool m_FlagsLiveAfter = true;
-            const ZydisDecodedInstruction* m_Instruction = nullptr;
-            const ZydisDecodedOperand* m_Operands = nullptr;
-            guest::Address m_Address = 0;
-            guest::Address m_Next = 0;
-            std::uint32_t m_Index = 0;
-            const StackForwarding::Action* m_Rewrite = nullptr;
-            MarkPlan m_Marks;
-            // Which instruction last stashed into each stash register, in this translation.
-            std::array<std::uint32_t, StackForwarding::StashRegisters> m_StashedBy{};
-            std::array<bool, StackForwarding::StashRegisters> m_Stashed{};
-            std::uint32_t m_StashedStores = 0;
-            std::uint32_t m_RebuiltLoads = 0;
+            /// The rules' data, which Finish emits.
+            std::vector<Constant> constants;
+            /// For a call, whether the flags may be read where it returns.
+            bool currentFlagsLiveAfter = true;
+            /// The instruction being translated.
+            const ZydisDecodedInstruction* currentInstruction = nullptr;
+            /// Its decoded operands.
+            const ZydisDecodedOperand* currentOperands = nullptr;
+            /// Its guest address.
+            guest::Address currentAddress = 0;
+            /// The guest address after it, where a call returns.
+            guest::Address nextAddress = 0;
+            /// Its index in the block.
+            std::uint32_t currentIndex = 0;
+            /// What Magnum planned for it, or null.
+            const StackForwarding::Action* currentRewrite = nullptr;
+            /// How its store marks the pages it writes.
+            WritePlan currentWritePlan;
+            /// Which instruction last stashed into each stash register, in this translation.
+            std::array<std::uint32_t, StackForwarding::StashRegisters> stashedBy{};
+            /// Whether each stash register was stashed into, in this translation.
+            std::array<bool, StackForwarding::StashRegisters> stashed{};
+            std::uint32_t stashedStores = 0; ///< How many stores were stashed.
+            std::uint32_t rebuiltLoads = 0;  ///< How many loads were rebuilt.
         };
 
-        // What a rule translates with: the block's builder, at the instructions it took.
+        /// What a rule translates with: the block's builder, at the instructions it took.
         class RuleEmitter final : public TranslationEmitter
         {
         public:
-            RuleEmitter(BlockBuilder& builder, const TranslationContext& context) noexcept :
-                m_Builder(builder),
-                m_Context(context)
+            /// Lets a rule translate with a builder.
+            ///
+            /// @param owner The block's builder.
+            /// @param ruleContext What the rule sees of the block, at the instructions it took.
+            RuleEmitter(BlockBuilder& owner, const TranslationContext& ruleContext) noexcept :
+                builder(owner),
+                context(ruleContext)
             {
             }
 
+            /// @return The block's instructions.
             std::span<const DecodedInstruction> block() const noexcept override
             {
-                return m_Context.block();
+                return context.block();
             }
 
+            /// @return The index of the first instruction the rule took.
             std::uint32_t index() const noexcept override
             {
-                return m_Context.index();
+                return context.index();
             }
 
+            /// @return Whether the guest's memory is based.
             bool based() const noexcept override
             {
-                return m_Context.based();
+                return context.based();
             }
 
+            /// @param count How many instructions on from the rule's first.
+            /// @return Whether the code after them may read the flags as they are left.
             bool flagsLiveAfter(std::uint32_t count) const override
             {
-                return m_Context.flagsLiveAfter(count);
+                return context.flagsLiveAfter(count);
             }
 
+            /// @return What the rule emits its translation with.
             x86::Assembler& assembler() noexcept override
             {
-                return m_Builder.assembler();
+                return builder.GetAssembler();
             }
 
+            /// The host register a guest general register is in, in the size given.
+            ///
+            /// @param reg A guest general register of 8, 16 or 32 bits.
+            /// @return The host's register; ESP's is R9's low half. Empty for other registers.
             x86::Gp hostRegister(ZydisRegister reg) const override
             {
                 const ZydisRegisterClass kind = ZydisRegisterGetClass(reg);
-                const bool stack = widened(reg) == ZYDIS_REGISTER_RSP;
+                const bool stack = Widened(reg) == ZYDIS_REGISTER_RSP;
                 switch (kind)
                 {
                 case ZYDIS_REGCLASS_GPR32:
-                    return hostGPR32(reg);
+                    return GetHostGPR32(reg);
                 case ZYDIS_REGCLASS_GPR16:
                     return stack ? x86::r9w : x86::gpw(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AX));
                 case ZYDIS_REGCLASS_GPR8:
-                    if (isHighByte(reg))
+                    if (IsHighByte(reg))
                     {
                         return x86::gpb_hi(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_AH));
                     }
@@ -1745,45 +2077,65 @@ namespace bjit
                 }
             }
 
+            /// A memory operand as the host reaches it: see BlockBuilder::GetMemory.
+            ///
+            /// @param operand A memory operand of one of the instructions.
+            /// @return The host's memory operand, or none.
             std::optional<x86::Mem> memory(const ZydisDecodedOperand& operand) override
             {
-                return m_Builder.memoryOf(operand);
+                return builder.GetMemory(operand);
             }
 
+            /// Marks the pages a store wrote: see BlockBuilder::MarkWritten.
+            ///
+            /// @param memory The memory operand stored through.
+            /// @return Whether it could.
             bool markWritten(const ZydisDecodedOperand& memory) override
             {
-                return m_Builder.markWritten(memory);
+                return builder.MarkWritten(memory);
             }
 
+            /// Adds data for the rule's code: see BlockBuilder::AddConstant.
+            ///
+            /// @param bytes The data.
+            /// @param alignment Its alignment.
+            /// @return A memory operand that reads it.
             x86::Mem constant(std::span<const std::byte> bytes, std::uint32_t alignment) override
             {
-                return m_Builder.constant(bytes, alignment);
+                return builder.AddConstant(bytes, alignment);
             }
 
+            /// Ends the block with a linkable exit.
+            ///
+            /// @param address The guest address to go on at.
             void jumpTo(guest::Address address) override
             {
-                m_Builder.linkableExit(address);
-                m_Ended = true;
+                builder.LinkableExit(address);
+                ended = true;
             }
 
+            /// Ends the block with a return from the guest's function, as RET does.
+            ///
+            /// @param release How many bytes of arguments to release.
             void returnFromFunction(std::uint16_t release) override
             {
-                m_Builder.returnFrom(release);
-                m_Ended = true;
+                builder.ReturnFrom(release);
+                ended = true;
             }
 
-            bool ended() const noexcept
+            /// @return Whether the rule ended the block.
+            bool HasEnded() const noexcept
             {
-                return m_Ended;
+                return ended;
             }
 
         private:
-            BlockBuilder& m_Builder;
-            const TranslationContext& m_Context;
-            bool m_Ended = false;
+            BlockBuilder& builder;             ///< The block's builder.
+            const TranslationContext& context; ///< What the rule sees of the block.
+            bool ended = false;                ///< Whether the rule ended the block.
         };
 
-        std::optional<Outcome> BlockBuilder::ruled(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
+        std::optional<Outcome> BlockBuilder::ApplyRule(const TranslationRule& rule, const TranslationContext& context, std::span<const DecodedInstruction> block, std::uint32_t index, std::uint32_t count)
         {
             const DecodedInstruction& last = block[index + count - 1];
             RuleEmitter emitter(*this, context);
@@ -1794,30 +2146,37 @@ namespace bjit
                     return std::nullopt;
                 }
             }
-            if (emitter.ended())
+            if (emitter.HasEnded())
             {
                 return Outcome::EndBlock;
             }
             // The last instruction ended the block, but the rule did not.
-            if (endsBlock(last.Instruction))
+            if (EndsBlock(last.Instruction))
             {
-                stop(guest::StopReason::UnsupportedInstruction, last.Address);
+                Stop(guest::StopReason::UnsupportedInstruction, last.Address);
                 return Outcome::EndBlock;
             }
             return Outcome::Continue;
         }
 
-        // The code before the block's own, IndirectEntrySize bytes long: the indirect entry,
-        // which falls through to the block's code where R14D is entry, after the code that
-        // leaves through the context's IndirectMiss where it is not. Returns the entry's
-        // offset, or nothing where they do not fit, which no encoding should make. Where the
-        // flags the block is entered with matter, the check leaves them as they are, at the
-        // cost of a taken branch and of borrowing RCX meanwhile, in R13; elsewhere it
-        // compares. Bytes not run are INT3.
-        std::optional<std::size_t> emitIndirectEntry(x86::Assembler& assembler, guest::Address entry, bool keepFlags)
+        /// Emits the code before the block's own, IndirectEntrySize bytes long: the indirect
+        /// entry, which falls through to the block's code where R14D is the entry's guest
+        /// address, after the code that leaves through the context's IndirectMiss where it is
+        /// not.
+        ///
+        /// Where the flags the block is entered with matter, the check leaves them as they
+        /// are, at the cost of a taken branch and of borrowing RCX meanwhile, in R13; elsewhere
+        /// it compares. Bytes not run are INT3.
+        ///
+        /// @param assembler What the code is emitted with, at the start of the block.
+        /// @param entry The block's guest address.
+        /// @param keepFlags Whether the check must leave the flags as they are.
+        /// @return The indirect entry's offset from the start, or none where the code does not
+        ///         fit, which no encoding should make.
+        std::optional<std::size_t> EmitIndirectEntry(x86::Assembler& assembler, guest::Address entry, bool keepFlags)
         {
             const std::size_t start = assembler.offset();
-            const x86::Mem missTarget = x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectMiss)));
+            const x86::Mem missTarget = x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, IndirectMiss)));
             const auto padTo = [&](std::size_t offset)
             {
                 if (assembler.offset() - start > offset)
@@ -1880,79 +2239,79 @@ namespace bjit
             return check;
         }
 
-        // The block's instructions, decoded, reused by each thread's translations.
-        thread_local std::vector<DecodedInstruction> s_Decoded;
+        /// The block's instructions, decoded, reused by each thread's translations.
+        thread_local std::vector<DecodedInstruction> Decoded;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translateCall(guest::Address entry) const
+    Result<std::optional<Block>> Translator::TranslateCall(guest::Address entry) const
     {
         CodeHolder code;
-        code.init(m_Runtime.environment());
+        code.init(runtime.environment());
         EncodingErrors errors;
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
         // What is bound does not read the guest's flags, and the call stub keeps them.
-        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, false);
+        const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, false);
         if (!check)
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
         }
-        assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
-        assembler.jmp(imm(m_CallStub));
+        assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
+        assembler.jmp(imm(callStub));
         if (errors.Failed)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
         }
         void* host = nullptr;
-        if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
+        if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
+        Block block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        m_Log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}", entry, block.HostStart);
+        log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}", entry, block.HostStart);
         return block;
     }
 
-    Result<std::optional<TranslatedBlock>> Translator::translate(guest::Address entry, const TranslationOptions& options) const
+    Result<std::optional<Block>> Translator::Translate(guest::Address entry, const Options& options) const
     {
-        if (!options.Bypass && m_Bindings.Contains(entry))
+        if (!options.Bypass && bindings.Contains(entry))
         {
-            return translateCall(entry);
+            return TranslateCall(entry);
         }
-        if (m_Image.GetReadableBytes(entry) == 0)
+        if (image.GetReadableBytes(entry) == 0)
         {
             return std::nullopt;
         }
-        std::vector<DecodedInstruction>& decoded = s_Decoded;
-        const BlockEnd end = decode(entry, decoded);
+        std::vector<DecodedInstruction>& decoded = Decoded;
+        const BlockEnd end = Decode(entry, decoded);
         // The rules take their instructions before anything is planned, so that the plans
         // leave those to them.
-        const RuleTable::Reading reading(m_Rules);
+        const RuleTable::Reading reading(ruleTable);
         std::vector<Ruling> rulings;
         if (!reading.rules().empty())
         {
-            rulings = rule(decoded, reading.rules());
+            rulings = ApplyRules(decoded, reading.rules());
         }
         std::vector<StackForwarding::Action> plan;
         if (options.Optimize)
         {
             plan = StackForwarding::plan(decoded);
         }
-        const std::vector<MarkPlan> marks = MarkPlan::plan(decoded);
+        const std::vector<WritePlan> marks = WritePlan::Plan(decoded);
 
         CodeHolder code;
-        code.init(m_Runtime.environment());
+        code.init(runtime.environment());
         EncodingErrors errors;
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        TranslatedBlock block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
-        BlockBuilder builder(assembler, m_ExitStub, m_Based, m_Features, m_RecordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
-        const std::optional<std::size_t> check = emitIndirectEntry(assembler, entry, flagsLiveAtEntry(decoded));
+        Block block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
+        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
+        const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, AreFlagsLiveAtEntry(decoded));
         if (!check)
         {
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
@@ -1968,7 +2327,7 @@ namespace bjit
             block.CounterSlot = options.Counter->Slot;
         }
         // A five-byte no-op, which a hook's jump replaces whole.
-        static constexpr std::uint8_t s_PatchPoint[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+        static constexpr std::uint8_t PatchPointBytes[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
         const auto begin = [&](guest::Address address, bool watched, std::optional<guest::Address> hookedNext)
         {
             errors.Current = address;
@@ -1979,17 +2338,17 @@ namespace bjit
                 // To the hook stub, with where the hooks are and where to come back; stores and
                 // LEA leave the flags alone.
                 Label resume = assembler.new_label();
-                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
-                assembler.mov(x86::dword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), *hookedNext);
+                assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
+                assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), *hookedNext);
                 assembler.lea(x86::r14, x86::ptr(resume));
-                assembler.mov(x86::qword_ptr(s_Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
-                assembler.jmp(imm(m_HookStub));
+                assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
+                assembler.jmp(imm(hookStub));
                 assembler.bind(resume);
             }
             if (watched)
             {
                 block.PatchPoints.emplace_back(static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize), address);
-                assembler.embed(s_PatchPoint, sizeof(s_PatchPoint));
+                assembler.embed(PatchPointBytes, sizeof(PatchPointBytes));
             }
         };
         bool ended = false;
@@ -2002,9 +2361,9 @@ namespace bjit
             if (ruling != rulings.end() && ruling->Index == index)
             {
                 // The rule's translation, or else its instructions as they are.
-                const RuleContext context(decoded, index, m_Based, *this);
+                const RuleContext context(decoded, index, based, *this);
                 const std::uint32_t count = ruling->Count;
-                const std::optional<Outcome> outcome = builder.ruled(*ruling->Rule, context, decoded, index, count);
+                const std::optional<Outcome> outcome = builder.ApplyRule(*ruling->Rule, context, decoded, index, count);
                 ++ruling;
                 if (outcome)
                 {
@@ -2014,54 +2373,54 @@ namespace bjit
                 }
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
-            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && flagsLiveAtEntry(std::span(decoded).subspan(index + 1));
-            ended = builder.translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
+            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && AreFlagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            ended = builder.Translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)
         {
             if (end.Undecodable)
             {
-                begin(end.Address, m_Watches.contains(end.Address), std::nullopt);
-                builder.stop(guest::StopReason::UndecodableInstruction, end.Address);
+                begin(end.Address, watches.contains(end.Address), std::nullopt);
+                builder.Stop(guest::StopReason::UndecodableInstruction, end.Address);
             }
             else
             {
-                builder.linkableExit(end.Address);
+                builder.LinkableExit(end.Address);
             }
         }
-        builder.finish();
+        builder.Finish();
         if (errors.Failed)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
         }
 
         void* host = nullptr;
-        if (asmjit::Error error = m_Runtime._add(&host, &code); error != asmjit::Error::kOk)
+        if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        const std::uint64_t stashed = builder.stashedStores();
-        const std::uint64_t rebuilt = builder.rebuiltLoads();
+        const std::uint64_t stashed = builder.GetStashedStores();
+        const std::uint64_t rebuilt = builder.GetRebuiltLoads();
         if (options.Again)
         {
-            m_Log.print(LogCategory::Optimization, "retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes, stores stashed {}, loads rebuilt {}", entry, block.HostStart, block.Instructions.size(), block.HostSize, stashed, rebuilt);
+            log.print(LogCategory::Optimization, "retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes, stores stashed {}, loads rebuilt {}", entry, block.HostStart, block.Instructions.size(), block.HostSize, stashed, rebuilt);
         }
         else
         {
-            m_Log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+            log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
             if (stashed != 0 || rebuilt != 0)
             {
-                m_Log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
+                log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
             }
         }
         if (stashed != 0 || rebuilt != 0)
         {
             magnum::countRewrites(stashed, rebuilt);
         }
-        dump(block, decoded, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+        DumpBlock(block, decoded, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
 

@@ -60,7 +60,7 @@ Document code with Doxygen comments. Every namespace, class, struct, enum and it
 /// @return The translated block, or an error where the code at @p entry cannot be
 ///         decoded or the code arena is full.
 /// @note Called by the dispatcher only, with translation serialized.
-Result<TranslatedBlock> translateBlock(Address entry);
+Result<translate::Block> TranslateBlock(guest::Address entry);
 ```
 
 Code that predates this rule is converted when it is reworked.

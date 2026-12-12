@@ -2,9 +2,9 @@
 
 #include <asmjit/core.h>
 
-namespace bjit
+namespace bjit::translate
 {
-    HostFeatures HostFeatures::detect() noexcept
+    HostFeatures HostFeatures::Detect() noexcept
     {
         const asmjit::CpuFeatures& features = asmjit::CpuInfo::host().features();
         HostFeatures detected;

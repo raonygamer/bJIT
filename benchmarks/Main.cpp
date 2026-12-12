@@ -37,7 +37,7 @@ namespace bjit::benchmarks
             // Runs only the micro kernels whose names contain it, and no macro program,
             // where not empty.
             std::string Only;
-            // Where translations are dumped, where not empty; see setTranslationDump.
+            // Where translations are dumped, where not empty; see SetTranslationDump.
             std::filesystem::path Dump;
         };
 

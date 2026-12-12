@@ -2,7 +2,7 @@
 
 #include <bjit/Error.hpp>
 
-namespace bjit
+namespace bjit::translate
 {
     class CodeCache;
 }
@@ -26,7 +26,7 @@ namespace bjit::execute
         /// @param exitStub The exit stub, which the handler resumes at.
         /// @return The handler, AlreadyLoaded where one is installed, or OutOfMemory where
         ///         the system does not install it.
-        static Result<FaultHandler> Install(const CodeCache& cache, void* exitStub);
+        static Result<FaultHandler> Install(const translate::CodeCache& cache, void* exitStub);
 
         /// Makes a handler that is not installed.
         FaultHandler() = default;

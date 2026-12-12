@@ -23,6 +23,7 @@ namespace bjit::execute
     namespace
     {
         using namespace asmjit;
+        namespace marks = translate::amd64::marks;
 
         /// The register that holds the thread's context in the stubs and translated code.
         constexpr x86::Gp Context = x86::r15;
@@ -93,7 +94,7 @@ namespace bjit::execute
         {
             a.mov(x86::r11, GetField(offsetof(ThreadContext, IndirectTable), 8));
             a.movzx(x86::r13d, x86::r14w);
-            static_assert(BlockLinker::IndirectIndexBits == 16);
+            static_assert(translate::BlockLinker::IndirectIndexBits == 16);
             a.jmp(x86::qword_ptr(x86::r11, x86::r13, 3));
         }
     }
@@ -102,7 +103,7 @@ namespace bjit::execute
     {
         CodeHolder code;
         code.init(runtime.environment());
-        EncodingErrors errors;
+        translate::EncodingErrors errors;
         code.set_error_handler(&errors);
         x86::Assembler a(&code);
         Label exit = a.new_label();

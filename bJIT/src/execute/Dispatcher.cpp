@@ -296,7 +296,7 @@ namespace bjit::execute
                 Stop(guest::StopReason::InvalidTarget);
                 return LoopEnd::Stopped;
             }
-            const TranslatedBlock& next = **block;
+            const translate::Block& next = **block;
             // A bound address's own code is reached only through callOriginal: nothing links
             // to it, and indirect branches to the address reach the call.
             if (bypass)
@@ -304,7 +304,7 @@ namespace bjit::execute
             }
             else if (exitLink != 0)
             {
-                const bool linked = sharedEnvironment.Links.link(exitLink, next);
+                const bool linked = sharedEnvironment.Links.Link(exitLink, next);
                 if (linked)
                 {
                     sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
@@ -313,15 +313,15 @@ namespace bjit::execute
                 {
                     sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
-                sharedEnvironment.BlockTranslator.dumpLink(exitLink, next, linked);
+                sharedEnvironment.BlockTranslator.DumpLink(exitLink, next, linked);
             }
             if (!bypass)
             {
-                sharedEnvironment.Links.remember(next);
+                sharedEnvironment.Links.Remember(next);
             }
             context.Target = next.HostStart;
-            context.IndirectTable = sharedEnvironment.Links.table();
-            context.IndirectMiss = sharedEnvironment.Links.missTarget();
+            context.IndirectTable = sharedEnvironment.Links.GetTable();
+            context.IndirectMiss = sharedEnvironment.Links.GetMissTarget();
             context.Stop = guest::StopReason::None;
             context.Service = ServiceRequest::None;
             sharedEnvironment.Stubs.Enter(context);
@@ -567,13 +567,13 @@ namespace bjit::execute
         return 0;
     }
 
-    Result<const TranslatedBlock*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const
+    Result<const translate::Block*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const
     {
-        if (const TranslatedBlock* cached = bypass ? sharedEnvironment.Cache.findBypass(address) : sharedEnvironment.Cache.find(address))
+        if (const translate::Block* cached = bypass ? sharedEnvironment.Cache.FindBypass(address) : sharedEnvironment.Cache.Find(address))
         {
             return cached;
         }
-        TranslationOptions options;
+        translate::Options options;
         options.Bypass = bypass;
         magnum::Optimizer* optimizer = sharedEnvironment.Optimizer;
         switch (magnum::mode())
@@ -591,7 +591,7 @@ namespace bjit::execute
         case magnum::Mode::Off:
             break;
         }
-        auto translated = sharedEnvironment.BlockTranslator.translate(address, options);
+        auto translated = sharedEnvironment.BlockTranslator.Translate(address, options);
         if (!translated)
         {
             return std::unexpected(std::move(translated.error()));
@@ -601,11 +601,11 @@ namespace bjit::execute
             return nullptr;
         }
         const std::uintptr_t hostStart = (*translated)->HostStart;
-        const auto [cached, inserted] = sharedEnvironment.Cache.insert(std::move(**translated), sharedEnvironment.Watches);
+        const auto [cached, inserted] = sharedEnvironment.Cache.Insert(std::move(**translated), sharedEnvironment.Watches);
         if (!inserted)
         {
             // Another thread translated the same block first.
-            sharedEnvironment.BlockTranslator.discard(hostStart);
+            sharedEnvironment.BlockTranslator.Discard(hostStart);
             sharedEnvironment.Diagnostics.print(LogCategory::Translation, "duplicate 0x{:08X} discarded: translated by another thread", address);
         }
         else if (cached.CounterSlot && optimizer)
@@ -639,7 +639,7 @@ namespace bjit::execute
         {
             info.KernelOrdinal = context.EIP - KernelOrdinalBase;
         }
-        info.Instruction = sharedEnvironment.BlockTranslator.describe(context.EIP);
+        info.Instruction = sharedEnvironment.BlockTranslator.Describe(context.EIP);
         stop = std::move(info);
     }
 }

@@ -36,10 +36,10 @@ set(BJIT_SOURCES
     src/translate/BlockLinker.cpp
     src/translate/CodeCache.cpp
     src/translate/InstructionHookTable.cpp
-    src/translate/MarkPlan.cpp
+    src/translate/WritePlan.cpp
     src/translate/HostFeatures.cpp
     src/translate/RuleTable.cpp
-    src/translate/TranslationDump.cpp
+    src/translate/Dump.cpp
     src/translate/Translator.cpp
     src/translate/WatchTable.cpp
     src/xbe/File.cpp
