@@ -322,9 +322,9 @@ namespace bjit::tests
         });
 
 #if defined(__x86_64__) || defined(_M_X64)
-        const TestCase s_LeanFunctionHook("A function hook that keeps nothing runs with the guest's control words, and its original", []
+        const TestCase LeanFunctionHook("A function hook that keeps nothing runs with the guest's control words, and its original", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0x68, 0x80, 0x9F, 0x00, 0x00,       // push 0x9f80: flush to zero
                 0x0F, 0xAE, 0x14, 0x24,             // ldmxcsr [esp]
                 0x59,                               // pop ecx
@@ -334,17 +334,17 @@ namespace bjit::tests
                 0x83, 0xC4, 0x08,                   // add esp, 8
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(main, s_Add);
+            guest::Machine recompiler = loadCode(Main, s_Add);
             std::optional<std::uint32_t> control;
             std::optional<guest::CallStatus> status;
-            constexpr guest::BindingTraits none{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            constexpr guest::BindingTraits None{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
             recompiler.GetHookManager().HookFunction(s_FunctionAddress, [&](guest::CallFrame& frame)
             {
                 control = _mm_getcsr();
                 const guest::CallResult result = frame.CallOriginal();
                 status = result.Status;
                 frame.SetResult(result.EAX * 2);
-            }, guest::CallingConvention::Cdecl, 2, none);
+            }, guest::CallingConvention::Cdecl, 2, None);
             BJIT_CHECK(eaxOf(run(recompiler)) == 22);
             BJIT_CHECK(status == guest::CallStatus::Returned);
             BJIT_CHECK(control == 0x9F80u);
