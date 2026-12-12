@@ -48,6 +48,10 @@ namespace bjit::translate
         bool Bypass = false;
         /// Ahead of the guest, by execute::TranslationWorkers: told of as translated ahead.
         bool Ahead = false;
+        /// The code cache's generation when the translation began, see
+        /// CodeCache::GetGeneration: where given, the translator reuses what it found of the
+        /// flags in called functions while the generation stays the same. None reuses nothing.
+        std::optional<std::uint64_t> Generation;
     };
 
     /// A block's translation, assembled but not yet placed in executable memory: what
@@ -252,6 +256,22 @@ namespace bjit::translate
         /// @return As FollowFlags.
         std::optional<bool> FollowFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const;
 
+        /// FollowFlagsAt's walk itself, which FollowFlagsAt remembers the result of.
+        ///
+        /// @param entry The guest address of the block.
+        /// @param written The flags already written; on return, those the block wrote too.
+        /// @param depth How many calls in the block is.
+        /// @param returns Set to whether the block ends at a return, where it ends first.
+        /// @return As FollowFlags.
+        std::optional<bool> WalkFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const;
+
+        /// Starts a translation on this thread: FollowFlagsAt reuses the walks it remembers
+        /// where @p generation is the one they were made in, and remembers none where it is
+        /// none.
+        ///
+        /// @param generation Options::Generation.
+        void BeginWalks(std::optional<std::uint64_t> generation) const;
+
         /// Follows the flags through one instruction, @p depth calls in: the step FollowFlags
         /// and FollowFlagsAt take at each instruction.
         ///
@@ -276,10 +296,12 @@ namespace bjit::translate
         const Log& log;                                          ///< Where translation is logged.
         /// Where translated code leaves for the dispatcher.
         void* exitStub;
-        void* hookStub;                          ///< Where hooked instructions go first.
-        void* callStub;                          ///< Where bound addresses' translations go on to.
-        bool based;                              ///< Whether guest addressing is based.
-        HostFeatures features;                   ///< What the host's processor has.
+        void* hookStub;        ///< Where hooked instructions go first.
+        void* callStub;        ///< Where bound addresses' translations go on to.
+        bool based;            ///< Whether guest addressing is based.
+        HostFeatures features; ///< What the host's processor has.
+        /// Tells this translator's remembered walks from another's, see BeginWalks.
+        const std::uint64_t identity;
         ZydisFormatter formatter{};              ///< Formats instructions for Describe.
         std::atomic<bool> recordSpans = false;   ///< Whether translations record their spans.
         std::atomic<Dump*> activeDump = nullptr; ///< The dump told of translations, if any.

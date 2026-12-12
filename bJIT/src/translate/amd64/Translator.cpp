@@ -2301,6 +2301,7 @@ namespace bjit::translate
         {
             return std::nullopt;
         }
+        BeginWalks(options.Generation);
         std::vector<translate::DecodedInstruction>& decoded = Decoded;
         const BlockEnd end = Decode(entry, decoded);
         // The rules take their instructions before anything is planned, so that the plans

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <format>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 /// @file
@@ -34,6 +35,34 @@ namespace bjit::translate
         constexpr std::uint32_t MaxBlockInstructions = 64;
         /// How many calls deep the flags are followed before they are taken to matter.
         constexpr std::uint32_t MaxFollowedCalls = 3;
+
+        /// Gives each translator the identity its remembered walks are kept under.
+        std::atomic<std::uint64_t> NextIdentity = 1;
+
+        /// What a walk into a called function found, see Translator::FollowFlagsAt.
+        struct FlagWalk
+        {
+            std::optional<bool> Live;       ///< What it returned.
+            ZydisAccessedFlagsMask Written; ///< The flags written by its end.
+            bool Returns;                   ///< Whether its block ends at a return.
+        };
+
+        /// The walks a thread remembers, for one translator and one code cache generation:
+        /// a function called from many blocks is walked once, not once for each.
+        struct FlagWalks
+        {
+            std::uint64_t Owner = 0;      ///< The translator's identity; zero, none.
+            std::uint64_t Generation = 0; ///< The code cache generation they hold for.
+            bool Active = false;          ///< Whether the translation in progress uses them.
+            /// By the walk's entry, the flags written before it, and its depth.
+            std::unordered_map<std::uint64_t, FlagWalk> Results;
+        };
+
+        /// The most walks a thread remembers: past it, it starts over.
+        constexpr std::size_t MaxRememberedWalks = 1u << 16;
+
+        /// This thread's remembered walks.
+        thread_local FlagWalks Walks;
 
         /// How many instructions of a block a rule may translate, as it asked for @p count.
         ///
@@ -73,7 +102,8 @@ namespace bjit::translate
         hookStub(hookStubAddress),
         callStub(callStubAddress),
         based(isBased),
-        features(HostFeatures::Detect())
+        features(HostFeatures::Detect()),
+        identity(NextIdentity.fetch_add(1, std::memory_order_relaxed))
     {
         ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     }
@@ -167,7 +197,40 @@ namespace bjit::translate
         return std::nullopt;
     }
 
+    void Translator::BeginWalks(std::optional<std::uint64_t> generation) const
+    {
+        Walks.Active = generation.has_value();
+        if (generation && (Walks.Owner != identity || Walks.Generation != *generation))
+        {
+            Walks.Results.clear();
+            Walks.Owner = identity;
+            Walks.Generation = *generation;
+        }
+    }
+
     std::optional<bool> Translator::FollowFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const
+    {
+        if (!Walks.Active)
+        {
+            return WalkFlagsAt(entry, written, depth, returns);
+        }
+        const std::uint64_t key = entry | (std::uint64_t(written & ArithmeticFlags) << 32) | (std::uint64_t(depth) << 56);
+        if (const auto found = Walks.Results.find(key); found != Walks.Results.end())
+        {
+            written = found->second.Written;
+            returns = found->second.Returns;
+            return found->second.Live;
+        }
+        const std::optional<bool> live = WalkFlagsAt(entry, written, depth, returns);
+        if (Walks.Results.size() == MaxRememberedWalks)
+        {
+            Walks.Results.clear();
+        }
+        Walks.Results.emplace(key, FlagWalk{ .Live = live, .Written = written, .Returns = returns });
+        return live;
+    }
+
+    std::optional<bool> Translator::WalkFlagsAt(guest::Address entry, ZydisAccessedFlagsMask& written, std::uint32_t depth, bool& returns) const
     {
         // As Decode would end the block, an instruction at a time.
         returns = false;
