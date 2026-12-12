@@ -19,6 +19,7 @@ namespace bjit::translate
     {
         constexpr std::string_view SourceFile = "source.asm";      ///< A translation's guest code.
         constexpr std::string_view TargetFile = "target.asm";      ///< A translation's host code.
+        constexpr std::string_view GuestFile = "guest.asm";        ///< The guest's own code, where Magnum T1 changed it.
         constexpr std::string_view LinkingsFile = "linkings.json"; ///< The translations and their links.
         constexpr std::string_view DroppedFile = "dropped.txt";    ///< How many blocks were left out.
 #if defined(__x86_64__) || defined(_M_X64)
@@ -186,7 +187,7 @@ namespace bjit::translate
 
     std::size_t Dump::GetSize(const DumpedBlock& block) noexcept
     {
-        return sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + block.Guest.size() * sizeof(DumpedInstruction);
+        return sizeof(DumpedBlock) + block.Code.size() + block.Instructions.size() * sizeof(block.Instructions[0]) + block.Spans.size() * sizeof(CodeSpan) + (block.Guest.size() + block.BeforeT1.size()) * sizeof(DumpedInstruction);
     }
 
     void Dump::Run()
@@ -264,24 +265,31 @@ namespace bjit::translate
         std::error_code error;
         std::filesystem::create_directories(path, error);
 
-        // The guest's instructions.
-        Lines source{ .Name = SourceFile, .Text = {}, .At = {} };
+        // The guest's instructions as translated, after Magnum T1, and its own where T1
+        // changed them.
         ZydisDecoder decoder;
         ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
         ZydisFormatter formatter;
         ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
-        for (const DumpedInstruction& instruction : block.Guest)
+        const auto list = [&](std::span<const DumpedInstruction> instructions, Lines& lines)
         {
-            ZydisDecodedInstruction decoded;
-            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-            char text[256] = "(undecodable)";
-            if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, instruction.Bytes.data(), instruction.Length, &decoded, operands)))
+            for (const DumpedInstruction& instruction : instructions)
             {
-                ZydisFormatterFormatInstruction(&formatter, &decoded, operands, decoded.operand_count_visible, text, sizeof(text), instruction.Address, nullptr);
+                ZydisDecodedInstruction decoded;
+                ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+                char text[256] = "(undecodable)";
+                if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, instruction.Bytes.data(), instruction.Length, &decoded, operands)))
+                {
+                    ZydisFormatterFormatInstruction(&formatter, &decoded, operands, decoded.operand_count_visible, text, sizeof(text), instruction.Address, nullptr);
+                }
+                lines.Mark(instruction.Address);
+                lines.Text.push_back(std::format("0x{:08X}  {} {}{}", instruction.Address, Hex(std::span(instruction.Bytes).first(instruction.Length), 8), text, instruction.Rewritten ? "  ; Magnum T1" : ""));
             }
-            source.Mark(instruction.Address);
-            source.Text.push_back(std::format("0x{:08X}  {} {}", instruction.Address, Hex(std::span(instruction.Bytes).first(instruction.Length), 8), text));
-        }
+        };
+        Lines source{ .Name = SourceFile, .Text = {}, .At = {} };
+        list(block.Guest, source);
+        Lines guest{ .Name = GuestFile, .Text = {}, .At = {} };
+        list(block.BeforeT1, guest);
 
         // The host's code, each instruction's after a line naming its address, and the parts
         // of it that are not its own work after lines naming them.
@@ -346,7 +354,11 @@ namespace bjit::translate
         // Each file's heading on its first line, then its lines, each instruction's with its
         // lines in the others.
         const std::string heading = std::format("; block 0x{:08X}, translation {}, at {:#x}, {} bytes{}", block.Entry, translation, block.HostStart, block.Code.size(), block.Again ? ", again" : "");
-        const std::array<const Lines*, 2> files{ &source, &target };
+        std::vector<const Lines*> files{ &source, &target };
+        if (!block.BeforeT1.empty())
+        {
+            files.push_back(&guest);
+        }
         for (const Lines* lines : files)
         {
             std::FILE* file = std::fopen((path / lines->Name).string().c_str(), "w");

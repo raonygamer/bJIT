@@ -35,6 +35,10 @@ namespace bjit::translate
         bool Hooked = false;
         /// A translation rule translates it, alone or with others around it.
         bool Ruled = false;
+        /// Magnum T1 made it in place of the guest's own: its bytes are not those at Address,
+        /// and its length is that of the guest instructions it stands for, so that
+        /// GetNextAddress stays the guest's.
+        bool Rewritten = false;
 
         /// @return Whether host code may see and change the guest's state before it runs:
         ///         nothing the translation keeps outside the guest's registers and memory

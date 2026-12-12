@@ -287,8 +287,8 @@ namespace bjit::tests
                     });
                 };
                 const std::string address = std::format("0x{:08X}", loopAddress);
-                BJIT_CHECK(has("queued " + address + ", entries"));
-                BJIT_CHECK(has("retranslated " + address));
+                BJIT_CHECK(has("Magnum background: queued " + address + ", entries"));
+                BJIT_CHECK(has("Magnum background: retranslated " + address));
             }
         });
     }

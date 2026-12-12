@@ -1,6 +1,7 @@
 #include "translate/Translator.hpp"
 
 #include "execute/BindingTable.hpp"
+#include "magnum/T1.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/BlockRuleContext.hpp"
@@ -110,24 +111,37 @@ namespace bjit::translate
         }
     }
 
-    void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
     {
         Dump* dump = activeDump.load(std::memory_order_acquire);
         if (!dump)
         {
             return;
         }
-        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .Again = again };
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .BeforeT1 = {}, .Again = again };
         const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
         dumped.Code.assign(code, code + codeSize);
-        dumped.Guest.reserve(instructions.size());
-        for (const translate::DecodedInstruction& instruction : instructions)
+        const auto list = [](std::span<const translate::DecodedInstruction> from, std::vector<DumpedInstruction>& to)
         {
-            DumpedInstruction& guest = dumped.Guest.emplace_back();
-            guest.Address = instruction.Address;
-            guest.Length = instruction.Instruction.length;
-            std::copy_n(guest::ToPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
-        }
+            to.reserve(from.size());
+            for (const translate::DecodedInstruction& instruction : from)
+            {
+                DumpedInstruction& guest = to.emplace_back();
+                guest.Address = instruction.Address;
+                guest.Rewritten = instruction.Rewritten;
+                if (instruction.Rewritten)
+                {
+                    guest.Length = static_cast<std::uint8_t>(magnum::Encode(instruction, guest.Bytes));
+                }
+                else
+                {
+                    guest.Length = instruction.Instruction.length;
+                    std::copy_n(guest::ToPointer<const std::uint8_t>(instruction.Address), guest.Length, guest.Bytes.begin());
+                }
+            }
+        };
+        list(instructions, dumped.Guest);
+        list(beforeT1, dumped.BeforeT1);
         dump->Submit(std::move(dumped));
     }
 
@@ -259,7 +273,7 @@ namespace bjit::translate
                 {
                     block[i].Ruled = true;
                 }
-                log.print(LogCategory::Translation, "rule {} at 0x{:08X}, {} instructions", entry.Rule->GetName(), block[index].Address, count);
+                log.print(LogCategory::Translation, "Translate 0x{:08X}: rule {} takes {} instructions", block[index].Address, entry.Rule->GetName(), count);
                 index += count - 1;
                 break;
             }

@@ -307,11 +307,11 @@ namespace bjit::execute
                 const bool linked = sharedEnvironment.Links.Link(exitLink, next);
                 if (linked)
                 {
-                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X}", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X}", exitLink, next.Entry);
                 }
                 else
                 {
-                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
                 sharedEnvironment.BlockTranslator.DumpLink(exitLink, next, linked);
             }
@@ -606,7 +606,7 @@ namespace bjit::execute
         {
             // Another thread translated the same block first.
             sharedEnvironment.BlockTranslator.Discard(hostStart);
-            sharedEnvironment.Diagnostics.print(LogCategory::Translation, "duplicate 0x{:08X} discarded: translated by another thread", address);
+            sharedEnvironment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: duplicate discarded, another thread translated it first", address);
         }
         else if (cached.CounterSlot && optimizer)
         {

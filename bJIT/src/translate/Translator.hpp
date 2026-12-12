@@ -193,11 +193,13 @@ namespace bjit::translate
         /// Tells the dump, if any, of a translated block.
         ///
         /// @param block The block.
-        /// @param instructions The guest instructions it was translated from.
+        /// @param instructions The guest instructions it was translated from, after Magnum T1.
+        /// @param beforeT1 The guest's own instructions, where Magnum T1 changed them; else
+        ///        empty.
         /// @param codeStart Where its host code starts, the indirect entry included.
         /// @param codeSize The size of its host code, in bytes.
         /// @param again Whether it was translated again for Magnum.
-        void DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+        void DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
 
         /// Follows the flags through @p block, @p depth calls in.
         ///

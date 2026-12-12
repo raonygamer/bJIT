@@ -56,7 +56,7 @@ namespace bjit::tests
                     return line.Category == category && line.Text.find(text) != std::string::npos;
                 });
             };
-            BJIT_CHECK(has(LogCategory::Translation, "0x00011000 → "));
+            BJIT_CHECK(has(LogCategory::Translation, "Translate 0x00011000 → "));
             BJIT_CHECK(has(LogCategory::Optimization, "loads rebuilt 1"));
             BJIT_CHECK(std::ranges::none_of(lines, [](const Line& line)
             {

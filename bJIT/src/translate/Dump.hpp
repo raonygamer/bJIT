@@ -28,6 +28,7 @@ namespace bjit::translate
         bjit::guest::Address Address = 0;     ///< Its guest address.
         std::uint8_t Length = 0;              ///< Its length in bytes.
         std::array<std::uint8_t, 15> Bytes{}; ///< Its bytes, the first Length of them used.
+        bool Rewritten = false;               ///< Made by Magnum T1, not the guest's own.
     };
 
     /// What one translation was made of: the guest's instructions and the host code as it was
@@ -42,8 +43,10 @@ namespace bjit::translate
         /// Host code offset and guest address of each instruction, as Block has them.
         std::vector<std::pair<std::uint32_t, guest::Address>> Instructions;
         std::vector<CodeSpan> Spans;          ///< As Block has them.
-        std::vector<DumpedInstruction> Guest; ///< The guest's instructions.
-        bool Again = false;                   ///< Translated again for Magnum.
+        std::vector<DumpedInstruction> Guest; ///< The instructions translated, after Magnum T1.
+        /// The guest's own instructions, where Magnum T1 changed them; else empty.
+        std::vector<DumpedInstruction> BeforeT1;
+        bool Again = false; ///< Translated again for Magnum.
     };
 
     /// An exit of one translated block linked to another's code, or left to the dispatcher

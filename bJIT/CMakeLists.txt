@@ -27,7 +27,8 @@ set(BJIT_SOURCES
     src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
     src/magnum/Optimizer.cpp
-    src/magnum/StackForwarding.cpp
+    src/magnum/amd64/StackForwarding.cpp
+    src/magnum/T1.cpp
     src/guest/Arena.cpp
     src/guest/Memory.cpp
     src/guest/Reservation.cpp

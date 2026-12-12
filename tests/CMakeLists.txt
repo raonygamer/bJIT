@@ -1,4 +1,4 @@
-set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEFileTest.cpp MachineTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp WatchTest.cpp MagnumTest.cpp LogTest.cpp RuleTest.cpp)
+set(BJIT_TEST_SOURCES Main.cpp SyntheticXBE.cpp XBEFileTest.cpp MachineTest.cpp ExecutionTest.cpp HostCallTest.cpp GuestCallTest.cpp LinkingTest.cpp HookTest.cpp SemanticsTest.cpp FloatingPointTest.cpp WatchTest.cpp MagnumTest.cpp MagnumT1Test.cpp LogTest.cpp RuleTest.cpp)
 add_executable(bJITTests ${BJIT_TEST_SOURCES})
 target_compile_features(bJITTests PRIVATE cxx_std_23)
 target_link_libraries(bJITTests PRIVATE bJIT::bJIT)

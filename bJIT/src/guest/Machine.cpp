@@ -332,7 +332,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: host function bound", removed.size(), address);
+            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: host function bound", removed.size(), address);
         }
     }
 
@@ -479,7 +479,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
+            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
         }
     }
 
@@ -504,7 +504,7 @@ namespace bjit::guest
         const translate::RuleID id = state->Rules.Add(std::move(rule));
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
-        state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} added", removed.size(), name);
+        state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} added", removed.size(), name);
         return id;
     }
 
@@ -516,7 +516,7 @@ namespace bjit::guest
         }
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
-        state->Diagnostics.print(LogCategory::Invalidation, "dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
+        state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
         return {};
     }
 
@@ -527,7 +527,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
+            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
         }
     }
 
@@ -655,7 +655,7 @@ namespace bjit::guest
             state->Links.Forget(removed);
             if (!removed.empty())
             {
-                state->Diagnostics.print(LogCategory::Invalidation, "dropped {} in section {}: unloaded", removed.size(), section.Name);
+                state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} in section {}: unloaded", removed.size(), section.Name);
             }
         }
         return {};

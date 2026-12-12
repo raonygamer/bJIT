@@ -3,7 +3,8 @@
 #include "execute/BindingTable.hpp"
 #include "execute/ThreadContext.hpp"
 #include "magnum/Counters.hpp"
-#include "magnum/StackForwarding.hpp"
+#include "magnum/T1.hpp"
+#include "magnum/amd64/StackForwarding.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/BlockRuleContext.hpp"
@@ -196,7 +197,7 @@ namespace bjit::translate
             return result;
         }
 
-        using magnum::StackForwarding;
+        using magnum::amd64::StackForwarding;
 
         /// How the translation of an instruction leaves the block.
         enum class Outcome
@@ -2272,7 +2273,7 @@ namespace bjit::translate
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        log.print(LogCategory::Translation, "call 0x{:08X} → {:#x}", entry, block.HostStart);
+        log.print(LogCategory::Translation, "Translate 0x{:08X} → {:#x}, the call of a bound function", entry, block.HostStart);
         return block;
     }
 
@@ -2296,6 +2297,39 @@ namespace bjit::translate
         {
             rulings = ApplyRules(decoded, reading.GetRules());
         }
+        // Magnum T1: the block's i386 rewritten into better i386. The rules' instructions are
+        // frozen, but those before them may change in number, so the rulings are found
+        // again by address.
+        magnum::T1Result t1;
+        std::vector<DecodedInstruction> beforeT1;
+        if (options.Optimize && !magnum::GetT1Passes().empty())
+        {
+            if (activeDump.load(std::memory_order_relaxed))
+            {
+                beforeT1 = decoded;
+            }
+            std::vector<guest::Address> ruledAt;
+            ruledAt.reserve(rulings.size());
+            for (const Ruling& ruling : rulings)
+            {
+                ruledAt.push_back(decoded[ruling.Index].Address);
+            }
+            t1 = magnum::RunT1(decoded, magnum::GetT1Passes());
+            std::uint32_t from = 0;
+            for (std::size_t i = 0; i < rulings.size(); i++)
+            {
+                while (decoded[from].Address != ruledAt[i])
+                {
+                    from++;
+                }
+                rulings[i].Index = from;
+            }
+            if (t1.Changes == 0)
+            {
+                beforeT1.clear();
+            }
+        }
+        // Magnum T2: how the host lowers the block's i386 better.
         std::vector<StackForwarding::Action> plan;
         if (options.Optimize)
         {
@@ -2406,21 +2440,27 @@ namespace bjit::translate
         const std::uint64_t rebuilt = builder.GetRebuiltLoads();
         if (options.Again)
         {
-            log.print(LogCategory::Optimization, "retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes, stores stashed {}, loads rebuilt {}", entry, block.HostStart, block.Instructions.size(), block.HostSize, stashed, rebuilt);
+            log.print(LogCategory::Optimization, "Magnum background: retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
         }
         else
         {
-            log.print(LogCategory::Translation, "0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
-            if (stashed != 0 || rebuilt != 0)
+            log.print(LogCategory::Translation, "Translate 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+        }
+        if (t1.Changes != 0 && log.enabled(LogCategory::Optimization))
+        {
+            std::string passes;
+            for (const auto& [name, changes] : t1.ByPass)
             {
-                log.print(LogCategory::Optimization, "inline 0x{:08X}, stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
+                passes += std::format("{}{} {}", passes.empty() ? "" : ", ", name, changes);
             }
+            log.print(LogCategory::Optimization, "Magnum T1 0x{:08X}: {} instructions changed in {} rounds ({})", entry, t1.Changes, t1.Rounds, passes);
         }
         if (stashed != 0 || rebuilt != 0)
         {
-            magnum::CountRewrites(stashed, rebuilt);
+            log.print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
         }
-        DumpBlock(block, decoded, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+        magnum::CountRewrites(t1.Changes, stashed, rebuilt);
+        DumpBlock(block, decoded, beforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
         return block;
     }
 

@@ -10,7 +10,9 @@ namespace bjit::magnum
 {
     namespace
     {
+        /// The counters, one per slot.
         alignas(64) std::uint32_t Counts[EntryCounterTable::Capacity];
+        /// Slots taken so far: the next free one, or Capacity or more once all are.
         std::atomic<std::uint32_t> Taken = 0;
     }
 

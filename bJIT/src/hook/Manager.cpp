@@ -33,7 +33,7 @@ namespace bjit::hook
             parts.Links.Forget(removed);
             if (!removed.empty())
             {
-                parts.Diagnostics.print(LogCategory::Invalidation, "dropped {} at 0x{:08X}: {}", removed.size(), address, why);
+                parts.Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: {}", removed.size(), address, why);
             }
         }
     }

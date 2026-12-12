@@ -116,7 +116,10 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 
 Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the host without changing what the guest sees, and does nothing else. It owns when blocks are optimized and the rewrites of the translator's code. The name is a revolver's.
 
-Its rewrite repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them.
+It works in two stages, each named in the log:
+
+- **Magnum T1** rewrites a block's i386 into i386 that does the same faster, before anything is lowered to the host. It runs its passes again and again until none changes anything. It leaves alone what hooks, watches, translation rules and the block's exit depend on, and it keeps every store. The guest's compiled code leaves little to gain at this level, so T1 runs no pass yet: a pass joins once it is measured to pay for itself.
+- **Magnum T2** works on the i386 that T1 left, and plans how the backend lowers it for the host. Its rewrite repairs store forwarding on the guest's stack. Code built for the console often writes a vector's lanes one at a time and reads them back with one 16-byte load, which stalls on the host. Magnum keeps the stores, copies their values into registers the guest does not have, and builds the load from them.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -124,7 +127,7 @@ Its rewrite repairs store forwarding on the guest's stack. Code built for the co
 | `Mode::Off` | Translates blocks as they are |
 | `Mode::InBackground` | Optimizes only the hot ones, on a thread of their own |
 
-In the background mode, blocks are first translated as they are and count their entries, with three instructions that leave the flags alone. The optimizer translates those entered often again and puts them in place of the running ones, which threads still in them finish. `magnum::setMode` sets the mode.
+In the background mode, blocks are first translated as they are and count their entries, with three instructions that leave the flags alone. The optimizer translates those entered often again and puts them in place of the running ones, which threads still in them finish. `magnum::SetMode` sets the mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
 
 ### Logging
 
