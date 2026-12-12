@@ -7,9 +7,9 @@ namespace bjit::tests
 {
     namespace
     {
-        const TestCase s_Parse("xbe::File parses headers, sections, imports and TLS", []
+        const TestCase Parse("xbe::File parses headers, sections, imports and TLS", []
         {
-            auto image = xbe::File::Parse(SyntheticXBE::build());
+            auto image = xbe::File::Parse(SyntheticXBE::Build());
             BJIT_CHECK(image);
             if (!image)
             {
@@ -31,31 +31,31 @@ namespace bjit::tests
             BJIT_CHECK(image->GetTLSDirectory() && image->GetTLSDirectory()->ZeroFillSize == 0x20);
         });
 
-        const TestCase s_RejectMagic("xbe::File rejects a file without the XBEH signature", []
+        const TestCase RejectMagic("xbe::File rejects a file without the XBEH signature", []
         {
-            auto file = SyntheticXBE::build();
+            auto file = SyntheticXBE::Build();
             file[0] = std::byte('Y');
             auto image = xbe::File::Parse(std::move(file));
             BJIT_CHECK(!image && image.error().Code == ErrorCode::InvalidImage);
         });
 
-        const TestCase s_RejectTruncated("xbe::File rejects sections past the end of the file", []
+        const TestCase RejectTruncated("xbe::File rejects sections past the end of the file", []
         {
-            auto file = SyntheticXBE::build();
+            auto file = SyntheticXBE::Build();
             file.resize(0x1100);
             auto image = xbe::File::Parse(std::move(file));
             BJIT_CHECK(!image && image.error().Code == ErrorCode::InvalidImage);
         });
 
-        const TestCase s_RejectKeys("xbe::File rejects an entry point no key set decodes", []
+        const TestCase RejectKeys("xbe::File rejects an entry point no key set decodes", []
         {
-            auto file = SyntheticXBE::build();
+            auto file = SyntheticXBE::Build();
             file[0x12B] = std::byte(0);
             auto image = xbe::File::Parse(std::move(file));
             BJIT_CHECK(!image && image.error().Code == ErrorCode::UnsupportedImage);
         });
 
-        const TestCase s_RejectMissingFile("xbe::File reports a missing file", []
+        const TestCase RejectMissingFile("xbe::File reports a missing file", []
         {
             auto image = xbe::File::Open("does-not-exist.xbe");
             BJIT_CHECK(!image && image.error().Code == ErrorCode::FileNotReadable);

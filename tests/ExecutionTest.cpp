@@ -14,11 +14,15 @@ namespace bjit::tests
 {
     namespace
     {
-        // Loads code as the entry point of a synthetic image and runs it.
-        std::optional<guest::StopInfo> run(std::span<const std::uint8_t> code)
+        /// Loads code as the entry point of a synthetic image and runs it.
+        ///
+        /// @param code The machine code.
+        /// @return Where the run stopped, or nothing where the image did not load or the run
+        ///         failed, which is recorded as a failed check.
+        std::optional<guest::StopInfo> Run(std::span<const std::uint8_t> code)
         {
             guest::Machine recompiler;
-            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
@@ -33,9 +37,9 @@ namespace bjit::tests
             return *stop;
         }
 
-        const TestCase s_CallAndReturn("Translated code calls, returns and keeps the stack", []
+        const TestCase CallAndReturn("Translated code calls, returns and keeps the stack", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xB8, 0x05, 0x00, 0x00, 0x00, // mov eax, 5
                 0xB9, 0x07, 0x00, 0x00, 0x00, // mov ecx, 7
                 0x51,                         // push ecx
@@ -46,7 +50,7 @@ namespace bjit::tests
                 0x03, 0x44, 0x24, 0x04,       // add: add eax, [esp+4]
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -59,9 +63,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
-        const TestCase s_Loop("LOOP and conditional branches follow i386 semantics", []
+        const TestCase Loop("LOOP and conditional branches follow i386 semantics", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
                 0xB9, 0x0A, 0x00, 0x00, 0x00, // mov ecx, 10
                 0x01, 0xC8,                   // add eax, ecx
@@ -71,7 +75,7 @@ namespace bjit::tests
                 0xB3, 0x01,                   // mov bl, 1
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -82,15 +86,15 @@ namespace bjit::tests
             BJIT_CHECK((stop->Registers.EBX & 0xFF) == 1);
         });
 
-        const TestCase s_Wraparound("Address arithmetic wraps at 4 GB", []
+        const TestCase Wraparound("Address arithmetic wraps at 4 GB", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xBB, 0x08, 0x11, 0x01, 0x00, // mov ebx, 0x11108
                 0xB9, 0xFC, 0xFF, 0xFF, 0xFF, // mov ecx, -4
                 0x8B, 0x04, 0x0B,             // mov eax, [ebx+ecx] (0x11104)
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -100,9 +104,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 0xC1C1C1C1);
         });
 
-        const TestCase s_ImplicitAndStack("String instructions, XLAT, high bytes and ESP writes address guest memory", []
+        const TestCase ImplicitAndStack("String instructions, XLAT, high bytes and ESP writes address guest memory", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xBF, 0x00, 0x12, 0x01, 0x00,       // mov edi, 0x11200
                 0xB8, 0x11, 0x22, 0x33, 0x44,       // mov eax, 0x44332211
                 0xB9, 0x02, 0x00, 0x00, 0x00,       // mov ecx, 2
@@ -123,7 +127,7 @@ namespace bjit::tests
                 0xC9,                               // leave
                 0xC3,                               // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -138,9 +142,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESP % 0x1000 == 0);
         });
 
-        const TestCase s_Stack("PUSH, POP, PUSHFD, POPFD, PUSHAD and POPAD keep i386 semantics", []
+        const TestCase Stack("PUSH, POP, PUSHFD, POPFD, PUSHAD and POPAD keep i386 semantics", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xF9,                         // stc
                 0x9C,                         // pushfd
                 0xF8,                         // clc
@@ -156,7 +160,7 @@ namespace bjit::tests
                 0x61,                         // popad
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -167,9 +171,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESI == 0x1234);
         });
 
-        const TestCase s_FS("FS addresses the thread's KPCR", []
+        const TestCase FS("FS addresses the thread's KPCR", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x64, 0xA1, 0x1C, 0x00, 0x00, 0x00,       // mov eax, fs:[0x1C] (SelfPcr)
                 0x64, 0x8B, 0x0D, 0x28, 0x00, 0x00, 0x00, // mov ecx, fs:[0x28] (CurrentThread)
                 0x64, 0x8B, 0x15, 0x04, 0x00, 0x00, 0x00, // mov edx, fs:[0x04] (StackBase)
@@ -177,7 +181,7 @@ namespace bjit::tests
                 0x64, 0x8B, 0x35, 0x00, 0x00, 0x00, 0x00, // mov esi, fs:[0]
                 0xC3,                                     // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -189,12 +193,12 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ESI == stop->Registers.ECX);
         });
 
-        const TestCase s_KernelCall("Calls through the kernel thunk table stop with the ordinal", []
+        const TestCase KernelCall("Calls through the kernel thunk table stop with the ordinal", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [0x11110] (kernel import 1)
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -203,14 +207,14 @@ namespace bjit::tests
             BJIT_CHECK(stop->KernelOrdinal == 1);
         });
 
-        const TestCase s_Fault("An access violation stops at the faulting instruction", []
+        const TestCase Fault("An access violation stops at the faulting instruction", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xBB, 0x01, 0x00, 0x00, 0x00, // mov ebx, 1
                 0xA1, 0x04, 0x00, 0x00, 0x80, // mov eax, [0x80000004]
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -223,13 +227,13 @@ namespace bjit::tests
             BJIT_CHECK(stop->FaultAddress == 0x80000004);
         });
 
-        const TestCase s_Unsupported("Unsupported instructions stop before they run", []
+        const TestCase Unsupported("Unsupported instructions stop before they run", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x43, // inc ebx
                 0xF4, // hlt
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -239,16 +243,16 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 1);
         });
 
-        const TestCase s_TimeStampCounter("RDTSC counts forward at the Xbox CPU's rate", []
+        const TestCase TimeStampCounter("RDTSC counts forward at the Xbox CPU's rate", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x0F, 0x31, // rdtsc
                 0x89, 0xC3, // mov ebx, eax
                 0x89, 0xD6, // mov esi, edx
                 0x0F, 0x31, // rdtsc
                 0xC3,       // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -261,15 +265,15 @@ namespace bjit::tests
             BJIT_CHECK(second - first < guest::TimeStampFrequency);
         });
 
-        const TestCase s_CacheWriteBack("Writing back the caches does nothing", []
+        const TestCase CacheWriteBack("Writing back the caches does nothing", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x43,       // inc ebx
                 0x0F, 0x09, // wbinvd
                 0x43,       // inc ebx
                 0xC3,       // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;

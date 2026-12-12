@@ -2,32 +2,32 @@
 
 namespace bjit
 {
-    bool logBuilt() noexcept
+    bool LogBuilt() noexcept
     {
         return BJIT_LOGGING != 0;
     }
 
-    void Log::set(LogSink sink, LogCategories categories)
+    void Log::Set(LogSink output, LogCategories wanted)
     {
-        const bool present = static_cast<bool>(sink);
-        std::shared_ptr<const LogSink> next = present ? std::make_shared<const LogSink>(std::move(sink)) : nullptr;
+        const bool present = static_cast<bool>(output);
+        std::shared_ptr<const LogSink> next = present ? std::make_shared<const LogSink>(std::move(output)) : nullptr;
         {
-            std::scoped_lock lock(m_SinkMutex);
-            m_Sink.swap(next);
+            std::scoped_lock lock(sinkMutex);
+            sink.swap(next);
         }
-        m_Categories.store(present ? categories : 0, std::memory_order_relaxed);
+        categories.store(present ? wanted : 0, std::memory_order_relaxed);
     }
 
-    void Log::write(LogCategory category, std::string_view line) const
+    void Log::Write(LogCategory category, std::string_view line) const
     {
-        std::shared_ptr<const LogSink> sink;
+        std::shared_ptr<const LogSink> output;
         {
-            std::scoped_lock lock(m_SinkMutex);
-            sink = m_Sink;
+            std::scoped_lock lock(sinkMutex);
+            output = sink;
         }
-        if (sink)
+        if (output)
         {
-            (*sink)(category, line);
+            (*output)(category, line);
         }
     }
 }

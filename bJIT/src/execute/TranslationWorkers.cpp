@@ -38,7 +38,7 @@ namespace bjit::execute
         // Code invalidated since it was assembled may be gone, or hooked: not worth placing.
         if (environment.Cache.GetGeneration() != generation)
         {
-            environment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: discarded, code was invalidated while it was translated", address);
+            environment.Diagnostics.Print(LogCategory::Translation, "Translate 0x{:08X}: discarded, code was invalidated while it was translated", address);
             return nullptr;
         }
         Result<translate::Block> placed = environment.BlockTranslator.Place(std::move(pending.Block));
@@ -54,12 +54,12 @@ namespace bjit::execute
         }
         if (!cached)
         {
-            environment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: discarded, code was invalidated while it was translated", address);
+            environment.Diagnostics.Print(LogCategory::Translation, "Translate 0x{:08X}: discarded, code was invalidated while it was translated", address);
             return nullptr;
         }
         if (!inserted)
         {
-            environment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: duplicate discarded, another thread translated it first", address);
+            environment.Diagnostics.Print(LogCategory::Translation, "Translate 0x{:08X}: duplicate discarded, another thread translated it first", address);
         }
         return cached;
     }
@@ -98,7 +98,7 @@ namespace bjit::execute
         {
             threads.emplace_back([this, index]
             {
-                nameThisThread(std::format("bJIT translate {}", index));
+                NameThisThread(std::format("bJIT translate {}", index));
                 Work();
             });
         }

@@ -24,7 +24,7 @@ namespace bjit::xbe
         const std::size_t granularity = guest::Reservation::GetGranularity();
         if (granularity % PageSize != 0)
         {
-            return fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is not a multiple of 4 KB", granularity));
+            return Fail(ErrorCode::UnsupportedImage, std::format("host page size {:#x} is not a multiple of 4 KB", granularity));
         }
         auto reservation = guest::Reservation::Reserve(file.GetBaseAddress(), AlignUp(file.GetImageSize(), std::max<std::size_t>(granularity, PageSize)));
         if (!reservation)

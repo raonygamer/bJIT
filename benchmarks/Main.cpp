@@ -18,49 +18,61 @@
 #include <string>
 #include <string_view>
 
-// A synthetic benchmark of bJIT: micro kernels, each one pattern of guest code, and a macro
-// program of tens of thousands of random functions, megabytes of code over 16 MB of data,
-// to measure translation and code that misses the caches. Each kernel runs once cold, with
-// its translation, then warm; results are checked against references where they are known.
+/// A synthetic benchmark of bJIT: micro kernels, each one pattern of guest code, and a macro
+/// program of tens of thousands of random functions, megabytes of code over 16 MB of data,
+/// to measure translation and code that misses the caches. Each kernel runs once cold, with
+/// its translation, then warm; results are checked against references where they are known.
 namespace bjit::benchmarks
 {
     namespace
     {
+        /// The clock runs are timed by, which never goes back.
         using Clock = std::chrono::steady_clock;
 
+        /// What the command line asks for.
         struct Options
         {
-            std::uint32_t Functions = 24000;
-            std::uint32_t Seed = 1;
-            double Scale = 1.0;
-            std::uint32_t Passes = 5;
-            std::uint32_t Repeats = 3;
-            // Runs only the micro kernels whose names contain it, and no macro program,
-            // where not empty.
+            std::uint32_t Functions = 24000; ///< The macro program's functions.
+            std::uint32_t Seed = 1;          ///< The seed the code is generated from.
+            double Scale = 1.0;              ///< What the micro kernels' iterations are multiplied by.
+            std::uint32_t Passes = 5;        ///< The macro program's passes in each warm run.
+            std::uint32_t Repeats = 3;       ///< The warm runs of each, of which the fastest counts.
+            /// Runs only the micro kernels whose names contain it, and no macro program,
+            /// where not empty.
             std::string Only;
-            // Where translations are dumped, where not empty; see SetTranslationDump.
+            /// Where translations are dumped, where not empty; see SetTranslationDump.
             std::filesystem::path Dump;
-            // How many threads translate ahead of the guest, where set; see
-            // SetTranslationWorkers.
+            /// How many threads translate ahead of the guest, where set; see
+            /// SetTranslationWorkers.
             std::optional<std::uint32_t> Workers;
         };
 
+        /// A micro kernel to run.
         struct Micro
         {
-            std::string_view Name;
-            guest::Address Program::* Entry;
-            std::uint32_t Iterations;
-            // The checksum of a run of n iterations, or null where none is known.
+            std::string_view Name;           ///< The name printed and matched by --only.
+            guest::Address Program::* Entry; ///< The kernel's entry in the program.
+            std::uint32_t Iterations;        ///< The iterations of a warm run.
+            /// The checksum of a run of n iterations, or null where none is known.
             std::function<std::uint32_t(std::uint32_t)> Reference;
         };
 
-        std::uint32_t lcg(std::uint32_t value)
+        /// Steps the linear congruential generator the kernels use, with the constants of
+        /// Numerical Recipes.
+        ///
+        /// @param value The generator's state.
+        /// @return The next state.
+        std::uint32_t LCG(std::uint32_t value)
         {
             return value * 1664525u + 1013904223u;
         }
 
-        // A kernel's EBX after n iterations of step, which sees ECX counting down from n.
-        std::function<std::uint32_t(std::uint32_t)> folding(std::function<void(std::uint32_t& ebx, std::uint32_t& eax, std::uint32_t& edi, std::uint32_t& esi, std::uint32_t ecx)> step)
+        /// A kernel's EBX after n iterations of step, which sees ECX counting down from n.
+        ///
+        /// @param step One iteration, on the registers the kernel starts with: EAX 1, EDI 12345,
+        ///             and ESI and EBX 0.
+        /// @return The reference, which takes n.
+        std::function<std::uint32_t(std::uint32_t)> Folding(std::function<void(std::uint32_t& ebx, std::uint32_t& eax, std::uint32_t& edi, std::uint32_t& esi, std::uint32_t ecx)> step)
         {
             return [step = std::move(step)](std::uint32_t n)
             {
@@ -73,37 +85,43 @@ namespace bjit::benchmarks
             };
         }
 
-        const auto callOne = folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+        /// The reference of the kernels that call a function adding one to EBX in EAX.
+        const auto CallOne = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
         {
             ebx += ebx + 1;
         });
 
-        std::vector<Micro> micros(double scale)
+        /// Lists the micro kernels in the order they run.
+        ///
+        /// @param scale What each kernel's iterations are multiplied by, with at least one
+        ///              left.
+        /// @return The kernels.
+        std::vector<Micro> Micros(double scale)
         {
             const auto n = [scale](double base)
             {
                 return static_cast<std::uint32_t>(std::max(1.0, base * scale));
             };
             return {
-                { "alu chain", &Program::ALU, n(200e6), folding([](std::uint32_t& ebx, std::uint32_t& eax, std::uint32_t&, std::uint32_t&, std::uint32_t)
+                { "alu chain", &Program::ALU, n(200e6), Folding([](std::uint32_t& ebx, std::uint32_t& eax, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
-                eax = lcg(eax);
+                eax = LCG(eax);
                 eax ^= eax >> 13;
                 ebx += eax;
             }) },
-                { "memory sequential", &Program::MemorySequential, n(200e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t& esi, std::uint32_t)
+                { "memory sequential", &Program::MemorySequential, n(200e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t& esi, std::uint32_t)
             {
                 ebx += esi;
                 esi = (esi + 1) & ((1u << 20) - 1);
             }) },
-                { "memory random 16 MB", &Program::MemoryRandom, n(50e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
+                { "memory random 16 MB", &Program::MemoryRandom, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
-                edi = lcg(edi);
+                edi = LCG(edi);
                 ebx += (edi >> 10) & (BenchmarkImage::DataSize / 8 - 1);
             }) },
-                { "unpredictable branch", &Program::Branches, n(100e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
+                { "unpredictable branch", &Program::Branches, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
-                edi = lcg(edi);
+                edi = LCG(edi);
                 if (edi & 0x10000)
                 {
                     ebx += 3;
@@ -113,34 +131,34 @@ namespace bjit::benchmarks
                     ebx ^= 0x55;
                 }
             }) },
-                { "call direct", &Program::CallDirect, n(100e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+                { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;
             }) },
-                { "call indirect", &Program::CallIndirect, n(100e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+                { "call indirect", &Program::CallIndirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ebx + (ecx & 15) * 3 + 1;
             }) },
-                { "rep movsd 256 B", &Program::StringCopy, n(20e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+                { "rep movsd 256 B", &Program::StringCopy, n(20e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) << 8;
             }) },
-                { "sse scalar", &Program::SSE, n(100e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+                { "sse scalar", &Program::SSE, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 float value = static_cast<float>(ecx & 1023);
                 value *= value;
                 value += value;
                 ebx += static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
             }) },
-                { "x87", &Program::X87, n(50e6), folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+                { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) * (ecx & 1023);
             }) },
-                { "call plain (baseline)", &Program::CallPlain, n(100e6), callOne },
-                { "call host binding", &Program::CallBound, n(30e6), callOne },
-                { "call host binding, lean", &Program::CallBoundLean, n(30e6), callOne },
-                { "call hookFunction", &Program::CallHooked, n(30e6), callOne },
-                { "call hookReturn", &Program::CallReturned, n(30e6), callOne },
+                { "call plain (baseline)", &Program::CallPlain, n(100e6), CallOne },
+                { "call host binding", &Program::CallBound, n(30e6), CallOne },
+                { "call host binding, lean", &Program::CallBoundLean, n(30e6), CallOne },
+                { "call hookFunction", &Program::CallHooked, n(30e6), CallOne },
+                { "call hookReturn", &Program::CallReturned, n(30e6), CallOne },
                 { "hookInstruction loop", &Program::InstructionLoop, n(30e6), [](std::uint32_t count)
             {
                 return count * 3;
@@ -148,14 +166,21 @@ namespace bjit::benchmarks
             };
         }
 
+        /// A timed run of an entry.
         struct Timed
         {
-            double Seconds;
-            std::uint32_t Result;
-            bool Returned;
+            double Seconds;       ///< How long the run took.
+            std::uint32_t Result; ///< The checksum in EAX.
+            bool Returned;        ///< Whether the call returned, without which Result means nothing.
         };
 
-        Timed time(guest::Machine& recompiler, guest::Address entry, std::uint32_t count)
+        /// Calls an entry and times the call.
+        ///
+        /// @param recompiler The machine the program is loaded in.
+        /// @param entry The entry called, cdecl.
+        /// @param count The count it is given.
+        /// @return The run.
+        Timed Time(guest::Machine& recompiler, guest::Address entry, std::uint32_t count)
         {
             const std::uint32_t stack[] = { count };
             const Clock::time_point start = Clock::now();
@@ -164,7 +189,12 @@ namespace bjit::benchmarks
             return { seconds, result.EAX, result.Status == guest::CallStatus::Returned };
         }
 
-        void addHooks(guest::Machine& recompiler, const Program& program)
+        /// Binds and hooks the program's targets as its kernels expect: each binding and hook
+        /// of a function adds one to EAX, and the other hooks do nothing.
+        ///
+        /// @param recompiler The machine the program is loaded in.
+        /// @param program The program.
+        void AddHooks(guest::Machine& recompiler, const Program& program)
         {
             const auto increment = [](guest::CallFrame& frame)
             {
@@ -182,10 +212,15 @@ namespace bjit::benchmarks
             });
         }
 
-        int runAll(const Options& options)
+        /// Generates, loads and runs the benchmark, and prints its results.
+        ///
+        /// @param options What to run and how.
+        /// @return 0 where every result checked is right, or 1 where one is wrong or the image
+        ///         did not load.
+        int RunAll(const Options& options)
         {
             const Clock::time_point generating = Clock::now();
-            const Program program = generate(options.Functions, options.Seed);
+            const Program program = Generate(options.Functions, options.Seed);
             const double generation = std::chrono::duration<double>(Clock::now() - generating).count();
             std::println("bJIT synthetic benchmark · {} functions, {:.2f} MB of code, generated in {:.2f} s · seed {}", program.Functions, program.Code.size() / 1048576.0, generation, options.Seed);
 
@@ -194,7 +229,7 @@ namespace bjit::benchmarks
             {
                 static_cast<void>(recompiler.SetTranslationWorkers(*options.Workers));
             }
-            auto image = xbe::File::Parse(BenchmarkImage::build(program.Code));
+            auto image = xbe::File::Parse(BenchmarkImage::Build(program.Code));
             if (!image)
             {
                 std::println(stderr, "cannot parse the image: {}", image.error().Message);
@@ -205,7 +240,7 @@ namespace bjit::benchmarks
                 std::println(stderr, "cannot load the image: {}", loaded.error().Message);
                 return 1;
             }
-            addHooks(recompiler, program);
+            AddHooks(recompiler, program);
             if (!options.Dump.empty())
             {
                 if (auto dumping = recompiler.SetTranslationDump(options.Dump); !dumping)
@@ -217,19 +252,19 @@ namespace bjit::benchmarks
 
             int failures = 0;
             std::println("\n{:<24} {:>12} {:>12} {:>10} {:>10}  {}", "micro kernel", "iterations", "cold ms", "ns/iter", "M iter/s", "check");
-            for (const Micro& micro : micros(options.Scale))
+            for (const Micro& micro : Micros(options.Scale))
             {
                 if (!options.Only.empty() && !micro.Name.contains(options.Only))
                 {
                     continue;
                 }
                 const guest::Address entry = program.*(micro.Entry);
-                const Timed cold = time(recompiler, entry, 1000);
+                const Timed cold = Time(recompiler, entry, 1000);
                 double best = 1e300;
                 Timed warm{};
                 for (std::uint32_t repeat = 0; repeat < options.Repeats; repeat++)
                 {
-                    warm = time(recompiler, entry, micro.Iterations);
+                    warm = Time(recompiler, entry, micro.Iterations);
                     best = std::min(best, warm.Seconds);
                 }
                 const bool correct = warm.Returned && cold.Returned && (!micro.Reference || (micro.Reference(micro.Iterations) == warm.Result && micro.Reference(1000) == cold.Result));
@@ -242,13 +277,13 @@ namespace bjit::benchmarks
                 return failures == 0 ? 0 : 1;
             }
             std::println("\nmacro program · {} roots a pass, each into middle and leaf functions", program.Roots);
-            const Timed cold = time(recompiler, program.Driver, 1);
+            const Timed cold = Time(recompiler, program.Driver, 1);
             std::println("first pass, translating: {:>10.1f} ms  ({:.0f} functions/s translated and run)", cold.Seconds * 1e3, program.Functions / cold.Seconds);
             double best = 1e300;
             Timed warm{};
             for (std::uint32_t repeat = 0; repeat < options.Repeats; repeat++)
             {
-                warm = time(recompiler, program.Driver, options.Passes);
+                warm = Time(recompiler, program.Driver, options.Passes);
                 best = std::min(best, warm.Seconds);
             }
             failures += warm.Returned && cold.Returned ? 0 : 1;
@@ -257,6 +292,13 @@ namespace bjit::benchmarks
             return failures == 0 ? 0 : 1;
         }
 
+        /// Reads a number from an option's value.
+        ///
+        /// @tparam Number The number's type, integral or floating-point.
+        /// @param text The value.
+        /// @param value Takes the number.
+        /// @return Whether an integer was read; a floating-point value always is, and std::stod
+        ///         throws where @p text is not a number.
         template <typename Number>
         bool parse(std::string_view text, Number& value)
         {
@@ -270,11 +312,18 @@ namespace bjit::benchmarks
     }
 }
 
-// --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
-// --only NAME for the micro kernels whose names contain NAME,
-// --based for based guest addressing, --magnum for the optimizer,
-// --dump-translation FOLDER to write each translation's guest code and host code there,
-// --workers N for how many threads translate ahead of the guest.
+/// Runs the benchmark with the options given.
+///
+/// --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
+/// --only NAME for the micro kernels whose names contain NAME,
+/// --based for based guest addressing, --magnum for the optimizer,
+/// --dump-translation FOLDER to write each translation's guest code and host code there,
+/// --workers N for how many threads translate ahead of the guest.
+///
+/// @param argc The count of arguments in @p argv.
+/// @param argv The program's name, then the options.
+/// @return 0 where every result checked is right, or 1 where a result or an option is wrong
+///         or the image does not load.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -344,5 +393,5 @@ int main(int argc, char** argv)
         }
         index++;
     }
-    return bjit::benchmarks::runAll(options);
+    return bjit::benchmarks::RunAll(options);
 }

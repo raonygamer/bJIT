@@ -19,38 +19,44 @@ namespace bjit::tests
 {
     namespace
     {
-        constexpr guest::Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
-        constexpr std::size_t s_OptionalSection = 2;
+        /// Where the guest function the tests call starts, 0x40 into .text.
+        constexpr guest::Address FunctionAddress = SyntheticXBE::TextAddress + 0x40;
+        /// The index of the synthetic image's OPTIONAL section, which is not preloaded.
+        constexpr std::size_t OptionalSection = 2;
 
-        guest::Machine loadCode(std::span<const std::uint8_t> code)
+        /// Loads code as the entry point of a synthetic image, without running it.
+        ///
+        /// @param code The machine code for .text.
+        /// @return The machine, with the image loaded or a failed check recorded.
+        guest::Machine LoadCode(std::span<const std::uint8_t> code)
         {
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
             return recompiler;
         }
 
-        const TestCase s_Call("A host function calls guest code and gets its result", []
+        const TestCase Call("A host function calls guest code and gets its result", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xBB, 0x33, 0x00, 0x00, 0x00,       // mov ebx, 0x33
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xC3,                               // ret
             };
-            constexpr std::uint8_t add[] = {
+            constexpr std::uint8_t Add[] = {
                 0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp+4]
                 0x03, 0x44, 0x24, 0x08,             // add eax, [esp+8]
                 0x31, 0xDB,                         // xor ebx, ebx
                 0xC3,                               // ret
             };
-            std::copy(std::begin(main), std::end(main), code.begin());
-            std::copy(std::begin(add), std::end(add), code.begin() + 0x40);
-            guest::Machine recompiler = loadCode(code);
+            std::copy(std::begin(Main), std::end(Main), code.begin());
+            std::copy(std::begin(Add), std::end(Add), code.begin() + 0x40);
+            guest::Machine recompiler = LoadCode(code);
             std::optional<guest::CallStatus> status;
             BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
                 const std::array<std::uint32_t, 2> arguments = { 5, 6 };
-                const guest::CallResult result = frame.Call(s_FunctionAddress, arguments);
+                const guest::CallResult result = frame.Call(FunctionAddress, arguments);
                 status = result.Status;
                 frame.SetResult(result.EAX + 1);
             }, guest::CallingConvention::Stdcall, 0));
@@ -64,10 +70,10 @@ namespace bjit::tests
         });
 
 #if defined(__x86_64__) || defined(_M_X64)
-        const TestCase s_GuestControl("A binding without the host's control words runs with the guest's, through a guest call", []
+        const TestCase GuestControl("A binding without the host's control words runs with the guest's, through a guest call", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0x68, 0x80, 0x9F, 0x00, 0x00,       // push 0x9f80: flush to zero
                 0x0F, 0xAE, 0x14, 0x24,             // ldmxcsr [esp]
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
@@ -76,19 +82,19 @@ namespace bjit::tests
                 0xFF, 0x15, 0x14, 0x11, 0x01, 0x00, // call [thunk of ordinal 0x31]
                 0xC3,                               // ret
             };
-            std::copy(std::begin(main), std::end(main), code.begin());
+            std::copy(std::begin(Main), std::end(Main), code.begin());
             code[0x40] = 0xC3;                      // ret
-            guest::Machine recompiler = loadCode(code);
+            guest::Machine recompiler = LoadCode(code);
             const std::uint32_t host = _mm_getcsr();
             std::optional<std::uint32_t> inGuestControl;
             std::optional<std::uint32_t> inHostControl;
             std::optional<guest::CallStatus> status;
-            constexpr guest::BindingTraits none{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            constexpr guest::BindingTraits None{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
             BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
                 inGuestControl = _mm_getcsr();
-                status = frame.Call(s_FunctionAddress, {}).Status;
-            }, guest::CallingConvention::Stdcall, 0, none));
+                status = frame.Call(FunctionAddress, {}).Status;
+            }, guest::CallingConvention::Stdcall, 0, None));
             BJIT_CHECK(recompiler.BindKernelExport(0x31, [&](guest::CallFrame&)
             {
                 inHostControl = _mm_getcsr();
@@ -103,28 +109,28 @@ namespace bjit::tests
         });
 #endif
 
-        const TestCase s_Escape("Guest code that unwinds past a host function continues where it went", []
+        const TestCase Escape("Guest code that unwinds past a host function continues where it went", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0x89, 0xE5,                         // mov ebp, esp
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xF4,                               // hlt, never reached
                 0xB8, 0x4D, 0x00, 0x00, 0x00,       // landing: mov eax, 77
                 0xC3,                               // ret
             };
-            constexpr std::uint8_t unwind[] = {
+            constexpr std::uint8_t Unwind[] = {
                 0x89, 0xEC,                         // mov esp, ebp
                 0xE9, 0xC2, 0xFF, 0xFF, 0xFF,       // jmp landing
             };
-            std::copy(std::begin(main), std::end(main), code.begin());
-            std::copy(std::begin(unwind), std::end(unwind), code.begin() + 0x40);
-            guest::Machine recompiler = loadCode(code);
+            std::copy(std::begin(Main), std::end(Main), code.begin());
+            std::copy(std::begin(Unwind), std::end(Unwind), code.begin() + 0x40);
+            guest::Machine recompiler = LoadCode(code);
             std::optional<guest::CallStatus> status;
             bool endedAfterEscape = false;
             BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
-                status = frame.Call(s_FunctionAddress, {}).Status;
+                status = frame.Call(FunctionAddress, {}).Status;
                 endedAfterEscape = frame.HasEnded();
                 frame.SetResult(1);
             }, guest::CallingConvention::Stdcall, 0));
@@ -135,49 +141,49 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Registers.EAX == 77);
         });
 
-        const TestCase s_StopInCall("A stop in called guest code ends the thread", []
+        const TestCase StopInCall("A stop in called guest code ends the thread", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xFF, 0x15, 0x10, 0x11, 0x01, 0x00, // call [thunk of ordinal 1]
                 0xC3,                               // ret
             };
-            std::copy(std::begin(main), std::end(main), code.begin());
+            std::copy(std::begin(Main), std::end(Main), code.begin());
             code[0x40] = 0xF4;                      // hlt
-            guest::Machine recompiler = loadCode(code);
+            guest::Machine recompiler = LoadCode(code);
             std::optional<guest::CallStatus> status;
             BJIT_CHECK(recompiler.BindKernelExport(1, [&](guest::CallFrame& frame)
             {
-                status = frame.Call(s_FunctionAddress, {}).Status;
+                status = frame.Call(FunctionAddress, {}).Status;
             }, guest::CallingConvention::Stdcall, 0));
             const auto stop = recompiler.Run();
             BJIT_CHECK(status == guest::CallStatus::Stopped);
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::UnsupportedInstruction);
-            BJIT_CHECK(stop && stop->Registers.EIP == s_FunctionAddress);
+            BJIT_CHECK(stop && stop->Registers.EIP == FunctionAddress);
         });
 
-        const TestCase s_Sections("Sections load and unload, and unloaded code is not run", []
+        const TestCase Sections("Sections load and unload, and unloaded code is not run", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x89, 0xE5,                         // mov ebp, esp
                 0xE8, 0xF9, 0x2F, 0x00, 0x00,       // call the optional section: ret 0xC2C2
                 0x89, 0xEC,                         // mov esp, ebp
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(code);
-            BJIT_CHECK(!recompiler.IsSectionLoaded(s_OptionalSection));
-            BJIT_CHECK(recompiler.LoadSection(s_OptionalSection));
-            BJIT_CHECK(recompiler.IsSectionLoaded(s_OptionalSection));
+            guest::Machine recompiler = LoadCode(Code);
+            BJIT_CHECK(!recompiler.IsSectionLoaded(OptionalSection));
+            BJIT_CHECK(recompiler.LoadSection(OptionalSection));
+            BJIT_CHECK(recompiler.IsSectionLoaded(OptionalSection));
             BJIT_CHECK(guest::Load<std::uint8_t>(SyntheticXBE::OptionalAddress) == 0xC2);
             const auto loaded = recompiler.Run();
             BJIT_CHECK(loaded && loaded->Reason == guest::StopReason::ThreadExit);
 
-            BJIT_CHECK(recompiler.UnloadSection(s_OptionalSection));
-            BJIT_CHECK(!recompiler.IsSectionLoaded(s_OptionalSection));
+            BJIT_CHECK(recompiler.UnloadSection(OptionalSection));
+            BJIT_CHECK(!recompiler.IsSectionLoaded(OptionalSection));
             const auto unloaded = recompiler.Run();
             BJIT_CHECK(unloaded && unloaded->Reason == guest::StopReason::InvalidTarget && unloaded->Registers.EIP == SyntheticXBE::OptionalAddress);
 
-            BJIT_CHECK(recompiler.LoadSection(s_OptionalSection));
+            BJIT_CHECK(recompiler.LoadSection(OptionalSection));
             const auto reloaded = recompiler.Run();
             BJIT_CHECK(reloaded && reloaded->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(recompiler.LoadSection(9).error().Code == ErrorCode::InvalidArgument);

@@ -324,11 +324,11 @@ namespace bjit::execute
         void* base = nullptr;
         if (errors.Failed)
         {
-            return fail(ErrorCode::Unsupported, std::format("cannot encode the execution stubs: {}", errors.Message));
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode the execution stubs: {}", errors.Message));
         }
         if (asmjit::Error error = runtime._add(&base, &code); error != asmjit::Error::kOk)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot place the execution stubs: AsmJit error {}", std::uint32_t(error)));
         }
         StubTable stubs;
         stubs.enter = reinterpret_cast<EnterFunction>(base);

@@ -29,18 +29,19 @@ namespace bjit::tests
 {
     namespace
     {
-        constexpr guest::Address s_FunctionAddress = SyntheticXBE::TextAddress + 0x40;
+        /// Where LoadCode puts the function, 0x40 into .text.
+        constexpr guest::Address FunctionAddress = SyntheticXBE::TextAddress + 0x40;
 
-        // cdecl: the sum of its two arguments; clears EBX.
-        constexpr std::uint8_t s_Add[] = {
+        /// cdecl: the sum of its two arguments; clears EBX.
+        constexpr std::uint8_t Add[] = {
             0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp+4]
             0x03, 0x44, 0x24, 0x08,             // add eax, [esp+8]
             0x31, 0xDB,                         // xor ebx, ebx
             0xC3,                               // ret
         };
 
-        // Calls the add function with 5 and 6, directly.
-        constexpr std::uint8_t s_CallAdd[] = {
+        /// Calls the add function with 5 and 6, directly, at FunctionAddress.
+        constexpr std::uint8_t CallAdd[] = {
             0x6A, 0x06,                         // push 6
             0x6A, 0x05,                         // push 5
             0xE8, 0x37, 0x00, 0x00, 0x00,       // call add
@@ -48,140 +49,156 @@ namespace bjit::tests
             0xC3,                               // ret
         };
 
-        guest::Machine loadCode(std::span<const std::uint8_t> main, std::span<const std::uint8_t> function = {})
+        /// Loads code as the entry point of a synthetic image, and a function at
+        /// FunctionAddress, without running them.
+        ///
+        /// @param main The entry point's machine code, at most 0x40 bytes.
+        /// @param function The function's machine code, if any.
+        /// @return The machine, with the image loaded or a failed check recorded.
+        guest::Machine LoadCode(std::span<const std::uint8_t> main, std::span<const std::uint8_t> function = {})
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             std::ranges::copy(main, code.begin());
             std::ranges::copy(function, code.begin() + 0x40);
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
             return recompiler;
         }
 
-        std::optional<guest::StopInfo> run(guest::Machine& recompiler)
+        /// Runs the image loaded, checking that its thread exits.
+        ///
+        /// @param recompiler The machine with the image loaded.
+        /// @return Where the run stopped, or nothing where it failed.
+        std::optional<guest::StopInfo> Run(guest::Machine& recompiler)
         {
             auto stop = recompiler.Run();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             return stop ? std::optional(*stop) : std::nullopt;
         }
 
-        std::uint32_t eaxOf(const std::optional<guest::StopInfo>& stop)
+        /// Gives EAX at a stop, to compare with what the code should leave there.
+        ///
+        /// @param stop The stop, or nothing where the run failed.
+        /// @return EAX, or 0xDEADBEEF where there is no stop.
+        std::uint32_t EAXOf(const std::optional<guest::StopInfo>& stop)
         {
             return stop ? stop->Registers.EAX : 0xDEADBEEF;
         }
 
-        constexpr std::uint8_t s_AddTwo[] = {
+        /// Adds 1 and 2 into EAX and EBX, with the add at Hooked.
+        constexpr std::uint8_t AddTwo[] = {
             0xB8, 0x01, 0x00, 0x00, 0x00,       // mov eax, 1
             0x83, 0xC0, 0x02,                   // add eax, 2 (hooked)
             0x89, 0xC3,                         // mov ebx, eax
             0xC3,                               // ret
         };
-        constexpr guest::Address s_Hooked = SyntheticXBE::TextAddress + 5;
+        /// The address of AddTwo's add, which the tests hook.
+        constexpr guest::Address Hooked = SyntheticXBE::TextAddress + 5;
 
-        const TestCase s_Registers("An instruction hook sees and changes the guest's registers before the instruction", []
+        const TestCase Registers("An instruction hook sees and changes the guest's registers before the instruction", []
         {
-            guest::Machine recompiler = loadCode(s_AddTwo);
+            guest::Machine recompiler = LoadCode(AddTwo);
             std::optional<std::uint32_t> seen;
             std::optional<guest::Address> next;
-            recompiler.GetHookManager().HookInstruction(s_Hooked, [&](hook::InstructionContext& context)
+            recompiler.GetHookManager().HookInstruction(Hooked, [&](hook::InstructionContext& context)
             {
                 seen = context.GetRegister(guest::Register::EAX);
                 next = context.GetNextAddress();
                 context.GetRegister(guest::Register::EAX) = 10;
             });
-            const auto stop = run(recompiler);
+            const auto stop = Run(recompiler);
             BJIT_CHECK(seen == 1u);
-            BJIT_CHECK(next == s_Hooked + 3);
-            BJIT_CHECK(eaxOf(stop) == 12);
+            BJIT_CHECK(next == Hooked + 3);
+            BJIT_CHECK(EAXOf(stop) == 12);
             BJIT_CHECK(stop && stop->Registers.EBX == 12);
         });
 
-        const TestCase s_Order("Hooks on one instruction run in the order they were added", []
+        const TestCase Order("Hooks on one instruction run in the order they were added", []
         {
-            guest::Machine recompiler = loadCode(s_AddTwo);
+            guest::Machine recompiler = LoadCode(AddTwo);
             hook::Manager& hooks = recompiler.GetHookManager();
-            const hook::ID first = hooks.HookInstruction(s_Hooked, [](hook::InstructionContext& context)
+            const hook::ID first = hooks.HookInstruction(Hooked, [](hook::InstructionContext& context)
             {
                 context.GetRegister(guest::Register::EAX) = 3;
             });
-            const hook::ID second = hooks.HookInstruction(s_Hooked, [](hook::InstructionContext& context)
+            const hook::ID second = hooks.HookInstruction(Hooked, [](hook::InstructionContext& context)
             {
                 context.GetRegister(guest::Register::EAX) *= 5;
             });
-            BJIT_CHECK((hooks.GetInstructionHooksAt(s_Hooked) == std::vector{ first, second }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 17);
+            BJIT_CHECK((hooks.GetInstructionHooksAt(Hooked) == std::vector{ first, second }));
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 17);
         });
 
-        const TestCase s_Skip("An instruction hook skips the instruction or goes elsewhere", []
+        const TestCase Skip("An instruction hook skips the instruction or goes elsewhere", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xB8, 0x01, 0x00, 0x00, 0x00,       // mov eax, 1
                 0x83, 0xC0, 0x02,                   // add eax, 2 (hooked)
                 0x83, 0xC0, 0x04,                   // add eax, 4
                 0xC3,                               // ret
             };
-            constexpr std::uint8_t elsewhere[] = {
+            constexpr std::uint8_t Elsewhere[] = {
                 0xB8, 0x63, 0x00, 0x00, 0x00,       // mov eax, 99
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(main, elsewhere);
-            const hook::ID skip = recompiler.GetHookManager().HookInstruction(s_Hooked, [](hook::InstructionContext& context)
+            guest::Machine recompiler = LoadCode(Main, Elsewhere);
+            const hook::ID skip = recompiler.GetHookManager().HookInstruction(Hooked, [](hook::InstructionContext& context)
             {
                 context.Skip();
             });
-            BJIT_CHECK(eaxOf(run(recompiler)) == 5);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 5);
 
             BJIT_CHECK(recompiler.GetHookManager().Unhook(skip));
-            recompiler.GetHookManager().HookInstruction(s_Hooked, [](hook::InstructionContext& context)
+            recompiler.GetHookManager().HookInstruction(Hooked, [](hook::InstructionContext& context)
             {
-                context.ContinueAt(s_FunctionAddress);
+                context.ContinueAt(FunctionAddress);
             });
-            BJIT_CHECK(eaxOf(run(recompiler)) == 99);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 99);
         });
 
-        const TestCase s_Unhook("An instruction left without hooks runs as before", []
+        const TestCase Unhook("An instruction left without hooks runs as before", []
         {
-            guest::Machine recompiler = loadCode(s_AddTwo);
-            const hook::ID id = recompiler.GetHookManager().HookInstruction(s_Hooked, [](hook::InstructionContext& context)
+            guest::Machine recompiler = LoadCode(AddTwo);
+            const hook::ID id = recompiler.GetHookManager().HookInstruction(Hooked, [](hook::InstructionContext& context)
             {
                 context.GetRegister(guest::Register::EAX) = 10;
             });
-            BJIT_CHECK(eaxOf(run(recompiler)) == 12);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 12);
             BJIT_CHECK(recompiler.GetHookManager().Unhook(id));
-            BJIT_CHECK(recompiler.GetHookManager().GetInstructionHooksAt(s_Hooked).empty());
-            BJIT_CHECK(eaxOf(run(recompiler)) == 3);
+            BJIT_CHECK(recompiler.GetHookManager().GetInstructionHooksAt(Hooked).empty());
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 3);
             BJIT_CHECK(recompiler.GetHookManager().Unhook(id).error().Code == ErrorCode::NotFound);
         });
 
-        const TestCase s_CallFromInstruction("An instruction hook calls guest code and the thread goes on as it was", []
+        const TestCase CallFromInstruction("An instruction hook calls guest code and the thread goes on as it was", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xBB, 0x33, 0x00, 0x00, 0x00,       // mov ebx, 0x33
                 0xB8, 0x00, 0x00, 0x00, 0x00,       // mov eax, 0
                 0x83, 0xC0, 0x01,                   // add eax, 1 (hooked)
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(main, s_Add);
+            guest::Machine recompiler = LoadCode(Main, Add);
             std::optional<guest::CallStatus> status;
             recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext& context)
             {
                 const std::array<std::uint32_t, 2> arguments = { 5, 6 };
-                const guest::CallResult result = context.Call(s_FunctionAddress, arguments);
+                const guest::CallResult result = context.Call(FunctionAddress, arguments);
                 status = result.Status;
                 context.GetRegister(guest::Register::EAX) = result.EAX;
             });
-            const auto stop = run(recompiler);
+            const auto stop = Run(recompiler);
             BJIT_CHECK(status == guest::CallStatus::Returned);
-            BJIT_CHECK(eaxOf(stop) == 12);
+            BJIT_CHECK(EAXOf(stop) == 12);
             BJIT_CHECK(stop && stop->Registers.EBX == 0x33);
         });
 
 #if defined(__x86_64__) || defined(_M_X64)
         // x87 is translated on x86-64 hosts only. Host code leaves the guest's x87 registers
         // as it finds them, and may use those free.
-        const TestCase s_FloatingState("The x87 stack the hooked instruction sees survives hooks that use its free registers", []
+        const TestCase FloatingState("The x87 stack the hooked instruction sees survives hooks that use its free registers", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xD9, 0xE8,                         // fld1
                 0xD9, 0xE8,                         // fld1 (hooked)
                 0xDE, 0xC1,                         // faddp st(1), st
@@ -190,7 +207,7 @@ namespace bjit::tests
                 0x58,                               // pop eax
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(main);
+            guest::Machine recompiler = LoadCode(Main);
             volatile long double product = 0;
             recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 2, [&](hook::InstructionContext&)
             {
@@ -202,13 +219,13 @@ namespace bjit::tests
                 }
                 product = result;
             });
-            BJIT_CHECK(eaxOf(run(recompiler)) == 2);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 2);
             BJIT_CHECK(product > 1);
         });
 
-        const TestCase s_FloatingStateKept("A hook keeps MMX's state aside to use the x87, and puts it back", []
+        const TestCase FloatingStateKept("A hook keeps MMX's state aside to use the x87, and puts it back", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
                 0x0F, 0x6E, 0xC0,             // movd mm0, eax
                 0x31, 0xC0,                   // xor eax, eax
@@ -217,7 +234,7 @@ namespace bjit::tests
                 0x0F, 0x77,                   // emms
                 0xC3,                         // ret
             };
-            guest::Machine recompiler = loadCode(main);
+            guest::Machine recompiler = LoadCode(Main);
             volatile long double product = 0;
             recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
             {
@@ -232,14 +249,14 @@ namespace bjit::tests
                 product = result;
                 guest::LoadFloatingState(kept);
             });
-            BJIT_CHECK(eaxOf(run(recompiler)) == 0x12345678);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 0x12345678);
             // 1.5 * 2.5 * ... * 8.5, which a full x87 would have made a NaN.
             BJIT_CHECK(product > 134607.0L && product < 134607.2L);
         });
 
-        const TestCase s_FloatingStateEmptied("A hook empties MMX's state the guest no longer needs, to use the x87", []
+        const TestCase FloatingStateEmptied("A hook empties MMX's state the guest no longer needs, to use the x87", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0x0F, 0xEF, 0xC0, // pxor mm0, mm0
                 0x90,             // nop (hooked)
                 0xD9, 0xE8,       // fld1
@@ -248,7 +265,7 @@ namespace bjit::tests
                 0x58,             // pop eax
                 0xC3,             // ret
             };
-            guest::Machine recompiler = loadCode(main);
+            guest::Machine recompiler = LoadCode(Main);
             volatile long double product = 0;
             recompiler.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 3, [&](hook::InstructionContext&)
             {
@@ -262,13 +279,13 @@ namespace bjit::tests
                 product = result;
             });
             // The guest's own x87 works after it too, as it would after EMMS.
-            BJIT_CHECK(eaxOf(run(recompiler)) == 1);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 1);
             BJIT_CHECK(product > 134607.0L && product < 134607.2L);
         });
 
-        const TestCase s_FloatingStateLogged("Instruction hooks that find the x87 in use are logged, MMX's state as such", []
+        const TestCase FloatingStateLogged("Instruction hooks that find the x87 in use are logged, MMX's state as such", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xD9, 0xE8,       // fld1
                 0x90,             // nop (hooked: one value)
                 0xDD, 0xD8,       // fstp st(0)
@@ -278,7 +295,7 @@ namespace bjit::tests
                 0x0F, 0x77,       // emms
                 0xC3,             // ret
             };
-            guest::Machine recompiler = loadCode(main);
+            guest::Machine recompiler = LoadCode(Main);
             std::mutex mutex;
             std::vector<std::string> lines;
             recompiler.SetLog([&](LogCategory, std::string_view line)
@@ -292,8 +309,8 @@ namespace bjit::tests
                 {
                 });
             }
-            run(recompiler);
-            if (!logBuilt())
+            Run(recompiler);
+            if (!LogBuilt())
             {
                 BJIT_CHECK(lines.empty());
                 return;
@@ -306,18 +323,18 @@ namespace bjit::tests
         });
 #endif
 
-        const TestCase s_FunctionHook("A function hook runs the guest's function as its original", []
+        const TestCase FunctionHook("A function hook runs the guest's function as its original", []
         {
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
             std::optional<guest::CallStatus> status;
-            recompiler.GetHookManager().HookFunction(s_FunctionAddress, [&](guest::CallFrame& frame)
+            recompiler.GetHookManager().HookFunction(FunctionAddress, [&](guest::CallFrame& frame)
             {
-                BJIT_CHECK(frame.GetFunction() == s_FunctionAddress);
+                BJIT_CHECK(frame.GetFunction() == FunctionAddress);
                 const guest::CallResult result = frame.CallOriginal();
                 status = result.Status;
                 frame.SetResult(result.EAX * 2);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 22);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 22);
             BJIT_CHECK(status == guest::CallStatus::Returned);
         });
 
@@ -334,74 +351,74 @@ namespace bjit::tests
                 0x83, 0xC4, 0x08,                   // add esp, 8
                 0xC3,                               // ret
             };
-            guest::Machine recompiler = loadCode(Main, s_Add);
+            guest::Machine recompiler = LoadCode(Main, Add);
             std::optional<std::uint32_t> control;
             std::optional<guest::CallStatus> status;
             constexpr guest::BindingTraits None{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
-            recompiler.GetHookManager().HookFunction(s_FunctionAddress, [&](guest::CallFrame& frame)
+            recompiler.GetHookManager().HookFunction(FunctionAddress, [&](guest::CallFrame& frame)
             {
                 control = _mm_getcsr();
                 const guest::CallResult result = frame.CallOriginal();
                 status = result.Status;
                 frame.SetResult(result.EAX * 2);
             }, guest::CallingConvention::Cdecl, 2, None);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 22);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 22);
             BJIT_CHECK(status == guest::CallStatus::Returned);
             BJIT_CHECK(control == 0x9F80u);
         });
 #endif
 
-        const TestCase s_Chain("Function hooks chain, each calling the one before it", []
+        const TestCase Chain("Function hooks chain, each calling the one before it", []
         {
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
             hook::Manager& hooks = recompiler.GetHookManager();
-            const hook::ID inner = hooks.HookFunction(s_FunctionAddress, [](guest::CallFrame& frame)
+            const hook::ID inner = hooks.HookFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.CallOriginal().EAX + 1);
             }, guest::CallingConvention::Cdecl, 2);
-            const hook::ID outer = hooks.HookFunction(s_FunctionAddress, [](guest::CallFrame& frame)
+            const hook::ID outer = hooks.HookFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.CallOriginal().EAX * 2);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK((hooks.GetFunctionHooksAt(s_FunctionAddress) == std::vector{ outer, inner }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 24);
+            BJIT_CHECK((hooks.GetFunctionHooksAt(FunctionAddress) == std::vector{ outer, inner }));
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 24);
 
             BJIT_CHECK(hooks.Unhook(outer));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 12);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 12);
             BJIT_CHECK(hooks.Unhook(inner));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 11);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 11);
         });
 
-        const TestCase s_HookOverBinding("A function hook over a bound host function calls it as its original", []
+        const TestCase HookOverBinding("A function hook over a bound host function calls it as its original", []
         {
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
-            recompiler.BindFunction(s_FunctionAddress, [](guest::CallFrame& frame)
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
+            recompiler.BindFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.GetArgument(0) * frame.GetArgument(1));
             }, guest::CallingConvention::Cdecl, 2);
-            recompiler.GetHookManager().HookFunction(s_FunctionAddress, [](guest::CallFrame& frame)
+            recompiler.GetHookManager().HookFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.CallOriginal().EAX + 1);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 31);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 31);
         });
 
-        const TestCase s_Return("A return hook sees the result and the arguments", []
+        const TestCase Return("A return hook sees the result and the arguments", []
         {
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
             std::optional<std::uint32_t> first;
-            recompiler.GetHookManager().HookReturn(s_FunctionAddress, [&](guest::CallFrame& frame)
+            recompiler.GetHookManager().HookReturn(FunctionAddress, [&](guest::CallFrame& frame)
             {
                 first = frame.GetArgument(0);
                 frame.SetResult(frame.GetRegister(guest::Register::EAX) + 100);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 111);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 111);
             BJIT_CHECK(first == 5u);
         });
 
-        const TestCase s_IndirectAfterOriginal("Indirect calls reach a hooked function's hook also once its code has run", []
+        const TestCase IndirectAfterOriginal("Indirect calls reach a hooked function's hook also once its code has run", []
         {
-            constexpr std::uint8_t main[] = {
+            constexpr std::uint8_t Main[] = {
                 0xB9, 0x40, 0x10, 0x01, 0x00,       // mov ecx, add
                 0x6A, 0x06,                         // push 6
                 0x6A, 0x05,                         // push 5
@@ -412,19 +429,19 @@ namespace bjit::tests
                 0x01, 0xF0,                         // add eax, esi
                 0xC3,                               // ret
             };
-            static_assert(s_FunctionAddress == 0x11040);
-            guest::Machine recompiler = loadCode(main, s_Add);
-            recompiler.GetHookManager().HookFunction(s_FunctionAddress, [](guest::CallFrame& frame)
+            static_assert(FunctionAddress == 0x11040);
+            guest::Machine recompiler = LoadCode(Main, Add);
+            recompiler.GetHookManager().HookFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.CallOriginal().EAX * 2);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 44);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 44);
         });
 
-        const TestCase s_WaitForHooks("A wait for hooks lasts while a thread is in a hook removed, its caller's own hooks aside", []
+        const TestCase WaitForHooks("A wait for hooks lasts while a thread is in a hook removed, its caller's own hooks aside", []
         {
             using namespace std::chrono_literals;
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
             hook::Manager& hooks = recompiler.GetHookManager();
             BJIT_CHECK(hooks.WaitForHooks(0ms));
 
@@ -433,7 +450,7 @@ namespace bjit::tests
             std::optional<bool> ownWait;
             auto held = std::make_shared<int>(0);
             const std::weak_ptr<int> watched = held;
-            const hook::ID id = hooks.HookFunction(s_FunctionAddress, [&, held = std::move(held)](guest::CallFrame& frame)
+            const hook::ID id = hooks.HookFunction(FunctionAddress, [&, held = std::move(held)](guest::CallFrame& frame)
             {
                 // The thread's own hook does not hold its wait.
                 ownWait = hooks.WaitForHooks(0ms);
@@ -448,7 +465,7 @@ namespace bjit::tests
             std::optional<guest::StopInfo> stop;
             std::thread guest([&]
             {
-                stop = run(recompiler);
+                stop = Run(recompiler);
             });
             while (!entered)
             {
@@ -464,21 +481,21 @@ namespace bjit::tests
             BJIT_CHECK(watched.expired());
             guest.join();
             BJIT_CHECK(ownWait == true);
-            BJIT_CHECK(eaxOf(stop) == 12);
+            BJIT_CHECK(EAXOf(stop) == 12);
             // Removed, the hook no longer runs.
-            BJIT_CHECK(eaxOf(run(recompiler)) == 11);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 11);
         });
 
-        const TestCase s_WaitInHook("A wait from inside a hook keeps the functions of the hooks removed", []
+        const TestCase WaitInHook("A wait from inside a hook keeps the functions of the hooks removed", []
         {
             using namespace std::chrono_literals;
-            guest::Machine recompiler = loadCode(s_CallAdd, s_Add);
+            guest::Machine recompiler = LoadCode(CallAdd, Add);
             hook::Manager& hooks = recompiler.GetHookManager();
             auto held = std::make_shared<int>(0);
             const std::weak_ptr<int> watched = held;
             std::optional<hook::ID> self;
             std::optional<bool> kept;
-            self = hooks.HookFunction(s_FunctionAddress, [&, held = std::move(held)](guest::CallFrame& frame)
+            self = hooks.HookFunction(FunctionAddress, [&, held = std::move(held)](guest::CallFrame& frame)
             {
                 // The hook removes itself, which it still runs.
                 BJIT_CHECK(hooks.Unhook(*self));
@@ -486,31 +503,31 @@ namespace bjit::tests
                 kept = !watched.expired();
                 frame.SetResult(frame.CallOriginal().EAX + 1);
             }, guest::CallingConvention::Cdecl, 2);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 12);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 12);
             BJIT_CHECK(kept == true);
             BJIT_CHECK(!watched.expired());
             // From no hook, it goes.
             BJIT_CHECK(hooks.WaitForHooks(0ms));
             BJIT_CHECK(watched.expired());
-            BJIT_CHECK(eaxOf(run(recompiler)) == 11);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 11);
         });
 
-        const TestCase s_WriteCode("Written code runs once retranslated", []
+        const TestCase WriteCode("Written code runs once retranslated", []
         {
-            guest::Machine recompiler = loadCode(s_AddTwo);
-            BJIT_CHECK(eaxOf(run(recompiler)) == 3);
+            guest::Machine recompiler = LoadCode(AddTwo);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 3);
             BJIT_CHECK(recompiler.GetTranslationAt(SyntheticXBE::TextAddress).has_value());
-            constexpr std::uint8_t addSeven[] = { 0x83, 0xC0, 0x07 };
-            BJIT_CHECK(recompiler.WriteCode(s_Hooked, addSeven));
+            constexpr std::uint8_t AddSeven[] = { 0x83, 0xC0, 0x07 };
+            BJIT_CHECK(recompiler.WriteCode(Hooked, AddSeven));
             BJIT_CHECK(!recompiler.GetTranslationAt(SyntheticXBE::TextAddress).has_value());
-            BJIT_CHECK(eaxOf(run(recompiler)) == 8);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 8);
 
             const auto translation = recompiler.GetTranslationAt(SyntheticXBE::TextAddress);
             BJIT_CHECK(translation && translation->Instructions == 4);
             BJIT_CHECK(translation && recompiler.GetGuestAddressAt(translation->Code) == SyntheticXBE::TextAddress);
-            const auto instruction = recompiler.Disassemble(s_Hooked);
+            const auto instruction = recompiler.Disassemble(Hooked);
             BJIT_CHECK(instruction && instruction->Length == 3 && instruction->Text == "add eax, 0x07");
-            BJIT_CHECK(recompiler.WriteCode(SyntheticXBE::DataAddress + 0x4000, addSeven).error().Code == ErrorCode::InvalidArgument);
+            BJIT_CHECK(recompiler.WriteCode(SyntheticXBE::DataAddress + 0x4000, AddSeven).error().Code == ErrorCode::InvalidArgument);
         });
     }
 }

@@ -18,14 +18,14 @@ namespace bjit::execute
         stack.stack = std::malloc(StackSize);
         if (!stack.stack)
         {
-            return fail(ErrorCode::OutOfMemory, "cannot allocate the signal stack");
+            return Fail(ErrorCode::OutOfMemory, "cannot allocate the signal stack");
         }
         stack_t alternate{};
         alternate.ss_sp = stack.stack;
         alternate.ss_size = StackSize;
         if (sigaltstack(&alternate, nullptr) != 0)
         {
-            return fail(ErrorCode::OutOfMemory, "cannot install the signal stack");
+            return Fail(ErrorCode::OutOfMemory, "cannot install the signal stack");
         }
         return stack;
     }

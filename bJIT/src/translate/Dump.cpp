@@ -154,7 +154,7 @@ namespace bjit::translate
         rootFolder = folder;
         writer = std::jthread([this]
         {
-            nameThisThread("bJIT dump");
+            NameThisThread("bJIT dump");
             Run();
         });
         return true;

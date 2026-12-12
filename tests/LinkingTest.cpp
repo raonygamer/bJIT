@@ -17,12 +17,17 @@ namespace bjit::tests
 {
     namespace
     {
-        // Loads code as the entry point of a synthetic image and runs it; with stopAfter,
-        // requests a stop from another thread after that long.
-        std::optional<guest::StopInfo> run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
+        /// Loads code as the entry point of a synthetic image and runs it; with @p stopAfter,
+        /// requests a stop from another thread after that long.
+        ///
+        /// @param code The machine code.
+        /// @param stopAfter How long the run goes on before a stop is requested, if at all.
+        /// @return Where the run stopped, or nothing where the image did not load or the run
+        ///         failed, which is recorded as a failed check.
+        std::optional<guest::StopInfo> Run(std::span<const std::uint8_t> code, std::optional<std::chrono::milliseconds> stopAfter = std::nullopt)
         {
             guest::Machine recompiler;
-            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value());
+            auto loaded = recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value());
             BJIT_CHECK(loaded);
             if (!loaded)
             {
@@ -46,9 +51,9 @@ namespace bjit::tests
             return *stop;
         }
 
-        const TestCase s_LinkedCalls("Linked blocks and indirect branches run a hot loop of calls", []
+        const TestCase LinkedCalls("Linked blocks and indirect branches run a hot loop of calls", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
                 0xB9, 0xA0, 0x86, 0x01, 0x00, // mov ecx, 100000
                 0xE8, 0x07, 0x00, 0x00, 0x00, // again: call add
@@ -60,7 +65,7 @@ namespace bjit::tests
                 0x83, 0xC0, 0x03,             // add: add eax, 3
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -71,9 +76,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
-        const TestCase s_FlagsAcrossReturn("A call's return keeps the flags the function left", []
+        const TestCase FlagsAcrossReturn("A call's return keeps the flags the function left", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x31, 0xDB,                   // xor ebx, ebx
                 0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
                 0xE8, 0x0E, 0x00, 0x00, 0x00, // again: call carry
@@ -90,7 +95,7 @@ namespace bjit::tests
                 0xF8,                         // clear: clc
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -101,9 +106,9 @@ namespace bjit::tests
 
         // As the C runtime's sin and cos do: one function returns a test in ZF, and the next
         // one called branches on it, or code after a function that leaves the flags does.
-        const TestCase s_FlagsIntoCall("Flags a call returns reach the function called next, and code past one that leaves them", []
+        const TestCase FlagsIntoCall("Flags a call returns reach the function called next, and code past one that leaves them", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x31, 0xDB,                   // xor ebx, ebx
                 0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
                 0xE8, 0x15, 0x00, 0x00, 0x00, // again: call clear
@@ -121,7 +126,7 @@ namespace bjit::tests
                 0xC3,                         // ret
                 0xC3,                         // leave: ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -130,9 +135,9 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 6);
         });
 
-        const TestCase s_ReturnWritingFlags("A call followed by code that writes the flags first returns into its block", []
+        const TestCase ReturnWritingFlags("A call followed by code that writes the flags first returns into its block", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
                 0x31, 0xF6,                   // xor esi, esi
                 0xB9, 0xE8, 0x03, 0x00, 0x00, // mov ecx, 1000
@@ -144,7 +149,7 @@ namespace bjit::tests
                 0x83, 0xC0, 0x01,             // add: add eax, 1
                 0xC3,                         // ret
             };
-            const auto stop = run(code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -155,12 +160,12 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
-        const TestCase s_StopLinkedLoop("A stop request ends a thread looping in a linked block", []
+        const TestCase StopLinkedLoop("A stop request ends a thread looping in a linked block", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xEB, 0xFE, // jmp $
             };
-            const auto stop = run(code, std::chrono::milliseconds(100));
+            const auto stop = Run(Code, std::chrono::milliseconds(100));
             if (!stop)
             {
                 return;
@@ -168,23 +173,23 @@ namespace bjit::tests
             BJIT_CHECK(stop->Reason == guest::StopReason::Terminated);
         });
 
-        const TestCase s_StopIndirectLoop("A stop request ends a thread looping through indirect branches", []
+        const TestCase StopIndirectLoop("A stop request ends a thread looping through indirect branches", []
         {
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0xE8, 0x00, 0x00, 0x00, 0x00, // call next
                 0x58,                         // next: pop eax
                 0x83, 0xC0, 0x04,             // add eax, 4
                 0x50,                         // spin: push eax
                 0xC3,                         // ret
             };
-            const auto stop = run(code, std::chrono::milliseconds(100));
+            const auto stop = Run(Code, std::chrono::milliseconds(100));
             if (!stop)
             {
                 return;
             }
             BJIT_CHECK(stop->Reason == guest::StopReason::Terminated);
         });
-        const TestCase s_CallsThatDoNotReturn("Calls that never return run out of host stack and go on", []
+        const TestCase CallsThatDoNotReturn("Calls that never return run out of host stack and go on", []
         {
             constexpr std::uint8_t Code[] = {
                 0xB9, 0x80, 0x84, 0x1E, 0x00, // mov ecx, 2000000
@@ -196,7 +201,7 @@ namespace bjit::tests
                 0x83, 0xC4, 0x04,             // leak: add esp, 4
                 0xEB, 0xF2,                   // jmp back
             };
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -206,7 +211,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
-        const TestCase s_RewrittenReturn("A Function that changes its return address returns there", []
+        const TestCase RewrittenReturn("A Function that changes its return address returns there", []
         {
             constexpr std::uint8_t Code[] = {
                 0xE8, 0x0C, 0x00, 0x00, 0x00,                   // call Function
@@ -218,7 +223,7 @@ namespace bjit::tests
                 0xC3,                                           // ret
             };
             static_assert(SyntheticXBE::TextAddress == 0x11000);
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -227,14 +232,14 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 2);
         });
 
-        const TestCase s_CallToNext("A call to the next instruction pushes its address", []
+        const TestCase CallToNext("A call to the next instruction pushes its address", []
         {
             constexpr std::uint8_t Code[] = {
                 0xE8, 0x00, 0x00, 0x00, 0x00, // call next
                 0x58,                         // next: pop eax
                 0xC3,                         // ret
             };
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -242,7 +247,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EAX == SyntheticXBE::TextAddress + 5);
         });
-        const TestCase s_HighByteOnStack("A high byte register loads from and stores to the stack", []
+        const TestCase HighByteOnStack("A high byte register loads from and stores to the stack", []
         {
             constexpr std::uint8_t Code[] = {
                 0x68, 0x44, 0x33, 0x22, 0x11, // push 0x11223344
@@ -253,7 +258,7 @@ namespace bjit::tests
                 0x83, 0xC4, 0x04,             // add esp, 4
                 0xC3,                         // ret
             };
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -262,7 +267,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0x1100);
             BJIT_CHECK(stop->Registers.EAX == 0x11223311);
         });
-        const TestCase s_IndirectCalls("Indirect calls reach each target and return into their block", []
+        const TestCase IndirectCalls("Indirect calls reach each target and return into their block", []
         {
             constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
@@ -282,7 +287,7 @@ namespace bjit::tests
                 0xC3,                         // ret
             };
             static_assert(SyntheticXBE::TextAddress == 0x11000);
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -292,7 +297,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
-        const TestCase s_PolymorphicCall("One indirect call reaches each of its targets", []
+        const TestCase PolymorphicCall("One indirect call reaches each of its targets", []
         {
             constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
@@ -311,7 +316,7 @@ namespace bjit::tests
                 0xC3,                         // ret
             };
             static_assert(SyntheticXBE::TextAddress == 0x11000);
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -320,7 +325,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 550);
         });
 
-        const TestCase s_PolymorphicJumpKeepingFlags("One indirect jump reaches each of its targets with the flags they read", []
+        const TestCase PolymorphicJumpKeepingFlags("One indirect jump reaches each of its targets with the flags they read", []
         {
             constexpr std::uint8_t Code[] = {
                 0x31, 0xC0,                   // xor eax, eax
@@ -340,7 +345,7 @@ namespace bjit::tests
                 0xEB, 0xF2,                   // jmp back
             };
             static_assert(SyntheticXBE::TextAddress == 0x11000);
-            const auto stop = run(Code);
+            const auto stop = Run(Code);
             if (!stop)
             {
                 return;
@@ -349,7 +354,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EAX == 550);
         });
 
-        const TestCase s_IndirectTargetRewritten("An indirect call whose target is rewritten runs the new code", []
+        const TestCase IndirectTargetRewritten("An indirect call whose target is rewritten runs the new code", []
         {
             constexpr std::uint8_t Code[] = {
                 0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
@@ -373,7 +378,7 @@ namespace bjit::tests
             constexpr guest::Address Writer = SyntheticXBE::TextAddress + 0x40;
             static_assert(sizeof(Code) == Function - SyntheticXBE::TextAddress + 6);
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
             // After the second call, once the first put Function in the table.
             recompiler.BindFunction(Writer, [&recompiler, calls = std::make_shared<int>(0)](guest::CallFrame&)
             {
@@ -393,7 +398,7 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.EBX == 4);
         });
 
-        const TestCase s_CodeRewrittenByCall("A call whose Function rewrites the Code after it returns to the new code", []
+        const TestCase CodeRewrittenByCall("A call whose Function rewrites the Code after it returns to the new code", []
         {
             constexpr std::uint8_t Code[] = {
                 0xB9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
@@ -408,7 +413,7 @@ namespace bjit::tests
             constexpr guest::Address Function = SyntheticXBE::TextAddress + 0x40;
             constexpr guest::Address Value = SyntheticXBE::TextAddress + 0x0C;
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(Code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
             // On the third call, which the second linked, so that it returns into the block
             // that called it.
             recompiler.BindFunction(Function, [&recompiler, calls = std::make_shared<int>(0)](guest::CallFrame&)

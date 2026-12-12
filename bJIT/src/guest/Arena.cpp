@@ -32,14 +32,14 @@ namespace bjit::guest
         /// @return The arena's preferred start.
         std::uintptr_t GetPreferredStart() noexcept
         {
-            constexpr std::uint64_t alignment = Arena::GuestSize;
+            constexpr std::uint64_t Alignment = Arena::GuestSize;
             const auto anchor = reinterpret_cast<std::uintptr_t>(&GetPreferredStart);
             const std::uint64_t needed = Arena::CodeReach + Arena::GuardAbove + Arena::GuestSize;
-            if (anchor > needed + alignment)
+            if (anchor > needed + Alignment)
             {
-                return (anchor - needed) & ~(alignment - 1);
+                return (anchor - needed) & ~(Alignment - 1);
             }
-            return (anchor + Arena::CodeReach + Arena::GuardBelow + alignment - 1) & ~(alignment - 1);
+            return (anchor + Arena::CodeReach + Arena::GuardBelow + Alignment - 1) & ~(Alignment - 1);
         }
     }
 
@@ -58,7 +58,7 @@ namespace bjit::guest
         std::scoped_lock lock(Mutex);
         if (ClaimCount != 0)
         {
-            return fail(ErrorCode::AlreadyLoaded, "guest memory is already reserved");
+            return Fail(ErrorCode::AlreadyLoaded, "guest memory is already reserved");
         }
         if (addressing == Addressing::Automatic)
         {
@@ -74,7 +74,7 @@ namespace bjit::guest
         // Guest pages are committed and protected as the host's, so they must be the same.
         if (Reservation::GetPageSize() != PageSize)
         {
-            return fail(ErrorCode::Unsupported, std::format("host page size {:#x} is not 4 KB", Reservation::GetPageSize()));
+            return Fail(ErrorCode::Unsupported, std::format("host page size {:#x} is not 4 KB", Reservation::GetPageSize()));
         }
         if (addressing == Addressing::Based && ArenaStart == 0)
         {
@@ -128,7 +128,7 @@ namespace bjit::guest
             const bool overlapsPrevious = next != Claims.begin() && std::prev(next)->first + std::prev(next)->second > base;
             if (overlapsNext || overlapsPrevious)
             {
-                return fail(ErrorCode::AddressInUse, std::format("cannot reserve {:#x}+{:#x}: range is in use", base, size));
+                return Fail(ErrorCode::AddressInUse, std::format("cannot reserve {:#x}+{:#x}: range is in use", base, size));
             }
             if (auto carved = Carve(ArenaStart + base, size); !carved)
             {

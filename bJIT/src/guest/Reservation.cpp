@@ -32,7 +32,7 @@ namespace bjit::guest
                 return reservation;
             }
         }
-        return fail(ErrorCode::OutOfMemory, std::format("no free {:#x} bytes within {:#x}-{:#x}", size, low, high));
+        return Fail(ErrorCode::OutOfMemory, std::format("no free {:#x} bytes within {:#x}-{:#x}", size, low, high));
     }
 
     Reservation::Reservation(Reservation&& other) noexcept :
@@ -67,7 +67,7 @@ namespace bjit::guest
     {
         if (!IsWholePages(address - base, bytes, size))
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot commit {:#x}+{:#x} in {:#x}+{:#x}", address, bytes, base, size));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot commit {:#x}+{:#x} in {:#x}+{:#x}", address, bytes, base, size));
         }
         return CommitPages(address, bytes);
     }

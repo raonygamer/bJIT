@@ -365,7 +365,7 @@ namespace bjit::translate
                 {
                     block[i].Ruled = true;
                 }
-                log.print(LogCategory::Translation, "Translate 0x{:08X}: rule {} takes {} instructions", block[index].Address, entry.Rule->GetName(), count);
+                log.Print(LogCategory::Translation, "Translate 0x{:08X}: rule {} takes {} instructions", block[index].Address, entry.Rule->GetName(), count);
                 index += count - 1;
                 break;
             }

@@ -46,13 +46,13 @@ namespace bjit::guest
             if (mapped == MAP_FAILED)
             {
                 const int error = errno;
-                return fail(error == EEXIST ? ErrorCode::AddressInUse : ErrorCode::OutOfMemory, std::format("cannot reserve {:#x}+{:#x}: {}", base, size, std::strerror(error)));
+                return Fail(error == EEXIST ? ErrorCode::AddressInUse : ErrorCode::OutOfMemory, std::format("cannot reserve {:#x}+{:#x}: {}", base, size, std::strerror(error)));
             }
             // Kernels without MAP_FIXED_NOREPLACE treat the address as a hint.
             if (mapped != requested)
             {
                 munmap(mapped, size);
-                return fail(ErrorCode::AddressInUse, std::format("cannot reserve {:#x}+{:#x}: range is in use", base, size));
+                return Fail(ErrorCode::AddressInUse, std::format("cannot reserve {:#x}+{:#x}: range is in use", base, size));
             }
             return {};
         }
@@ -91,9 +91,9 @@ namespace bjit::guest
 
     Result<std::uintptr_t> Arena::ReserveArena(std::uintptr_t preferred)
     {
-        constexpr int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+        constexpr int Flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
         void* wanted = reinterpret_cast<void*>(preferred - GuardBelow);
-        if (void* placed = mmap(wanted, Span, PROT_NONE, flags, -1, 0); placed == wanted)
+        if (void* placed = mmap(wanted, Span, PROT_NONE, Flags, -1, 0); placed == wanted)
         {
             return preferred;
         }
@@ -103,10 +103,10 @@ namespace bjit::guest
         }
         // Enough to align the arena and its guards within.
         const std::uint64_t mapped = Span + GuestSize;
-        void* raw = mmap(nullptr, mapped, PROT_NONE, flags, -1, 0);
+        void* raw = mmap(nullptr, mapped, PROT_NONE, Flags, -1, 0);
         if (raw == MAP_FAILED)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: {}", mapped, std::strerror(errno)));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: {}", mapped, std::strerror(errno)));
         }
         const auto start = reinterpret_cast<std::uintptr_t>(raw);
         const std::uintptr_t base = (start + GuardBelow + GuestSize - 1) & ~(GuestSize - 1);
@@ -153,7 +153,7 @@ namespace bjit::guest
     {
         if (!IsAligned(base, size))
         {
-            return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not page aligned", base, size));
+            return Fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not page aligned", base, size));
         }
         if (auto claimed = Arena::Claim(base, size); !claimed)
         {
@@ -171,7 +171,7 @@ namespace bjit::guest
     {
         if (!IsAligned(base, size) || !IsAligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
         if (auto claimed = Arena::Claim(base, size); !claimed)
         {
@@ -192,7 +192,7 @@ namespace bjit::guest
         {
             const int error = errno;
             unclaim();
-            return fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: {}", base, size, std::strerror(error)));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: {}", base, size, std::strerror(error)));
         }
         if (auto mapped = MapAt(base, size, MAP_SHARED, file); !mapped)
         {
@@ -217,8 +217,8 @@ namespace bjit::guest
 
     std::size_t Reservation::GetPageSize() noexcept
     {
-        static const std::size_t hostPageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-        return hostPageSize;
+        static const std::size_t HostPageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+        return HostPageSize;
     }
 
     Result<void> Reservation::CommitPages(Address address, std::size_t bytes)
@@ -227,7 +227,7 @@ namespace bjit::guest
         {
             if (view && mprotect(ToPointer<void>(view), bytes, PROT_READ | PROT_WRITE) != 0)
             {
-                return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: {}", view, bytes, std::strerror(errno)));
+                return Fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: {}", view, bytes, std::strerror(errno)));
             }
         }
         return {};

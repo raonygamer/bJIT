@@ -22,7 +22,7 @@ namespace bjit::guest
     {
         if (size == 0 || low >= high)
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot reserve {:#x} bytes within {:#x}-{:#x}", size, low, high));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot reserve {:#x} bytes within {:#x}-{:#x}", size, low, high));
         }
         return Keep(Reservation::ReserveWithin(low, high, RoundUp(size, Reservation::GetGranularity())));
     }
@@ -31,7 +31,7 @@ namespace bjit::guest
     {
         if (size == 0 || base % Reservation::GetGranularity() != 0 || std::uint64_t(base) + size > 0x100000000)
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot reserve {:#x}+{:#x}", base, size));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot reserve {:#x}+{:#x}", base, size));
         }
         return Keep(Reservation::Reserve(base, RoundUp(size, Reservation::GetGranularity())));
     }
@@ -41,7 +41,7 @@ namespace bjit::guest
         const std::size_t rounded = RoundUp(size, Reservation::GetGranularity());
         if (size == 0 || std::uint64_t(base) + rounded > 0x100000000 || std::uint64_t(mirror) + rounded > 0x100000000)
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
         auto tracked = Keep(Reservation::ReserveMirrored(base, mirror, rounded));
         if (tracked)
@@ -81,12 +81,12 @@ namespace bjit::guest
         auto it = reservations.upper_bound(address);
         if (size == 0 || it == reservations.begin())
         {
-            return fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not reserved", address, size));
+            return Fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not reserved", address, size));
         }
         Reservation& reservation = (--it)->second;
         if (end > std::uint64_t(reservation.GetBase()) + reservation.GetSize())
         {
-            return fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not within one reservation", address, size));
+            return Fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not within one reservation", address, size));
         }
         return std::pair{ &reservation, PageRange{ start, static_cast<std::size_t>(end - start) } };
     }
@@ -132,7 +132,7 @@ namespace bjit::guest
         const auto it = reservations.find(base);
         if (it == reservations.end())
         {
-            return fail(ErrorCode::NotFound, std::format("no reservation starts at {:#x}", base));
+            return Fail(ErrorCode::NotFound, std::format("no reservation starts at {:#x}", base));
         }
         released = std::move(it->second);
         reservations.erase(it);
@@ -204,7 +204,7 @@ namespace bjit::guest
         });
         if (tracked && !any)
         {
-            return fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not reserved", address, size));
+            return Fail(ErrorCode::NotFound, std::format("{:#x}+{:#x} is not reserved", address, size));
         }
         return tracked;
     }

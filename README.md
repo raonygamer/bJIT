@@ -191,8 +191,8 @@ target_link_libraries(your_target PRIVATE bJIT::bJIT)
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) and [CONVENTIONS.md](CONVENTIONS.md).
+Read <a href="AGENTS.md">AGENTS.md</a> and <a href="CONVENTIONS.md">CONVENTIONS.md</a>.
 
 ## License
 
-bJIT is released under the [MIT License](LICENSE). Its vendored dependencies keep their own licenses: [Zydis](vendor/zydis/LICENSE) and Zycore are MIT, [AsmJit](vendor/asmjit/LICENSE.md) is Zlib.
+bJIT is released under the [MIT License](LICENSE). Its vendored dependencies keep their own licenses: [Zydis](vendor/zydis/LICENSE) and Zycore are MIT, <a href="vendor/asmjit/LICENSE.md">AsmJit</a> is Zlib.

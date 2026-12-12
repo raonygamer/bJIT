@@ -81,7 +81,7 @@ namespace bjit
         {
             if (ordinal == 0 || ordinal >= KernelOrdinalCount)
             {
-                return fail(ErrorCode::InvalidArgument, std::format("kernel ordinal {} is out of range", ordinal));
+                return Fail(ErrorCode::InvalidArgument, std::format("kernel ordinal {} is out of range", ordinal));
             }
             return {};
         }
@@ -175,7 +175,7 @@ namespace bjit::guest
         }
         if (!Image)
         {
-            return fail(ErrorCode::NotLoaded, "no image is loaded");
+            return Fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         auto stubs = execute::StubTable::Create(Runtime, guest::GetBase(), &execute::Dispatcher::RunHooks, &execute::Dispatcher::CallHost);
         if (!stubs)
@@ -237,7 +237,7 @@ namespace bjit::guest
     {
         if (!Image)
         {
-            return fail(ErrorCode::NotLoaded, "no image is loaded");
+            return Fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         bool found = false;
         for (const xbe::KernelImport& import : Image->GetFile().GetKernelImports())
@@ -251,7 +251,7 @@ namespace bjit::guest
         }
         if (!found)
         {
-            return fail(ErrorCode::NotFound, std::format("the image does not import kernel ordinal {}", ordinal));
+            return Fail(ErrorCode::NotFound, std::format("the image does not import kernel ordinal {}", ordinal));
         }
         return {};
     }
@@ -274,7 +274,7 @@ namespace bjit::guest
     {
         if (state->Image)
         {
-            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+            return Fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
         auto image = xbe::File::Open(path);
         if (!image)
@@ -288,7 +288,7 @@ namespace bjit::guest
     {
         if (state->Image)
         {
-            return fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
+            return Fail(ErrorCode::AlreadyLoaded, "an image is already loaded");
         }
         // Identity addressing where the image's range is free, based otherwise.
         if (auto decided = guest::Arena::Decide(image.GetBaseAddress(), image.GetImageSize()); !decided)
@@ -334,7 +334,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: host function bound", removed.size(), address);
+            state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: host function bound", removed.size(), address);
         }
     }
 
@@ -342,7 +342,7 @@ namespace bjit::guest
     {
         if (!state->Bindings.Unbind(address))
         {
-            return fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
+            return Fail(ErrorCode::NotFound, std::format("nothing is bound at {:#x}", address));
         }
         // The address's translation calls what was bound there.
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(address, address + 1);
@@ -388,7 +388,7 @@ namespace bjit::guest
         std::scoped_lock lock(state->EnvironmentMutex);
         if (state->Environment)
         {
-            return fail(ErrorCode::Running, "translation workers are set before guest code runs");
+            return Fail(ErrorCode::Running, "translation workers are set before guest code runs");
         }
         state->WorkerCount = count;
         return {};
@@ -492,7 +492,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
+            state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: instruction watched", removed.size(), address);
         }
     }
 
@@ -517,7 +517,7 @@ namespace bjit::guest
         const translate::RuleID id = state->Rules.Add(std::move(rule));
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
-        state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} added", removed.size(), name);
+        state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} added", removed.size(), name);
         return id;
     }
 
@@ -525,11 +525,11 @@ namespace bjit::guest
     {
         if (!state->Rules.Remove(id))
         {
-            return fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
+            return Fail(ErrorCode::NotFound, std::format("no translation rule {}", std::uint64_t(id)));
         }
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
-        state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
+        state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} removed", removed.size(), std::uint64_t(id));
         return {};
     }
 
@@ -540,7 +540,7 @@ namespace bjit::guest
         state->Links.Forget(removed);
         if (!removed.empty())
         {
-            state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
+            state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}-0x{:08X}: retranslation requested", removed.size(), address, end);
         }
     }
 
@@ -548,7 +548,7 @@ namespace bjit::guest
     {
         if (!state->Image)
         {
-            return fail(ErrorCode::NotLoaded, "no image is loaded");
+            return Fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         if (bytes.empty())
         {
@@ -556,7 +556,7 @@ namespace bjit::guest
         }
         if (state->Image->GetReadableBytes(address) < bytes.size())
         {
-            return fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
+            return Fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
         }
         std::memcpy(guest::ToPointer<void>(address), bytes.data(), bytes.size());
         guest::WriteMarks::Note(address, static_cast<std::uint32_t>(bytes.size()));
@@ -603,7 +603,7 @@ namespace bjit::guest
 
     void Machine::SetLog(LogSink sink, LogCategories categories)
     {
-        state->Diagnostics.set(std::move(sink), categories);
+        state->Diagnostics.Set(std::move(sink), categories);
     }
 
     Result<void> Machine::SetCodeMap(const std::filesystem::path& path)
@@ -611,7 +611,7 @@ namespace bjit::guest
         std::scoped_lock lock(state->EnvironmentMutex);
         if (!state->Cache.DescribeTo(path))
         {
-            return fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
+            return Fail(ErrorCode::FileNotWritable, std::format("cannot write {}", path.string()));
         }
         if (state->Environment)
         {
@@ -625,7 +625,7 @@ namespace bjit::guest
         std::scoped_lock lock(state->EnvironmentMutex);
         if (state->Dumping || !state->Dump.Open(folder))
         {
-            return fail(ErrorCode::FileNotWritable, std::format("cannot dump translations to {}", folder.string()));
+            return Fail(ErrorCode::FileNotWritable, std::format("cannot dump translations to {}", folder.string()));
         }
         state->Dumping = true;
         if (state->BlockTranslator)
@@ -639,11 +639,11 @@ namespace bjit::guest
     {
         if (!state->Image)
         {
-            return fail(ErrorCode::NotLoaded, "no image is loaded");
+            return Fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         if (index >= state->Image->GetFile().GetSections().size())
         {
-            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+            return Fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
         }
         std::scoped_lock lock(state->SectionMutex);
         return state->Image->LoadSection(index);
@@ -653,11 +653,11 @@ namespace bjit::guest
     {
         if (!state->Image)
         {
-            return fail(ErrorCode::NotLoaded, "no image is loaded");
+            return Fail(ErrorCode::NotLoaded, "no image is loaded");
         }
         if (index >= state->Image->GetFile().GetSections().size())
         {
-            return fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
+            return Fail(ErrorCode::InvalidArgument, std::format("the image has no section {}", index));
         }
         std::scoped_lock lock(state->SectionMutex);
         if (state->Image->IsSectionLoaded(index))
@@ -668,7 +668,7 @@ namespace bjit::guest
             state->Links.Forget(removed);
             if (!removed.empty())
             {
-                state->Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} in section {}: unloaded", removed.size(), section.Name);
+                state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {} in section {}: unloaded", removed.size(), section.Name);
             }
         }
         return {};

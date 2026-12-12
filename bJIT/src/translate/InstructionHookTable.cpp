@@ -10,7 +10,7 @@ namespace bjit::translate
     {
         std::scoped_lock lock(mutex);
         const hook::InstructionHook& stored = *storedHooks.emplace_back(std::make_unique<hook::InstructionHook>(std::move(hook)));
-        const InstructionHookSet* current = index.find(address);
+        const InstructionHookSet* current = index.Find(address);
         std::vector<InstructionHookSet::Entry> hooks = current ? current->Hooks : std::vector<InstructionHookSet::Entry>{};
         hooks.push_back({ id, &stored });
         Publish(address, std::move(hooks));
@@ -22,7 +22,7 @@ namespace bjit::translate
         for (const auto& set : sets)
         {
             // Only the set published for its address counts.
-            if (index.find(set->Key) != set.get())
+            if (index.Find(set->Key) != set.get())
             {
                 continue;
             }
@@ -60,13 +60,13 @@ namespace bjit::translate
     {
         if (hooks.empty())
         {
-            index.erase(address);
+            index.Erase(address);
             return;
         }
         const InstructionHookSet& set = *sets.emplace_back(std::make_unique<InstructionHookSet>(InstructionHookSet{ address, std::move(hooks) }));
-        if (!index.replace(set))
+        if (!index.Replace(set))
         {
-            index.insert(set);
+            index.Insert(set);
         }
     }
 }

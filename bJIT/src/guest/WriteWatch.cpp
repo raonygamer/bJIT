@@ -53,7 +53,7 @@ namespace bjit::guest
     {
         if (!reservation.IsTracked())
         {
-            return fail(ErrorCode::Unsupported, std::format("writes to {:#x}+{:#x} are not tracked", start, size));
+            return Fail(ErrorCode::Unsupported, std::format("writes to {:#x}+{:#x} are not tracked", start, size));
         }
         if (size == 0)
         {

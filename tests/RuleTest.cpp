@@ -13,118 +13,147 @@
 #include <span>
 #include <string_view>
 
-// Translation rules: their x86-64 code in place of the instructions they take.
-//
 // Machine code is laid out one instruction per line, which the formatter would reflow.
 // clang-format off
 
+/// Translation rules: their x86-64 code in place of the instructions they take.
 namespace bjit::tests
 {
     namespace
     {
-        // A rule of count instructions at address, translated by body.
+        /// A rule of count instructions at address, translated by body.
         class TestRule final : public translate::Rule
         {
         public:
+            /// Emits the rule's code, as Translate does.
             using Body = std::function<bool(translate::RuleEmitter&)>;
 
+            /// Makes a rule.
+            ///
+            /// @param address The guest address of the first instruction it takes.
+            /// @param count How many instructions it takes.
+            /// @param body Emits its code, or declines by returning false.
             TestRule(guest::Address address, std::uint32_t count, Body body) :
-                m_Address(address),
-                m_Count(count),
-                m_Body(std::move(body))
+                address(address),
+                count(count),
+                body(std::move(body))
             {
             }
 
+            /// @return The rule's name, as the log gives it.
             std::string_view GetName() const noexcept override
             {
                 return "test";
             }
 
+            /// Takes the instructions at its address.
+            ///
+            /// @param context The instruction the translator asks about.
+            /// @return How many instructions the rule takes: count at its address, else none.
             std::uint32_t Match(const translate::RuleContext& context) const override
             {
-                return context.GetInstruction().Address == m_Address ? m_Count : 0;
+                return context.GetInstruction().Address == address ? count : 0;
             }
 
+            /// Emits the rule's code with body.
+            ///
+            /// @param emitter Where the code goes.
+            /// @return What body returns: whether it emitted the code, or declined.
             bool Translate(translate::RuleEmitter& emitter, std::uint32_t) const override
             {
-                return m_Body(emitter);
+                return body(emitter);
             }
 
         private:
-            guest::Address m_Address;
-            std::uint32_t m_Count;
-            Body m_Body;
+            guest::Address address; ///< The guest address of the first instruction it takes.
+            std::uint32_t count;    ///< How many instructions it takes.
+            Body body;              ///< Emits its code.
         };
 
-        guest::Machine loadCode(std::span<const std::uint8_t> main)
+        /// Loads code as the entry point of a synthetic image, without running it.
+        ///
+        /// @param main The machine code for .text.
+        /// @return The machine, with the image loaded or a failed check recorded.
+        guest::Machine LoadCode(std::span<const std::uint8_t> main)
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};
             std::ranges::copy(main, code.begin());
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
             return recompiler;
         }
 
-        std::optional<guest::StopInfo> run(guest::Machine& recompiler)
+        /// Runs the image loaded, checking that its thread exits.
+        ///
+        /// @param recompiler The machine with the image loaded.
+        /// @return Where the run stopped, or nothing where it failed.
+        std::optional<guest::StopInfo> Run(guest::Machine& recompiler)
         {
             auto stop = recompiler.Run();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
             return stop ? std::optional(*stop) : std::nullopt;
         }
 
-        std::uint32_t eaxOf(const std::optional<guest::StopInfo>& stop)
+        /// Gives EAX at a stop, to compare with what the code should leave there.
+        ///
+        /// @param stop The stop, or nothing where the run failed.
+        /// @return EAX, or 0xDEADBEEF where there is no stop.
+        std::uint32_t EAXOf(const std::optional<guest::StopInfo>& stop)
         {
             return stop ? stop->Registers.EAX : 0xDEADBEEF;
         }
 
-        constexpr guest::Address s_Text = SyntheticXBE::TextAddress;
+        /// Where the code starts.
+        constexpr guest::Address Text = SyntheticXBE::TextAddress;
 
-        constexpr std::uint8_t s_Add[] = {
+        /// Adds 5 and 3 into EAX and EBX, with the add at Text + 5 for a rule to take.
+        constexpr std::uint8_t Add[] = {
             0xB8, 0x05, 0x00, 0x00, 0x00,       // mov eax, 5
             0x83, 0xC0, 0x03,                   // add eax, 3 (ruled)
             0x89, 0xC3,                         // mov ebx, eax
             0xC3,                               // ret
         };
 
-        const TestCase s_Registers("A rule's code changes the guest's registers in place of its instructions", []
+        const TestCase Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
-            guest::Machine recompiler = loadCode(s_Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter& emitter)
+            guest::Machine recompiler = LoadCode(Add);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
                 const asmjit::x86::Gp eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
                 emitter.GetAssembler().imul(eax, eax, 10);
                 return true;
             }));
-            const auto stop = run(recompiler);
-            BJIT_CHECK(eaxOf(stop) == 50);
+            const auto stop = Run(recompiler);
+            BJIT_CHECK(EAXOf(stop) == 50);
             BJIT_CHECK(stop && stop->Registers.EBX == 50);
         });
 
-        const TestCase s_Declined("A rule that declines leaves its instructions as they are", []
+        const TestCase Declined("A rule that declines leaves its instructions as they are", []
         {
-            guest::Machine recompiler = loadCode(s_Add);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter&)
+            guest::Machine recompiler = LoadCode(Add);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter&)
             {
                 return false;
             }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 8);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 8);
         });
 
-        constexpr std::uint8_t s_Return[] = {
+        /// Returns 7 in EAX, with the ret at Text + 5 for a rule to take.
+        constexpr std::uint8_t Return[] = {
             0xB8, 0x07, 0x00, 0x00, 0x00,       // mov eax, 7
             0xC3,                               // ret (ruled)
         };
 
-        const TestCase s_Ending("A rule ends the block its last instruction ends", []
+        const TestCase Ending("A rule ends the block its last instruction ends", []
         {
-            guest::Machine recompiler = loadCode(s_Return);
-            recompiler.AddTranslationRule(std::make_shared<TestRule>(s_Text + 5, 1, [](translate::RuleEmitter& emitter)
+            guest::Machine recompiler = LoadCode(Return);
+            recompiler.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
                 emitter.GetAssembler().mov(emitter.GetHostRegister(ZYDIS_REGISTER_EAX), 9);
                 emitter.ReturnFromFunction(0);
                 return true;
             }));
-            BJIT_CHECK(eaxOf(run(recompiler)) == 9);
+            BJIT_CHECK(EAXOf(Run(recompiler)) == 9);
         });
     }
 }

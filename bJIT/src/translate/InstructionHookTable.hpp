@@ -52,7 +52,7 @@ namespace bjit::translate
         ///         The set stays valid after it is replaced.
         const InstructionHookSet* Find(guest::Address address) const noexcept
         {
-            return index.find(address);
+            return index.Find(address);
         }
 
         /// @param address A guest address.

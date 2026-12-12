@@ -6,7 +6,7 @@
 
 namespace bjit
 {
-    void nameThisThread(std::string_view name) noexcept
+    void NameThisThread(std::string_view name) noexcept
     {
         // pthread_setname_np takes at most 15 characters and the terminator.
         std::array<char, 16> text = {};

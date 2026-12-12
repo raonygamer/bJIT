@@ -33,7 +33,7 @@ namespace bjit::hook
             parts.Links.Forget(removed);
             if (!removed.empty())
             {
-                parts.Diagnostics.print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: {}", removed.size(), address, why);
+                parts.Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {} at 0x{:08X}: {}", removed.size(), address, why);
             }
         }
     }
@@ -85,7 +85,7 @@ namespace bjit::hook
             Retranslate(parts, *address, parts.Bindings.Contains(*address) ? "function hook removed" : "last function hook removed");
             return {};
         }
-        return fail(ErrorCode::NotFound, std::format("no hook {} is set", std::to_underlying(id)));
+        return Fail(ErrorCode::NotFound, std::format("no hook {} is set", std::to_underlying(id)));
     }
 
     std::vector<ID> Manager::GetInstructionHooksAt(guest::Address address) const

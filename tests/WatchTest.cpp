@@ -23,31 +23,46 @@ namespace bjit::tests
 {
     namespace
     {
-        constexpr std::uint8_t s_Code[] = {
+        /// Adds 1 and 2 into EAX and EBX, with the add at Watched.
+        constexpr std::uint8_t Code[] = {
             0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
             0x83, 0xC0, 0x02,             // add eax, 2 (watched)
             0x89, 0xC3,                   // mov ebx, eax
             0xC3,                         // ret
         };
-        constexpr guest::Address s_Watched = SyntheticXBE::TextAddress + 5;
-        constexpr std::uint8_t s_NoOp[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+        /// The address of Code's add, which the tests watch.
+        constexpr guest::Address Watched = SyntheticXBE::TextAddress + 5;
+        /// What a patch point holds until it is patched: a five-byte nop.
+        constexpr std::uint8_t NoOp[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 
-        guest::Machine loadCode(std::span<const std::uint8_t> code)
+        /// Loads code as the entry point of a synthetic image, without running it.
+        ///
+        /// @param code The machine code for .text.
+        /// @return The machine, with the image loaded or a failed check recorded.
+        guest::Machine LoadCode(std::span<const std::uint8_t> code)
         {
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(code)).value()));
             return recompiler;
         }
 
-        std::optional<guest::StopInfo> run(guest::Machine& recompiler)
+        /// Runs the image loaded.
+        ///
+        /// @param recompiler The machine with the image loaded.
+        /// @return Where the run stopped, or nothing where it failed, which is recorded as a
+        ///         failed check.
+        std::optional<guest::StopInfo> Run(guest::Machine& recompiler)
         {
             auto stop = recompiler.Run();
             BJIT_CHECK(stop);
             return stop ? std::optional(*stop) : std::nullopt;
         }
 
-        // Writes code over a patch point, as a hooking library would.
-        void patch(void* point, std::span<const std::uint8_t> code)
+        /// Writes code over a patch point, as a hooking library would.
+        ///
+        /// @param point The patch point, in host code that is not writable.
+        /// @param code The code written, at most PatchPointSize bytes.
+        void Patch(void* point, std::span<const std::uint8_t> code)
         {
 #ifdef _WIN32
             DWORD old = 0;
@@ -64,17 +79,17 @@ namespace bjit::tests
 #endif
         }
 
-        const TestCase s_PatchPoint("A watched instruction's translation starts with a patch point", []
+        const TestCase PatchPoint("A watched instruction's translation starts with a patch point", []
         {
-            guest::Machine recompiler = loadCode(s_Code);
+            guest::Machine recompiler = LoadCode(Code);
             std::vector<void*> told;
-            recompiler.WatchInstruction(s_Watched, [&](guest::Address address, void* point)
+            recompiler.WatchInstruction(Watched, [&](guest::Address address, void* point)
             {
-                BJIT_CHECK(address == s_Watched);
-                BJIT_CHECK(std::memcmp(point, s_NoOp, sizeof(s_NoOp)) == 0);
+                BJIT_CHECK(address == Watched);
+                BJIT_CHECK(std::memcmp(point, NoOp, sizeof(NoOp)) == 0);
                 told.push_back(point);
             });
-            const auto stop = run(recompiler);
+            const auto stop = Run(recompiler);
             if (!stop)
             {
                 return;
@@ -82,38 +97,38 @@ namespace bjit::tests
             BJIT_CHECK(stop->Reason == guest::StopReason::ThreadExit);
             BJIT_CHECK(stop->Registers.EBX == 3);
             BJIT_CHECK(told.size() == 1);
-            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched) == told);
-            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched + 1).empty());
+            BJIT_CHECK(recompiler.GetPatchPoints(Watched) == told);
+            BJIT_CHECK(recompiler.GetPatchPoints(Watched + 1).empty());
         });
 
-        const TestCase s_Hook("Code written over a patch point sees and changes the guest's registers", []
+        const TestCase Hook("Code written over a patch point sees and changes the guest's registers", []
         {
-            guest::Machine recompiler = loadCode(s_Code);
+            guest::Machine recompiler = LoadCode(Code);
             // add eax, 10: five bytes, the patch point's size.
-            constexpr std::uint8_t hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
-            recompiler.WatchInstruction(s_Watched, [&](guest::Address, void* point)
+            constexpr std::uint8_t Hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
+            recompiler.WatchInstruction(Watched, [&](guest::Address, void* point)
             {
-                patch(point, hook);
+                Patch(point, Hook);
             });
-            const auto stop = run(recompiler);
+            const auto stop = Run(recompiler);
             BJIT_CHECK(stop && stop->Registers.EBX == 13);
         });
 
-        const TestCase s_Rewatch("Watching a translated instruction translates it again", []
+        const TestCase Rewatch("Watching a translated instruction translates it again", []
         {
-            guest::Machine recompiler = loadCode(s_Code);
-            const auto before = run(recompiler);
+            guest::Machine recompiler = LoadCode(Code);
+            const auto before = Run(recompiler);
             BJIT_CHECK(before && before->Registers.EBX == 3);
-            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched).empty());
+            BJIT_CHECK(recompiler.GetPatchPoints(Watched).empty());
             int told = 0;
-            recompiler.WatchInstruction(s_Watched, [&](guest::Address, void*)
+            recompiler.WatchInstruction(Watched, [&](guest::Address, void*)
             {
                 told++;
             });
-            const auto after = run(recompiler);
+            const auto after = Run(recompiler);
             BJIT_CHECK(after && after->Registers.EBX == 3);
             BJIT_CHECK(told == 1);
-            BJIT_CHECK(recompiler.GetPatchPoints(s_Watched).size() == 1);
+            BJIT_CHECK(recompiler.GetPatchPoints(Watched).size() == 1);
         });
     }
 }

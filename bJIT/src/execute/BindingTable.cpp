@@ -17,7 +17,7 @@ namespace bjit::execute
     {
         std::scoped_lock lock(mutex);
         const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
-        const BindingChain* current = index.find(address);
+        const BindingChain* current = index.Find(address);
         std::vector<BindingChain::Layer> layers = current ? current->Layers : std::vector<BindingChain::Layer>{};
         layers.push_back({ id, &stored });
         Publish(address, std::move(layers));
@@ -26,7 +26,7 @@ namespace bjit::execute
     bool BindingTable::Unbind(guest::Address address)
     {
         std::scoped_lock lock(mutex);
-        return index.erase(address) != nullptr;
+        return index.Erase(address) != nullptr;
     }
 
     std::optional<guest::Address> BindingTable::Unhook(hook::ID id)
@@ -35,7 +35,7 @@ namespace bjit::execute
         for (const auto& chain : chains)
         {
             // Only the chain published for its address counts.
-            if (index.find(chain->Key) != chain.get())
+            if (index.Find(chain->Key) != chain.get())
             {
                 continue;
             }
@@ -71,21 +71,21 @@ namespace bjit::execute
 
     const BindingChain* BindingTable::Find(guest::Address address) const noexcept
     {
-        return index.find(address);
+        return index.Find(address);
     }
 
     void BindingTable::Publish(guest::Address address, std::vector<BindingChain::Layer> layers)
     {
         if (layers.empty())
         {
-            index.erase(address);
+            index.Erase(address);
             return;
         }
         const BindingChain& chain = *chains.emplace_back(std::make_unique<BindingChain>(BindingChain{ address, layers.back().ID != hook::ID{}, std::move(layers) }));
         // A new chain takes the old one's place, which stays alive for its callers.
-        if (!index.replace(chain))
+        if (!index.Replace(chain))
         {
-            index.insert(chain);
+            index.Insert(chain);
         }
     }
 }

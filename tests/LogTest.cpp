@@ -17,19 +17,20 @@ namespace bjit::tests
 {
     namespace
     {
+        /// A line the log was given.
         struct Line
         {
-            LogCategory Category;
-            std::string Text;
+            LogCategory Category; ///< The category the line was logged under.
+            std::string Text;     ///< The line's text.
         };
 
-        const TestCase s_LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
+        const TestCase LogsCategoriesAsked("The log tells of the categories asked for, and only those", []
         {
-            if (!logBuilt())
+            if (!LogBuilt())
             {
                 return;
             }
-            constexpr std::uint8_t code[] = {
+            constexpr std::uint8_t Code[] = {
                 0x89, 0x44, 0x24, 0xF0,       // mov [esp-0x10], eax
                 0x0F, 0x28, 0x44, 0x24, 0xF0, // movaps xmm0, [esp-0x10]
                 0xC3,                         // ret
@@ -40,7 +41,7 @@ namespace bjit::tests
             magnum::SetMode(magnum::Mode::AtTranslation);
             {
                 guest::Machine recompiler;
-                BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(code)).value()));
+                BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
                 recompiler.SetLog([&](LogCategory category, std::string_view text)
                 {
                     std::scoped_lock lock(mutex);

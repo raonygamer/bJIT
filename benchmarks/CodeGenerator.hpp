@@ -7,48 +7,58 @@
 
 namespace bjit::benchmarks
 {
-    // The benchmark's guest code, generated for i386 at BenchmarkImage::TextAddress. Each
-    // entry is cdecl, takes a count at [esp+4] and returns a checksum in EAX.
+    /// The benchmark's guest code, generated for i386 at BenchmarkImage::TextAddress. Each
+    /// entry is cdecl, takes a count at [esp+4] and returns a checksum in EAX.
+    ///
+    /// Micro kernels, which read only the lower half of the working area, zero. Of a count n,
+    /// each does n iterations of one pattern.
+    ///
+    /// Kernels calling a small function of their own n times: plain, as a host binding, as a
+    /// host binding that keeps none of BindingTraits, hooked with hookFunction, hooked with
+    /// hookReturn; and a loop of n iterations whose instruction at HookedInstruction is
+    /// hooked with hookInstruction. The caller binds and hooks the targets.
+    ///
+    /// The macro program: n passes over every root function, which call into the middle and
+    /// leaf tiers, directly and through tables; working on the upper half of the working
+    /// area.
     struct Program
     {
-        std::vector<std::uint8_t> Code;
+        std::vector<std::uint8_t> Code; ///< The code, to load at BenchmarkImage::TextAddress.
 
-        // Micro kernels, which read only the lower half of the working area, zero.
-        // Of a count n, each does n iterations of one pattern:
-        guest::Address ALU = 0;              // a dependent multiply, add, shift and xor chain
-        guest::Address MemorySequential = 0; // a dword load a step, through 4 MB
-        guest::Address MemoryRandom = 0;     // a dword load at a random place in 16 MB
-        guest::Address Branches = 0;         // a branch on a random bit
-        guest::Address CallDirect = 0;       // a call to a small function and its return
-        guest::Address CallIndirect = 0;     // a call through a table of 16 small functions
-        guest::Address StringCopy = 0;       // rep movsd of 64 dwords, within 4 MB
-        guest::Address SSE = 0;              // scalar single-precision multiply and add
-        guest::Address X87 = 0;              // fild, fmul, fistp through the stack
+        guest::Address ALU = 0;              ///< A micro kernel: a dependent multiply, add, shift and xor chain.
+        guest::Address MemorySequential = 0; ///< A micro kernel: a dword load a step, through 4 MB.
+        guest::Address MemoryRandom = 0;     ///< A micro kernel: a dword load at a random place in 16 MB.
+        guest::Address Branches = 0;         ///< A micro kernel: a branch on a random bit.
+        guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
+        guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
+        guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
+        guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
+        guest::Address X87 = 0;              ///< A micro kernel: fild, fmul, fistp through the stack.
 
-        // Kernels calling a small function of their own n times: plain, as a host binding,
-        // as a host binding that keeps none of BindingTraits, hooked with hookFunction,
-        // hooked with hookReturn; and a loop of n iterations
-        // whose instruction at HookedInstruction is hooked with hookInstruction.
-        guest::Address CallPlain = 0;
-        guest::Address CallBound = 0;
-        guest::Address BoundTarget = 0;
-        guest::Address CallBoundLean = 0;
-        guest::Address LeanBoundTarget = 0;
-        guest::Address CallHooked = 0;
-        guest::Address HookedTarget = 0;
-        guest::Address CallReturned = 0;
-        guest::Address ReturnedTarget = 0;
-        guest::Address InstructionLoop = 0;
-        guest::Address HookedInstruction = 0;
+        guest::Address CallPlain = 0;         ///< A kernel calling its function plainly.
+        guest::Address CallBound = 0;         ///< A kernel calling BoundTarget.
+        guest::Address BoundTarget = 0;       ///< The function to bind to the host.
+        guest::Address CallBoundLean = 0;     ///< A kernel calling LeanBoundTarget.
+        guest::Address LeanBoundTarget = 0;   ///< The function to bind to the host keeping none of BindingTraits.
+        guest::Address CallHooked = 0;        ///< A kernel calling HookedTarget.
+        guest::Address HookedTarget = 0;      ///< The function to hook with hookFunction.
+        guest::Address CallReturned = 0;      ///< A kernel calling ReturnedTarget.
+        guest::Address ReturnedTarget = 0;    ///< The function to hook with hookReturn.
+        guest::Address InstructionLoop = 0;   ///< A kernel looping over HookedInstruction.
+        guest::Address HookedInstruction = 0; ///< The instruction to hook with hookInstruction.
 
-        // The macro program: n passes over every root function, which call into the
-        // middle and leaf tiers, directly and through tables; working on the upper half
-        // of the working area.
-        guest::Address Driver = 0;
-        std::uint32_t Functions = 0;
-        std::uint32_t Roots = 0;
+        guest::Address Driver = 0;   ///< The macro program, which takes the count of passes.
+        std::uint32_t Functions = 0; ///< The macro program's functions, of all tiers.
+        std::uint32_t Roots = 0;     ///< The root functions each pass calls.
     };
 
-    // Generates functions random functions from seed, the same for the same seed.
-    Program generate(std::uint32_t functions, std::uint32_t seed);
+    /// Generates @p functions random functions from @p seed, the same for the same seed.
+    ///
+    /// @param functions How many functions the macro program has: a quarter roots, a quarter
+    ///                  middles and the rest leaves.
+    /// @param seed The seed of every random choice.
+    /// @return The program.
+    /// @note Throws std::runtime_error where the code cannot be assembled or does not fit
+    ///       below .data.
+    Program Generate(std::uint32_t functions, std::uint32_t seed);
 }

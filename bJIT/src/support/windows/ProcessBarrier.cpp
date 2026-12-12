@@ -6,12 +6,12 @@
 
 namespace bjit
 {
-    bool processBarrierAvailable() noexcept
+    bool ProcessBarrierAvailable() noexcept
     {
         return true;
     }
 
-    void processBarrier() noexcept
+    void ProcessBarrier() noexcept
     {
         FlushProcessWriteBuffers();
     }

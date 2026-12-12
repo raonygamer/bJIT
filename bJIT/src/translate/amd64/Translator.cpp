@@ -2017,6 +2017,7 @@ namespace bjit::translate
                 {
                 }
 
+                /// Ends the span at the code emitted last and records it, where code was emitted.
                 ~SpanScope()
                 {
                     const std::size_t end = builder.assembler.offset();
@@ -2354,7 +2355,7 @@ namespace bjit::translate
             const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, false);
             if (!check)
             {
-                return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
+                return Fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
             }
             assembled.IndirectCheck = *check;
             assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
@@ -2367,7 +2368,7 @@ namespace bjit::translate
         code.reset_error_handler();
         if (errors.Failed)
         {
-            return fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
         }
         return assembled;
     }
@@ -2460,7 +2461,7 @@ namespace bjit::translate
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, AreFlagsLiveAtEntry(decoded));
         if (!check)
         {
-            return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
+            return Fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
         }
 
         // A five-byte no-op, which a hook's jump replaces whole.
@@ -2536,7 +2537,7 @@ namespace bjit::translate
         code.reset_error_handler();
         if (errors.Failed)
         {
-            return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
         }
         assembled.IndirectCheck = *check;
         assembled.T1 = std::move(t1);
@@ -2560,7 +2561,7 @@ namespace bjit::translate
         void* host = nullptr;
         if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
         block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + assembled.IndirectCheck;
@@ -2568,26 +2569,26 @@ namespace bjit::translate
         const char* stage = options.Ahead ? "Translate ahead" : "Translate";
         if (assembled.BoundCall)
         {
-            log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, the call of a bound function", stage, entry, block.HostStart);
+            log.Print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, the call of a bound function", stage, entry, block.HostStart);
             return std::move(block);
         }
         const magnum::T1Result& t1 = assembled.T1;
         const std::uint64_t stashed = assembled.StashedStores;
         const std::uint64_t rebuilt = assembled.RebuiltLoads;
         const std::uint64_t merged = assembled.MergedStackMoves;
-        log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
-        if (t1.Changes != 0 && log.enabled(LogCategory::Optimization))
+        log.Print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
+        if (t1.Changes != 0 && log.IsEnabled(LogCategory::Optimization))
         {
             std::string passes;
             for (const auto& [name, changes] : t1.ByPass)
             {
                 passes += std::format("{}{} {}", passes.empty() ? "" : ", ", name, changes);
             }
-            log.print(LogCategory::Optimization, "Magnum T1 0x{:08X}: {} instructions changed in {} rounds ({})", entry, t1.Changes, t1.Rounds, passes);
+            log.Print(LogCategory::Optimization, "Magnum T1 0x{:08X}: {} instructions changed in {} rounds ({})", entry, t1.Changes, t1.Rounds, passes);
         }
         if (stashed != 0 || rebuilt != 0 || merged != 0)
         {
-            log.print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}, stack moves merged {}", entry, stashed, rebuilt, merged);
+            log.Print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}, stack moves merged {}", entry, stashed, rebuilt, merged);
         }
         magnum::CountRewrites(t1.Changes, stashed, rebuilt, merged);
         if (!assembled.Decoded.empty())

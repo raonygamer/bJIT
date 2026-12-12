@@ -58,7 +58,7 @@ namespace bjit::guest
         /// @return The placeholder functions, looked up once.
         const Placeholders& GetPlaceholders() noexcept
         {
-            static const Placeholders placeholders = []
+            static const Placeholders Found = []
             {
                 Placeholders functions;
                 if (HMODULE module = GetModuleHandleW(L"kernelbase.dll"))
@@ -69,7 +69,7 @@ namespace bjit::guest
                 }
                 return functions;
             }();
-            return placeholders;
+            return Found;
         }
 
         /// Classifies a failure to map memory.
@@ -118,7 +118,7 @@ namespace bjit::guest
         const Placeholders& functions = GetPlaceholders();
         if (!functions.IsAvailable())
         {
-            return fail(ErrorCode::Unsupported, "based guest addressing needs Windows 10 version 1803 or later");
+            return Fail(ErrorCode::Unsupported, "based guest addressing needs Windows 10 version 1803 or later");
         }
         if (functions.Allocate2(GetCurrentProcess(), reinterpret_cast<void*>(preferred - GuardBelow), Span, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0))
         {
@@ -131,7 +131,7 @@ namespace bjit::guest
         void* raw = functions.Allocate2(GetCurrentProcess(), nullptr, reserved, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
         if (!raw)
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: error {}", reserved, GetLastError()));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot reserve {:#x} bytes for guest memory: error {}", reserved, GetLastError()));
         }
         const auto start = reinterpret_cast<std::uintptr_t>(raw);
         const std::uintptr_t base = (start + GuardBelow + GuestSize - 1) & ~(GuestSize - 1);
@@ -157,7 +157,7 @@ namespace bjit::guest
         MEMORY_BASIC_INFORMATION region;
         if (VirtualQuery(reinterpret_cast<void*>(start), &region, sizeof(region)) != sizeof(region))
         {
-            return fail(ErrorCode::AddressInUse, std::format("cannot query guest memory at {:#x}: error {}", start, GetLastError()));
+            return Fail(ErrorCode::AddressInUse, std::format("cannot query guest memory at {:#x}: error {}", start, GetLastError()));
         }
         const auto regionStart = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
         if (regionStart == start && region.RegionSize == size)
@@ -166,7 +166,7 @@ namespace bjit::guest
         }
         if (!VirtualFree(reinterpret_cast<void*>(start), size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER))
         {
-            return fail(ErrorCode::AddressInUse, std::format("cannot split guest memory at {:#x}+{:#x}: error {}", start, size, GetLastError()));
+            return Fail(ErrorCode::AddressInUse, std::format("cannot split guest memory at {:#x}+{:#x}: error {}", start, size, GetLastError()));
         }
         return {};
     }
@@ -197,7 +197,7 @@ namespace bjit::guest
     {
         if (!IsAligned(base, size))
         {
-            return fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not aligned to the allocation granularity", base, size));
+            return Fail(ErrorCode::InvalidImage, std::format("range {:#x}+{:#x} is not aligned to the allocation granularity", base, size));
         }
         if (auto claimed = Arena::Claim(base, size); !claimed)
         {
@@ -213,7 +213,7 @@ namespace bjit::guest
                 VirtualFree(mapped, 0, MEM_RELEASE);
             }
             Arena::Unclaim(base);
-            return fail(ToErrorCode(error), std::format("cannot reserve {:#x}+{:#x}: error {}", base, size, error));
+            return Fail(ToErrorCode(error), std::format("cannot reserve {:#x}+{:#x}: error {}", base, size, error));
         }
         return Reservation(base, size);
     }
@@ -222,7 +222,7 @@ namespace bjit::guest
     {
         if (!IsAligned(base, size) || !IsAligned(mirror, size) || (base < mirror ? mirror - base : base - mirror) < size)
         {
-            return fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
+            return Fail(ErrorCode::InvalidArgument, std::format("cannot mirror {:#x}+{:#x} at {:#x}", base, size, mirror));
         }
         if (auto claimed = Arena::Claim(base, size); !claimed)
         {
@@ -245,7 +245,7 @@ namespace bjit::guest
         {
             const DWORD error = GetLastError();
             unclaim();
-            return fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: error {}", base, size, error));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot create memory for {:#x}+{:#x}: error {}", base, size, error));
         }
         void* first = MapView(section, base, size);
         void* second = first ? MapView(section, mirror, size) : nullptr;
@@ -258,31 +258,31 @@ namespace bjit::guest
             }
             CloseHandle(section);
             unclaim();
-            return fail(ToErrorCode(error), std::format("cannot mirror {:#x}+{:#x} at {:#x}: error {}", base, size, mirror, error));
+            return Fail(ToErrorCode(error), std::format("cannot mirror {:#x}+{:#x} at {:#x}: error {}", base, size, mirror, error));
         }
         return Reservation(base, size, mirror, reinterpret_cast<std::intptr_t>(section));
     }
 
     std::size_t Reservation::GetGranularity() noexcept
     {
-        static const std::size_t hostGranularity = []
+        static const std::size_t HostGranularity = []
         {
             SYSTEM_INFO info;
             GetSystemInfo(&info);
             return static_cast<std::size_t>(info.dwAllocationGranularity);
         }();
-        return hostGranularity;
+        return HostGranularity;
     }
 
     std::size_t Reservation::GetPageSize() noexcept
     {
-        static const std::size_t hostPageSize = []
+        static const std::size_t HostPageSize = []
         {
             SYSTEM_INFO info;
             GetSystemInfo(&info);
             return static_cast<std::size_t>(info.dwPageSize);
         }();
-        return hostPageSize;
+        return HostPageSize;
     }
 
     Result<void> Reservation::CommitPages(Address address, std::size_t bytes)
@@ -290,7 +290,7 @@ namespace bjit::guest
         // A section's pages, once committed through one view, are committed in every view.
         if (!VirtualAlloc(ToPointer<void>(address), bytes, MEM_COMMIT, PAGE_READWRITE))
         {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: error {}", address, bytes, GetLastError()));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot commit {:#x}+{:#x}: error {}", address, bytes, GetLastError()));
         }
         return {};
     }

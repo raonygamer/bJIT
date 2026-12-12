@@ -33,12 +33,12 @@ namespace bjit::translate
 
     const Block* CodeCache::Find(guest::Address entry) const
     {
-        return index.find(entry);
+        return index.Find(entry);
     }
 
     const Block* CodeCache::FindBypass(guest::Address entry) const
     {
-        return bypassIndex.find(entry);
+        return bypassIndex.Find(entry);
     }
 
     std::pair<const Block*, bool> CodeCache::Insert(Block block, const translate::WatchTable& watches, std::uint64_t translatedAt)
@@ -56,7 +56,7 @@ namespace bjit::translate
         const Block& stored = *owned;
         blocks[GetKey(stored)] = std::move(owned);
         Publish(stored, watches);
-        GetIndex(stored).insert(stored);
+        GetIndex(stored).Insert(stored);
         return { &stored, true };
     }
 
@@ -176,7 +176,7 @@ namespace bjit::translate
             }
             if (overlaps)
             {
-                GetIndex(*it->second).erase(it->second->Entry);
+                GetIndex(*it->second).Erase(it->second->Entry);
                 removed.push_back(it->second.get());
                 retired.push_back(std::move(it->second));
                 it = blocks.erase(it);

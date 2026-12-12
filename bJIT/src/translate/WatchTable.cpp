@@ -15,13 +15,13 @@ namespace bjit::translate
         }
         Entry& entry = *entries.emplace_back(std::make_unique<Entry>(Entry{ address, {} }));
         entry.Listeners.push_back(std::move(listener));
-        index.insert(entry);
+        index.Insert(entry);
     }
 
     void WatchTable::Notify(guest::Address address, void* patchPoint) const
     {
         std::scoped_lock lock(mutex);
-        if (const Entry* entry = index.find(address))
+        if (const Entry* entry = index.Find(address))
         {
             for (const TranslationListener& listener : entry->Listeners)
             {

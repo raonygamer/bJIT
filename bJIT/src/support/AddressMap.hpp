@@ -13,182 +13,213 @@
 
 namespace bjit
 {
-    // Finds values by guest address without locking, for lookups on every dispatch.
-    //
-    // Readers take no lock. Writers serialize on the map's mutex. The map does not own its
-    // values: whoever inserts one keeps it alive for as long as a reader may still hold it,
-    // which for bJIT means for the life of the recompiler. Tables replaced by growth are
-    // kept too, since a reader may still be probing one.
-    //
-    // KeyOf(value) gives a value's address. Open addressing with linear probing; erased
-    // slots hold a marker, so that probes for other keys go past them.
+    /// Finds values by guest address without locking, for lookups on every dispatch.
+    ///
+    /// Open addressing with linear probing; erased slots hold a marker, so that probes for
+    /// other keys go past them.
+    ///
+    /// @note Readers take no lock. Writers serialize on the map's mutex. The map does not own
+    /// its values: whoever inserts one keeps it alive for as long as a reader may still hold
+    /// it, which for bJIT means for the life of the recompiler. Tables replaced by growth are
+    /// kept too, since a reader may still be probing one.
+    ///
+    /// @tparam T The values' type.
+    /// @tparam KeyOf Gives a value's guest address.
     template <class T, guest::Address (*KeyOf)(const T&)>
     class AddressMap
     {
     public:
+        /// Makes an empty map with room for InitialCapacity values.
         AddressMap()
         {
-            publish(s_InitialCapacity);
+            Publish(InitialCapacity);
         }
 
         AddressMap(const AddressMap&) = delete;
         AddressMap& operator=(const AddressMap&) = delete;
 
-        const T* find(guest::Address key) const noexcept
+        /// Finds a value without locking, from any thread.
+        ///
+        /// @param key The guest address looked up.
+        /// @return The value under @p key, or null for none.
+        const T* Find(guest::Address key) const noexcept
         {
-            const Table& table = *m_Table.load(std::memory_order_acquire);
-            for (std::size_t i = hashOf(key) & table.Mask;; i = (i + 1) & table.Mask)
+            const Table& published = *table.load(std::memory_order_acquire);
+            for (std::size_t i = HashOf(key) & published.Mask;; i = (i + 1) & published.Mask)
             {
-                const T* value = table.Slots[i].load(std::memory_order_acquire);
+                const T* value = published.Slots[i].load(std::memory_order_acquire);
                 if (value == nullptr)
                 {
                     return nullptr;
                 }
-                if (value != erased() && KeyOf(*value) == key)
+                if (value != GetErased() && KeyOf(*value) == key)
                 {
                     return value;
                 }
             }
         }
 
-        // Adds value under its key, unless the key has one already, which is returned.
-        const T* insert(const T& value)
+        /// Adds a value under its key, unless the key has one already.
+        ///
+        /// @param value The value, which must outlive the map's readers.
+        /// @return The value the key has: the one it had already, or @p value.
+        const T* Insert(const T& value)
         {
-            std::scoped_lock lock(m_Mutex);
-            if (const T* existing = find(KeyOf(value)))
+            std::scoped_lock lock(mutex);
+            if (const T* existing = Find(KeyOf(value)))
             {
                 return existing;
             }
             // Erased slots count as used: probes go on past them until a table is rebuilt.
-            if ((m_Used + 1) * 2 > m_Current->Mask + 1)
+            if ((used + 1) * 2 > current->Mask + 1)
             {
-                rebuild();
+                Rebuild();
             }
-            place(*m_Current, &value);
-            m_Count++;
+            Place(*current, &value);
+            count++;
             return &value;
         }
 
-        // Puts value in place of the one its key has, which a reader may still be holding,
-        // with no moment in which the key has none. Returns the value replaced, if any.
-        const T* replace(const T& value)
+        /// Puts a value in place of the one its key has, with no moment in which the key has
+        /// none. A reader may still be holding the value replaced.
+        ///
+        /// @param value The new value, which must outlive the map's readers.
+        /// @return The value replaced, or null where the key had none, which leaves it without.
+        const T* Replace(const T& value)
         {
-            std::scoped_lock lock(m_Mutex);
-            Table& table = *m_Current;
-            for (std::size_t i = hashOf(KeyOf(value)) & table.Mask;; i = (i + 1) & table.Mask)
+            std::scoped_lock lock(mutex);
+            Table& filling = *current;
+            for (std::size_t i = HashOf(KeyOf(value)) & filling.Mask;; i = (i + 1) & filling.Mask)
             {
-                const T* current = table.Slots[i].load(std::memory_order_relaxed);
-                if (current == nullptr)
+                const T* occupant = filling.Slots[i].load(std::memory_order_relaxed);
+                if (occupant == nullptr)
                 {
                     return nullptr;
                 }
-                if (current != erased() && KeyOf(*current) == KeyOf(value))
+                if (occupant != GetErased() && KeyOf(*occupant) == KeyOf(value))
                 {
-                    table.Slots[i].store(&value, std::memory_order_release);
-                    return current;
+                    filling.Slots[i].store(&value, std::memory_order_release);
+                    return occupant;
                 }
             }
         }
 
-        // Returns the value removed, if any. A reader may still be holding it.
-        const T* erase(guest::Address key)
+        /// Removes the value a key has. A reader may still be holding it.
+        ///
+        /// @param key The guest address whose value goes.
+        /// @return The value removed, or null where the key had none.
+        const T* Erase(guest::Address key)
         {
-            std::scoped_lock lock(m_Mutex);
-            Table& table = *m_Current;
-            for (std::size_t i = hashOf(key) & table.Mask;; i = (i + 1) & table.Mask)
+            std::scoped_lock lock(mutex);
+            Table& filling = *current;
+            for (std::size_t i = HashOf(key) & filling.Mask;; i = (i + 1) & filling.Mask)
             {
-                const T* value = table.Slots[i].load(std::memory_order_relaxed);
+                const T* value = filling.Slots[i].load(std::memory_order_relaxed);
                 if (value == nullptr)
                 {
                     return nullptr;
                 }
-                if (value != erased() && KeyOf(*value) == key)
+                if (value != GetErased() && KeyOf(*value) == key)
                 {
-                    table.Slots[i].store(erased(), std::memory_order_release);
-                    m_Count--;
+                    filling.Slots[i].store(GetErased(), std::memory_order_release);
+                    count--;
                     return value;
                 }
             }
         }
 
     private:
+        /// One generation of slots, a power of two of them.
         struct Table
         {
-            std::size_t Mask;
-            std::unique_ptr<std::atomic<const T*>[]> Slots;
+            std::size_t Mask;                               ///< The slot count less one.
+            std::unique_ptr<std::atomic<const T*>[]> Slots; ///< Values, null or the erased marker.
         };
 
-        static constexpr std::size_t s_InitialCapacity = 4096;
+        /// The slots of the first table, and the fewest any table has.
+        static constexpr std::size_t InitialCapacity = 4096;
 
-        static const T* erased() noexcept
+        /// @return The marker an erased slot holds: an address no value has, never dereferenced.
+        static const T* GetErased() noexcept
         {
-            // An address no value has: the marker is never dereferenced.
             return reinterpret_cast<const T*>(alignof(T) > 1 ? 1 : 2);
         }
 
-        static std::size_t hashOf(guest::Address key) noexcept
+        /// Spreads nearby addresses, which code addresses are, by Fibonacci hashing.
+        ///
+        /// @param key The guest address hashed.
+        /// @return The slot to probe first, before masking.
+        static std::size_t HashOf(guest::Address key) noexcept
         {
-            // Fibonacci hashing spreads nearby addresses, which code addresses are.
             return static_cast<std::size_t>((static_cast<std::uint64_t>(key) * 0x9E3779B97F4A7C15ull) >> 32);
         }
 
-        void place(Table& table, const T* value)
+        /// Puts a value in the first free or erased slot of its probe.
+        ///
+        /// @param destination The table filled, which has room.
+        /// @param value The value, whose key the table does not have.
+        void Place(Table& destination, const T* value)
         {
-            for (std::size_t i = hashOf(KeyOf(*value)) & table.Mask;; i = (i + 1) & table.Mask)
+            for (std::size_t i = HashOf(KeyOf(*value)) & destination.Mask;; i = (i + 1) & destination.Mask)
             {
-                const T* current = table.Slots[i].load(std::memory_order_relaxed);
-                if (current == nullptr)
+                const T* occupant = destination.Slots[i].load(std::memory_order_relaxed);
+                if (occupant == nullptr)
                 {
-                    m_Used++;
-                    table.Slots[i].store(value, std::memory_order_release);
+                    used++;
+                    destination.Slots[i].store(value, std::memory_order_release);
                     return;
                 }
-                if (current == erased())
+                if (occupant == GetErased())
                 {
-                    table.Slots[i].store(value, std::memory_order_release);
+                    destination.Slots[i].store(value, std::memory_order_release);
                     return;
                 }
             }
         }
 
-        // A new table with the values of the current one and room to grow. Readers move to
-        // it when it is complete.
-        void rebuild()
+        /// Makes a new table with the values of the current one, without erased slots, and
+        /// room to grow. Readers move to it when it is complete.
+        void Rebuild()
         {
-            const Table& old = *m_Current;
-            const std::size_t capacity = std::bit_ceil(std::max<std::size_t>(s_InitialCapacity, (m_Count + 1) * 4));
-            Table& table = publish(capacity, false);
+            const Table& old = *current;
+            const std::size_t capacity = std::bit_ceil(std::max<std::size_t>(InitialCapacity, (count + 1) * 4));
+            Table& grown = Publish(capacity, false);
             for (std::size_t i = 0; i <= old.Mask; i++)
             {
                 const T* value = old.Slots[i].load(std::memory_order_relaxed);
-                if (value != nullptr && value != erased())
+                if (value != nullptr && value != GetErased())
                 {
-                    place(table, value);
+                    Place(grown, value);
                 }
             }
-            m_Table.store(&table, std::memory_order_release);
+            table.store(&grown, std::memory_order_release);
         }
 
-        Table& publish(std::size_t capacity, bool visible = true)
+        /// Makes an empty table the one writers fill.
+        ///
+        /// @param capacity Its slot count, a power of two.
+        /// @param visible Whether readers move to it at once, or only once it is filled.
+        /// @return The table made.
+        Table& Publish(std::size_t capacity, bool visible = true)
         {
-            auto table = std::make_unique<Table>(Table{ capacity - 1, std::make_unique<std::atomic<const T*>[]>(capacity) });
-            Table& result = *table;
-            m_Tables.push_back(std::move(table));
-            m_Current = &result;
-            m_Used = 0;
+            auto made = std::make_unique<Table>(Table{ capacity - 1, std::make_unique<std::atomic<const T*>[]>(capacity) });
+            Table& result = *made;
+            tables.push_back(std::move(made));
+            current = &result;
+            used = 0;
             if (visible)
             {
-                m_Table.store(&result, std::memory_order_release);
+                table.store(&result, std::memory_order_release);
             }
             return result;
         }
 
-        std::atomic<const Table*> m_Table = nullptr;
-        std::mutex m_Mutex;
-        Table* m_Current = nullptr;
-        std::size_t m_Count = 0;
-        std::size_t m_Used = 0;
-        // Every table made, the current one last.
-        std::vector<std::unique_ptr<Table>> m_Tables;
+        std::atomic<const Table*> table = nullptr; ///< The table readers probe.
+        std::mutex mutex;                          ///< Serializes writers.
+        Table* current = nullptr;                  ///< The table writers fill.
+        std::size_t count = 0;                     ///< The values in the map.
+        std::size_t used = 0;                      ///< current's slots holding a value or the erased marker.
+        /// Every table made, the current one last.
+        std::vector<std::unique_ptr<Table>> tables;
     };
 }

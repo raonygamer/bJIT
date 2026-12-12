@@ -34,6 +34,7 @@ namespace bjit::execute
             HostAttachment(const HostAttachment&) = delete;
             HostAttachment& operator=(const HostAttachment&) = delete;
 
+            /// Detaches the thread as it exits: see Release.
             ~HostAttachment()
             {
                 Release();
@@ -127,7 +128,7 @@ namespace bjit::execute
         std::scoped_lock lock(mutex);
         if (runningCount != 0)
         {
-            return fail(ErrorCode::Running, "callbacks cannot change while guest threads run");
+            return Fail(ErrorCode::Running, "callbacks cannot change while guest threads run");
         }
         executionCallbacks = std::move(callbacks);
         std::scoped_lock attachments(attachmentTable->Mutex);
@@ -150,7 +151,7 @@ namespace bjit::execute
         std::scoped_lock lock(mutex);
         if (stopRequestedFlag.load())
         {
-            return fail(ErrorCode::Running, "a stop was requested; no thread may start until the run ends");
+            return Fail(ErrorCode::Running, "a stop was requested; no thread may start until the run ends");
         }
         Thread& thread = threads.emplace_back(Thread{ .ID = nextID++, .Context = std::move(context), .Host = {} });
         try
@@ -164,7 +165,7 @@ namespace bjit::execute
         catch (const std::system_error& error)
         {
             threads.pop_back();
-            return fail(ErrorCode::OutOfMemory, std::format("cannot create a host thread: {}", error.what()));
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot create a host thread: {}", error.what()));
         }
         runningCount++;
         return thread.ID;
@@ -240,7 +241,7 @@ namespace bjit::execute
         // calls may wait.
         if (Dispatcher::GetActive())
         {
-            return fail(ErrorCode::Running, "a guest thread cannot wait for the guest to stop");
+            return Fail(ErrorCode::Running, "a guest thread cannot wait for the guest to stop");
         }
         std::optional<Result<guest::StopInfo>> outcome;
         {
@@ -256,7 +257,7 @@ namespace bjit::execute
         ReapFinished();
         if (!outcome)
         {
-            return fail(ErrorCode::NotFound, "no guest thread ran");
+            return Fail(ErrorCode::NotFound, "no guest thread ran");
         }
         return std::move(*outcome);
     }
@@ -337,7 +338,7 @@ namespace bjit::execute
             std::scoped_lock lock(attachmentTable->Mutex);
             if (attachmentTable->Closed)
             {
-                return fail(ErrorCode::Running, "the recompiler is being destroyed");
+                return Fail(ErrorCode::Running, "the recompiler is being destroyed");
             }
             attachmentTable->Threads.emplace(id, std::move(thread));
         }

@@ -28,7 +28,7 @@ namespace bjit::translate
         /// @return Whether the instruction at @p address is watched.
         bool Contains(guest::Address address) const noexcept
         {
-            return index.find(address) != nullptr;
+            return index.Find(address) != nullptr;
         }
 
         /// Tells the listeners of an address of a translation's patch point there.

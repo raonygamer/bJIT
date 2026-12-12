@@ -8,7 +8,7 @@
 namespace bjit::hook
 {
     Activity::Activity() :
-        asymmetric(processBarrierAvailable())
+        asymmetric(ProcessBarrierAvailable())
     {
     }
 
@@ -32,7 +32,7 @@ namespace bjit::hook
         // that marks itself later looks the hooks up after their removal.
         if (asymmetric)
         {
-            processBarrier();
+            ProcessBarrier();
         }
         else
         {

@@ -37,6 +37,7 @@ namespace bjit::execute
             {
             }
 
+            /// Makes the dispatcher active before this one the active one again.
             ~ActiveDispatcher()
             {
                 Active = outer;
@@ -307,11 +308,11 @@ namespace bjit::execute
                 const bool linked = sharedEnvironment.Links.Link(exitLink, next);
                 if (linked)
                 {
-                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X}", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.Print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X}", exitLink, next.Entry);
                 }
                 else
                 {
-                    sharedEnvironment.Diagnostics.print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
+                    sharedEnvironment.Diagnostics.Print(LogCategory::Linking, "Link exit {:#x} → 0x{:08X} unlinked, via dispatcher", exitLink, next.Entry);
                 }
                 sharedEnvironment.BlockTranslator.DumpLink(exitLink, next, linked);
             }
@@ -418,9 +419,9 @@ namespace bjit::execute
         case ServiceRequest::ReadTimeStampCounter: {
             const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - sharedEnvironment.TimeStampEpoch).count();
             // In whole seconds and the rest, so that the product cannot overflow.
-            constexpr std::uint64_t second = 1'000'000'000;
+            constexpr std::uint64_t Second = 1'000'000'000;
             const auto nanoseconds = static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed, 0));
-            const std::uint64_t ticks = nanoseconds / second * guest::TimeStampFrequency + nanoseconds % second * guest::TimeStampFrequency / second;
+            const std::uint64_t ticks = nanoseconds / Second * guest::TimeStampFrequency + nanoseconds % Second * guest::TimeStampFrequency / Second;
             context.GPR[static_cast<std::size_t>(guest::Register::EAX)] = static_cast<std::uint32_t>(ticks);
             context.GPR[static_cast<std::size_t>(guest::Register::EDX)] = static_cast<std::uint32_t>(ticks >> 32);
             break;
@@ -547,7 +548,7 @@ namespace bjit::execute
             // Removed since the translation was made; it is dropped already.
             return 0;
         }
-        if (sharedEnvironment.Diagnostics.enabled(LogCategory::Hooks))
+        if (sharedEnvironment.Diagnostics.IsEnabled(LogCategory::Hooks))
         {
             ReportFloatingState(address);
         }
@@ -586,7 +587,7 @@ namespace bjit::execute
         const std::uint32_t top = (status >> 11) & 7;
         // MMX's instructions tag every register as holding a value and set TOP to 0.
         const bool mmx = used == 0xFF && top == 0;
-        sharedEnvironment.Diagnostics.print(LogCategory::Hooks, "Hook 0x{:08X}: the x87 in use, registers {:08b} hold values, TOP {}{}", address, used, top, mmx ? ", as MMX leaves it" : "");
+        sharedEnvironment.Diagnostics.Print(LogCategory::Hooks, "Hook 0x{:08X}: the x87 in use, registers {:08b} hold values, TOP {}{}", address, used, top, mmx ? ", as MMX leaves it" : "");
     }
 
     Result<const translate::Block*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const

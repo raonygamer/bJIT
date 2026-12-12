@@ -15,37 +15,50 @@
 #include <string_view>
 #include <vector>
 
-// SSE, MMX and x87 instructions, case by case: each runs as a program of its own, which reads
-// its inputs through ESI and writes its results through EDI, and the results are compared
-// with what an i386 leaves. On x86-64 hosts the instructions run as they are, on others as
-// the translation implements them, the x87 one in double precision, as the guest's control
-// word, double precision, asks.
+/// SSE, MMX and x87 instructions, case by case: each runs as a program of its own, which reads
+/// its inputs through ESI and writes its results through EDI, and the results are compared
+/// with what an i386 leaves. On x86-64 hosts the instructions run as they are, on others as
+/// the translation implements them, the x87 one in double precision, as the guest's control
+/// word, double precision, asks.
 namespace bjit::tests
 {
     namespace
     {
         namespace x86 = asmjit::x86;
+        /// The assembler the cases write their programs with.
         using A = x86::Assembler;
 
-        // Where the cases' inputs, results and scratch memory are: .data, past what the image
-        // puts there.
+        /// Where the cases' inputs are, in ESI: .data, past what the image puts there.
         constexpr guest::Address Inputs = SyntheticXBE::DataAddress + 0x100;
+        /// Where the cases' results are, in EDI: 32 dwords, zeroed before each case.
         constexpr guest::Address Results = Inputs + 0x80;
+        /// Scratch memory for the cases, in EBX.
         constexpr guest::Address Scratch = Inputs + 0x100;
 
-        std::uint32_t bits(float value)
+        /// A float as the dword that holds it.
+        ///
+        /// @param value The float.
+        /// @return Its bits.
+        std::uint32_t Bits(float value)
         {
             return std::bit_cast<std::uint32_t>(value);
         }
 
-        // A double as two dwords, low first.
-        std::vector<std::uint32_t> bits(double value)
+        /// A double as two dwords, low first.
+        ///
+        /// @param value The double.
+        /// @return Its bits.
+        std::vector<std::uint32_t> Bits(double value)
         {
             const auto all = std::bit_cast<std::uint64_t>(value);
             return { static_cast<std::uint32_t>(all), static_cast<std::uint32_t>(all >> 32) };
         }
 
-        std::vector<std::uint32_t> join(std::initializer_list<std::vector<std::uint32_t>> parts)
+        /// Puts lists of dwords one after the other, for inputs and results that mix sizes.
+        ///
+        /// @param parts The lists, in order.
+        /// @return Their dwords.
+        std::vector<std::uint32_t> Join(std::initializer_list<std::vector<std::uint32_t>> parts)
         {
             std::vector<std::uint32_t> all;
             for (const std::vector<std::uint32_t>& part : parts)
@@ -55,42 +68,69 @@ namespace bjit::tests
             return all;
         }
 
-        x86::Mem in(std::int32_t index, std::uint32_t size = 4)
+        /// Addresses an input.
+        ///
+        /// @param index The input's index, in dwords from Inputs.
+        /// @param size The operand's size in bytes.
+        /// @return The operand.
+        x86::Mem In(std::int32_t index, std::uint32_t size = 4)
         {
             return x86::ptr(x86::esi, index * 4, size);
         }
 
-        x86::Mem out(std::int32_t index, std::uint32_t size = 4)
+        /// Addresses a result.
+        ///
+        /// @param index The result's index, in dwords from Results.
+        /// @param size The operand's size in bytes.
+        /// @return The operand.
+        x86::Mem Out(std::int32_t index, std::uint32_t size = 4)
         {
             return x86::ptr(x86::edi, index * 4, size);
         }
 
-        // Stores EFLAGS' CF, PF, ZF, SF and OF at out(index). Uses EAX.
-        void storeFlags(A& a, std::int32_t index)
+        /// Stores EFLAGS' CF, PF, ZF, SF and OF at Out(index). Uses EAX.
+        ///
+        /// @param a The case's assembler.
+        /// @param index The result's index.
+        void StoreFlags(A& a, std::int32_t index)
         {
             a.pushfd();
             a.pop(x86::eax);
             a.and_(x86::eax, 0x8C5);
-            a.mov(out(index), x86::eax);
+            a.mov(Out(index), x86::eax);
         }
 
-        // Stores the x87 status word's C0 to C3 and TOP at out(index): the exception flags
-        // are not kept. Uses EAX.
-        void storeStatus(A& a, std::int32_t index)
+        /// Stores the x87 status word's C0 to C3 and TOP at Out(index): the exception flags
+        /// are not kept. Uses EAX.
+        ///
+        /// @param a The case's assembler.
+        /// @param index The result's index.
+        void StoreStatus(A& a, std::int32_t index)
         {
             a.fnstsw(x86::ax);
             a.and_(x86::eax, 0x7F00);
-            a.mov(out(index), x86::eax);
+            a.mov(Out(index), x86::eax);
         }
 
-        // Sets CF, PF, ZF, SF and OF, and AF.
-        void setFlags(A& a)
+        /// Sets CF, PF, ZF, SF and OF, and AF.
+        ///
+        /// @param a The case's assembler.
+        void SetFlags(A& a)
         {
             a.push(0x8D7);
             a.popfd();
         }
 
-        void expect(std::string_view name, const std::vector<std::uint32_t>& inputs, const std::function<void(A&)>& code, const std::vector<std::uint32_t>& expected)
+        /// Runs a case as a program of its own and checks its results, printing them where
+        /// they differ, with an asterisk on each that does.
+        ///
+        /// @param name The case's name, printed with its results.
+        /// @param inputs The dwords at Inputs.
+        /// @param code Writes the case's instructions, which read Inputs through ESI and
+        ///             write Results through EDI.
+        /// @param expected The dwords the results should be, from Results; where empty, the
+        ///                 case fails and prints the first 32, to find them.
+        void Expect(std::string_view name, const std::vector<std::uint32_t>& inputs, const std::function<void(A&)>& code, const std::vector<std::uint32_t>& expected)
         {
             asmjit::CodeHolder holder;
             holder.init(asmjit::Environment(asmjit::Arch::kX86));
@@ -105,7 +145,7 @@ namespace bjit::tests
             BJIT_CHECK(bytes.size() <= SyntheticXBE::TextSize);
 
             guest::Machine recompiler;
-            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::build(bytes)).value()));
+            BJIT_CHECK(recompiler.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(bytes)).value()));
             for (std::size_t i = 0; i < inputs.size(); i++)
             {
                 guest::Store<std::uint32_t>(Inputs + static_cast<guest::Address>(i * 4), inputs[i]);
@@ -139,77 +179,77 @@ namespace bjit::tests
             BJIT_CHECK(results == expected);
         }
 
-        const float NaN = std::numeric_limits<float>::quiet_NaN();
-        const double DoubleNaN = std::numeric_limits<double>::quiet_NaN();
+        const float NaN = std::numeric_limits<float>::quiet_NaN();         ///< A quiet single-precision NaN.
+        const double DoubleNaN = std::numeric_limits<double>::quiet_NaN(); ///< A quiet double-precision NaN.
 
-        const TestCase s_ScalarSingle("SSE scalar arithmetic leaves i386 results and keeps the upper lanes", []
+        const TestCase ScalarSingle("SSE scalar arithmetic leaves i386 results and keeps the upper lanes", []
         {
-            expect("scalar", { bits(1.5f), bits(-2.25f), bits(3.0f), bits(0.1f) }, [](A& a)
+            Expect("scalar", { Bits(1.5f), Bits(-2.25f), Bits(3.0f), Bits(0.1f) }, [](A& a)
             {
-                a.movss(x86::xmm0, in(0));
-                a.movss(x86::xmm1, in(1));
+                a.movss(x86::xmm0, In(0));
+                a.movss(x86::xmm1, In(1));
                 a.movaps(x86::xmm2, x86::xmm0);
                 a.addss(x86::xmm2, x86::xmm1);
-                a.movss(out(0), x86::xmm2);
+                a.movss(Out(0), x86::xmm2);
                 a.movaps(x86::xmm2, x86::xmm0);
-                a.subss(x86::xmm2, in(2));
-                a.movss(out(1), x86::xmm2);
+                a.subss(x86::xmm2, In(2));
+                a.movss(Out(1), x86::xmm2);
                 a.movaps(x86::xmm2, x86::xmm1);
-                a.mulss(x86::xmm2, in(3));
-                a.movss(out(2), x86::xmm2);
+                a.mulss(x86::xmm2, In(3));
+                a.movss(Out(2), x86::xmm2);
                 a.movaps(x86::xmm2, x86::xmm0);
-                a.divss(x86::xmm2, in(3));
-                a.movss(out(3), x86::xmm2);
-                a.sqrtss(x86::xmm2, in(2));
-                a.movss(out(4), x86::xmm2);
-                a.movups(x86::xmm3, in(0, 16));
+                a.divss(x86::xmm2, In(3));
+                a.movss(Out(3), x86::xmm2);
+                a.sqrtss(x86::xmm2, In(2));
+                a.movss(Out(4), x86::xmm2);
+                a.movups(x86::xmm3, In(0, 16));
                 a.movss(x86::xmm3, x86::xmm1);
-                a.movups(out(5, 16), x86::xmm3);
-                a.movups(x86::xmm3, in(0, 16));
-                a.movss(x86::xmm3, in(2));
-                a.movups(out(9, 16), x86::xmm3);
+                a.movups(Out(5, 16), x86::xmm3);
+                a.movups(x86::xmm3, In(0, 16));
+                a.movss(x86::xmm3, In(2));
+                a.movups(Out(9, 16), x86::xmm3);
             }, { 0xbf400000, 0xbfc00000, 0xbe666667, 0x41700000, 0x3fddb3d7, 0xc0100000, 0xc0100000, 0x40400000, 0x3dcccccd, 0x40400000, 0x00000000, 0x00000000, 0x00000000 });
         });
 
         // An x87 result stored as a single and read back by SSE arithmetic in one block: the
         // lowering keeps the read memory where its x87 conversion keeps the operation off the vector
         // path.
-        const TestCase s_ScalarAfterX87("SSE scalar arithmetic reads memory an x87 store just wrote", []
+        const TestCase ScalarAfterX87("SSE scalar arithmetic reads memory an x87 store just wrote", []
         {
-            expect("scalar after x87", { bits(0.5f), bits(0.866f), bits(1.5707964f) }, [](A& a)
+            Expect("scalar after x87", { Bits(0.5f), Bits(0.866f), Bits(1.5707964f) }, [](A& a)
             {
-                a.fld(in(0));
-                a.fld(in(1));
+                a.fld(In(0));
+                a.fld(In(1));
                 a.fpatan();
                 a.fstp(x86::dword_ptr(x86::ebx));
-                a.movss(x86::xmm0, in(2));
+                a.movss(x86::xmm0, In(2));
                 a.subss(x86::xmm0, x86::dword_ptr(x86::ebx));
-                a.movss(out(1), x86::xmm0);
+                a.movss(Out(1), x86::xmm0);
                 a.mov(x86::eax, x86::dword_ptr(x86::ebx));
-                a.mov(out(0), x86::eax);
+                a.mov(Out(0), x86::eax);
             }, { 0x3f060b67, 0x3f860a28 });
             // Singles the x87 rounded, which the passes forward from the stores to SSE's
             // operands: FSTP's rounding, then MULSS and COMISS on it.
-            expect("mulss and comiss after x87", { bits(-2.5f), bits(1.5f) }, [](A& a)
+            Expect("mulss and comiss after x87", { Bits(-2.5f), Bits(1.5f) }, [](A& a)
             {
-                a.fld(in(0));
+                a.fld(In(0));
                 a.fabs();
                 a.fstp(x86::dword_ptr(x86::ebx));
-                a.fld(in(1));
+                a.fld(In(1));
                 a.fabs();
                 a.fstp(x86::dword_ptr(x86::ebx, 4));
                 a.movss(x86::xmm0, x86::dword_ptr(x86::ebx));
                 a.mulss(x86::xmm0, x86::dword_ptr(x86::ebx, 4));
-                a.movss(out(0), x86::xmm0);
+                a.movss(Out(0), x86::xmm0);
                 a.movss(x86::xmm1, x86::dword_ptr(x86::ebx));
                 a.comiss(x86::xmm1, x86::dword_ptr(x86::ebx, 4));
                 a.seta(x86::al);
                 a.movzx(x86::eax, x86::al);
-                a.mov(out(1), x86::eax);
+                a.mov(Out(1), x86::eax);
             }, { 0x40700000, 1 });
             // The control word FSTCW saved, read after FLDCW changed it, as the MSVC runtime's
             // _controlfp does: the passes forward the read to the word as it was.
-            expect("fstcw; fldcw; movsx", { 0x027F }, [](A& a)
+            Expect("fstcw; fldcw; movsx", { 0x027F }, [](A& a)
             {
                 a.fldcw(x86::word_ptr(x86::esi));
                 a.fstcw(x86::word_ptr(x86::ebx));
@@ -218,25 +258,25 @@ namespace bjit::tests
                 a.mov(x86::word_ptr(x86::ebx, 4), x86::ax);
                 a.fldcw(x86::word_ptr(x86::ebx, 4));
                 a.movsx(x86::eax, x86::word_ptr(x86::ebx));
-                a.mov(out(0), x86::eax);
+                a.mov(Out(0), x86::eax);
                 a.fstcw(x86::word_ptr(x86::ebx, 8));
                 a.movzx(x86::eax, x86::word_ptr(x86::ebx, 8));
-                a.mov(out(1), x86::eax);
+                a.mov(Out(1), x86::eax);
                 a.fldcw(x86::word_ptr(x86::ebx));
             }, { 0x027F, 0x0E7F });
         });
 
-        const TestCase s_PackedSingle("SSE packed arithmetic and shuffles leave i386 results", []
+        const TestCase PackedSingle("SSE packed arithmetic and shuffles leave i386 results", []
         {
-            expect("packed", { bits(1.0f), bits(2.0f), bits(3.0f), bits(4.0f), bits(10.0f), bits(20.0f), bits(30.0f), bits(40.0f) }, [](A& a)
+            Expect("packed", { Bits(1.0f), Bits(2.0f), Bits(3.0f), Bits(4.0f), Bits(10.0f), Bits(20.0f), Bits(30.0f), Bits(40.0f) }, [](A& a)
             {
-                a.movups(x86::xmm0, in(0, 16));
-                a.movups(x86::xmm1, in(4, 16));
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
                 const auto with = [&](std::int32_t index, auto operation)
                 {
                     a.movaps(x86::xmm2, x86::xmm0);
                     operation();
-                    a.movups(out(index, 16), x86::xmm2);
+                    a.movups(Out(index, 16), x86::xmm2);
                 };
                 with(0, [&]
                 {
@@ -266,24 +306,24 @@ namespace bjit::tests
                 {
                     a.subps(x86::xmm2, x86::xmm1);
                     a.divps(x86::xmm2, x86::xmm0);
-                    a.mulps(x86::xmm2, in(4, 16));
+                    a.mulps(x86::xmm2, In(4, 16));
                 });
                 a.shufps(x86::xmm0, x86::xmm0, 0x93);
-                a.movups(out(28, 16), x86::xmm0);
+                a.movups(Out(28, 16), x86::xmm0);
             }, { 0x41300000, 0x41b00000, 0x42040000, 0x42300000, 0x40800000, 0x40400000, 0x41a00000, 0x41200000, 0x3f800000, 0x41200000, 0x40000000, 0x41a00000, 0x40400000, 0x41f00000, 0x40800000, 0x42200000, 0x41f00000, 0x42200000, 0x40400000, 0x40800000, 0x3f800000, 0x40000000, 0x41200000, 0x41a00000, 0xc2b40000, 0xc3340000, 0xc3870000, 0xc3b40000, 0x40800000, 0x3f800000, 0x40000000, 0x40400000 });
         });
 
-        const TestCase s_LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
+        const TestCase LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
         {
-            expect("logic", { bits(1.0f), bits(-0.0f), bits(NaN), bits(5.0f), bits(2.0f), bits(0.0f), bits(3.0f), bits(NaN) }, [](A& a)
+            Expect("logic", { Bits(1.0f), Bits(-0.0f), Bits(NaN), Bits(5.0f), Bits(2.0f), Bits(0.0f), Bits(3.0f), Bits(NaN) }, [](A& a)
             {
-                a.movups(x86::xmm0, in(0, 16));
-                a.movups(x86::xmm1, in(4, 16));
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
                 const auto with = [&](std::int32_t index, auto operation)
                 {
                     a.movaps(x86::xmm2, x86::xmm0);
                     operation();
-                    a.movups(out(index, 16), x86::xmm2);
+                    a.movups(Out(index, 16), x86::xmm2);
                 };
                 with(0, [&]
                 {
@@ -311,32 +351,32 @@ namespace bjit::tests
                 });
                 with(24, [&]
                 {
-                    a.minss(x86::xmm2, in(6));
+                    a.minss(x86::xmm2, In(6));
                     a.maxss(x86::xmm2, x86::xmm1);
-                    a.cmpss(x86::xmm2, in(4), 2);
+                    a.cmpss(x86::xmm2, In(4), 2);
                 });
                 a.movmskps(x86::eax, x86::xmm0);
-                a.mov(out(28), x86::eax);
+                a.mov(Out(28), x86::eax);
                 a.xorps(x86::xmm0, x86::xmm1);
                 a.orps(x86::xmm0, x86::xmm1);
-                a.andps(x86::xmm0, in(0, 16));
-                a.movlps(out(29, 8), x86::xmm0);
+                a.andps(x86::xmm0, In(0, 16));
+                a.movlps(Out(29, 8), x86::xmm0);
             }, { 0x3f800000, 0x00000000, 0x40400000, 0x7fc00000, 0x40000000, 0x00000000, 0x40400000, 0x7fc00000, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0x40000000, 0x00000000, 0x00000000, 0x3f400000, 0xffffffff, 0x80000000, 0x7fc00000, 0x40a00000, 0x00000002, 0x3f800000, 0x80000000 });
         });
 
-        const TestCase s_Conversions("SSE conversions round as MXCSR says and give the integer indefinite where they do not fit", []
+        const TestCase Conversions("SSE conversions round as MXCSR says and give the integer indefinite where they do not fit", []
         {
-            expect("conversions", { bits(1.5f), bits(-2.5f), bits(3e9f), bits(NaN), bits(2.5f), bits(-1e10f), 7, 0xFFFFFFFD, 0x3F80, 0x1F80 }, [](A& a)
+            Expect("conversions", { Bits(1.5f), Bits(-2.5f), Bits(3e9f), Bits(NaN), Bits(2.5f), Bits(-1e10f), 7, 0xFFFFFFFD, 0x3F80, 0x1F80 }, [](A& a)
             {
                 const auto truncate = [&](std::int32_t from, std::int32_t to)
                 {
-                    a.cvttss2si(x86::eax, in(from));
-                    a.mov(out(to), x86::eax);
+                    a.cvttss2si(x86::eax, In(from));
+                    a.mov(Out(to), x86::eax);
                 };
                 const auto round = [&](std::int32_t from, std::int32_t to)
                 {
-                    a.cvtss2si(x86::eax, in(from));
-                    a.mov(out(to), x86::eax);
+                    a.cvtss2si(x86::eax, In(from));
+                    a.mov(Out(to), x86::eax);
                 };
                 truncate(0, 0);
                 truncate(1, 1);
@@ -346,37 +386,37 @@ namespace bjit::tests
                 round(1, 5);
                 round(5, 6);
                 // But its exception flags, which are not kept.
-                a.stmxcsr(out(7));
-                a.and_(out(7), 0xFFC0);
-                a.ldmxcsr(in(8));
+                a.stmxcsr(Out(7));
+                a.and_(Out(7), 0xFFC0);
+                a.ldmxcsr(In(8));
                 round(0, 8);
-                a.cvtsi2ss(x86::xmm0, in(6));
-                a.movss(out(9), x86::xmm0);
-                a.ldmxcsr(in(9));
-                a.movq(x86::mm0, in(6, 8));
+                a.cvtsi2ss(x86::xmm0, In(6));
+                a.movss(Out(9), x86::xmm0);
+                a.ldmxcsr(In(9));
+                a.movq(x86::mm0, In(6, 8));
                 a.cvtpi2ps(x86::xmm1, x86::mm0);
-                a.movlps(out(10, 8), x86::xmm1);
-                a.cvtps2pi(x86::mm1, in(0, 8));
-                a.movq(out(12, 8), x86::mm1);
-                a.cvttps2pi(x86::mm2, in(2, 8));
-                a.movq(out(14, 8), x86::mm2);
+                a.movlps(Out(10, 8), x86::xmm1);
+                a.cvtps2pi(x86::mm1, In(0, 8));
+                a.movq(Out(12, 8), x86::mm1);
+                a.cvttps2pi(x86::mm2, In(2, 8));
+                a.movq(Out(14, 8), x86::mm2);
                 a.mov(x86::ecx, -5);
                 a.cvtsi2ss(x86::xmm2, x86::ecx);
-                a.movss(out(16), x86::xmm2);
+                a.movss(Out(16), x86::xmm2);
                 a.emms();
             }, { 0x00000001, 0xfffffffe, 0x80000000, 0x80000000, 0x00000002, 0xfffffffe, 0x80000000, 0x00001f80, 0x00000001, 0x40e00000, 0x40e00000, 0xc0400000, 0x00000002, 0xfffffffe, 0x80000000, 0x80000000, 0xc0a00000 });
         });
 
-        const TestCase s_CompareFlags("COMISS and UCOMISS set ZF, PF and CF as the i386 does, and clear OF and SF", []
+        const TestCase CompareFlags("COMISS and UCOMISS set ZF, PF and CF as the i386 does, and clear OF and SF", []
         {
-            expect("comiss", { bits(1.0f), bits(2.0f), bits(NaN) }, [](A& a)
+            Expect("comiss", { Bits(1.0f), Bits(2.0f), Bits(NaN) }, [](A& a)
             {
                 const auto compare = [&](std::int32_t lhs, std::int32_t rhs, std::int32_t to, bool unordered)
                 {
-                    a.movss(x86::xmm0, in(lhs));
-                    setFlags(a);
-                    unordered ? a.ucomiss(x86::xmm0, in(rhs)) : a.comiss(x86::xmm0, in(rhs));
-                    storeFlags(a, to);
+                    a.movss(x86::xmm0, In(lhs));
+                    SetFlags(a);
+                    unordered ? a.ucomiss(x86::xmm0, In(rhs)) : a.comiss(x86::xmm0, In(rhs));
+                    StoreFlags(a, to);
                 };
                 compare(0, 1, 0, false);
                 compare(1, 0, 1, false);
@@ -386,43 +426,43 @@ namespace bjit::tests
             }, { 0x00000001, 0x00000000, 0x00000040, 0x00000045, 0x00000045 });
         });
 
-        const TestCase s_KeptFlags("SSE, MMX and x87 instructions that leave EFLAGS keep them", []
+        const TestCase KeptFlags("SSE, MMX and x87 instructions that leave EFLAGS keep them", []
         {
-            expect("kept flags", { bits(1.5f), bits(NaN), 3, 0, 0x0E7F }, [](A& a)
+            Expect("kept flags", { Bits(1.5f), Bits(NaN), 3, 0, 0x0E7F }, [](A& a)
             {
-                setFlags(a);
-                a.movss(x86::xmm0, in(0));
-                a.minss(x86::xmm0, in(1));
-                a.cmpss(x86::xmm0, in(1), 0);
-                a.cvttss2si(x86::eax, in(1));
-                a.cvtss2si(x86::eax, in(0));
-                a.cvtps2pi(x86::mm0, in(0, 8));
-                a.psraw(x86::mm0, in(2, 8));
+                SetFlags(a);
+                a.movss(x86::xmm0, In(0));
+                a.minss(x86::xmm0, In(1));
+                a.cmpss(x86::xmm0, In(1), 0);
+                a.cvttss2si(x86::eax, In(1));
+                a.cvtss2si(x86::eax, In(0));
+                a.cvtps2pi(x86::mm0, In(0, 8));
+                a.psraw(x86::mm0, In(2, 8));
                 // MMX leaves the x87 registers full on the i386.
                 a.emms();
-                a.fld(in(0));
-                a.fcom(in(1));
+                a.fld(In(0));
+                a.fcom(In(1));
                 a.frndint();
-                a.fistp(out(1));
-                a.fldcw(in(4));
-                a.fld(in(0));
-                a.fistp(out(2, 8));
-                storeFlags(a, 0);
+                a.fistp(Out(1));
+                a.fldcw(In(4));
+                a.fld(In(0));
+                a.fistp(Out(2, 8));
+                StoreFlags(a, 0);
             }, { 0x000008c5, 0x00000002, 0x00000001, 0x00000000 });
         });
 
-        const TestCase s_MMXWords("MMX word arithmetic leaves i386 results", []
+        const TestCase MMXWords("MMX word arithmetic leaves i386 results", []
         {
-            expect("mmx words", { 0x80007FFF, 0xFFFF0001, 0xFFFF0001, 0x80007FFF }, [](A& a)
+            Expect("mmx words", { 0x80007FFF, 0xFFFF0001, 0xFFFF0001, 0x80007FFF }, [](A& a)
             {
-                a.movq(x86::mm0, in(0, 8));
-                a.movq(x86::mm1, in(2, 8));
+                a.movq(x86::mm0, In(0, 8));
+                a.movq(x86::mm1, In(2, 8));
                 std::int32_t index = 0;
                 const auto with = [&](auto operation)
                 {
                     a.movq(x86::mm2, x86::mm0);
                     operation();
-                    a.movq(out(index, 8), x86::mm2);
+                    a.movq(Out(index, 8), x86::mm2);
                     index += 2;
                 };
                 with([&]
@@ -479,7 +519,7 @@ namespace bjit::tests
                 });
                 with([&]
                 {
-                    a.psubd(x86::mm2, in(2, 8));
+                    a.psubd(x86::mm2, In(2, 8));
                 });
                 with([&]
                 {
@@ -489,18 +529,18 @@ namespace bjit::tests
             }, { 0x7fff8000, 0x7fff8000, 0x80007fff, 0x80007fff, 0xffff8000, 0xffff8000, 0x80017ffe, 0x7fff8002, 0x00007ffe, 0x7fff0000, 0x80007fff, 0x80007fff, 0x00000000, 0x00000000, 0x7fff0000, 0x7fff0000, 0x0000ffff, 0x0000ffff, 0x0000ffff, 0xffff0000, 0xc0004000, 0xc0004000, 0xffff7fff, 0xffff7fff, 0x80000001, 0x80000001, 0x80017ffe, 0x7ffe8002, 0x7fff8000, 0x7fff8001 });
         });
 
-        const TestCase s_MMXBytes("MMX byte arithmetic, packs, unpacks and shuffles leave i386 results", []
+        const TestCase MMXBytes("MMX byte arithmetic, packs, unpacks and shuffles leave i386 results", []
         {
-            expect("mmx bytes", { 0x7FFF8001, 0x40302010, 0x80FF0102, 0x01020304 }, [](A& a)
+            Expect("mmx bytes", { 0x7FFF8001, 0x40302010, 0x80FF0102, 0x01020304 }, [](A& a)
             {
-                a.movq(x86::mm0, in(0, 8));
-                a.movq(x86::mm1, in(2, 8));
+                a.movq(x86::mm0, In(0, 8));
+                a.movq(x86::mm1, In(2, 8));
                 std::int32_t index = 0;
                 const auto with = [&](auto operation)
                 {
                     a.movq(x86::mm2, x86::mm0);
                     operation();
-                    a.movq(out(index, 8), x86::mm2);
+                    a.movq(Out(index, 8), x86::mm2);
                     index += 2;
                 };
                 with([&]
@@ -559,29 +599,29 @@ namespace bjit::tests
                 {
                     a.pextrw(x86::eax, x86::mm1, 2);
                     a.pinsrw(x86::mm2, x86::eax, 1);
-                    a.pinsrw(x86::mm2, in(2, 2), 3);
+                    a.pinsrw(x86::mm2, In(2, 2), 3);
                 });
                 a.pmaxub(x86::mm0, x86::mm1);
-                a.movd(out(28), x86::mm0);
+                a.movd(Out(28), x86::mm0);
                 a.movd(x86::eax, x86::mm1);
                 a.movd(x86::mm3, x86::eax);
                 a.punpckhdq(x86::mm3, x86::mm1);
-                a.movq(out(29, 8), x86::mm3);
+                a.movq(Out(29, 8), x86::mm3);
                 a.emms();
             }, { 0xfffe8103, 0x41322314, 0xffff8103, 0x41322314, 0x00007f00, 0x3f2e1d0c, 0x80ff4102, 0x2119120a, 0x00000117, 0x00000000, 0xffffffff, 0xffffffff, 0x01800201, 0x807fffff, 0x03042010, 0x01024030, 0xffffff00, 0xffff00ff, 0x7f7f7f80, 0x7f7f807f, 0x7fff7fff, 0x7fff8000, 0x03040102, 0x010280ff, 0x80000102, 0x01020304, 0x03048001, 0x01022010, 0x80ff8002, 0x00000000, 0x01020304 });
         });
 
-        const TestCase s_MMXShifts("MMX shifts by immediates and by registers, past the lanes' width, leave i386 results", []
+        const TestCase MMXShifts("MMX shifts by immediates and by registers, past the lanes' width, leave i386 results", []
         {
-            expect("mmx shifts", { 0x80017FFF, 0xF0000001, 33, 0, 64, 0, 3, 0, 0, 1 }, [](A& a)
+            Expect("mmx shifts", { 0x80017FFF, 0xF0000001, 33, 0, 64, 0, 3, 0, 0, 1 }, [](A& a)
             {
-                a.movq(x86::mm0, in(0, 8));
+                a.movq(x86::mm0, In(0, 8));
                 std::int32_t index = 0;
                 const auto with = [&](auto operation)
                 {
                     a.movq(x86::mm2, x86::mm0);
                     operation();
-                    a.movq(out(index, 8), x86::mm2);
+                    a.movq(Out(index, 8), x86::mm2);
                     index += 2;
                 };
                 with([&]
@@ -610,101 +650,101 @@ namespace bjit::tests
                 });
                 with([&]
                 {
-                    a.movq(x86::mm1, in(2, 8));
+                    a.movq(x86::mm1, In(2, 8));
                     a.psrad(x86::mm2, x86::mm1);
                 });
                 with([&]
                 {
-                    a.psrlq(x86::mm2, in(4, 8));
+                    a.psrlq(x86::mm2, In(4, 8));
                 });
                 with([&]
                 {
-                    a.psrld(x86::mm2, in(6, 8));
+                    a.psrld(x86::mm2, In(6, 8));
                 });
                 with([&]
                 {
-                    a.pslld(x86::mm2, in(8, 8));
+                    a.pslld(x86::mm2, In(8, 8));
                 });
                 with([&]
                 {
-                    a.psllq(x86::mm2, in(6, 8));
+                    a.psllq(x86::mm2, In(6, 8));
                 });
                 a.emms();
             }, { 0x0010fff0, 0x00000010, 0x00000000, 0x00000000, 0xffff0000, 0xffff0000, 0xffffffff, 0xffffffff, 0x00000000, 0x80000000, 0x180017ff, 0x0f000000, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x10002fff, 0x1e000000, 0x00000000, 0x00000000, 0x000bfff8, 0x8000000c });
         });
 
-        const TestCase s_X87Arithmetic("x87 arithmetic leaves i386 results in double precision", []
+        const TestCase X87Arithmetic("x87 arithmetic leaves i386 results in double precision", []
         {
-            expect("x87 arithmetic", join({ bits(1.5), bits(-0.25), { bits(3.0f), 7, 0xFFFFFFFD } }), [](A& a)
+            Expect("x87 arithmetic", Join({ Bits(1.5), Bits(-0.25), { Bits(3.0f), 7, 0xFFFFFFFD } }), [](A& a)
             {
-                a.fld(in(0, 8));
-                a.fadd(in(2, 8));
-                a.fstp(out(0, 8));
-                a.fld(in(0, 8));
-                a.fsub(in(4));
-                a.fstp(out(2, 8));
-                a.fld(in(0, 8));
-                a.fsubr(in(4));
-                a.fstp(out(4, 8));
-                a.fld(in(0, 8));
-                a.fmul(in(2, 8));
-                a.fstp(out(6, 8));
-                a.fld(in(0, 8));
-                a.fdivr(in(4));
-                a.fstp(out(8, 8));
-                a.fld(in(0, 8));
-                a.fild(in(5));
+                a.fld(In(0, 8));
+                a.fadd(In(2, 8));
+                a.fstp(Out(0, 8));
+                a.fld(In(0, 8));
+                a.fsub(In(4));
+                a.fstp(Out(2, 8));
+                a.fld(In(0, 8));
+                a.fsubr(In(4));
+                a.fstp(Out(4, 8));
+                a.fld(In(0, 8));
+                a.fmul(In(2, 8));
+                a.fstp(Out(6, 8));
+                a.fld(In(0, 8));
+                a.fdivr(In(4));
+                a.fstp(Out(8, 8));
+                a.fld(In(0, 8));
+                a.fild(In(5));
                 a.fdivp(x86::st1);
-                a.fstp(out(10, 8));
-                a.fld(in(0, 8));
-                a.fiadd(in(6, 2));
-                a.fstp(out(12));
+                a.fstp(Out(10, 8));
+                a.fld(In(0, 8));
+                a.fiadd(In(6, 2));
+                a.fstp(Out(12));
                 a.fld1();
                 a.fldpi();
                 a.fsubp(x86::st1);
-                a.fstp(out(13, 8));
-                a.fld(in(0, 8));
-                a.fld(in(2, 8));
+                a.fstp(Out(13, 8));
+                a.fld(In(0, 8));
+                a.fld(In(2, 8));
                 a.fxch(x86::st1);
                 a.fsub(x86::st0, x86::st1);
-                a.fstp(out(15, 8));
+                a.fstp(Out(15, 8));
                 a.fstp(x86::st0);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.fchs();
                 a.fabs();
                 a.fsqrt();
-                a.fst(out(17, 8));
+                a.fst(Out(17, 8));
                 a.fmul(x86::st0, x86::st0);
-                a.fisubr(in(5));
-                a.fstp(out(19, 8));
-                storeStatus(a, 21);
+                a.fisubr(In(5));
+                a.fstp(Out(19, 8));
+                StoreStatus(a, 21);
             }, { 0x00000000, 0x3ff40000, 0x00000000, 0xbff80000, 0x00000000, 0x3ff80000, 0x00000000, 0xbfd80000, 0x00000000, 0x40000000, 0xdb6db6db, 0x3fcb6db6, 0xbfc00000, 0x54442d18, 0xc00121fb, 0x00000000, 0x3ffc0000, 0x1409212e, 0x3ff3988e, 0x00000000, 0x40160000, 0x00000000 });
         });
 
-        const TestCase s_X87IntoRegister("x87 arithmetic into ST(i) computes ST(i) op ST(0), reversed the other way round", []
+        const TestCase X87IntoRegister("x87 arithmetic into ST(i) computes ST(i) op ST(0), reversed the other way round", []
         {
-            expect("x87 into register", { bits(6.0f), bits(2.0f) }, [](A& a)
+            Expect("x87 into register", { Bits(6.0f), Bits(2.0f) }, [](A& a)
             {
-                a.fld(in(0));
-                a.fld(in(1));
+                a.fld(In(0));
+                a.fld(In(1));
                 a.fsub(x86::st1, x86::st0);
                 a.fsubr(x86::st1, x86::st0);
                 a.fdiv(x86::st1, x86::st0);
                 a.fdivr(x86::st1, x86::st0);
                 a.fmul(x86::st1, x86::st0);
                 a.fstp(x86::st0);
-                a.fstp(out(0));
-            }, { bits(-4.0f) });
+                a.fstp(Out(0));
+            }, { Bits(-4.0f) });
         });
 
-        const TestCase s_X87Integers("x87 integer stores round as the control word says and give the integer indefinite where they do not fit", []
+        const TestCase X87Integers("x87 integer stores round as the control word says and give the integer indefinite where they do not fit", []
         {
-            expect("x87 integers", join({ bits(2.5), bits(-2.5), bits(1e10), bits(DoubleNaN), { 0x067F, 0x0A7F, 0x0E7F, 0x027F } }), [](A& a)
+            Expect("x87 integers", Join({ Bits(2.5), Bits(-2.5), Bits(1e10), Bits(DoubleNaN), { 0x067F, 0x0A7F, 0x0E7F, 0x027F } }), [](A& a)
             {
                 const auto store = [&](std::int32_t from, std::int32_t to, std::uint32_t size)
                 {
-                    a.fld(in(from, 8));
-                    a.fistp(out(to, size));
+                    a.fld(In(from, 8));
+                    a.fistp(Out(to, size));
                 };
                 store(0, 0, 4);
                 store(2, 1, 4);
@@ -712,65 +752,65 @@ namespace bjit::tests
                 store(4, 3, 8);
                 store(4, 5, 2);
                 store(6, 6, 4);
-                a.fnstcw(out(7, 2));
-                a.fldcw(in(8, 2));
+                a.fnstcw(Out(7, 2));
+                a.fldcw(In(8, 2));
                 store(2, 8, 4);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.frndint();
-                a.fstp(out(9, 8));
-                a.fldcw(in(9, 2));
+                a.fstp(Out(9, 8));
+                a.fldcw(In(9, 2));
                 store(0, 11, 4);
-                a.fldcw(in(10, 2));
-                a.fld(in(2, 8));
-                a.fist(out(12));
+                a.fldcw(In(10, 2));
+                a.fld(In(2, 8));
+                a.fist(Out(12));
                 a.frndint();
-                a.fstp(out(13, 8));
-                a.fldcw(in(11, 2));
-                a.fild(in(4, 8));
-                a.fistp(out(15, 8));
+                a.fstp(Out(13, 8));
+                a.fldcw(In(11, 2));
+                a.fild(In(4, 8));
+                a.fistp(Out(15, 8));
             }, { 0x00000002, 0xfffffffe, 0x80000000, 0x540be400, 0x00000002, 0x00008000, 0x80000000, 0x0000027f, 0xfffffffd, 0x00000000, 0x40000000, 0x00000003, 0xfffffffe, 0x00000000, 0xc0000000, 0x20000000, 0x4202a05f });
         });
 
-        const TestCase s_X87Compares("x87 compares set C0, C2 and C3, and FCOMI EFLAGS, as the i386 does", []
+        const TestCase X87Compares("x87 compares set C0, C2 and C3, and FCOMI EFLAGS, as the i386 does", []
         {
-            expect("x87 compares", join({ bits(1.0), bits(2.0), bits(DoubleNaN), { 1 } }), [](A& a)
+            Expect("x87 compares", Join({ Bits(1.0), Bits(2.0), Bits(DoubleNaN), { 1 } }), [](A& a)
             {
                 const auto status = [&](std::int32_t to)
                 {
-                    storeStatus(a, to);
+                    StoreStatus(a, to);
                 };
-                a.fld(in(0, 8));
-                a.fcom(in(2, 8));
+                a.fld(In(0, 8));
+                a.fcom(In(2, 8));
                 status(0);
-                a.fcom(in(0, 8));
+                a.fcom(In(0, 8));
                 status(1);
-                a.fcom(in(4, 8));
+                a.fcom(In(4, 8));
                 status(2);
-                a.ficom(in(6));
+                a.ficom(In(6));
                 status(3);
-                a.fld(in(2, 8));
+                a.fld(In(2, 8));
                 status(4);
                 a.fcomi(x86::st1);
-                storeFlags(a, 5);
+                StoreFlags(a, 5);
                 a.fucomip(x86::st0);
-                storeFlags(a, 6);
+                StoreFlags(a, 6);
                 a.ftst();
                 status(7);
                 a.fxam();
                 status(8);
-                a.fld(in(4, 8));
+                a.fld(In(4, 8));
                 a.fxam();
                 status(9);
                 a.fucompp();
                 status(10);
-                a.fld(in(0, 8));
-                a.fld(in(2, 8));
+                a.fld(In(0, 8));
+                a.fld(In(2, 8));
                 a.mov(x86::eax, 1);
                 a.cmp(x86::eax, 2);
                 a.fcmovb(x86::st1);
-                a.fstp(out(11, 8));
+                a.fstp(Out(11, 8));
                 a.fcmovne(x86::st0);
-                a.fcomp(in(4, 8));
+                a.fcomp(In(4, 8));
                 a.fnstsw(x86::ax);
                 a.sahf();
                 a.setp(x86::byte_ptr(x86::edi, 13 * 4));
@@ -782,9 +822,9 @@ namespace bjit::tests
         // Values a block begins with on the x87, whose other registers it does not know, as
         // BLACK's code has them: computed over where they are, compared and examined there,
         // as the guest's instructions do, which push nothing the guest did not.
-        const TestCase s_X87InPlace("x87 values a block begins with are computed, compared and examined where they are", []
+        const TestCase X87InPlace("x87 values a block begins with are computed, compared and examined where they are", []
         {
-            expect("x87 in place", { bits(2.5f), bits(0.5f), bits(3.0f), bits(0.0f), bits(1.0f), bits(3.0f) }, [](A& a)
+            Expect("x87 in place", { Bits(2.5f), Bits(0.5f), Bits(3.0f), Bits(0.0f), Bits(1.0f), Bits(3.0f) }, [](A& a)
             {
                 const auto block = [&]
                 {
@@ -792,152 +832,152 @@ namespace bjit::tests
                     a.jmp(next);
                     a.bind(next);
                 };
-                a.fld(in(0));
+                a.fld(In(0));
                 block();
-                a.fadd(in(1));
-                a.fmul(in(2));
-                a.fstp(out(0));
-                a.fld(in(0));
+                a.fadd(In(1));
+                a.fmul(In(2));
+                a.fstp(Out(0));
+                a.fld(In(0));
                 block();
-                a.fcomp(in(2));
+                a.fcomp(In(2));
                 a.fnstsw(x86::ax);
                 a.and_(x86::eax, 0x4500);
-                a.mov(out(1), x86::eax);
-                a.fld(in(3));
+                a.mov(Out(1), x86::eax);
+                a.fld(In(3));
                 block();
                 a.fxam();
                 a.fnstsw(x86::word_ptr(x86::ebx));
                 a.movzx(x86::eax, x86::word_ptr(x86::ebx));
                 a.and_(x86::eax, 0x4700);
-                a.mov(out(2), x86::eax);
+                a.mov(Out(2), x86::eax);
                 a.fstp(x86::st0);
-                a.fld(in(4));
-                a.fld(in(5));
+                a.fld(In(4));
+                a.fld(In(5));
                 block();
                 a.fscale();
                 a.fstp(x86::st1);
                 a.fld(x86::st0);
                 a.fabs();
-                a.fcomp(in(2));
+                a.fcomp(In(2));
                 a.fnstsw(x86::ax);
                 a.sahf();
                 a.setbe(x86::al);
                 a.movzx(x86::eax, x86::al);
-                a.mov(out(3), x86::eax);
-                a.fstp(out(4));
+                a.mov(Out(3), x86::eax);
+                a.fstp(Out(4));
             }, { 0x41100000, 0x00000100, 0x00004000, 0x00000000, 0x40c00000 });
         });
 
-        const TestCase s_X87StatusTests("x87 status words tested in AH set PF, ZF and SF as the i386 does", []
+        const TestCase X87StatusTests("x87 status words tested in AH set PF, ZF and SF as the i386 does", []
         {
             // Compilers' compare idiom: FNSTSW AX, then TEST AH and JP or JNE, as BLACK walks a
             // tree with it. In order: less, greater, equal and unordered.
-            expect("x87 status tests", { bits(1.0f), bits(2.0f), bits(NaN) }, [](A& a)
+            Expect("x87 status tests", { Bits(1.0f), Bits(2.0f), Bits(NaN) }, [](A& a)
             {
                 const std::pair<std::int32_t, std::int32_t> pairs[] = { { 0, 1 }, { 1, 0 }, { 1, 1 }, { 0, 2 } };
                 std::int32_t to = 0;
                 for (const auto& [key, other] : pairs)
                 {
-                    a.fld(in(key));
-                    a.fld(in(other));
+                    a.fld(In(key));
+                    a.fld(In(other));
                     a.fld(x86::st1);
                     a.fcomp(x86::st1);
                     a.fnstsw(x86::ax);
                     a.fstp(x86::st0);
                     a.test(x86::ah, 0x41);
-                    storeFlags(a, to++);
-                    a.fcom(in(other));
+                    StoreFlags(a, to++);
+                    a.fcom(In(other));
                     a.fnstsw(x86::ax);
                     a.test(x86::ah, 5);
-                    storeFlags(a, to++);
+                    StoreFlags(a, to++);
                     a.fstp(x86::st0);
                 }
             }, { 0x00000000, 0x00000000, 0x00000044, 0x00000044, 0x00000000, 0x00000044, 0x00000004, 0x00000004 });
         });
 
-        const TestCase s_X87ControlWord("FLDCW keeps the control word as the x87 reads it back: bit 6 set, bits 13 to 15 clear", []
+        const TestCase X87ControlWord("FLDCW keeps the control word as the x87 reads it back: bit 6 set, bits 13 to 15 clear", []
         {
-            expect("control word", { 0x133F, 0xFFFF, 0x0000 }, [](A& a)
+            Expect("control word", { 0x133F, 0xFFFF, 0x0000 }, [](A& a)
             {
                 for (std::int32_t i = 0; i < 3; i++)
                 {
-                    a.fldcw(in(i, 2));
-                    a.fnstcw(out(i, 2));
+                    a.fldcw(In(i, 2));
+                    a.fnstcw(Out(i, 2));
                 }
                 a.fninit();
             }, { 0x137F, 0x1F7F, 0x0040 });
         });
 
-        const TestCase s_X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
+        const TestCase X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
         {
             // Direct3D leaves the x87 at 24 bits: BLACK's sorted lists compare a priority on the
             // stack with the same one stored as a float, and spin if the two differ.
-            expect("x87 precision", join({ bits(3.0), { 0x007F, 0x027F, 0x3B808081, 102, bits(1e30f) }, bits(2.0) }), [](A& a)
+            Expect("x87 precision", Join({ Bits(3.0), { 0x007F, 0x027F, 0x3B808081, 102, Bits(1e30f) }, Bits(2.0) }), [](A& a)
             {
-                a.fldcw(in(2, 2));
+                a.fldcw(In(2, 2));
                 a.fld1();
-                a.fdiv(in(0, 8));
-                a.fstp(out(0, 8));
-                a.fild(in(5));
-                a.fmul(in(4));
-                a.fstp(out(2, 8));
-                a.fld(in(7, 8));
+                a.fdiv(In(0, 8));
+                a.fstp(Out(0, 8));
+                a.fild(In(5));
+                a.fmul(In(4));
+                a.fstp(Out(2, 8));
+                a.fld(In(7, 8));
                 a.fsqrt();
-                a.fstp(out(4, 8));
+                a.fstp(Out(4, 8));
                 // The exponent keeps its range: no overflow to infinity.
-                a.fld(in(6));
+                a.fld(In(6));
                 a.fmul(x86::st0, x86::st0);
-                a.fstp(out(6, 8));
-                a.fldcw(in(3, 2));
+                a.fstp(Out(6, 8));
+                a.fldcw(In(3, 2));
                 a.fld1();
-                a.fdiv(in(0, 8));
-                a.fstp(out(8, 8));
+                a.fdiv(In(0, 8));
+                a.fstp(Out(8, 8));
             }, { 0x60000000, 0x3FD55555, 0xC0000000, 0x3FD99999, 0x60000000, 0x3FF6A09E, 0xE0000000, 0x4C63E9E4, 0x55555555, 0x3FD55555 });
         });
 
-        const TestCase s_X87Functions("x87 transcendental and scaling instructions leave i386 results", []
+        const TestCase X87Functions("x87 transcendental and scaling instructions leave i386 results", []
         {
-            expect("x87 functions", join({ bits(0.5), bits(3.0), bits(-1.75) }), [](A& a)
+            Expect("x87 functions", Join({ Bits(0.5), Bits(3.0), Bits(-1.75) }), [](A& a)
             {
                 const auto result = [&](std::int32_t to)
                 {
-                    a.fstp(out(to));
+                    a.fstp(Out(to));
                 };
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.fsin();
                 result(0);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.fcos();
                 result(1);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.fsincos();
                 result(2);
                 result(3);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.fptan();
                 result(4);
                 result(5);
-                a.fld(in(2, 8));
-                a.fld(in(0, 8));
+                a.fld(In(2, 8));
+                a.fld(In(0, 8));
                 a.fpatan();
                 result(6);
-                a.fld(in(0, 8));
-                a.fld(in(2, 8));
+                a.fld(In(0, 8));
+                a.fld(In(2, 8));
                 a.fyl2x();
                 result(7);
-                a.fld(in(0, 8));
+                a.fld(In(0, 8));
                 a.f2xm1();
                 result(8);
-                a.fld(in(4, 8));
-                a.fld(in(2, 8));
+                a.fld(In(4, 8));
+                a.fld(In(2, 8));
                 a.fscale();
                 result(9);
                 a.fstp(x86::st0);
-                a.fld(in(2, 8));
-                a.fld(in(4, 8));
+                a.fld(In(2, 8));
+                a.fld(In(4, 8));
                 a.fprem();
                 result(10);
-                storeStatus(a, 11);
+                StoreStatus(a, 11);
                 a.fstp(x86::st0);
                 a.fldl2e();
                 a.fldln2();
@@ -948,43 +988,43 @@ namespace bjit::tests
                 a.fmulp(x86::st1);
                 result(13);
                 a.fldz();
-                a.fld(in(4, 8));
+                a.fld(In(4, 8));
                 a.frndint();
                 a.faddp(x86::st1);
                 result(14);
             }, { 0x3ef57744, 0x3f60a940, 0x3f60a940, 0x3ef57744, 0x3f800000, 0x3f0bda7b, 0x3fb3ec43, 0x3f4ae00d, 0x3ed413cd, 0x3fc00000, 0xbfe00000, 0x00003800, 0x3f800000, 0x3f800000, 0xc0000000 });
         });
 
-        const TestCase s_X87Memory("x87 extended loads and stores, and FNSTENV, FNSAVE and FRSTOR, keep the i386's formats", []
+        const TestCase X87Memory("x87 extended loads and stores, and FNSTENV, FNSAVE and FRSTOR, keep the i386's formats", []
         {
-            expect("x87 memory", join({ { 0, 0xC0000000, 0x3FFF }, bits(0.1), bits(-3.0) }), [](A& a)
+            Expect("x87 memory", Join({ { 0, 0xC0000000, 0x3FFF }, Bits(0.1), Bits(-3.0) }), [](A& a)
             {
-                a.fld(in(0, 10));
-                a.fstp(out(0, 8));
-                a.fld(in(3, 8));
-                a.fstp(out(2, 10));
-                a.fld(in(5, 8));
+                a.fld(In(0, 10));
+                a.fstp(Out(0, 8));
+                a.fld(In(3, 8));
+                a.fstp(Out(2, 10));
+                a.fld(In(5, 8));
                 a.fld1();
                 // The control and status words, but the exception flags; the rest is the
                 // processor's.
                 a.fnstenv(x86::ptr(x86::ebx, 0x80, 28));
                 a.movzx(x86::eax, x86::word_ptr(x86::ebx, 0x80));
-                a.mov(out(5), x86::eax);
+                a.mov(Out(5), x86::eax);
                 a.mov(x86::eax, x86::dword_ptr(x86::ebx, 0x84));
                 a.and_(x86::eax, 0x7F00);
-                a.mov(out(6), x86::eax);
+                a.mov(Out(6), x86::eax);
                 a.fnsave(x86::ptr(x86::ebx, 0, 108));
-                storeStatus(a, 7);
+                StoreStatus(a, 7);
                 a.frstor(x86::ptr(x86::ebx, 0, 108));
-                a.fstp(out(8, 8));
-                a.fstp(out(10, 8));
+                a.fstp(Out(8, 8));
+                a.fstp(Out(10, 8));
                 a.movzx(x86::eax, x86::word_ptr(x86::ebx, 0));
-                a.mov(out(12), x86::eax);
+                a.mov(Out(12), x86::eax);
                 a.mov(x86::eax, x86::dword_ptr(x86::ebx, 4));
                 a.and_(x86::eax, 0x7F00);
-                a.mov(out(13), x86::eax);
+                a.mov(Out(13), x86::eax);
                 a.mov(x86::eax, x86::dword_ptr(x86::ebx, 36));
-                a.mov(out(14), x86::eax);
+                a.mov(Out(14), x86::eax);
             }, { 0x00000000, 0x3ff80000, 0xccccd000, 0xcccccccc, 0x00003ffb, 0x0000027f, 0x00003000, 0x00000000, 0x00000000, 0x3ff00000, 0x00000000, 0xc0080000, 0x0000027f, 0x00003000, 0x00003fff });
         });
     }

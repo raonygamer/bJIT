@@ -9,7 +9,11 @@
 
 namespace
 {
-    std::string narrow(const std::u16string& text)
+    /// Converts a title name to text the terminal shows, for printing.
+    ///
+    /// @param text The UTF-16 text.
+    /// @return The text, with each character outside ASCII replaced by a question mark.
+    std::string Narrow(const std::u16string& text)
     {
         std::string result;
         for (char16_t character : text)
@@ -19,7 +23,11 @@ namespace
         return result;
     }
 
-    constexpr const char* kindName(bjit::xbe::Kind kind)
+    /// Names an image kind, for printing.
+    ///
+    /// @param kind The kind named.
+    /// @return The name, or "unknown" for a value the enumeration does not have.
+    constexpr const char* KindName(bjit::xbe::Kind kind)
     {
         switch (kind)
         {
@@ -33,9 +41,13 @@ namespace
         return "unknown";
     }
 
-    void printImage(const bjit::xbe::File& image)
+    /// Prints what an image is and has: its title, address range, entry point, stack,
+    /// sections, libraries and kernel imports.
+    ///
+    /// @param image The image printed.
+    void PrintImage(const bjit::xbe::File& image)
     {
-        std::println("{} ({:08X}, {})", narrow(image.GetTitleName()), image.GetTitleID(), kindName(image.GetKind()));
+        std::println("{} ({:08X}, {})", Narrow(image.GetTitleName()), image.GetTitleID(), KindName(image.GetKind()));
         std::println("image   {:#010x}-{:#010x}, entry {:#010x}, stack {:#x}", image.GetBaseAddress(), image.GetBaseAddress() + image.GetImageSize(), image.GetEntryPoint(), image.GetStackCommit());
         for (const bjit::xbe::Section& section : image.GetSections())
         {
@@ -48,7 +60,11 @@ namespace
         std::println("kernel  {} imports", image.GetKernelImports().size());
     }
 
-    constexpr const char* reasonName(bjit::guest::StopReason reason)
+    /// Names why the guest stopped, for printing.
+    ///
+    /// @param reason The reason named.
+    /// @return The name, or "unknown" for a value the enumeration does not have.
+    constexpr const char* ReasonName(bjit::guest::StopReason reason)
     {
         switch (reason)
         {
@@ -72,7 +88,11 @@ namespace
         return "unknown";
     }
 
-    constexpr const char* faultName(bjit::guest::FaultKind kind)
+    /// Names a kind of fault, for printing.
+    ///
+    /// @param kind The kind named.
+    /// @return The name, or "unknown" for a value the enumeration does not have.
+    constexpr const char* FaultName(bjit::guest::FaultKind kind)
     {
         switch (kind)
         {
@@ -86,12 +106,16 @@ namespace
         return "unknown";
     }
 
-    void printStop(const bjit::guest::StopInfo& stop)
+    /// Prints why the guest stopped, with the fault or kernel ordinal where there is one, the
+    /// instruction it stopped at and the registers.
+    ///
+    /// @param stop The stop printed.
+    void PrintStop(const bjit::guest::StopInfo& stop)
     {
-        std::print("stopped: {}", reasonName(stop.Reason));
+        std::print("stopped: {}", ReasonName(stop.Reason));
         if (stop.Reason == bjit::guest::StopReason::Fault)
         {
-            std::print(" ({}", faultName(stop.Fault));
+            std::print(" ({}", FaultName(stop.Fault));
             if (stop.Fault == bjit::guest::FaultKind::AccessViolation)
             {
                 std::print(" at {:#010x}", stop.FaultAddress);
@@ -108,8 +132,13 @@ namespace
         std::println("  esp {:08x}  ebp {:08x}  esi {:08x}  edi {:08x}  eflags {:08x}", r.ESP, r.EBP, r.ESI, r.EDI, r.EFLAGS);
     }
 
-    // The guest's stack lives at its own address, so it stays readable after the stop.
-    void printStack(const bjit::guest::RegisterState& registers, const bjit::xbe::File& image, std::uint32_t stackSize)
+    /// Prints the dwords on top of the guest's stack, up to 12. The guest's stack lives at its
+    /// own address, so it stays readable after the stop.
+    ///
+    /// @param registers The registers at the stop, whose ESP is the top of the stack.
+    /// @param image The image, above whose end the stack must be for it to be printed.
+    /// @param stackSize The stack's size: no dword this far past ESP or further is printed.
+    void PrintStack(const bjit::guest::RegisterState& registers, const bjit::xbe::File& image, std::uint32_t stackSize)
     {
         std::print("  stack");
         for (std::uint32_t i = 0; i < 12; i++)
@@ -125,6 +154,15 @@ namespace
     }
 }
 
+/// Loads an XBE, prints what it is, runs it and prints where it stopped.
+///
+/// With no arguments, it prints its version and usage. --dump-translation writes what each
+/// block translates to into a folder.
+///
+/// @param argc The count of arguments in @p argv.
+/// @param argv The program's name, the XBE's path, then the options.
+/// @return EXIT_SUCCESS once the guest stopped, or EXIT_FAILURE where the image did not load,
+///         an option is wrong or the run failed.
 int main(int argc, char** argv)
 {
     try
@@ -141,7 +179,7 @@ int main(int argc, char** argv)
             std::println(stderr, "bJITRunner: {}", result.error().Message);
             return EXIT_FAILURE;
         }
-        printImage(*recompiler.GetExecutable());
+        PrintImage(*recompiler.GetExecutable());
         if (argc == 4 && std::string_view(argv[2]) == "--dump-translation")
         {
             if (auto dumping = recompiler.SetTranslationDump(argv[3]); !dumping)
@@ -162,8 +200,8 @@ int main(int argc, char** argv)
             std::println(stderr, "bJITRunner: {}", stop.error().Message);
             return EXIT_FAILURE;
         }
-        printStop(*stop);
-        printStack(stop->Registers, *recompiler.GetExecutable(), recompiler.GetExecutable()->GetStackCommit());
+        PrintStop(*stop);
+        PrintStack(stop->Registers, *recompiler.GetExecutable(), recompiler.GetExecutable()->GetStackCommit());
     }
     catch (const std::exception& error)
     {

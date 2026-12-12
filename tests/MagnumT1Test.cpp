@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-// Magnum T1's framework, with passes made for the test: the translator runs none yet.
+/// Magnum T1's framework, with passes made for the test: the translator runs none yet.
 namespace bjit::tests
 {
     namespace
@@ -33,6 +33,8 @@ namespace bjit::tests
             return decoded;
         }
 
+        /// Asks the encoder for a MOV EAX of an immediate, as a pass making one would.
+        ///
         /// @param value The immediate.
         /// @return A request for MOV EAX, value.
         ZydisEncoderRequest MoveToEAX(std::int64_t value)
@@ -52,11 +54,16 @@ namespace bjit::tests
         class RemoveNops final : public magnum::GuestPass
         {
         public:
+            /// @return The pass's name, as the log and the dump give it.
             std::string_view GetName() const noexcept override
             {
                 return "remove nops";
             }
 
+            /// Removes the block's NOPs but those frozen.
+            ///
+            /// @param block The block's instructions.
+            /// @return How many NOPs it removed.
             std::uint32_t Run(std::vector<translate::DecodedInstruction>& block) const override
             {
                 return static_cast<std::uint32_t>(std::erase_if(block, [](const translate::DecodedInstruction& instruction)
@@ -71,11 +78,16 @@ namespace bjit::tests
         class CountUp final : public magnum::GuestPass
         {
         public:
+            /// @return The pass's name, as the log and the dump give it.
             std::string_view GetName() const noexcept override
             {
                 return "count up";
             }
 
+            /// Counts each MOV EAX, n of the block, but those frozen, up by one.
+            ///
+            /// @param block The block's instructions.
+            /// @return How many instructions it replaced.
             std::uint32_t Run(std::vector<translate::DecodedInstruction>& block) const override
             {
                 std::uint32_t changes = 0;

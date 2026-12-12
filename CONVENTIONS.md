@@ -63,8 +63,6 @@ Document code with Doxygen comments. Every namespace, class, struct, enum and it
 Result<translate::Block> TranslateBlock(guest::Address entry);
 ```
 
-Code that predates this rule is converted when it is reworked.
-
 ## Memory layouts and addresses
 
 The guest shares the process's address space, as described in [AGENTS.md](AGENTS.md#execution-model). A guest address converts to a process pointer unchanged. Pointer fields in guest layouts are 32 bits wide, because native pointers are 64 bits wide.

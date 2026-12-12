@@ -12,38 +12,50 @@ namespace bjit::tests
 {
     namespace
     {
+        /// A test case registered to run.
         struct Registered
         {
-            std::string Name;
-            std::function<void()> Body;
+            std::string Name;           ///< What the test case shows, printed with its result.
+            std::function<void()> Body; ///< Runs the test case.
         };
 
-        std::vector<Registered>& registry()
+        /// Gives the test cases registered, made on first use so that registrations in other
+        /// files' static initializers find it whatever their order.
+        ///
+        /// @return The test cases, in the order registered.
+        std::vector<Registered>& GetRegistry()
         {
-            static std::vector<Registered> s_Registry;
-            return s_Registry;
+            static std::vector<Registered> Registry;
+            return Registry;
         }
 
-        int s_Failures = 0;
+        /// The failed expectations recorded so far, in all test cases.
+        int Failures = 0;
     }
 
-    void check(bool condition, std::string_view expression, std::source_location location)
+    void Check(bool condition, std::string_view expression, std::source_location location)
     {
         if (!condition)
         {
-            s_Failures++;
+            Failures++;
             std::println(stderr, "{}:{}: check failed: {}", location.file_name(), location.line(), expression);
         }
     }
 
     TestCase::TestCase(std::string_view name, std::function<void()> body)
     {
-        registry().push_back({ std::string(name), std::move(body) });
+        GetRegistry().push_back({ std::string(name), std::move(body) });
     }
 }
 
-// --based runs every test with based guest addressing, --magnum with blocks optimized as
-// they are translated. --only=<text> runs only the tests whose names contain text.
+/// Runs the test cases registered and prints each one's result.
+///
+/// --based runs every test with based guest addressing, --magnum with blocks optimized as
+/// they are translated. --only=<text> runs only the tests whose names contain text.
+///
+/// @param argc The count of arguments in @p argv.
+/// @param argv The program's name, then the options.
+/// @return 0 where every test passed, or 1 where one failed or an option is wrong.
 int main(int argc, char** argv)
 {
     std::string_view only;
@@ -72,15 +84,15 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    for (const auto& test : bjit::tests::registry())
+    for (const auto& test : bjit::tests::GetRegistry())
     {
         if (!only.empty() && std::string_view(test.Name).find(only) == std::string_view::npos)
         {
             continue;
         }
-        const int before = bjit::tests::s_Failures;
+        const int before = bjit::tests::Failures;
         test.Body();
-        std::println("{} {}", bjit::tests::s_Failures == before ? "pass" : "FAIL", test.Name);
+        std::println("{} {}", bjit::tests::Failures == before ? "pass" : "FAIL", test.Name);
     }
-    return bjit::tests::s_Failures == 0 ? 0 : 1;
+    return bjit::tests::Failures == 0 ? 0 : 1;
 }

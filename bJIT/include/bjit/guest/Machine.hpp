@@ -343,7 +343,7 @@ namespace bjit::guest
         /// @{
 
         /// Sends the log's lines of some categories to a sink, from now on. May be called
-        /// while the guest runs. Builds without the log send nothing; see logBuilt.
+        /// while the guest runs. Builds without the log send nothing; see LogBuilt.
         ///
         /// @param sink Where the lines go; an empty sink turns the log off, as it starts.
         /// @param categories Which lines; none turns the log off.

@@ -36,12 +36,12 @@ namespace bjit::xbe
         {
             if (file.bytes.size() < sizeof(layout::ImageHeader))
             {
-                return fail(ErrorCode::InvalidImage, "file is smaller than an XBE header");
+                return Fail(ErrorCode::InvalidImage, "file is smaller than an XBE header");
             }
             std::memcpy(&header, file.bytes.data(), sizeof(header));
             if (header.Magic != layout::Magic)
             {
-                return fail(ErrorCode::InvalidImage, "missing XBEH signature");
+                return Fail(ErrorCode::InvalidImage, "missing XBEH signature");
             }
             if (auto result = ParseLayout(); !result)
             {
@@ -88,11 +88,11 @@ namespace bjit::xbe
             const std::uint64_t imageEnd = std::uint64_t(header.BaseAddress) + header.ImageSize;
             if (header.BaseAddress == 0 || header.BaseAddress % 0x1000 != 0 || imageEnd > UserSpaceEnd)
             {
-                return fail(ErrorCode::InvalidImage, std::format("image range {:#x}+{:#x} is outside guest memory", header.BaseAddress, header.ImageSize));
+                return Fail(ErrorCode::InvalidImage, std::format("image range {:#x}+{:#x} is outside guest memory", header.BaseAddress, header.ImageSize));
             }
             if (header.HeaderSize < sizeof(layout::ImageHeader) || header.HeaderSize > file.bytes.size() || header.HeaderSize > header.ImageSize)
             {
-                return fail(ErrorCode::InvalidImage, std::format("invalid header size {:#x}", header.HeaderSize));
+                return Fail(ErrorCode::InvalidImage, std::format("invalid header size {:#x}", header.HeaderSize));
             }
             file.baseAddress = header.BaseAddress;
             file.imageSize = header.ImageSize;
@@ -109,12 +109,12 @@ namespace bjit::xbe
         {
             if (header.SectionCount == 0 || header.SectionCount > MaxSections)
             {
-                return fail(ErrorCode::InvalidImage, std::format("invalid section count {}", header.SectionCount));
+                return Fail(ErrorCode::InvalidImage, std::format("invalid section count {}", header.SectionCount));
             }
             const std::byte* headers = GetHeaderData(header.SectionHeadersAddress, header.SectionCount * sizeof(layout::SectionHeader));
             if (!headers)
             {
-                return fail(ErrorCode::InvalidImage, "section headers lie outside the image headers");
+                return Fail(ErrorCode::InvalidImage, "section headers lie outside the image headers");
             }
             const std::uint64_t imageEnd = std::uint64_t(header.BaseAddress) + header.ImageSize;
             for (std::uint32_t i = 0; i < header.SectionCount; i++)
@@ -132,11 +132,11 @@ namespace bjit::xbe
                 };
                 if (section.VirtualAddress < header.BaseAddress + header.HeaderSize || std::uint64_t(section.VirtualAddress) + section.VirtualSize > imageEnd)
                 {
-                    return fail(ErrorCode::InvalidImage, std::format("section {} lies outside the image", section.Name));
+                    return Fail(ErrorCode::InvalidImage, std::format("section {} lies outside the image", section.Name));
                 }
                 if (std::uint64_t(section.RawOffset) + section.RawSize > file.bytes.size())
                 {
-                    return fail(ErrorCode::InvalidImage, std::format("section {} extends past the end of the file", section.Name));
+                    return Fail(ErrorCode::InvalidImage, std::format("section {} extends past the end of the file", section.Name));
                 }
                 // Data beyond the virtual size is not part of the section.
                 section.RawSize = std::min(section.RawSize, section.VirtualSize);
@@ -152,12 +152,12 @@ namespace bjit::xbe
         /// @return Nothing, or UnsupportedImage where no keys decode them.
         Result<void> ParseAddresses()
         {
-            constexpr std::array<std::pair<Kind, layout::AddressKeys>, 3> keySets{ {
+            constexpr std::array<std::pair<Kind, layout::AddressKeys>, 3> KeySets{ {
                 { Kind::Retail, layout::RetailKeys },
                 { Kind::Debug, layout::DebugKeys },
                 { Kind::Chihiro, layout::ChihiroKeys },
             } };
-            for (const auto& [kind, keys] : keySets)
+            for (const auto& [kind, keys] : KeySets)
             {
                 const guest::Address entryPoint = header.EncodedEntryPoint ^ keys.EntryPoint;
                 const guest::Address kernelThunk = header.EncodedKernelThunkAddress ^ keys.KernelThunk;
@@ -170,7 +170,7 @@ namespace bjit::xbe
                     return {};
                 }
             }
-            return fail(ErrorCode::UnsupportedImage, "the entry point matches no known key set");
+            return Fail(ErrorCode::UnsupportedImage, "the entry point matches no known key set");
         }
 
         /// Reads the title's ID and name from the certificate.
@@ -181,7 +181,7 @@ namespace bjit::xbe
             const std::byte* data = GetHeaderData(header.CertificateAddress, sizeof(layout::Certificate));
             if (!data)
             {
-                return fail(ErrorCode::InvalidImage, "certificate lies outside the image headers");
+                return Fail(ErrorCode::InvalidImage, "certificate lies outside the image headers");
             }
             layout::Certificate certificate;
             std::memcpy(&certificate, data, sizeof(certificate));
@@ -209,7 +209,7 @@ namespace bjit::xbe
             const std::byte* data = GetHeaderData(header.LibrariesAddress, std::uint64_t(header.LibraryCount) * sizeof(layout::LibraryVersion));
             if (!data)
             {
-                return fail(ErrorCode::InvalidImage, "library versions lie outside the image headers");
+                return Fail(ErrorCode::InvalidImage, "library versions lie outside the image headers");
             }
             for (std::uint32_t i = 0; i < header.LibraryCount; i++)
             {
@@ -237,13 +237,13 @@ namespace bjit::xbe
             {
                 if (i == MaxKernelImports)
                 {
-                    return fail(ErrorCode::InvalidImage, "kernel thunk table has no terminator");
+                    return Fail(ErrorCode::InvalidImage, "kernel thunk table has no terminator");
                 }
                 const guest::Address slot = kernelThunkAddress + i * 4;
                 std::uint32_t entry;
                 if (!ReadImage(slot, &entry, sizeof(entry)))
                 {
-                    return fail(ErrorCode::InvalidImage, "kernel thunk table runs past its section data");
+                    return Fail(ErrorCode::InvalidImage, "kernel thunk table runs past its section data");
                 }
                 if (entry == 0)
                 {
@@ -251,7 +251,7 @@ namespace bjit::xbe
                 }
                 if ((entry & layout::ImportByOrdinal) == 0)
                 {
-                    return fail(ErrorCode::UnsupportedImage, std::format("kernel import at {:#x} is not by ordinal", slot));
+                    return Fail(ErrorCode::UnsupportedImage, std::format("kernel import at {:#x} is not by ordinal", slot));
                 }
                 file.kernelImports.push_back({ slot, entry & ~layout::ImportByOrdinal });
             }
@@ -269,7 +269,7 @@ namespace bjit::xbe
             layout::TLSDirectory directory;
             if (!ReadImage(header.TLSAddress, &directory, sizeof(directory)))
             {
-                return fail(ErrorCode::InvalidImage, "TLS directory lies outside the image data");
+                return Fail(ErrorCode::InvalidImage, "TLS directory lies outside the image data");
             }
             file.tlsDirectory = TLSDirectory{
                 .DataStart = directory.DataStart,
@@ -360,18 +360,18 @@ namespace bjit::xbe
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
         if (!stream)
         {
-            return fail(ErrorCode::FileNotReadable, std::format("cannot open {}", path.string()));
+            return Fail(ErrorCode::FileNotReadable, std::format("cannot open {}", path.string()));
         }
         const std::streamoff size = stream.tellg();
         if (size < 0 || std::uint64_t(size) > std::numeric_limits<std::uint32_t>::max())
         {
-            return fail(ErrorCode::FileNotReadable, std::format("cannot size {}", path.string()));
+            return Fail(ErrorCode::FileNotReadable, std::format("cannot size {}", path.string()));
         }
         std::vector<std::byte> bytes(static_cast<std::size_t>(size));
         stream.seekg(0);
         if (!stream.read(reinterpret_cast<char*>(bytes.data()), size))
         {
-            return fail(ErrorCode::FileNotReadable, std::format("cannot read {}", path.string()));
+            return Fail(ErrorCode::FileNotReadable, std::format("cannot read {}", path.string()));
         }
         return Parse(std::move(bytes));
     }

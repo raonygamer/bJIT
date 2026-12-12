@@ -97,7 +97,7 @@ namespace bjit::execute
     {
         if (Cache)
         {
-            return fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
+            return Fail(ErrorCode::AlreadyLoaded, "a fault handler is already installed");
         }
         Cache = &cache;
         ExitStub = exitStub;
@@ -105,7 +105,7 @@ namespace bjit::execute
         if (!Handle)
         {
             Cache = nullptr;
-            return fail(ErrorCode::OutOfMemory, "cannot install the fault handler");
+            return Fail(ErrorCode::OutOfMemory, "cannot install the fault handler");
         }
         FaultHandler handler;
         handler.installed = true;
