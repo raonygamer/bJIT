@@ -107,14 +107,14 @@ namespace bjit::translate
         }
     }
 
-    void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize, bool again) const
+    void Translator::DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize) const
     {
         Dump* dump = activeDump.load(std::memory_order_acquire);
         if (!dump)
         {
             return;
         }
-        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .BeforeT1 = {}, .Again = again };
+        DumpedBlock dumped{ .Entry = block.Entry, .CodeStart = codeStart, .HostStart = block.HostStart, .Code = {}, .Instructions = block.Instructions, .Spans = block.Spans, .Guest = {}, .BeforeT1 = {} };
         const auto* code = reinterpret_cast<const std::uint8_t*>(codeStart);
         dumped.Code.assign(code, code + codeSize);
         const auto list = [](std::span<const translate::DecodedInstruction> from, std::vector<DumpedInstruction>& to)

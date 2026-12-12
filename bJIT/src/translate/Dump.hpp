@@ -46,7 +46,6 @@ namespace bjit::translate
         std::vector<DumpedInstruction> Guest; ///< The instructions translated, after Magnum T1.
         /// The guest's own instructions, where Magnum T1 changed them; else empty.
         std::vector<DumpedInstruction> BeforeT1;
-        bool Again = false; ///< Translated again for Magnum.
     };
 
     /// An exit of one translated block linked to another's code, or left to the dispatcher

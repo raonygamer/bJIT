@@ -80,8 +80,6 @@ namespace bjit::translate
         /// Whether execute::TranslationWorkers queued its successors already, read and set
         /// through std::atomic_ref: they are queued the first time a guest thread reaches it.
         mutable bool SuccessorsQueued = false;
-        /// The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
-        std::optional<std::uint32_t> CounterSlot;
         /// The guest's own code at a bound address, which only guest::CallFrame::CallOriginal
         /// runs: found by FindBypass, never by Find, so nothing links to it.
         bool Bypass = false;
@@ -125,17 +123,6 @@ namespace bjit::translate
         {
             return generation.load(std::memory_order_acquire);
         }
-
-        /// Puts @p block in place of @p old, which threads stop finding; its code stays, as
-        /// threads may still be in it. Tells @p watches of the block's patch points before any
-        /// thread can find it.
-        ///
-        /// @param old The block replaced.
-        /// @param block Its replacement, for the same entry.
-        /// @param watches The watched instructions.
-        /// @return The cached replacement, or null where @p old is no longer the one found for
-        ///         its entry, as it was invalidated or replaced meanwhile.
-        const Block* Replace(const Block& old, Block block, const translate::WatchTable& watches);
 
         /// @param address A watched instruction's guest address.
         /// @return The patch points of @p address in the blocks threads can find.

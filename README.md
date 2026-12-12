@@ -114,7 +114,7 @@ For profiling, bJIT writes a perf map of the code it translates, which perf and 
 
 ### Translation workers
 
-Worker threads translate blocks ahead of the guest: the first time a guest thread reaches a block, the blocks its exits and direct calls go to are queued, and workers assemble them, and theirs in turn, a few blocks deep. A block is placed in executable memory only once the guest reaches it, so translated code lies in the order the guest first runs it, as without workers, and blocks never reached take no code memory. A guest thread that misses a block a worker is assembling waits for it rather than translating it twice. `SetTranslationWorkers` sets how many, two by default, before guest code runs; zero translates on the guest's threads only. In the synthetic benchmark, two workers take the first pass from 380 ms to 212 ms, with the warm passes unchanged.
+Worker threads translate blocks ahead of the guest: the first time a guest thread reaches a block, the blocks its exits and direct calls go to are queued, and workers assemble those, one layer and no deeper: nothing of the image is scanned or translated past where the guest goes. A block is placed in executable memory only once the guest reaches it, so translated code lies in the order the guest first runs it, as without workers, and blocks never reached take no code memory. A guest thread that misses a block a worker is assembling waits for it rather than translating it twice. `SetTranslationWorkers` sets how many, two by default, before guest code runs; zero translates on the guest's threads only. In the synthetic benchmark, two workers take the first pass from 380 ms to 214 ms, with the warm passes unchanged.
 
 ### Magnum
 
@@ -129,9 +129,8 @@ It works in two stages, each named in the log:
 | --- | --- |
 | `Mode::AtTranslation` | The default: optimizes blocks as they are first translated |
 | `Mode::Off` | Translates blocks as they are |
-| `Mode::InBackground` | Optimizes only the hot ones, on a thread of their own |
 
-In the background mode, blocks are first translated as they are and count their entries, with three instructions that leave the flags alone. The optimizer translates those entered often again and puts them in place of the running ones, which threads still in them finish. `magnum::SetMode` sets the mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
+`magnum::SetMode` sets the mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
 
 ### Logging
 

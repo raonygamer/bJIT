@@ -16,22 +16,7 @@ namespace bjit::execute
         translate::Options options;
         options.Bypass = bypass;
         options.Ahead = ahead;
-        magnum::Optimizer* optimizer = environment.Optimizer;
-        switch (magnum::GetMode())
-        {
-        case magnum::Mode::AtTranslation:
-            options.Optimize = true;
-            break;
-        case magnum::Mode::InBackground:
-            // The optimizer translates blocks again as plain ones.
-            if (optimizer && !bypass && !environment.Bindings.Contains(address))
-            {
-                options.Counter = optimizer->GetCounter();
-            }
-            break;
-        case magnum::Mode::Off:
-            break;
-        }
+        options.Optimize = magnum::GetMode() == magnum::Mode::AtTranslation;
         const std::uint64_t generation = environment.Cache.GetGeneration();
         Result<std::optional<translate::Assembled>> assembled = environment.BlockTranslator.Assemble(address, options);
         if (!assembled)
@@ -74,10 +59,6 @@ namespace bjit::execute
         if (!inserted)
         {
             environment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: duplicate discarded, another thread translated it first", address);
-        }
-        else if (cached->CounterSlot && environment.Optimizer)
-        {
-            environment.Optimizer->Track(*cached);
         }
         return cached;
     }

@@ -353,7 +353,7 @@ namespace bjit::translate
 
         // Each file's heading on its first line, then its lines, each instruction's with its
         // lines in the others.
-        const std::string heading = std::format("; block 0x{:08X}, translation {}, at {:#x}, {} bytes{}", block.Entry, translation, block.HostStart, block.Code.size(), block.Again ? ", again" : "");
+        const std::string heading = std::format("; block 0x{:08X}, translation {}, at {:#x}, {} bytes", block.Entry, translation, block.HostStart, block.Code.size());
         std::vector<const Lines*> files{ &source, &target };
         if (!block.BeforeT1.empty())
         {

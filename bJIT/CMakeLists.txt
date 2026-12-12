@@ -25,9 +25,7 @@ set(BJIT_SOURCES
     src/execute/ThreadTable.cpp
     src/hook/Activity.cpp
     src/hook/Manager.cpp
-    src/magnum/EntryCounterTable.cpp
     src/magnum/Magnum.cpp
-    src/magnum/Optimizer.cpp
     src/magnum/amd64/StackForwarding.cpp
     src/magnum/T1.cpp
     src/guest/Arena.cpp

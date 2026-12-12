@@ -6,9 +6,8 @@
 
 /// @file
 /// Magnum, bJIT's optimizer: what makes a block run faster on the host without changing what
-/// the guest sees, and nothing else. It owns when blocks are optimized, as they are first
-/// translated or again in the background once they are entered often, and the rewrites of
-/// the translator's code, in two stages that the log names:
+/// the guest sees, and nothing else. It owns whether blocks are optimized as they are translated,
+/// and the rewrites of the translator's code, in two stages that the log names:
 ///
 /// - Magnum T1 rewrites a block's i386 into i386 that does the same faster, before it is
 ///   lowered. It runs no pass yet: one joins once it is measured to pay for itself.
@@ -26,15 +25,8 @@ namespace bjit::magnum
     {
         /// Blocks are translated as they are.
         Off,
-        /// Blocks are optimized with both stages when they are first translated. The default.
-        AtTranslation,
-        /// Blocks are translated as they are and count how often they are entered; a thread of
-        /// the guest::Machine's translates the hot ones again, optimized, and puts them in
-        /// place of the first translations while the guest runs. The log names it Magnum
-        /// background.
-        ///
-        /// @note Takes effect for a guest::Machine whose guest starts with it set.
-        InBackground
+        /// Blocks are optimized with both stages as they are translated. The default.
+        AtTranslation
     };
 
     /// Chooses how translations made from now on are optimized, for the whole process.
@@ -53,8 +45,6 @@ namespace bjit::magnum
         std::uint64_t StashedStores = 0;
         /// Stack loads Magnum T2 built from those registers.
         std::uint64_t RebuiltLoads = 0;
-        /// Hot blocks translated again, optimized, in place of their first translations.
-        std::uint64_t ReoptimizedBlocks = 0;
     };
 
     /// @return The rewrites counted so far, for the whole process.

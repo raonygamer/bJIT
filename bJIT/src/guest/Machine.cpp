@@ -9,7 +9,6 @@
 #include "guest/Arena.hpp"
 #include "guest/Memory.hpp"
 #include "hook/Parts.hpp"
-#include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -126,10 +125,7 @@ namespace bjit::guest
         bool Dumping = false;                                 ///< Whether SetTranslationDump was called.
         std::optional<translate::Translator> BlockTranslator; ///< Translates blocks.
         std::optional<execute::FaultHandler> Faults;          ///< Turns faults in translated code into stops.
-        /// Retranslates hot blocks; stopped once the guest threads have, which tell it of
-        /// their blocks.
-        std::optional<magnum::Optimizer> Optimizer;
-        std::optional<execute::Environment> Environment; ///< What guest threads run with.
+        std::optional<execute::Environment> Environment;      ///< What guest threads run with.
         /// How many translation workers to start; see SetTranslationWorkers.
         std::uint32_t WorkerCount = std::min(DefaultTranslationWorkers, std::max(std::thread::hardware_concurrency(), 1u) - 1);
         /// Translate ahead of the guest; stopped before what they translate with is gone.
@@ -203,10 +199,6 @@ namespace bjit::guest
         {
             BlockTranslator->DumpTo(Dump);
         }
-        if (magnum::GetMode() == magnum::Mode::InBackground)
-        {
-            Optimizer.emplace(*BlockTranslator, Cache, Links, Watches, Diagnostics, StopRequested);
-        }
         const execute::Environment& made = Environment.emplace(execute::Environment{
             .BlockTranslator = *BlockTranslator,
             .Cache = Cache,
@@ -218,7 +210,6 @@ namespace bjit::guest
             .Diagnostics = Diagnostics,
             .StopRequested = StopRequested,
             .Hooks = Activity,
-            .Optimizer = Optimizer ? &*Optimizer : nullptr,
             .Workers = nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });

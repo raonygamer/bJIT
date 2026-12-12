@@ -5,7 +5,6 @@
 #include "execute/ThreadContext.hpp"
 #include "execute/TranslationWorkers.hpp"
 #include "hook/Activity.hpp"
-#include "magnum/Optimizer.hpp"
 #include "support/Log.hpp"
 #include "translate/BlockLinker.hpp"
 #include "translate/CodeCache.hpp"
@@ -38,7 +37,6 @@ namespace bjit::execute
         const Log& Diagnostics;                                  ///< Where linking and translation are logged.
         const std::atomic<bool>& StopRequested;                  ///< Set once a stop is requested.
         hook::Activity& Hooks;                                   ///< Which threads run hooks.
-        magnum::Optimizer* Optimizer;                            ///< Magnum's optimizer, where blocks are optimized in the background.
         TranslationWorkers* Workers;                             ///< Translate blocks ahead of the guest, where there are any.
         std::chrono::steady_clock::time_point TimeStampEpoch;    ///< When the guest's time-stamp counter was zero, for all its threads.
     };

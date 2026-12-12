@@ -23,9 +23,7 @@ namespace bjit::translate::amd64
     /// SHRX shift by the immediate.
     ///
     /// execute::StubTable sets Map where translated code is entered, and nothing else changes
-    /// it. Magnum's entry counters are reached from Map too, at the displacement
-    /// magnum::EntryCounterTable gives. Stores through ESP are not marked: the stack is not
-    /// tracked.
+    /// it. Stores through ESP are not marked: the stack is not tracked.
     ///
     /// Write tracking is split over four places: guest::WriteMarks is the map, a byte per
     /// page; guest::WriteWatch reads and clears it; translate::WritePlan decides which stores

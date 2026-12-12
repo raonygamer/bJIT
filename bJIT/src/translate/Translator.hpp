@@ -1,6 +1,5 @@
 #pragma once
 
-#include "magnum/EntryCounterTable.hpp"
 #include "magnum/T1.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
@@ -45,10 +44,6 @@ namespace bjit::translate
     struct Options
     {
         bool Optimize = false; ///< With Magnum's rewrites.
-        /// Again, for Magnum, in place of a translation that ran: told of as re-jitted.
-        bool Again = false;
-        /// Counting its entries there, for Magnum to find it hot.
-        std::optional<magnum::EntryCounter> Counter;
         /// The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;
         /// Ahead of the guest, by execute::TranslationWorkers: told of as translated ahead.
@@ -235,8 +230,7 @@ namespace bjit::translate
         ///        empty.
         /// @param codeStart Where its host code starts, the indirect entry included.
         /// @param codeSize The size of its host code, in bytes.
-        /// @param again Whether it was translated again for Magnum.
-        void DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize, bool again) const;
+        void DumpBlock(const Block& block, std::span<const translate::DecodedInstruction> instructions, std::span<const translate::DecodedInstruction> beforeT1, std::uintptr_t codeStart, std::size_t codeSize) const;
 
         /// Follows the flags through @p block, @p depth calls in.
         ///

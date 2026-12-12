@@ -60,23 +60,6 @@ namespace bjit::translate
         return { &stored, true };
     }
 
-    const Block* CodeCache::Replace(const Block& old, Block block, const translate::WatchTable& watches)
-    {
-        std::unique_lock lock(mutex);
-        const auto it = blocks.find(GetKey(old));
-        if (it == blocks.end() || it->second.get() != &old || GetKey(block) != GetKey(old))
-        {
-            return nullptr;
-        }
-        auto owned = std::make_unique<Block>(std::move(block));
-        const Block& stored = *owned;
-        // The old block stays known by its host code, for faults in threads still in it.
-        retired.push_back(std::exchange(it->second, std::move(owned)));
-        Publish(stored, watches);
-        GetIndex(stored).replace(stored);
-        return &stored;
-    }
-
     void CodeCache::Publish(const Block& stored, const translate::WatchTable& watches)
     {
         byHostAddress[stored.HostStart] = &stored;

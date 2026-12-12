@@ -32,7 +32,7 @@ namespace bjit::execute
         std::uint64_t Generation;   ///< The code cache's generation before it was assembled.
     };
 
-    /// Assembles the block at @p address, with the options of the Magnum mode.
+    /// Assembles the block at @p address, optimized where Magnum's mode says so.
     ///
     /// @param environment What guest threads run with.
     /// @param address The block's guest address.
@@ -67,21 +67,20 @@ namespace bjit::execute
     ///
     /// Each block a guest thread reaches through the dispatcher has its successors queued:
     /// where its exits and direct calls go, see translate::Block::Successors. A worker takes
-    /// the most recently queued, assembles it, and queues its own successors in turn, up to
-    /// MaxDepth blocks past the guest. A block is placed only once a guest thread reaches
+    /// the most recently queued and assembles it. Workers go MaxDepth blocks past where the
+    /// guest is, one by default: nothing of the image is scanned or translated past the blocks
+    /// the guest can go to next. A block is placed only once a guest thread reaches
     /// it, so that translated code lies in the order the guest first runs it, as without
     /// workers: the order its hot paths are compact in. A guest thread that misses a block a
     /// worker is assembling waits for it, rather than translating it twice.
-    ///
-    /// In Magnum's background mode, a block assembled ahead takes an entry counter, which
-    /// stays taken where the guest never reaches the block.
     ///
     /// @note Thread-safe.
     class TranslationWorkers
     {
     public:
-        /// How many blocks past one a guest thread reached workers translate.
-        static constexpr std::uint32_t MaxDepth = 3;
+        /// How many blocks past one a guest thread reached workers translate: one, only those
+        /// it goes to directly, which assembled as fast as three deep in the benchmark.
+        static constexpr std::uint32_t MaxDepth = 1;
 
         /// How many blocks each depth's queue holds; past it, the oldest are dropped.
         static constexpr std::size_t MaxQueued = 4096;

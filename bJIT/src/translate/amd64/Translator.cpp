@@ -2251,7 +2251,7 @@ namespace bjit::translate
 
     Result<std::optional<Assembled>> Translator::AssembleCall(guest::Address entry, const Options& options) const
     {
-        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .CounterSlot = {}, .Bypass = false }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = true, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = false }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = true, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
         CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -2351,7 +2351,7 @@ namespace bjit::translate
         }
         const std::vector<WritePlan> marks = WritePlan::Plan(decoded);
 
-        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .CounterSlot = {}, .Bypass = options.Bypass }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = false, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .Bypass = options.Bypass }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = false, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
         CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
@@ -2366,15 +2366,6 @@ namespace bjit::translate
             return fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
         }
 
-        if (options.Counter)
-        {
-            // One more entry, without the flags: load, LEA and store.
-            const x86::Mem counter = x86::dword_ptr(marks::Map, options.Counter->Displacement);
-            assembler.mov(x86::r13d, counter);
-            assembler.lea(x86::r13d, x86::ptr(x86::r13, 1));
-            assembler.mov(counter, x86::r13d);
-            block.CounterSlot = options.Counter->Slot;
-        }
         // A five-byte no-op, which a hook's jump replaces whole.
         static constexpr std::uint8_t PatchPointBytes[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
         const auto begin = [&](guest::Address address, bool watched, std::optional<guest::Address> hookedNext)
@@ -2478,14 +2469,7 @@ namespace bjit::translate
         const magnum::T1Result& t1 = assembled.T1;
         const std::uint64_t stashed = assembled.StashedStores;
         const std::uint64_t rebuilt = assembled.RebuiltLoads;
-        if (options.Again)
-        {
-            log.print(LogCategory::Optimization, "Magnum background: retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
-        }
-        else
-        {
-            log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
-        }
+        log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
         if (t1.Changes != 0 && log.enabled(LogCategory::Optimization))
         {
             std::string passes;
@@ -2502,7 +2486,7 @@ namespace bjit::translate
         magnum::CountRewrites(t1.Changes, stashed, rebuilt);
         if (!assembled.Decoded.empty())
         {
-            DumpBlock(block, assembled.Decoded, assembled.BeforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+            DumpBlock(block, assembled.Decoded, assembled.BeforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size());
         }
         return std::move(block);
     }

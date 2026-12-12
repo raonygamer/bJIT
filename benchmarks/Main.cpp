@@ -270,7 +270,7 @@ namespace bjit::benchmarks
 
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
-// --based for based guest addressing, --magnum or --magnum-background for the optimizer,
+// --based for based guest addressing, --magnum for the optimizer,
 // --dump-translation FOLDER to write each translation's guest code and host code there,
 // --workers N for how many threads translate ahead of the guest.
 int main(int argc, char** argv)
@@ -293,11 +293,6 @@ int main(int argc, char** argv)
         if (argument == "--magnum")
         {
             bjit::magnum::SetMode(bjit::magnum::Mode::AtTranslation);
-            continue;
-        }
-        if (argument == "--magnum-background")
-        {
-            bjit::magnum::SetMode(bjit::magnum::Mode::InBackground);
             continue;
         }
         if (argument == "--functions")
