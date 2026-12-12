@@ -25,6 +25,7 @@
 #include <Zydis/Zydis.h>
 #include <asmjit/core.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 
 namespace bjit
 {
@@ -128,7 +130,11 @@ namespace bjit::guest
         /// their blocks.
         std::optional<magnum::Optimizer> Optimizer;
         std::optional<execute::Environment> Environment; ///< What guest threads run with.
-        std::mutex EnvironmentMutex;                     ///< Guards making Environment.
+        /// How many translation workers to start; see SetTranslationWorkers.
+        std::uint32_t WorkerCount = std::min(DefaultTranslationWorkers, std::max(std::thread::hardware_concurrency(), 1u) - 1);
+        /// Translate ahead of the guest; stopped before what they translate with is gone.
+        std::optional<execute::TranslationWorkers> Workers;
+        std::mutex EnvironmentMutex; ///< Guards making Environment.
         /// Environment, once made.
         std::atomic<const execute::Environment*> ReadyEnvironment = nullptr;
         /// The thread Run starts; kept after it stops, so that its memory stays
@@ -213,8 +219,13 @@ namespace bjit::guest
             .StopRequested = StopRequested,
             .Hooks = Activity,
             .Optimizer = Optimizer ? &*Optimizer : nullptr,
+            .Workers = nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
         });
+        if (WorkerCount != 0)
+        {
+            Environment->Workers = &Workers.emplace(made, WorkerCount);
+        }
         ReadyEnvironment.store(&made, std::memory_order_release);
         return &made;
     }
@@ -379,6 +390,17 @@ namespace bjit::guest
             return valid;
         }
         return state->SetThunks(ordinal, address);
+    }
+
+    Result<void> Machine::SetTranslationWorkers(std::uint32_t count)
+    {
+        std::scoped_lock lock(state->EnvironmentMutex);
+        if (state->Environment)
+        {
+            return fail(ErrorCode::Running, "translation workers are set before guest code runs");
+        }
+        state->WorkerCount = count;
+        return {};
     }
 
     Result<void> Machine::SetExecutionCallbacks(ExecutionCallbacks callbacks)

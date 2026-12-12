@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <print>
 #include <string>
 #include <string_view>
@@ -39,6 +40,9 @@ namespace bjit::benchmarks
             std::string Only;
             // Where translations are dumped, where not empty; see SetTranslationDump.
             std::filesystem::path Dump;
+            // How many threads translate ahead of the guest, where set; see
+            // SetTranslationWorkers.
+            std::optional<std::uint32_t> Workers;
         };
 
         struct Micro
@@ -184,6 +188,10 @@ namespace bjit::benchmarks
             std::println("bJIT synthetic benchmark · {} functions, {:.2f} MB of code, generated in {:.2f} s · seed {}", program.Functions, program.Code.size() / 1048576.0, generation, options.Seed);
 
             guest::Machine recompiler;
+            if (options.Workers)
+            {
+                static_cast<void>(recompiler.SetTranslationWorkers(*options.Workers));
+            }
             auto image = xbe::File::Parse(BenchmarkImage::build(program.Code));
             if (!image)
             {
@@ -263,7 +271,8 @@ namespace bjit::benchmarks
 // --functions N, --seed S, --passes P (macro), --scale X (micro iterations), --repeats R,
 // --only NAME for the micro kernels whose names contain NAME,
 // --based for based guest addressing, --magnum or --magnum-background for the optimizer,
-// --dump-translation FOLDER to write each translation's guest code and host code there.
+// --dump-translation FOLDER to write each translation's guest code and host code there,
+// --workers N for how many threads translate ahead of the guest.
 int main(int argc, char** argv)
 {
     bjit::benchmarks::Options options;
@@ -319,6 +328,12 @@ int main(int argc, char** argv)
         else if (argument == "--repeats")
         {
             parsed = bjit::benchmarks::parse(value, options.Repeats);
+        }
+        else if (argument == "--workers")
+        {
+            std::uint32_t workers = 0;
+            parsed = bjit::benchmarks::parse(value, workers);
+            options.Workers = workers;
         }
         else
         {

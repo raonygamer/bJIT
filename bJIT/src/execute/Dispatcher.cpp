@@ -1,7 +1,5 @@
 #include "execute/Dispatcher.hpp"
 
-#include <bjit/Magnum.hpp>
-
 #include <algorithm>
 #include <cstring>
 #include <span>
@@ -569,50 +567,22 @@ namespace bjit::execute
 
     Result<const translate::Block*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const
     {
-        if (const translate::Block* cached = bypass ? sharedEnvironment.Cache.FindBypass(address) : sharedEnvironment.Cache.Find(address))
+        TranslationWorkers* workers = sharedEnvironment.Workers;
+        const translate::Block* cached = bypass ? sharedEnvironment.Cache.FindBypass(address) : sharedEnvironment.Cache.Find(address);
+        if (!cached)
         {
-            return cached;
-        }
-        translate::Options options;
-        options.Bypass = bypass;
-        magnum::Optimizer* optimizer = sharedEnvironment.Optimizer;
-        switch (magnum::GetMode())
-        {
-        case magnum::Mode::AtTranslation:
-            options.Optimize = true;
-            break;
-        case magnum::Mode::InBackground:
-            // The optimizer translates blocks again as plain ones.
-            if (optimizer && !bypass && !sharedEnvironment.Bindings.Contains(address))
+            Result<const translate::Block*> translated = workers && !bypass ? workers->GetBlockAt(address) : TranslateBlock(sharedEnvironment, address, bypass);
+            if (!translated || !*translated)
             {
-                options.Counter = optimizer->GetCounter();
+                return translated;
             }
-            break;
-        case magnum::Mode::Off:
-            break;
+            cached = *translated;
         }
-        auto translated = sharedEnvironment.BlockTranslator.Translate(address, options);
-        if (!translated)
+        if (workers && !bypass)
         {
-            return std::unexpected(std::move(translated.error()));
+            workers->Reached(*cached);
         }
-        if (!*translated)
-        {
-            return nullptr;
-        }
-        const std::uintptr_t hostStart = (*translated)->HostStart;
-        const auto [cached, inserted] = sharedEnvironment.Cache.Insert(std::move(**translated), sharedEnvironment.Watches);
-        if (!inserted)
-        {
-            // Another thread translated the same block first.
-            sharedEnvironment.BlockTranslator.Discard(hostStart);
-            sharedEnvironment.Diagnostics.print(LogCategory::Translation, "Translate 0x{:08X}: duplicate discarded, another thread translated it first", address);
-        }
-        else if (cached.CounterSlot && optimizer)
-        {
-            optimizer->Track(cached);
-        }
-        return &cached;
+        return cached;
     }
 
     void Dispatcher::Stop(guest::StopReason reason)

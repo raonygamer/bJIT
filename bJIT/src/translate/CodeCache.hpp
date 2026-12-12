@@ -74,6 +74,12 @@ namespace bjit::translate
         std::vector<ReturnCheck> ReturnChecks;
         /// Host code offset and guest address of each watched instruction's patch point.
         std::vector<std::pair<std::uint32_t, guest::Address>> PatchPoints;
+        /// The guest addresses it goes on to directly: its exits' and its direct calls'
+        /// targets, for execute::TranslationWorkers to translate ahead.
+        std::vector<guest::Address> Successors;
+        /// Whether execute::TranslationWorkers queued its successors already, read and set
+        /// through std::atomic_ref: they are queued the first time a guest thread reaches it.
+        mutable bool SuccessorsQueued = false;
         /// The slot in magnum::EntryCounterTable that the block counts its entries in, if any.
         std::optional<std::uint32_t> CounterSlot;
         /// The guest's own code at a bound address, which only guest::CallFrame::CallOriginal
@@ -108,8 +114,17 @@ namespace bjit::translate
         ///
         /// @param block The block.
         /// @param watches The watched instructions.
-        /// @return The cached block, and whether it is the one given.
-        std::pair<const Block&, bool> Insert(Block block, const translate::WatchTable& watches);
+        /// @param translatedAt GetGeneration's value before @p block was translated.
+        /// @return The cached block, and whether it is the one given; a null block, where code
+        ///         was invalidated since @p translatedAt, so that @p block may be stale.
+        std::pair<const Block*, bool> Insert(Block block, const translate::WatchTable& watches, std::uint64_t translatedAt);
+
+        /// @return How many times blocks were invalidated: read before translating a block, so
+        ///         that Insert can tell a translation of code invalidated meanwhile.
+        std::uint64_t GetGeneration() const noexcept
+        {
+            return generation.load(std::memory_order_acquire);
+        }
 
         /// Puts @p block in place of @p old, which threads stop finding; its code stays, as
         /// threads may still be in it. Tells @p watches of the block's patch points before any
@@ -205,6 +220,7 @@ namespace bjit::translate
         AddressMap<Block, &CodeCache::GetEntry> bypassIndex;
         /// Guards all but the indexes' lookups.
         mutable std::shared_mutex mutex;
+        std::atomic<std::uint64_t> generation = 0; ///< See GetGeneration; changed holding mutex.
         /// The blocks threads find, by GetKey.
         std::unordered_map<std::uint64_t, std::unique_ptr<Block>> blocks;
         /// Every block, retired ones too, by HostStart.

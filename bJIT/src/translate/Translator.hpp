@@ -1,6 +1,7 @@
 #pragma once
 
 #include "magnum/EntryCounterTable.hpp"
+#include "magnum/T1.hpp"
 #include "translate/CodeCache.hpp"
 #include "translate/DecodedInstruction.hpp"
 #include "translate/HostFeatures.hpp"
@@ -13,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,6 +51,30 @@ namespace bjit::translate
         std::optional<magnum::EntryCounter> Counter;
         /// The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;
+        /// Ahead of the guest, by execute::TranslationWorkers: told of as translated ahead.
+        bool Ahead = false;
+    };
+
+    /// A block's translation, assembled but not yet placed in executable memory: what
+    /// Translator::Assemble makes and Translator::Place places. Execute::TranslationWorkers
+    /// assemble blocks ahead of the guest, and place them only once it reaches them, so that
+    /// translated code lies in the order the guest first runs it, as without workers.
+    struct Assembled
+    {
+        /// The block, but for where its host code is: HostStart, HostSize and IndirectStart.
+        Block Translation;
+        std::unique_ptr<asmjit::CodeHolder> Code; ///< Its host code, not yet placed.
+        std::size_t IndirectCheck = 0;            ///< Where its indirect entry's check starts in Code.
+        bool BoundCall = false;                   ///< Whether it calls what is bound at its entry.
+        Options From;                             ///< How it was translated.
+        magnum::T1Result T1;                      ///< What Magnum T1 changed.
+        std::uint64_t StashedStores = 0;          ///< The stores Magnum T2 stashed.
+        std::uint64_t RebuiltLoads = 0;           ///< The loads Magnum T2 rebuilt.
+        /// Its guest instructions after Magnum T1: kept only while translations are dumped.
+        std::vector<DecodedInstruction> Decoded;
+        /// Its guest instructions before Magnum T1, where T1 changed them: kept only while
+        /// translations are dumped.
+        std::vector<DecodedInstruction> BeforeT1;
     };
 
     /// Translates blocks of the guest's i386 code into the host's code with i386 semantics:
@@ -96,6 +122,22 @@ namespace bjit::translate
         /// @return The block, not yet in the cache; empty where @p entry is not loaded guest
         ///         code, or an error where it cannot be translated.
         Result<std::optional<Block>> Translate(guest::Address entry, const Options& options) const;
+
+        /// Translates the block at @p entry, as Translate does, but leaves its host code to
+        /// place: the most of a translation's work, which any thread may do ahead.
+        ///
+        /// @param entry The guest address of the block's first instruction.
+        /// @param options How to translate it.
+        /// @return The block assembled; empty where @p entry is not loaded guest code, or an
+        ///         error where it cannot be translated.
+        Result<std::optional<Assembled>> Assemble(guest::Address entry, const Options& options) const;
+
+        /// Places an assembled block's host code in executable memory, and tells the log, the
+        /// dump and Magnum's statistics of it.
+        ///
+        /// @param assembled The block, from Assemble.
+        /// @return The block, not yet in the cache, or an error where it cannot be placed.
+        Result<Block> Place(Assembled assembled) const;
 
         /// Frees the code of a block that was never published to the cache.
         ///
@@ -170,12 +212,13 @@ namespace bjit::translate
         /// @return The instructions each rule takes, in order.
         std::vector<Ruling> ApplyRules(std::span<translate::DecodedInstruction> block, const std::vector<translate::RuleTable::Entry>& rules) const;
 
-        /// Translates a bound address: on to the call stub, which runs what is bound there and
+        /// Assembles a bound address's block: on to the call stub, which runs what is bound there and
         /// returns as the guest function would; see execute::StubTable.
         ///
         /// @param entry The bound guest address.
-        /// @return The block, or an error where it cannot be encoded or placed.
-        Result<std::optional<Block>> TranslateCall(guest::Address entry) const;
+        /// @param options How to translate it.
+        /// @return The block assembled, or an error where it cannot be encoded.
+        Result<std::optional<Assembled>> AssembleCall(guest::Address entry, const Options& options) const;
 
         /// Decodes the block at @p entry, up to the first instruction that always ends it.
         ///

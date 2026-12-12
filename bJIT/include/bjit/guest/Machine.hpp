@@ -247,6 +247,18 @@ namespace bjit::guest
         /// @name Translations
         /// @{
 
+        /// Sets how many threads translate blocks ahead of the guest: those that blocks the
+        /// guest reached go on to, so that it finds them translated. By default, one less
+        /// than the host's processors, up to DefaultTranslationWorkers. Zero translates only
+        /// on the guest's threads, as they miss blocks.
+        ///
+        /// @param count How many threads.
+        /// @return Nothing, or Running where the machine runs guest code already.
+        BJIT_API Result<void> SetTranslationWorkers(std::uint32_t count);
+
+        /// The most translation workers the machine starts by default.
+        static constexpr std::uint32_t DefaultTranslationWorkers = 2;
+
         /// Asks to be told of every translation of a guest instruction from now on, before
         /// any thread runs it; translations made before are dropped, so that the
         /// instruction is translated again.

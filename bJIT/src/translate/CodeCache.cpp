@@ -41,19 +41,23 @@ namespace bjit::translate
         return bypassIndex.find(entry);
     }
 
-    std::pair<const Block&, bool> CodeCache::Insert(Block block, const translate::WatchTable& watches)
+    std::pair<const Block*, bool> CodeCache::Insert(Block block, const translate::WatchTable& watches, std::uint64_t translatedAt)
     {
         std::unique_lock lock(mutex);
+        if (generation.load(std::memory_order_relaxed) != translatedAt)
+        {
+            return { nullptr, false };
+        }
         if (const auto it = blocks.find(GetKey(block)); it != blocks.end())
         {
-            return { *it->second, false };
+            return { it->second.get(), false };
         }
         auto owned = std::make_unique<Block>(std::move(block));
         const Block& stored = *owned;
         blocks[GetKey(stored)] = std::move(owned);
         Publish(stored, watches);
         GetIndex(stored).insert(stored);
-        return { stored, true };
+        return { &stored, true };
     }
 
     const Block* CodeCache::Replace(const Block& old, Block block, const translate::WatchTable& watches)
@@ -174,6 +178,7 @@ namespace bjit::translate
     {
         std::vector<const Block*> removed;
         std::unique_lock lock(mutex);
+        generation.fetch_add(1, std::memory_order_release);
         for (auto it = blocks.begin(); it != blocks.end();)
         {
             // Each instruction's bytes run to the next one's; the last one's, at most as long

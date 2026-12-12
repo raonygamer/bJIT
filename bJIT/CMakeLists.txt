@@ -18,6 +18,7 @@ set(BJIT_SOURCES
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
     src/execute/Dispatcher.cpp
+    src/execute/TranslationWorkers.cpp
     src/execute/FaultHandler.cpp
     src/hook/InstructionContext.cpp
     src/execute/StandaloneThread.cpp

@@ -220,15 +220,17 @@ namespace bjit::translate
             ///        flags.
             /// @param recordedSpans Where not null, gets the spans of what the translation adds.
             /// @param recordedReturnChecks Gets the calls' checks where they return.
+            /// @param recordedSuccessors Gets where the block goes on to directly.
             BlockBuilder(
-                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks
+                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks, std::vector<guest::Address>& recordedSuccessors
             ) :
                 assembler(targetAssembler),
                 exitStub(exitStubAddress),
                 based(isBased),
                 features(hostFeatures),
                 spans(recordedSpans),
-                returnChecks(recordedReturnChecks)
+                returnChecks(recordedReturnChecks),
+                successors(recordedSuccessors)
             {
             }
 
@@ -496,6 +498,7 @@ namespace bjit::translate
             /// @param address The guest address of the block to go on to.
             void LinkableExit(guest::Address address)
             {
+                successors.push_back(address);
                 AlignLinkable();
                 Label jump = assembler.new_label();
                 assembler.bind(jump);
@@ -1161,6 +1164,7 @@ namespace bjit::translate
                 }
                 if (target)
                 {
+                    successors.push_back(*target);
                     AlignLinkable();
                     Label site = assembler.new_label();
                     assembler.bind(site);
@@ -1962,13 +1966,14 @@ namespace bjit::translate
                 return emit();
             }
 
-            x86::Assembler& assembler;              ///< What the translation is emitted with.
-            void* exitStub;                         ///< The stub that leaves for the dispatcher.
-            bool based;                             ///< Whether the guest's memory is based.
-            HostFeatures features;                  ///< The host's features.
-            std::vector<CodeSpan>* spans;           ///< Gets the code's spans, where not null.
-            std::vector<ReturnCheck>& returnChecks; ///< Gets the calls' return checks.
-            std::vector<ColdPath> coldPaths;        ///< The uncommon paths Finish emits.
+            x86::Assembler& assembler;               ///< What the translation is emitted with.
+            void* exitStub;                          ///< The stub that leaves for the dispatcher.
+            bool based;                              ///< Whether the guest's memory is based.
+            HostFeatures features;                   ///< The host's features.
+            std::vector<CodeSpan>* spans;            ///< Gets the code's spans, where not null.
+            std::vector<ReturnCheck>& returnChecks;  ///< Gets the calls' return checks.
+            std::vector<guest::Address>& successors; ///< Gets where the block goes on to directly.
+            std::vector<ColdPath> coldPaths;         ///< The uncommon paths Finish emits.
 
             /// Data a rule's code reads, placed after the block's code.
             struct Constant
@@ -2244,44 +2249,53 @@ namespace bjit::translate
         thread_local std::vector<translate::DecodedInstruction> Decoded;
     }
 
-    Result<std::optional<Block>> Translator::TranslateCall(guest::Address entry) const
+    Result<std::optional<Assembled>> Translator::AssembleCall(guest::Address entry, const Options& options) const
     {
-        CodeHolder code;
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .CounterSlot = {}, .Bypass = false }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = true, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
         errors.Current = entry;
         code.set_error_handler(&errors);
-        x86::Assembler assembler(&code);
-        // What is bound does not read the guest's flags, and the call stub keeps them.
-        const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, false);
-        if (!check)
         {
-            return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
+            x86::Assembler assembler(&code);
+            // What is bound does not read the guest's flags, and the call stub keeps them.
+            const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, false);
+            if (!check)
+            {
+                return fail(ErrorCode::Unsupported, std::format("the indirect entry of the call at {:#x} does not fit", entry));
+            }
+            assembled.IndirectCheck = *check;
+            assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
+            assembler.jmp(imm(callStub));
         }
-        assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), entry);
-        assembler.jmp(imm(callStub));
+        code.reset_error_handler();
         if (errors.Failed)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot encode the call at {:#x}: {}", entry, errors.Message));
         }
-        void* host = nullptr;
-        if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
-        {
-            return fail(ErrorCode::OutOfMemory, std::format("cannot place the call at {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
-        }
-        Block block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = { { 0u, entry } }, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = false };
-        block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
-        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
-        block.HostSize = code.code_size() - IndirectEntrySize;
-        log.print(LogCategory::Translation, "Translate 0x{:08X} → {:#x}, the call of a bound function", entry, block.HostStart);
-        return block;
+        return assembled;
     }
 
     Result<std::optional<Block>> Translator::Translate(guest::Address entry, const Options& options) const
     {
+        Result<std::optional<Assembled>> assembled = Assemble(entry, options);
+        if (!assembled)
+        {
+            return std::unexpected(std::move(assembled.error()));
+        }
+        if (!*assembled)
+        {
+            return std::nullopt;
+        }
+        return Place(std::move(**assembled));
+    }
+
+    Result<std::optional<Assembled>> Translator::Assemble(guest::Address entry, const Options& options) const
+    {
         if (!options.Bypass && bindings.Contains(entry))
         {
-            return TranslateCall(entry);
+            return AssembleCall(entry, options);
         }
         if (image.GetReadableBytes(entry) == 0)
         {
@@ -2337,14 +2351,15 @@ namespace bjit::translate
         }
         const std::vector<WritePlan> marks = WritePlan::Plan(decoded);
 
-        CodeHolder code;
+        Assembled assembled{ .Translation = { .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .Successors = {}, .SuccessorsQueued = false, .CounterSlot = {}, .Bypass = options.Bypass }, .Code = std::make_unique<CodeHolder>(), .IndirectCheck = 0, .BoundCall = false, .From = options, .T1 = {}, .StashedStores = 0, .RebuiltLoads = 0, .Decoded = {}, .BeforeT1 = {} };
+        CodeHolder& code = *assembled.Code;
         code.init(runtime.environment());
         EncodingErrors errors;
         errors.Current = entry;
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
-        Block block{ .Entry = entry, .HostStart = 0, .HostSize = 0, .IndirectStart = 0, .Instructions = {}, .Spans = {}, .ReturnChecks = {}, .PatchPoints = {}, .CounterSlot = {}, .Bypass = options.Bypass };
-        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks);
+        Block& block = assembled.Translation;
+        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors);
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, AreFlagsLiveAtEntry(decoded));
         if (!check)
         {
@@ -2423,28 +2438,53 @@ namespace bjit::translate
             }
         }
         builder.Finish();
+        code.reset_error_handler();
         if (errors.Failed)
         {
             return fail(ErrorCode::Unsupported, std::format("cannot encode the translation of {:#x}: {}", errors.At, errors.Message));
         }
+        assembled.IndirectCheck = *check;
+        assembled.T1 = std::move(t1);
+        assembled.StashedStores = builder.GetStashedStores();
+        assembled.RebuiltLoads = builder.GetRebuiltLoads();
+        if (activeDump.load(std::memory_order_relaxed))
+        {
+            assembled.Decoded = decoded;
+            assembled.BeforeT1 = std::move(beforeT1);
+        }
+        return assembled;
+    }
 
+    Result<Block> Translator::Place(Assembled assembled) const
+    {
+        Block& block = assembled.Translation;
+        const guest::Address entry = block.Entry;
+        const Options& options = assembled.From;
+        CodeHolder& code = *assembled.Code;
         void* host = nullptr;
         if (asmjit::Error error = runtime._add(&host, &code); error != asmjit::Error::kOk)
         {
             return fail(ErrorCode::OutOfMemory, std::format("cannot place the translation of {:#x}: AsmJit error {}", entry, std::uint32_t(error)));
         }
         block.HostStart = reinterpret_cast<std::uintptr_t>(host) + IndirectEntrySize;
-        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + *check;
+        block.IndirectStart = reinterpret_cast<std::uintptr_t>(host) + assembled.IndirectCheck;
         block.HostSize = code.code_size() - IndirectEntrySize;
-        const std::uint64_t stashed = builder.GetStashedStores();
-        const std::uint64_t rebuilt = builder.GetRebuiltLoads();
+        const char* stage = options.Ahead ? "Translate ahead" : "Translate";
+        if (assembled.BoundCall)
+        {
+            log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, the call of a bound function", stage, entry, block.HostStart);
+            return std::move(block);
+        }
+        const magnum::T1Result& t1 = assembled.T1;
+        const std::uint64_t stashed = assembled.StashedStores;
+        const std::uint64_t rebuilt = assembled.RebuiltLoads;
         if (options.Again)
         {
             log.print(LogCategory::Optimization, "Magnum background: retranslated 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
         }
         else
         {
-            log.print(LogCategory::Translation, "Translate 0x{:08X} → {:#x}, {} instructions, {} bytes", entry, block.HostStart, block.Instructions.size(), block.HostSize);
+            log.print(LogCategory::Translation, "{} 0x{:08X} → {:#x}, {} instructions, {} bytes", stage, entry, block.HostStart, block.Instructions.size(), block.HostSize);
         }
         if (t1.Changes != 0 && log.enabled(LogCategory::Optimization))
         {
@@ -2460,8 +2500,11 @@ namespace bjit::translate
             log.print(LogCategory::Optimization, "Magnum T2 0x{:08X}: stores stashed {}, loads rebuilt {}", entry, stashed, rebuilt);
         }
         magnum::CountRewrites(t1.Changes, stashed, rebuilt);
-        DumpBlock(block, decoded, beforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
-        return block;
+        if (!assembled.Decoded.empty())
+        {
+            DumpBlock(block, assembled.Decoded, assembled.BeforeT1, reinterpret_cast<std::uintptr_t>(host), code.code_size(), options.Again);
+        }
+        return std::move(block);
     }
 
 }

@@ -112,6 +112,10 @@ The `guest::Machine` also:
 
 For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read. Each guest instruction is named by its address, with the write marks, return checks and indirect lookups its translation adds, and the blocks' indirect entries and the execution stubs are each named apart, so that a profile tells the guest's own work from bJIT's.
 
+### Translation workers
+
+Worker threads translate blocks ahead of the guest: the first time a guest thread reaches a block, the blocks its exits and direct calls go to are queued, and workers assemble them, and theirs in turn, a few blocks deep. A block is placed in executable memory only once the guest reaches it, so translated code lies in the order the guest first runs it, as without workers, and blocks never reached take no code memory. A guest thread that misses a block a worker is assembling waits for it rather than translating it twice. `SetTranslationWorkers` sets how many, two by default, before guest code runs; zero translates on the guest's threads only. In the synthetic benchmark, two workers take the first pass from 380 ms to 212 ms, with the warm passes unchanged.
+
 ### Magnum
 
 Magnum, bJIT's optimizer (`<bjit/Magnum.hpp>`), makes blocks run faster on the host without changing what the guest sees, and does nothing else. It owns when blocks are optimized and the rewrites of the translator's code. The name is a revolver's.
