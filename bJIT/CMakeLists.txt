@@ -20,7 +20,8 @@ function(bjit_configure_library target)
     target_compile_features(${target} PUBLIC cxx_std_23)
     target_include_directories(${target} PRIVATE src)
     target_compile_definitions(${target} PRIVATE BJIT_VERSION="${PROJECT_VERSION}")
-    target_link_libraries(${target} PRIVATE Zydis::Zydis asmjit::asmjit)
+    # Public for now, so that the runner can decode and emit while the library has no API.
+    target_link_libraries(${target} PUBLIC Zydis::Zydis asmjit::asmjit)
     set_target_properties(${target} PROPERTIES
         CXX_EXTENSIONS OFF
         CXX_VISIBILITY_PRESET hidden
