@@ -632,6 +632,7 @@ namespace bjit::guest
                 .Code = reinterpret_cast<const void*>(block.HostStart),
                 .Size = block.HostSize,
                 .Instructions = static_cast<std::uint32_t>(block.Instructions.size()),
+                .Bypass = block.Bypass,
             };
         }
     }
@@ -654,7 +655,10 @@ namespace bjit::guest
         {
             result.push_back(Describe(*block));
         }
-        std::ranges::sort(result, {}, &Translation::Entry);
+        std::ranges::sort(result, {}, [](const Translation& block)
+        {
+            return std::pair{ block.Entry, block.Bypass };
+        });
         return result;
     }
 

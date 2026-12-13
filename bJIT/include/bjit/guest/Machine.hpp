@@ -58,6 +58,7 @@ namespace bjit::guest
         const void* Code;           ///< The block's host code, where the dispatcher enters it.
         std::size_t Size;           ///< The size of the host code, in bytes.
         std::uint32_t Instructions; ///< How many guest instructions it holds.
+        bool Bypass = false;        ///< Original guest code reached through CallOriginal.
     };
 
     /// The guest machine: runs one guest in this process, with its executable, its memory,
@@ -343,7 +344,7 @@ namespace bjit::guest
         /// @return The translation threads enter there now, if there is one.
         BJIT_API std::optional<Translation> GetTranslationAt(Address entry) const;
 
-        /// @return Snapshot of active dispatch entries in guest address order, excluding bypass code.
+        /// @return Snapshot of active blocks in guest address order, including CallOriginal entries.
         /// @note Explicit refresh only. The machine retains the original code until destruction,
         ///       but a later dispatch may use a different translation.
         BJIT_API std::vector<Translation> GetTranslations() const;

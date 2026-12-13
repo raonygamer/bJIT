@@ -370,6 +370,10 @@ namespace bjit::tests
             }, guest::CallingConvention::Cdecl, 2);
             BJIT_CHECK(EAXOf(Run(machine)) == 22);
             BJIT_CHECK(status == guest::CallStatus::Returned);
+            BJIT_CHECK(std::ranges::any_of(machine.GetTranslations(), [](const guest::Translation& block)
+            {
+                return block.Entry == FunctionAddress && block.Bypass;
+            }));
         });
 
 #if defined(__x86_64__) || defined(_M_X64)

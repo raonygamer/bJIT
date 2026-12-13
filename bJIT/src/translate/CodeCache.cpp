@@ -48,10 +48,7 @@ namespace bjit::translate
         active.reserve(blocks.size());
         for (const auto& [key, block] : blocks)
         {
-            if (!block->Bypass)
-            {
-                active.push_back(block.get());
-            }
+            active.push_back(block.get());
         }
         return active;
     }
