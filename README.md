@@ -89,7 +89,7 @@ For an embedder or a mod that changes the guest's own behaviour, the `guest::Mac
 
 - Each hook has an ID to remove it by, and the hooks at an address can be listed.
 - Adding or removing one drops the translations it changes, so threads see it at their next entry.
-- A thread already in a hook runs it out. `waitForHooks` waits for those threads to leave, then destroys the removed hooks' functions, so that a hook's code can then be unloaded.
+- A thread already in a hook runs it out. `WaitForHooks` waits for those threads to leave, then destroys the removed hooks' functions, so that a hook's code can then be unloaded.
 - Threads mark themselves as they enter a hook with no more than a compiler barrier. The wait, which is rare, issues a process-wide barrier (membarrier on Linux, FlushProcessWriteBuffers on Windows), so host bindings and guest code pay nothing for it.
 
 ### Translation rules
