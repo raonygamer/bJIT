@@ -123,5 +123,7 @@ namespace bjit::guest
         std::map<Address, Reservation> reservations; ///< The reservations, by where they start.
         std::map<Address, Address> mirrors;          ///< Mirrors, to the starts of the ranges they mirror.
         WriteWatch writes;                           ///< The tracking of writes.
+        /// Last reservation visited for write tracking. Its map node stays valid until Release erases it.
+        Reservation* lastPart = nullptr;
     };
 }

@@ -436,6 +436,36 @@ namespace bjit::tests
             BJIT_CHECK(machine.ReleaseMemory(Base));
         });
 
+        /// Looking up a reservation again must see both views, partial pages and the lifetime of the mapping.
+        const TestCase TrackedReservation("A repeated write query follows the current reservation", []
+        {
+            guest::Machine machine;
+            constexpr guest::Address Base = 0x62000000;
+            constexpr guest::Address Mirror = 0x72000000;
+            constexpr std::uint32_t Size = 0x10000;
+            BJIT_CHECK(machine.ReserveMirroredMemoryAt(Base, Mirror, Size));
+            BJIT_CHECK(machine.CommitMemory(Base, Size));
+            BJIT_CHECK(machine.TrackWrites(Base, Size));
+            std::vector<guest::AddressRange> written;
+            guest::Store<std::uint8_t>(Mirror + Size - 1, 1);
+            BJIT_CHECK(machine.TakeWrites(Base + Size - 2, 2, written));
+            BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + Size - guest::PageSize });
+            written.clear();
+            guest::Store<std::uint8_t>(Base, 2);
+            BJIT_CHECK(machine.TakeWrites(Base, 0, written));
+            BJIT_CHECK(written.empty());
+            BJIT_CHECK(machine.TakeWrites(Mirror, 1, written));
+            BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Mirror });
+            written.clear();
+            BJIT_CHECK(machine.ReleaseMemory(Base));
+            BJIT_CHECK(machine.TrackWrites(Base, Size).error().Code == ErrorCode::NotFound);
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, Size));
+            BJIT_CHECK(machine.TakeWrites(Base, Size, written).error().Code == ErrorCode::Unsupported);
+            BJIT_CHECK(machine.TrackWrites(Base, Size));
+            BJIT_CHECK(machine.TakeWrites(Base, Size, written));
+            BJIT_CHECK(written.empty());
+        });
+
         const TestCase TrackedWritesAcross("Write tracking spans reservations and skips what is not reserved", []
         {
             guest::Machine machine;

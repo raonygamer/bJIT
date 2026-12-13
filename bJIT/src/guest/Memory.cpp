@@ -134,6 +134,10 @@ namespace bjit::guest
         {
             return Fail(ErrorCode::NotFound, std::format("no reservation starts at {:#x}", base));
         }
+        if (lastPart == &it->second)
+        {
+            lastPart = nullptr;
+        }
         released = std::move(it->second);
         reservations.erase(it);
         if (released.GetMirror())
@@ -148,6 +152,12 @@ namespace bjit::guest
     {
         const std::uint64_t start = address / PageSize * PageSize;
         const std::uint64_t end = RoundUp(std::uint64_t(address) + size, PageSize);
+        // A range wholly within one reservation's own view cannot intersect any other view.
+        // The visitor still checks writes through both mappings.
+        if (lastPart && start < end && start >= lastPart->GetBase() && end - lastPart->GetBase() <= lastPart->GetSize())
+        {
+            return visit(*lastPart, static_cast<Address>(start), static_cast<std::size_t>(end - start), static_cast<Address>(start));
+        }
         // Ranges at base addresses, then in mirrors, each map ordered by address.
         const auto parts = [&](auto& map, auto&& baseOf) -> Result<void>
         {
@@ -169,6 +179,7 @@ namespace bjit::guest
                 {
                     continue;
                 }
+                lastPart = reservation;
                 const Address at = static_cast<Address>(from - it->first + base);
                 if (auto visited = visit(*reservation, at, static_cast<std::size_t>(to - from), static_cast<Address>(from)); !visited)
                 {
