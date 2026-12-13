@@ -104,11 +104,11 @@ namespace bjit::tests
         const TestCase Hook("Code written over a patch point sees and changes the guest's registers", []
         {
             guest::Machine machine = LoadCode(Code);
-            // add eax, 10: five bytes, the patch point's size.
-            constexpr std::uint8_t Hook[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
-            machine.WatchInstruction(Watched, [&](guest::Address, void* point)
+            machine.WatchInstruction(Watched, [](guest::Address, void* point)
             {
-                Patch(point, Hook);
+                // add eax, 10 occupies the five bytes of the patch point.
+                constexpr std::uint8_t AddTen[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
+                Patch(point, AddTen);
             });
             const auto stop = Run(machine);
             BJIT_CHECK(stop && stop->Registers.EBX == 13);
