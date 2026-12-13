@@ -619,6 +619,17 @@ namespace bjit::tests
             BJIT_CHECK(guest::Machine::GetCurrentThread() == attached);
         });
 
+        const TestCase AttachedTeardown("Destroying a machine releases its caller's attachment", []
+        {
+            {
+                constexpr std::uint8_t Entry[] = { 0xC3 }; // ret
+                guest::Machine machine = LoadCode(Entry);
+                BJIT_CHECK(machine.Call(SyntheticXBE::TextAddress, {}).Status == guest::CallStatus::Returned);
+                BJIT_CHECK(guest::Machine::GetCurrentThread());
+            }
+            BJIT_CHECK(!guest::Machine::GetCurrentThread());
+        });
+
         const TestCase CallFromOtherThreads("Host threads are attached by the kernel and detached as they exit", []
         {
             constexpr std::uint8_t Entry[] = { 0xC3 }; // ret

@@ -107,6 +107,12 @@ namespace bjit::execute
                 attached.push_back(entry.first);
             }
         }
+        // The caller can be one of the attachments. Release its thread-local ID and fault
+        // stack now, while the machine that owns them still exists.
+        if (Attachment.Thread && Attachment.Table.lock() == attachmentTable)
+        {
+            Attachment.Release();
+        }
         for (const guest::ThreadID id : attached)
         {
             attachmentTable->Detach(id);
