@@ -117,7 +117,7 @@ namespace bjit::tests
         const TestCase Registers("A rule's code changes the guest's registers in place of its instructions", []
         {
             guest::Machine machine = LoadCode(Add);
-            machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
+            const auto id = machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
                 const asmjit::x86::Gp eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
                 emitter.GetAssembler().imul(eax, eax, 10);
@@ -126,6 +126,19 @@ namespace bjit::tests
             const auto stop = Run(machine);
             BJIT_CHECK(EAXOf(stop) == 50);
             BJIT_CHECK(stop && stop->Registers.EBX == 50);
+            BJIT_CHECK(machine.SetTranslationRuleEnabled(id, false));
+            const auto disabled = machine.GetTranslationRules();
+            BJIT_CHECK(disabled.size() == 1 && disabled[0].ID == id && disabled[0].Name == "test" && !disabled[0].Enabled);
+            BJIT_CHECK(EAXOf(Run(machine)) == 50);
+            machine.Retranslate(Text, 1);
+            BJIT_CHECK(EAXOf(Run(machine)) == 8);
+            BJIT_CHECK(machine.SetTranslationRuleEnabled(id, true));
+            machine.Retranslate(Text, 1);
+            BJIT_CHECK(EAXOf(Run(machine)) == 50);
+            BJIT_CHECK(machine.SetTranslationRuleEnabled(id, false));
+            BJIT_CHECK(machine.RemoveTranslationRule(id));
+            BJIT_CHECK(!machine.SetTranslationRuleEnabled(id, true));
+            BJIT_CHECK(machine.GetTranslationRules().empty());
         });
 
         const TestCase Declined("A rule that declines leaves its instructions as they are", []

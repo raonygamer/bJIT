@@ -564,11 +564,28 @@ namespace bjit::guest
     translate::RuleID Machine::AddTranslationRule(std::shared_ptr<const translate::Rule> rule)
     {
         const std::string name(rule->GetName());
-        const translate::RuleID id = state->Rules.Add(std::move(rule));
+        const translate::RuleID id = state->Rules.Add(name, std::move(rule));
         const std::vector<const translate::Block*> removed = state->Cache.Invalidate(0, 0xFFFFFFFFu);
         state->Links.Forget(removed);
         state->Diagnostics.Print(LogCategory::Invalidation, "Invalidate: dropped {}: rule {} added", removed.size(), name);
         return id;
+    }
+
+    std::vector<TranslationRule> Machine::GetTranslationRules() const
+    {
+        const translate::RuleTable::Reading reading(state->Rules);
+        std::vector<TranslationRule> rules;
+        rules.reserve(reading.GetRules().size());
+        for (const auto& entry : reading.GetRules())
+        {
+            rules.push_back({ entry.ID, entry.Name, entry.Enabled && !GetDebugger() });
+        }
+        return rules;
+    }
+
+    bool Machine::SetTranslationRuleEnabled(translate::RuleID id, bool enabled)
+    {
+        return !GetDebugger() && state->Rules.SetEnabled(id, enabled);
     }
 
     Result<void> Machine::RemoveTranslationRule(translate::RuleID id)

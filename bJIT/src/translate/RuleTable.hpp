@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <vector>
 
 namespace bjit::translate
@@ -23,6 +24,8 @@ namespace bjit::translate
         /// A rule added, with its ID.
         struct Entry
         {
+            std::string Name;                            ///< Name copied before publication.
+            bool Enabled;                                ///< Whether a translation may ask this rule to match.
             RuleID ID;                                   ///< Removes it with Remove.
             std::shared_ptr<const translate::Rule> Rule; ///< The rule.
         };
@@ -54,9 +57,16 @@ namespace bjit::translate
 
         /// Adds a rule after the others, for translations that begin from then on.
         ///
+        /// @param name Display name independent of the implementing module.
         /// @param rule The rule.
         /// @return Its ID, never zero.
-        RuleID Add(std::shared_ptr<const Rule> rule);
+        RuleID Add(std::string name, std::shared_ptr<const Rule> rule);
+
+        /// @param id Rule registration.
+        /// @param enabled Whether new translations may use the rule.
+        /// @return Whether the rule is still registered.
+        bool SetEnabled(RuleID id, bool enabled);
+
         /// Removes a rule, then waits for the translations that may still call it.
         ///
         /// @param id The rule's ID.

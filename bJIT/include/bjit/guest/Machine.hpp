@@ -51,6 +51,14 @@ namespace bjit::translate
 
 namespace bjit::guest
 {
+    /// A registered rule without a reference to the code that implements it.
+    struct TranslationRule
+    {
+        translate::RuleID ID; ///< Registration identity, stable while disabled.
+        std::string Name;     ///< Name supplied at registration.
+        bool Enabled;         ///< Whether new translations may apply the rule.
+    };
+
     /// A translation of the guest's code: the block that starts at an address.
     struct Translation
     {
@@ -304,6 +312,17 @@ namespace bjit::guest
         /// @param rule The rule.
         /// @return Its ID, to remove it with.
         BJIT_API translate::RuleID AddTranslationRule(std::shared_ptr<const translate::Rule> rule);
+
+        /// @return A snapshot of rule registrations in matching order.
+        BJIT_API std::vector<TranslationRule> GetTranslationRules() const;
+
+        /// Changes a rule for future translations without removing it or reordering other rules.
+        /// Use Retranslate to also discard previously translated code in a chosen range.
+        ///
+        /// @param id Registration to change.
+        /// @param enabled Whether to ask the rule to match guest code.
+        /// @return False for an unknown registration or an instruction debugger session.
+        BJIT_API bool SetTranslationRuleEnabled(translate::RuleID id, bool enabled);
 
         /// Removes a rule, and drops the translations made before, so that what it
         /// translated is translated again without it. Waits for the translations that may

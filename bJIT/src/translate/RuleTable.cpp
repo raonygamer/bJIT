@@ -12,14 +12,31 @@ namespace bjit::translate
         rules = table.publishedRules;
     }
 
-    RuleID RuleTable::Add(std::shared_ptr<const Rule> rule)
+    RuleID RuleTable::Add(std::string name, std::shared_ptr<const Rule> rule)
     {
         const std::scoped_lock lock(mutex);
         const auto id = static_cast<RuleID>(nextID++);
         auto rules = std::make_shared<Rules>(*publishedRules);
-        rules->push_back({ id, std::move(rule) });
+        rules->push_back({ std::move(name), true, id, std::move(rule) });
         publishedRules = std::move(rules);
         return id;
+    }
+
+    bool RuleTable::SetEnabled(RuleID id, bool enabled)
+    {
+        const std::scoped_lock lock(mutex);
+        const auto found = std::ranges::find(*publishedRules, id, &Entry::ID);
+        if (found == publishedRules->end())
+        {
+            return false;
+        }
+        if (found->Enabled != enabled)
+        {
+            auto rules = std::make_shared<Rules>(*publishedRules);
+            (*rules)[static_cast<std::size_t>(found - publishedRules->begin())].Enabled = enabled;
+            publishedRules = std::move(rules);
+        }
+        return true;
     }
 
     bool RuleTable::Remove(RuleID id)

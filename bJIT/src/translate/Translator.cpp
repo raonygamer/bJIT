@@ -355,6 +355,10 @@ namespace bjit::translate
             const translate::BlockRuleContext context(block, index, based, *this);
             for (const translate::RuleTable::Entry& entry : rules)
             {
+                if (!entry.Enabled)
+                {
+                    continue;
+                }
                 const std::uint32_t count = GetRuledCount(block, index, entry.Rule->Match(context));
                 if (count == 0)
                 {
