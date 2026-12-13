@@ -192,11 +192,12 @@ namespace bjit::guest
         ///         frame.
         BJIT_API CallResult Call(Address function, std::span<const std::uint32_t> arguments);
 
-        /// Runs what the host function stands in for, on the same frame: the host function
-        /// hooked there before it, or else the guest's own code at the address, which sees
-        /// the caller's return address, arguments and registers as they are now. Once it
-        /// returns, the registers are as it left them, ESP as before the call, and EAX and
-        /// EDX also in the result. A host function may call it any number of times.
+        /// Runs the preceding host hook or the original guest code with the current arguments
+        /// and registers. A host function may call it any number of times.
+        ///
+        /// @note The guest runs on the same stack with a temporary return address that returns
+        ///       control to the hook. On a normal return bJIT restores the caller's return
+        ///       address and ESP. The other registers retain the values left by the guest.
         ///
         /// @return How the call ended, and EAX and EDX where it returned. Stopped where the
         ///         frame has no caller, has ended, or is not one bJIT made. A call that does
