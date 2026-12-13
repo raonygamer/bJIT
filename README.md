@@ -40,7 +40,7 @@ Per-branch inline caches were measured against that table and dropped. The host'
 
 **Host functions** bound to guest addresses run from translated code too, through a stub that saves the guest's state, calls them on the host's stack and returns as the guest function would, through the same table. Guest code they call in turn stays in linked code until it returns.
 
-A binding says what its calls keep of the guest's state for it (`guest::BindingTraits`): the guest's XMM0 to XMM7, the host's MXCSR and x87 control word for host code, and EFLAGS. All three are kept by default. A function that, as the guest's calling convention allows, needs none of them, as the kernel's and Direct3D's do, says so, and its calls go through a stub that skips them: 8.4 ns a call against 11.4 ns in the benchmark. Function hooks keep all three.
+Bindings and function hooks use `guest::BindingTraits` to control what the call stub preserves. By default it saves the guest's XMM0 through XMM7 and EFLAGS and switches to the host's MXCSR and x87 control word for host code. A binding or hook can skip any of those operations when the calling convention allows it. A hook that calls the original function must keep the XMM registers if that function takes arguments in them.
 
 With BLACK, its video playback went from 5 to 17 fps to a steady 30, and its threads from most of a core to a few percent of one.
 
@@ -81,9 +81,9 @@ For an embedder or a mod that changes the guest's own behaviour, the `guest::Mac
 
 | Call | Cost over the guest's own |
 | --- | --- |
-| A bound host function | about 11 ns |
+| A bound host function | [11.4 ns with default traits, 8.4 ns with all three disabled](https://github.com/raonygamer/bJIT/commit/9c0f8b6f5de2eda58d02f8b9c0a3bfe8bfc2f309) |
 | A hook that calls the original | about 35 ns, however much the original calls in turn |
-| An instruction hook | about 85 ns |
+| An instruction hook | [12.5 ns in the instruction hook benchmark](https://github.com/raonygamer/bJIT/commit/d41bca9d888549528ed7614ab21fcc4b664e3c11) |
 
 **Managing hooks.**
 
@@ -96,8 +96,8 @@ For an embedder or a mod that changes the guest's own behaviour, the `guest::Mac
 
 A translation rule (`translate::Rule`, `<bjit/translate/Rule.hpp>`) translates a run of guest instructions its own way, where the embedder knows a faster translation than bJIT's: x87 math in SSE, for instance.
 
-- Each rule's `match` sees every instruction of a block as bJIT decodes it, with the block around it, and returns how many instructions it covers.
-- Its `translate` then emits any host code for them through AsmJit, with the guest's registers, its memory as the translation addresses it, write marks, constants and the block's exits. Where it declines, the instructions are translated as they are.
+- `Rule::Match` examines an instruction and its surrounding block and returns the number of instructions the rule covers.
+- `Rule::Translate` emits host code through AsmJit. It has access to guest registers, memory operands, write marks, constants and block exits. If it declines, bJIT translates the instructions normally.
 - Rules apply on amd64 hosts.
 - Rules are added and removed at any time with `AddTranslationRule` and `RemoveTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
@@ -144,7 +144,7 @@ A category that is off costs nothing but a check. Builds without the `BJIT_LOGGI
 
 [bKRNL](https://github.com/raonygamer/bKRNL) is the kernel built on bJIT. With bKRNL and [bRunner](https://github.com/raonygamer/bRunner), which replaces the game's Direct3D, DirectSound and XInput libraries, BLACK plays its videos, its menus and its gameplay.
 
-Without a kernel, `run()` starts the entry point with a minimal stack and control region; BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
+Without a kernel, `guest::Machine::Run()` starts the entry point with a minimal stack and control region. BLACK then stops at its first kernel call, `PsCreateSystemThreadEx`.
 
 The shared library is `libbJIT.so` on Linux and `bJIT.dll` on Windows.
 
