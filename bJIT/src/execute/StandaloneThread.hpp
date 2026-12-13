@@ -22,6 +22,14 @@ namespace bjit::execute
         ///         guest::Reservation::Commit.
         static Result<StandaloneThread> Create(guest::Address startAddress, std::uint32_t stackSize, guest::Address searchFrom);
 
+        /// @param address Guest address to inspect.
+        /// @param bytes Destination for a copy.
+        /// @return Whether the stack or control region contains the entire range.
+        bool Read(guest::Address address, std::span<std::byte> bytes) const
+        {
+            return stack.Read(address, bytes) || controlRegion.Read(address, bytes);
+        }
+
         /// @return Where the thread starts, its stack pointer and its FS base.
         const guest::ThreadStart& Start() const noexcept
         {

@@ -104,7 +104,7 @@ namespace bjit::guest
         asmjit::JitAllocator::CreateParams AllocatorParams = GetCodeAllocatorParams();
         asmjit::JitRuntime Runtime{ &AllocatorParams };   ///< Holds translated code.
         std::optional<xbe::Image> Image;                  ///< The executable, once loaded.
-        std::mutex SectionMutex;                          ///< Serializes section loads and unloads.
+        std::mutex SectionMutex;                          ///< Serializes access to image and standalone thread mappings.
         guest::Memory Memory;                             ///< The memory the kernel allocates.
         execute::BindingTable Bindings;                   ///< Host functions bound at guest addresses.
         translate::WatchTable Watches;                    ///< Watched instructions.
@@ -318,6 +318,7 @@ namespace bjit::guest
             return std::unexpected(std::move(environment.error()));
         }
         const xbe::File& image = state->Image->GetFile();
+        std::unique_lock lock(state->SectionMutex);
         state->MainThread.reset();
         auto thread = execute::StandaloneThread::Create(image.GetEntryPoint(), image.GetStackCommit(), image.GetBaseAddress() + image.GetImageSize());
         if (!thread)
@@ -325,7 +326,9 @@ namespace bjit::guest
             return std::unexpected(std::move(thread.error()));
         }
         state->MainThread.emplace(std::move(*thread));
-        if (auto started = state->Threads.Start(state->MainThread->Start(), **environment); !started)
+        const auto start = state->MainThread->Start();
+        lock.unlock();
+        if (auto started = state->Threads.Start(start, **environment); !started)
         {
             return std::unexpected(std::move(started.error()));
         }
@@ -485,6 +488,27 @@ namespace bjit::guest
         return state->Memory.ReserveMirroredAt(base, mirror, size);
     }
 
+    bool Machine::ReadMemory(guest::Address address, std::span<std::byte> bytes) const
+    {
+        if (bytes.empty() || bytes.size() > UINT32_MAX || bytes.size() > GuestSpaceEnd - address)
+        {
+            return false;
+        }
+        {
+            std::scoped_lock lock(state->SectionMutex);
+            if (state->Image && state->Image->GetReadableBytes(address) >= bytes.size())
+            {
+                std::memcpy(bytes.data(), guest::ToPointer<const void>(address), bytes.size());
+                return true;
+            }
+            if (state->MainThread && state->MainThread->Read(address, bytes))
+            {
+                return true;
+            }
+        }
+        return state->Memory.Read(address, bytes);
+    }
+
     Result<void> Machine::CommitMemory(guest::Address address, std::uint32_t size)
     {
         return state->Memory.Commit(address, size);
@@ -580,12 +604,14 @@ namespace bjit::guest
         {
             return {};
         }
+        std::unique_lock lock(state->SectionMutex);
         if (state->Image->GetReadableBytes(address) < bytes.size())
         {
             return Fail(ErrorCode::InvalidArgument, std::format("{:#x} to {:#x} is not all loaded guest code", address, address + bytes.size()));
         }
         std::memcpy(guest::ToPointer<void>(address), bytes.data(), bytes.size());
         guest::WriteMarks::Note(address, static_cast<std::uint32_t>(bytes.size()));
+        lock.unlock();
         Retranslate(address, static_cast<std::uint32_t>(bytes.size()));
         return {};
     }
@@ -612,6 +638,7 @@ namespace bjit::guest
 
     std::optional<DisassembledInstruction> Machine::Disassemble(guest::Address address) const
     {
+        std::scoped_lock lock(state->SectionMutex);
         const std::size_t readable = state->Image ? state->Image->GetReadableBytes(address) : 0;
         ZydisDecodedInstruction instruction;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];

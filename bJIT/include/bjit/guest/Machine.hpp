@@ -409,6 +409,14 @@ namespace bjit::guest
         /// @return Where it starts; see guest::Memory::ReserveMirroredAt.
         BJIT_API Result<Address> ReserveMirroredMemoryAt(Address base, Address mirror, std::uint32_t size);
 
+        /// Copies a range for inspection, keeping its mapping alive across the copy. Other
+        /// running threads may change its contents. Stop them for a consistent snapshot.
+        ///
+        /// @param address First guest byte.
+        /// @param bytes Destination, unchanged on failure.
+        /// @return True for a nonempty range in one loaded section or one committed guest allocation.
+        BJIT_API bool ReadMemory(Address address, std::span<std::byte> bytes) const;
+
         /// Commits the 4 KB pages covering a range, which must lie in one reservation.
         /// Committed pages can be read and written, and start zeroed.
         ///

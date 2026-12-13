@@ -29,6 +29,30 @@ namespace bjit::tests
             return machine.StartThread({ .EntryPoint = Entry, .StackPointer = stack, .FSBase = base }).value();
         }
 
+        const TestCase Inspection("Debugger reads only mapped guest ranges, including both views of a mirror", []
+        {
+            guest::Machine machine;
+            constexpr guest::Address Base = 0x42000000;
+            constexpr guest::Address Mirror = 0x52000000;
+            constexpr guest::Address Offset = guest::PageSize - 2;
+            constexpr std::uint32_t Value = 0xABCD0123;
+            std::uint32_t result = 0;
+            auto bytes = std::as_writable_bytes(std::span(&result, 1));
+            BJIT_CHECK(!machine.ReadMemory(0, bytes));
+            BJIT_CHECK(!machine.ReadMemory(UINT32_MAX - 1, bytes));
+            BJIT_CHECK(machine.ReserveMirroredMemoryAt(Base, Mirror, 0x10000));
+            BJIT_CHECK(!machine.ReadMemory(Base, bytes));
+            BJIT_CHECK(machine.CommitMemory(Base, guest::PageSize));
+            BJIT_CHECK(!machine.ReadMemory(Mirror + Offset, bytes));
+            BJIT_CHECK(machine.CommitMemory(Mirror + guest::PageSize, guest::PageSize));
+            guest::Store(Base + Offset, Value);
+            BJIT_CHECK(machine.ReadMemory(Mirror + Offset, bytes) && result == Value);
+            BJIT_CHECK(machine.DecommitMemory(Mirror, guest::PageSize));
+            BJIT_CHECK(!machine.ReadMemory(Base + Offset, bytes) && result == Value);
+            BJIT_CHECK(machine.ReleaseMemory(Base));
+            BJIT_CHECK(!machine.ReadMemory(Mirror + guest::PageSize, bytes));
+        });
+
         const TestCase Instructions("Debugger steps through guest calls, branches and stores", []
         {
             // clang-format off
@@ -66,6 +90,10 @@ namespace bjit::tests
                 stopped = debugger.Wait(id, stopped->Sequence, 2s);
                 BJIT_CHECK(stopped && stopped->Registers.EIP == Entry + offset && stopped->Reason == guest::DebugReason::Step);
             };
+            std::uint32_t result = 0;
+            auto bytes = std::as_writable_bytes(std::span(&result, 1));
+            BJIT_CHECK(stopped && machine.ReadMemory(stopped->Registers.ESP, bytes) && result == guest::ThreadExitAddress);
+            BJIT_CHECK(machine.ReadMemory(Entry, bytes) && result == 0x0174C031);
             step(2);
             BJIT_CHECK(stopped && (stopped->Registers.EFLAGS & 0x40) && stopped->Registers.EAX == 0);
             step(5);
@@ -78,7 +106,7 @@ namespace bjit::tests
             BJIT_CHECK(stopped && stopped->XMM[0].U32[0] == 2);
             BJIT_CHECK(guest::Load<std::uint32_t>(SyntheticXBE::DataAddress) != 2);
             step(24);
-            BJIT_CHECK(guest::Load<std::uint32_t>(SyntheticXBE::DataAddress) == 2);
+            BJIT_CHECK(machine.ReadMemory(SyntheticXBE::DataAddress, bytes) && result == 2);
             BJIT_CHECK(debugger.Resume());
             auto stop = machine.WaitForStop();
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit && stop->Registers.EAX == 2);

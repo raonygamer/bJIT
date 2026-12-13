@@ -40,6 +40,7 @@ namespace bjit::guest
         size(std::exchange(other.size, 0)),
         mirror(std::exchange(other.mirror, 0)),
         backing(std::exchange(other.backing, NoBacking)),
+        committed(std::move(other.committed)),
         tracked(std::exchange(other.tracked, false))
     {
     }
@@ -53,6 +54,7 @@ namespace bjit::guest
             size = std::exchange(other.size, 0);
             mirror = std::exchange(other.mirror, 0);
             backing = std::exchange(other.backing, NoBacking);
+            committed = std::move(other.committed);
             tracked = std::exchange(other.tracked, false);
         }
         return *this;
@@ -69,13 +71,46 @@ namespace bjit::guest
         {
             return Fail(ErrorCode::InvalidArgument, std::format("cannot commit {:#x}+{:#x} in {:#x}+{:#x}", address, bytes, base, size));
         }
-        return CommitPages(address, bytes);
+        if (committed.empty())
+        {
+            committed.resize(size / PageSize);
+        }
+        auto result = CommitPages(address, bytes);
+        if (result)
+        {
+            std::fill_n(committed.begin() + (address - base) / PageSize, bytes / PageSize, true);
+        }
+        return result;
+    }
+
+    bool Reservation::Read(Address address, std::span<std::byte> bytes) const
+    {
+        const Address view = mirror && address >= mirror && address - mirror < size ? mirror : base;
+        if (committed.empty() || bytes.empty() || address < view || address - view >= size || bytes.size() > size - (address - view))
+        {
+            return false;
+        }
+        const std::size_t offset = address - view;
+        const auto last = (offset + bytes.size() - 1) / PageSize;
+        for (std::size_t page = offset / PageSize; page <= last; ++page)
+        {
+            if (!committed[page])
+            {
+                return false;
+            }
+        }
+        std::memcpy(bytes.data(), ToPointer<const void>(address), bytes.size());
+        return true;
     }
 
     void Reservation::Decommit(Address address, std::size_t bytes)
     {
         if (IsWholePages(address - base, bytes, size))
         {
+            if (!committed.empty())
+            {
+                std::fill_n(committed.begin() + (address - base) / PageSize, bytes / PageSize, false);
+            }
             DecommitPages(address, bytes);
         }
     }

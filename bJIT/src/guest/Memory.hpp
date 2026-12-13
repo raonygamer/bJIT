@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,11 @@ namespace bjit::guest
         /// @param size Its size, rounded up to Reservation::GetGranularity.
         /// @return Where it starts, or the errors of Reservation::ReserveMirrored.
         Result<Address> ReserveMirroredAt(Address base, Address mirror, std::uint32_t size);
+
+        /// @param address First byte in a kernel allocation.
+        /// @param bytes Destination for the guest bytes.
+        /// @return Whether one reservation holds the whole range in committed pages.
+        bool Read(Address address, std::span<std::byte> bytes);
 
         /// Commits the pages covering a range, which must lie in one reservation.
         ///

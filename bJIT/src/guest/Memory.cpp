@@ -91,6 +91,13 @@ namespace bjit::guest
         return std::pair{ &reservation, PageRange{ start, static_cast<std::size_t>(end - start) } };
     }
 
+    bool Memory::Read(Address address, std::span<std::byte> bytes)
+    {
+        std::scoped_lock lock(mutex);
+        auto located = Locate(address, static_cast<std::uint32_t>(bytes.size()));
+        return located && located->first->Read(address, bytes);
+    }
+
     Result<void> Memory::Commit(Address address, std::uint32_t size)
     {
         std::scoped_lock lock(mutex);

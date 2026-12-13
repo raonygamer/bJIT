@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace bjit::guest
 {
@@ -84,6 +86,13 @@ namespace bjit::guest
         /// @param bytes How many bytes of pages.
         void Decommit(Address address, std::size_t bytes);
 
+        /// Copies only ranges wholly committed in one view, while the owner holds the mapping stable.
+        ///
+        /// @param address First byte, in either view.
+        /// @param bytes Destination, unchanged on failure.
+        /// @return Whether the complete range was readable.
+        bool Read(Address address, std::span<std::byte> bytes) const;
+
         /// @return Where the reservation's pages are also seen, or 0.
         Address GetMirror() const noexcept
         {
@@ -154,6 +163,7 @@ namespace bjit::guest
         std::size_t size = 0;              ///< See GetSize; 0 when empty.
         Address mirror = 0;                ///< See GetMirror.
         std::intptr_t backing = NoBacking; ///< A mirrored range's memory object.
+        std::vector<bool> committed;       ///< One bit per page, shared by both views. Empty until first commit.
         bool tracked = false;              ///< See IsTracked.
     };
 }
