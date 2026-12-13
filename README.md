@@ -148,6 +148,14 @@ It works in two stages, each named in the log:
 
 `magnum::GetMode` returns the selected mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
 
+### Live inspection
+
+Use `Machine::ReadMemory` to copy a guest range under the mapping lock. Reads fail for unmapped pages and ranges crossing a reservation or section boundary. Other guest threads can still write to the allocation. Stop the relevant threads to compare values across a single instruction.
+
+`Machine::GetTranslations` lists active blocks by guest entry, including the original bodies of hooked functions. Use `GetTranslationRules` to see matching order and `SetTranslationRuleEnabled` to change future translations. The rule retains its ID and position while disabled. To apply changed rule or Magnum settings to a cached block, call `Retranslate(entry, 1)`. Code already running may finish. Repeated full invalidations retain old code until machine destruction.
+
+`Machine::GetHookManager().GetHooks()` lists instruction and function hooks, including disabled registrations. `SetEnabled(id, enabled)` republishes the active chain and invalidates translations at its address. Re-enabling preserves installation order. Disabling a hook keeps its callback alive. To unload its owner, remove the hook and wait for active calls to drain as usual.
+
 ### Logging
 
 `guest::Machine::SetLog` sends what bJIT does to a sink of the embedder's, by category: translations, Magnum's rewrites, dropped translations and linked exits.

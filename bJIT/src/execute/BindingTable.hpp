@@ -82,11 +82,13 @@ namespace bjit::execute
         /// @return Whether anything was bound there.
         bool Unbind(guest::Address address);
 
-        /// Removes a hook. Its host function is kept until TakeRetired takes it.
-        ///
-        /// @param id The hook's ID.
-        /// @return The hook's address, or nothing where no such hook is bound.
-        std::optional<guest::Address> Unhook(hook::ID id);
+        /// @param result Receives installed registrations without borrowing callback storage.
+        void AppendHooks(std::vector<hook::Info>& result);
+
+        /// @param id Registration to change.
+        /// @param enabled Include or omit it from the published chain, or retire it when absent.
+        /// @return The affected guest address, or nothing for an unknown ID.
+        std::optional<guest::Address> ChangeHook(hook::ID id, std::optional<bool> enabled);
 
         /// Looks up an address without a lock.
         ///
@@ -114,6 +116,16 @@ namespace bjit::execute
         }
 
     private:
+        /// Owns a hook through removal, even while it is absent from the published chain.
+        struct Registration
+        {
+            hook::Info Info;                       ///< Identity and publication state.
+            std::unique_ptr<HostBinding> Callback; ///< Storage shared with published chains.
+        };
+
+        /// @param address Guest address whose active hooks to publish again, under the table lock.
+        void Rebuild(guest::Address address);
+
         /// @param chain The chain.
         /// @return The address index files the chain under.
         static guest::Address GetKey(const BindingChain& chain) noexcept
@@ -131,8 +143,12 @@ namespace bjit::execute
         std::mutex mutex;                                      ///< Serializes changes.
         AddressMap<BindingChain, &BindingTable::GetKey> index; ///< The chain published at each address.
         std::vector<std::unique_ptr<BindingChain>> chains;     ///< Every chain ever made.
-        /// Every binding, but those of hooks removed.
+        /// @param address Address at which a new base binding supersedes all hooks.
+        void RetireAt(guest::Address address);
+
+        /// Base bindings retained for their original callers.
         std::vector<std::unique_ptr<HostBinding>> ownedBindings;
+        std::vector<Registration> registrations; ///< Installation order independent of enable state.
         /// The bindings of hooks removed, which threads may still run.
         std::vector<std::unique_ptr<HostBinding>> retired;
     };

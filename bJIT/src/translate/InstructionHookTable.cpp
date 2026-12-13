@@ -9,39 +9,59 @@ namespace bjit::translate
     void InstructionHookTable::Add(guest::Address address, hook::ID id, hook::InstructionHook hook)
     {
         std::scoped_lock lock(mutex);
-        const hook::InstructionHook& stored = *storedHooks.emplace_back(std::make_unique<hook::InstructionHook>(std::move(hook)));
-        const InstructionHookSet* current = index.Find(address);
-        std::vector<InstructionHookSet::Entry> hooks = current ? current->Hooks : std::vector<InstructionHookSet::Entry>{};
-        hooks.push_back({ id, &stored });
-        Publish(address, std::move(hooks));
+        registrations.push_back({ { id, address, true, true }, std::make_unique<hook::InstructionHook>(std::move(hook)) });
+        Rebuild(address);
     }
 
-    std::optional<guest::Address> InstructionHookTable::Remove(hook::ID id)
+    void InstructionHookTable::Rebuild(guest::Address address)
+    {
+        std::vector<InstructionHookSet::Entry> layers;
+        for (const auto& item : registrations)
+        {
+            if (item.Info.Address == address && item.Info.Enabled)
+            {
+                layers.push_back({ item.Info.ID, item.Callback.get() });
+            }
+        }
+        Publish(address, std::move(layers));
+    }
+
+    void InstructionHookTable::AppendHooks(std::vector<hook::Info>& result)
     {
         std::scoped_lock lock(mutex);
-        for (const auto& set : sets)
+        for (const auto& item : registrations)
         {
-            // Only the set published for its address counts.
-            if (index.Find(set->Key) != set.get())
-            {
-                continue;
-            }
-            const auto entry = std::ranges::find(set->Hooks, id, &InstructionHookSet::Entry::ID);
-            if (entry == set->Hooks.end())
-            {
-                continue;
-            }
-            const hook::InstructionHook* const removed = entry->Hook;
-            std::vector<InstructionHookSet::Entry> hooks = set->Hooks;
-            hooks.erase(hooks.begin() + (entry - set->Hooks.begin()));
-            const guest::Address address = set->Key;
-            Publish(address, std::move(hooks));
-            const auto stored = std::ranges::find(storedHooks, removed, &std::unique_ptr<hook::InstructionHook>::get);
-            retired.push_back(std::move(*stored));
-            storedHooks.erase(stored);
-            return address;
+            result.push_back(item.Info);
         }
-        return std::nullopt;
+    }
+
+    std::optional<guest::Address> InstructionHookTable::ChangeHook(hook::ID id, std::optional<bool> enabled)
+    {
+        std::scoped_lock lock(mutex);
+        const auto found = std::ranges::find_if(registrations, [id](const Registration& item)
+        {
+            return item.Info.ID == id;
+        });
+        if (found == registrations.end())
+        {
+            return std::nullopt;
+        }
+        const auto address = found->Info.Address;
+        if (enabled)
+        {
+            if (*enabled == found->Info.Enabled)
+            {
+                return address;
+            }
+            found->Info.Enabled = *enabled;
+        }
+        else
+        {
+            retired.push_back(std::move(found->Callback));
+            registrations.erase(found);
+        }
+        Rebuild(address);
+        return address;
     }
 
     std::vector<std::unique_ptr<hook::InstructionHook>> InstructionHookTable::TakeRetired()

@@ -10,51 +10,92 @@ namespace bjit::execute
     {
         std::scoped_lock lock(mutex);
         const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
+        RetireAt(address);
         Publish(address, { BindingChain::Layer{ hook::ID{}, &stored } });
     }
 
     void BindingTable::Hook(guest::Address address, hook::ID id, HostBinding binding)
     {
         std::scoped_lock lock(mutex);
-        const HostBinding& stored = *ownedBindings.emplace_back(std::make_unique<HostBinding>(std::move(binding)));
-        const BindingChain* current = index.Find(address);
-        std::vector<BindingChain::Layer> layers = current ? current->Layers : std::vector<BindingChain::Layer>{};
-        layers.push_back({ id, &stored });
-        Publish(address, std::move(layers));
+        registrations.push_back({ { id, address, false, true }, std::make_unique<HostBinding>(std::move(binding)) });
+        Rebuild(address);
+    }
+
+    void BindingTable::RetireAt(guest::Address address)
+    {
+        for (auto& item : registrations)
+        {
+            if (item.Info.Address == address)
+            {
+                retired.push_back(std::move(item.Callback));
+            }
+        }
+        std::erase_if(registrations, [address](const Registration& item)
+        {
+            return item.Info.Address == address;
+        });
     }
 
     bool BindingTable::Unbind(guest::Address address)
     {
         std::scoped_lock lock(mutex);
+        RetireAt(address);
         return index.Erase(address) != nullptr;
     }
 
-    std::optional<guest::Address> BindingTable::Unhook(hook::ID id)
+    void BindingTable::Rebuild(guest::Address address)
+    {
+        std::vector<BindingChain::Layer> layers;
+        if (const auto* current = index.Find(address); current && current->Layers.front().ID == hook::ID{})
+        {
+            layers.push_back(current->Layers.front());
+        }
+        for (const auto& item : registrations)
+        {
+            if (item.Info.Address == address && item.Info.Enabled)
+            {
+                layers.push_back({ item.Info.ID, item.Callback.get() });
+            }
+        }
+        Publish(address, std::move(layers));
+    }
+
+    void BindingTable::AppendHooks(std::vector<hook::Info>& result)
     {
         std::scoped_lock lock(mutex);
-        for (const auto& chain : chains)
+        for (const auto& item : registrations)
         {
-            // Only the chain published for its address counts.
-            if (index.Find(chain->Key) != chain.get())
-            {
-                continue;
-            }
-            const auto layer = std::ranges::find(chain->Layers, id, &BindingChain::Layer::ID);
-            if (layer == chain->Layers.end())
-            {
-                continue;
-            }
-            const HostBinding* const removed = layer->Binding;
-            std::vector<BindingChain::Layer> layers = chain->Layers;
-            layers.erase(layers.begin() + (layer - chain->Layers.begin()));
-            const guest::Address address = chain->Key;
-            Publish(address, std::move(layers));
-            const auto stored = std::ranges::find(ownedBindings, removed, &std::unique_ptr<HostBinding>::get);
-            retired.push_back(std::move(*stored));
-            ownedBindings.erase(stored);
-            return address;
+            result.push_back(item.Info);
         }
-        return std::nullopt;
+    }
+
+    std::optional<guest::Address> BindingTable::ChangeHook(hook::ID id, std::optional<bool> enabled)
+    {
+        std::scoped_lock lock(mutex);
+        const auto found = std::ranges::find_if(registrations, [id](const Registration& item)
+        {
+            return item.Info.ID == id;
+        });
+        if (found == registrations.end())
+        {
+            return std::nullopt;
+        }
+        const auto address = found->Info.Address;
+        if (enabled)
+        {
+            if (*enabled == found->Info.Enabled)
+            {
+                return address;
+            }
+            found->Info.Enabled = *enabled;
+        }
+        else
+        {
+            retired.push_back(std::move(found->Callback));
+            registrations.erase(found);
+        }
+        Rebuild(address);
+        return address;
     }
 
     std::vector<std::unique_ptr<HostBinding>> BindingTable::TakeRetired()

@@ -22,6 +22,15 @@ namespace bjit::hook
     {
     };
 
+    /// Registration metadata independent of the lifetime of the callback.
+    struct Info
+    {
+        hook::ID ID;            ///< Stable registration identity.
+        guest::Address Address; ///< Guest function or instruction.
+        bool Instruction;       ///< Whether this receives an instruction context instead of a call frame.
+        bool Enabled;           ///< Whether new dispatches run the hook.
+    };
+
     /// The guest's state at a hooked instruction, before the instruction runs: its registers,
     /// which the hook may change, and where the thread goes on.
     ///
@@ -207,6 +216,17 @@ namespace bjit::hook
         ///        HookFunction.
         /// @return The hook's ID, which is that of a function hook.
         BJIT_API ID HookReturn(guest::Address address, guest::HostFunction after, guest::CallingConvention convention, std::uint32_t argumentCount);
+
+        /// @return Installed hooks in ID order, including disabled ones. Base bindings are omitted.
+        BJIT_API std::vector<Info> GetHooks() const;
+
+        /// Changes a hook for future calls, retaining its callback, ID and position in the chain.
+        /// Calls already in the old chain may finish. Only Unhook followed by WaitForHooks permits unload.
+        ///
+        /// @param id Registration to change.
+        /// @param enabled Whether to include the callback.
+        /// @return False for an unknown or removed registration.
+        BJIT_API bool SetEnabled(ID id, bool enabled);
 
         /// Removes a hook. A thread already in the hook runs it out: see WaitForHooks.
         ///

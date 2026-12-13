@@ -71,14 +71,38 @@ namespace bjit::hook
         );
     }
 
+    std::vector<Info> Manager::GetHooks() const
+    {
+        std::vector<Info> result;
+        parts.Bindings.AppendHooks(result);
+        parts.InstructionHooks.AppendHooks(result);
+        std::ranges::sort(result, {}, &Info::ID);
+        return result;
+    }
+
+    bool Manager::SetEnabled(ID id, bool enabled)
+    {
+        auto address = parts.InstructionHooks.ChangeHook(id, enabled);
+        if (!address)
+        {
+            address = parts.Bindings.ChangeHook(id, enabled);
+        }
+        if (!address)
+        {
+            return false;
+        }
+        Retranslate(parts, *address, enabled ? "hook enabled" : "hook disabled");
+        return true;
+    }
+
     Result<void> Manager::Unhook(ID id)
     {
-        if (const std::optional<guest::Address> address = parts.InstructionHooks.Remove(id))
+        if (const std::optional<guest::Address> address = parts.InstructionHooks.ChangeHook(id, std::nullopt))
         {
             Retranslate(parts, *address, "instruction hook removed");
             return {};
         }
-        if (const std::optional<guest::Address> address = parts.Bindings.Unhook(id))
+        if (const std::optional<guest::Address> address = parts.Bindings.ChangeHook(id, std::nullopt))
         {
             // The translation of the address is the guest's code again where nothing is left
             // there, or else a call that keeps only what what is left needs.

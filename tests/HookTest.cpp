@@ -184,7 +184,17 @@ namespace bjit::tests
                 context.GetRegister(guest::Register::EAX) = 10;
             });
             BJIT_CHECK(EAXOf(Run(machine)) == 12);
+            auto& manager = machine.GetHookManager();
+            BJIT_CHECK(manager.SetEnabled(id, false));
+            BJIT_CHECK(EAXOf(Run(machine)) == 3);
+            const auto installed = manager.GetHooks();
+            BJIT_CHECK(installed.size() == 1 && installed[0].ID == id && installed[0].Instruction && !installed[0].Enabled);
+            BJIT_CHECK(manager.SetEnabled(id, true));
+            BJIT_CHECK(EAXOf(Run(machine)) == 12);
+            BJIT_CHECK(manager.SetEnabled(id, false));
             BJIT_CHECK(machine.GetHookManager().Unhook(id));
+            BJIT_CHECK(!manager.SetEnabled(id, true));
+            BJIT_CHECK(manager.GetHooks().empty());
             BJIT_CHECK(machine.GetHookManager().GetInstructionHooksAt(Hooked).empty());
             BJIT_CHECK(EAXOf(Run(machine)) == 3);
             BJIT_CHECK(machine.GetHookManager().Unhook(id).error().Code == ErrorCode::NotFound);
@@ -421,6 +431,14 @@ namespace bjit::tests
             BJIT_CHECK((hooks.GetFunctionHooksAt(FunctionAddress) == std::vector{ outer, inner }));
             BJIT_CHECK(EAXOf(Run(machine)) == 24);
 
+            BJIT_CHECK(hooks.SetEnabled(inner, false));
+            BJIT_CHECK(EAXOf(Run(machine)) == 22);
+            BJIT_CHECK(hooks.SetEnabled(outer, false));
+            BJIT_CHECK(EAXOf(Run(machine)) == 11);
+            BJIT_CHECK(hooks.SetEnabled(outer, true));
+            BJIT_CHECK(hooks.SetEnabled(inner, true));
+            BJIT_CHECK((hooks.GetFunctionHooksAt(FunctionAddress) == std::vector{ outer, inner }));
+            BJIT_CHECK(EAXOf(Run(machine)) == 24);
             BJIT_CHECK(hooks.Unhook(outer));
             BJIT_CHECK(EAXOf(Run(machine)) == 12);
             BJIT_CHECK(hooks.Unhook(inner));
@@ -434,10 +452,14 @@ namespace bjit::tests
             {
                 frame.SetResult(frame.GetArgument(0) * frame.GetArgument(1));
             }, guest::CallingConvention::Cdecl, 2);
-            machine.GetHookManager().HookFunction(FunctionAddress, [](guest::CallFrame& frame)
+            const auto id = machine.GetHookManager().HookFunction(FunctionAddress, [](guest::CallFrame& frame)
             {
                 frame.SetResult(frame.CallOriginal().EAX + 1);
             }, guest::CallingConvention::Cdecl, 2);
+            BJIT_CHECK(EAXOf(Run(machine)) == 31);
+            BJIT_CHECK(machine.GetHookManager().SetEnabled(id, false));
+            BJIT_CHECK(EAXOf(Run(machine)) == 30);
+            BJIT_CHECK(machine.GetHookManager().SetEnabled(id, true));
             BJIT_CHECK(EAXOf(Run(machine)) == 31);
         });
 

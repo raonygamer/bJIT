@@ -41,11 +41,13 @@ namespace bjit::translate
         /// @param id The hook's ID.
         /// @param hook The hook, which the table keeps.
         void Add(guest::Address address, hook::ID id, hook::InstructionHook hook);
-        /// Removes a hook, keeping it among the retired until TakeRetired takes it.
-        ///
-        /// @param id The hook's ID.
-        /// @return The address of its instruction, or nothing where no such hook is set.
-        std::optional<guest::Address> Remove(hook::ID id);
+        /// @param result Receives installed registrations without borrowing callback storage.
+        void AppendHooks(std::vector<hook::Info>& result);
+
+        /// @param id Registration to change.
+        /// @param enabled Include or omit it from the published chain, or retire it when absent.
+        /// @return The affected guest address, or nothing for an unknown ID.
+        std::optional<guest::Address> ChangeHook(hook::ID id, std::optional<bool> enabled);
 
         /// @param address A guest address.
         /// @return The hooks of the instruction at @p address, or null where it has none.
@@ -74,6 +76,16 @@ namespace bjit::translate
         void Retire(std::vector<std::unique_ptr<hook::InstructionHook>> hooks);
 
     private:
+        /// Owns a hook through removal, even while it is absent from the published chain.
+        struct Registration
+        {
+            hook::Info Info;                                 ///< Identity and publication state.
+            std::unique_ptr<hook::InstructionHook> Callback; ///< Storage shared with published chains.
+        };
+
+        /// @param address Guest address whose active hooks to publish again, under the table lock.
+        void Rebuild(guest::Address address);
+
         /// @param set A set.
         /// @return Its key in the index.
         static guest::Address GetKey(const InstructionHookSet& set) noexcept
@@ -95,8 +107,7 @@ namespace bjit::translate
         AddressMap<InstructionHookSet, &InstructionHookTable::GetKey> index;
         /// Every set ever published, which are never freed.
         std::vector<std::unique_ptr<InstructionHookSet>> sets;
-        /// The hooks set.
-        std::vector<std::unique_ptr<hook::InstructionHook>> storedHooks;
+        std::vector<Registration> registrations; ///< Installation order independent of enable state.
         /// Hooks removed, which threads may still run.
         std::vector<std::unique_ptr<hook::InstructionHook>> retired;
     };
