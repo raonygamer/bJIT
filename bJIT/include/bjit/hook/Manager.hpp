@@ -46,7 +46,8 @@ namespace bjit::hook
         /// @param thread The thread's ID.
         /// @param caller Runs guest calls on the thread for Call, or null, where Call then
         ///        reports Stopped.
-        BJIT_API InstructionContext(guest::Address address, guest::Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<guest::XMMRegister, 8> xmm, guest::ThreadID thread, guest::Caller* caller) noexcept;
+        /// @param control The guest's saved x87 control word, or zero for a synthetic context without it.
+        BJIT_API InstructionContext(guest::Address address, guest::Address next, std::span<std::uint32_t, 8> registers, std::uint32_t& flags, std::span<guest::XMMRegister, 8> xmm, guest::ThreadID thread, guest::Caller* caller, std::uint16_t control = 0) noexcept;
 
         /// @return The hooked instruction's guest address.
         guest::Address GetAddress() const noexcept
@@ -64,6 +65,12 @@ namespace bjit::hook
         guest::ThreadID GetThread() const noexcept
         {
             return thread;
+        }
+
+        /// @return The guest's x87 control word on entry, before switching to host precision and rounding.
+        std::uint16_t GetFPUControl() const noexcept
+        {
+            return fpuControl;
         }
 
         /// One of the thread's general registers, which the hook may read and change.
@@ -145,6 +152,7 @@ namespace bjit::hook
         guest::Caller* caller;                    ///< Runs Call, or null.
         std::optional<guest::Address> continueAt; ///< See GetContinuation.
         bool ended = false;                       ///< See HasEnded.
+        std::uint16_t fpuControl;                 ///< See GetFPUControl.
     };
 
     /// Runs on the guest's thread whenever it reaches the hooked instruction, with the

@@ -2,14 +2,15 @@
 
 namespace bjit::hook
 {
-    InstructionContext::InstructionContext(guest::Address hookedAddress, guest::Address nextInstruction, std::span<std::uint32_t, 8> threadRegisters, std::uint32_t& threadFlags, std::span<guest::XMMRegister, 8> threadXMM, guest::ThreadID threadID, guest::Caller* threadCaller) noexcept :
+    InstructionContext::InstructionContext(guest::Address hookedAddress, guest::Address nextInstruction, std::span<std::uint32_t, 8> threadRegisters, std::uint32_t& threadFlags, std::span<guest::XMMRegister, 8> threadXMM, guest::ThreadID threadID, guest::Caller* threadCaller, std::uint16_t control) noexcept :
         address(hookedAddress),
         next(nextInstruction),
         registers(threadRegisters),
         flags(threadFlags),
         xmm(threadXMM),
         thread(threadID),
-        caller(threadCaller)
+        caller(threadCaller),
+        fpuControl(control)
     {
     }
 

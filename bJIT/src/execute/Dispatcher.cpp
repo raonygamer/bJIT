@@ -551,7 +551,7 @@ namespace bjit::execute
         {
             ReportFloatingState(address);
         }
-        hook::InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<guest::XMMRegister, 8>(reinterpret_cast<guest::XMMRegister*>(context.XMM), 8), threadID, this);
+        hook::InstructionContext state(address, context.HookNext, std::span<std::uint32_t, 8>(context.GPR), context.EFLAGS, std::span<guest::XMMRegister, 8>(reinterpret_cast<guest::XMMRegister*>(context.XMM), 8), threadID, this, context.FPUControl);
         for (const translate::InstructionHookSet::Entry& entry : hooks->Hooks)
         {
             (*entry.Hook)(state);
