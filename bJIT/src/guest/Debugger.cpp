@@ -17,8 +17,6 @@ namespace bjit::guest
     {
         /// Clock used to pace instructions independently of the guest timer.
         using Clock = std::chrono::steady_clock;
-        /// A breakpoint is scoped to an instruction and optionally a thread.
-        using Breakpoint = std::pair<Address, ThreadID>;
 
         /// Captures the register file before waiting on the debugger.
         ///
@@ -82,14 +80,14 @@ namespace bjit::guest
     /// Mutex-protected control plane. The fast probe table only decides whether to enter it.
     struct Debugger::State
     {
-        const std::atomic<bool>& Stop;      ///< Owned by the machine.
-        std::mutex Mutex;                   ///< Protects the thread registry and commands.
-        std::condition_variable Changed;    ///< Signals command, stop and thread changes.
-        std::map<ThreadID, Thread> Threads; ///< Stable addresses until the dispatcher exits.
-        std::set<Breakpoint> Breakpoints;   ///< Exact matches checked on a positive probe.
-        bool Closed = false;                ///< No stops after the controller has left.
-        bool PauseNew = false;              ///< Park threads entering after a pause-all request.
-        std::uint64_t Sequence = 0;         ///< Orders stops across threads.
+        const std::atomic<bool>& Stop;         ///< Owned by the machine.
+        std::mutex Mutex;                      ///< Protects the thread registry and commands.
+        std::condition_variable Changed;       ///< Signals command, stop and thread changes.
+        std::map<ThreadID, Thread> Threads;    ///< Stable addresses until the dispatcher exits.
+        std::set<DebugBreakpoint> Breakpoints; ///< Exact matches checked on a positive probe.
+        bool Closed = false;                   ///< No stops after the controller has left.
+        bool PauseNew = false;                 ///< Park threads entering after a pause-all request.
+        std::uint64_t Sequence = 0;            ///< Orders stops across threads.
 
         /// Publishes the checks required by a new command.
         ///
@@ -144,7 +142,7 @@ namespace bjit::guest
         /// @param breakpoint Address and optional thread.
         /// @param enabled Whether to add or remove it.
         /// @return True when the set changed.
-        bool SetBreakpoint(Breakpoint breakpoint, bool enabled)
+        bool SetBreakpoint(DebugBreakpoint breakpoint, bool enabled)
         {
             std::scoped_lock lock(Mutex);
             if (Closed || (enabled ? !Breakpoints.insert(breakpoint).second : !Breakpoints.erase(breakpoint)))
@@ -153,12 +151,12 @@ namespace bjit::guest
             }
             for (auto& [key, thread] : Threads)
             {
-                if (!breakpoint.second || key == breakpoint.second)
+                if (!breakpoint.Thread || key == breakpoint.Thread)
                 {
-                    const auto slot = execute::ProbeIndex(breakpoint.first);
-                    const bool active = enabled || thread.Status != DebugStatus::Running || std::ranges::any_of(Breakpoints, [key, slot](const Breakpoint& other)
+                    const auto slot = execute::ProbeIndex(breakpoint.Location);
+                    const bool active = enabled || thread.Status != DebugStatus::Running || std::ranges::any_of(Breakpoints, [key, slot](const DebugBreakpoint& other)
                     {
-                        return (!other.second || other.second == key) && execute::ProbeIndex(other.first) == slot;
+                        return (!other.Thread || other.Thread == key) && execute::ProbeIndex(other.Location) == slot;
                     });
                     thread.Probes[slot].store(active, std::memory_order_relaxed);
                 }
@@ -190,11 +188,17 @@ namespace bjit::guest
     {
         std::scoped_lock lock(state->Mutex);
         state->Threads.erase(id);
-        std::erase_if(state->Breakpoints, [id](const Breakpoint& point)
+        std::erase_if(state->Breakpoints, [id](const DebugBreakpoint& point)
         {
-            return point.second == id;
+            return point.Thread == id;
         });
         state->Changed.notify_all();
+    }
+
+    std::vector<DebugBreakpoint> Debugger::GetBreakpoints() const
+    {
+        std::scoped_lock lock(state->Mutex);
+        return { state->Breakpoints.begin(), state->Breakpoints.end() };
     }
 
     std::vector<DebugThread> Debugger::GetThreads() const

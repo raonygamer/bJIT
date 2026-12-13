@@ -133,11 +133,17 @@ namespace bjit::tests
             BJIT_CHECK(debugger.AddBreakpoint(Entry + 0x1000));
             BJIT_CHECK(debugger.AddBreakpoint(Entry + 7));
             BJIT_CHECK(!debugger.AddBreakpoint(Entry + 7));
+            const auto initial = debugger.GetBreakpoints();
+            BJIT_CHECK(initial.size() == 2 && initial[0].Location == Entry + 7 && initial[0].Thread == 0);
             const auto id = Start(machine);
             std::uint64_t sequence = 0;
             for (std::uint32_t iteration = 0; iteration < 3; ++iteration)
             {
                 auto stopped = debugger.Wait(0, sequence, 2s);
+                BJIT_CHECK(debugger.AddBreakpoint(Entry + 7, id));
+                const auto points = debugger.GetBreakpoints();
+                BJIT_CHECK(points.size() == 3 && points[1].Location == Entry + 7 && points[1].Thread == id);
+                BJIT_CHECK(debugger.RemoveBreakpoint(Entry + 7, id));
                 BJIT_CHECK(stopped && stopped->Reason == guest::DebugReason::Breakpoint && stopped->Registers.EIP == Entry + 7);
                 if (!stopped || stopped->Registers.EIP != Entry + 7)
                 {
@@ -152,6 +158,9 @@ namespace bjit::tests
             BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit && stop->Registers.ECX == 0);
             BJIT_CHECK(debugger.RemoveBreakpoint(Entry + 7));
             BJIT_CHECK(!debugger.RemoveBreakpoint(Entry + 7));
+            BJIT_CHECK(initial.size() == 2 && debugger.GetBreakpoints().size() == 1);
+            debugger.Close();
+            BJIT_CHECK(debugger.GetBreakpoints().empty());
         });
 
         const TestCase Binding("Debugger leaves a blocked host function alone until it returns", []

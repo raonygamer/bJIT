@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <compare>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -42,6 +43,18 @@ namespace bjit::guest
         Into, ///< One guest instruction.
         Over, ///< For a call, run to its return address in the same frame.
         Out   ///< Run through the current frame's return.
+    };
+
+    /// Breakpoint scope shared by every controller attached to this debugger.
+    struct DebugBreakpoint
+    {
+        Address Location; ///< Guest instruction address.
+        ThreadID Thread;  ///< Zero for every guest thread.
+
+        /// Orders breakpoints by address, then by thread.
+        /// @param other Scope to compare.
+        /// @return Ordering of the two keys.
+        auto operator<=>(const DebugBreakpoint& other) const = default;
     };
 
     /// One guest thread known to the debugger.
@@ -88,6 +101,8 @@ namespace bjit::guest
         ///       command can park a thread on this machine.
         BJIT_API void Close();
 
+        /// @return Owned snapshot of all breakpoints in address and thread order.
+        BJIT_API std::vector<DebugBreakpoint> GetBreakpoints() const;
         /// @return Guest threads in ID order, including pending pauses.
         BJIT_API std::vector<DebugThread> GetThreads() const;
         /// @param id Guest thread ID.
