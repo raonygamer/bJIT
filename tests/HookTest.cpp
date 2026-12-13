@@ -19,7 +19,7 @@
 #include <vector>
 
 #if defined(__x86_64__) || defined(_M_X64)
-#include <xmmintrin.h>
+#include <immintrin.h>
 #endif
 
 // Machine code is laid out one instruction per line, which the formatter would reflow.
@@ -243,6 +243,15 @@ namespace bjit::tests
             BJIT_CHECK(product > 1);
         });
 
+        /// Reads the abridged x87 tag byte even on hosts where long double uses SSE.
+        /// @return A set bit for each occupied physical register.
+        std::uint8_t GetX87Tags()
+        {
+            alignas(16) std::array<std::uint8_t, 512> area{};
+            _fxsave64(area.data());
+            return area[4];
+        }
+
         const TestCase FloatingStateKept("A hook keeps MMX's state aside to use the x87, and puts it back", []
         {
             constexpr std::uint8_t Main[] = {
@@ -259,7 +268,9 @@ namespace bjit::tests
             machine.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 10, [&](hook::InstructionContext&)
             {
                 guest::FloatingState kept;
+                BJIT_CHECK(GetX87Tags() == 0xFF);
                 guest::SaveFloatingState(kept);
+                BJIT_CHECK(GetX87Tags() == 0);
                 volatile long double values[8] = { 1.5L, 2.5L, 3.5L, 4.5L, 5.5L, 6.5L, 7.5L, 8.5L };
                 long double result = 1;
                 for (const volatile long double& value : values)
@@ -268,6 +279,7 @@ namespace bjit::tests
                 }
                 product = result;
                 guest::LoadFloatingState(kept);
+                BJIT_CHECK(GetX87Tags() == 0xFF);
             });
             BJIT_CHECK(EAXOf(Run(machine)) == 0x12345678);
             // 1.5 * 2.5 * ... * 8.5, which a full x87 would have made a NaN.
@@ -289,7 +301,9 @@ namespace bjit::tests
             volatile long double product = 0;
             machine.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 3, [&](hook::InstructionContext&)
             {
+                BJIT_CHECK(GetX87Tags() == 0xFF);
                 guest::EmptyFloatingState();
+                BJIT_CHECK(GetX87Tags() == 0);
                 volatile long double values[8] = { 1.5L, 2.5L, 3.5L, 4.5L, 5.5L, 6.5L, 7.5L, 8.5L };
                 long double result = 1;
                 for (const volatile long double& value : values)

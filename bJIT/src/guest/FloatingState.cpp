@@ -16,6 +16,16 @@ namespace bjit::guest
         constexpr std::size_t HeaderOffset = 512;
     }
 
+    /// Marks every x87 register empty without changing its contents or the control word.
+#if defined(_MSC_VER) && !defined(__clang__)
+    extern "C" void BJITEmptyMMX() noexcept;
+#else
+    static void BJITEmptyMMX() noexcept
+    {
+        _mm_empty();
+    }
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
     [[gnu::target("xsave")]]
 #endif
@@ -24,8 +34,7 @@ namespace bjit::guest
         // XSAVE writes only the header's XSTATE_BV; XRSTOR faults unless the rest is zero.
         std::memset(state.Area.data() + HeaderOffset, 0, state.Area.size() - HeaderOffset);
         _xsave64(state.Area.data(), X87Component);
-        // Every register tagged empty, as host code expects the x87.
-        _mm_empty();
+        BJITEmptyMMX();
     }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -38,6 +47,6 @@ namespace bjit::guest
 
     void EmptyFloatingState() noexcept
     {
-        _mm_empty();
+        BJITEmptyMMX();
     }
 }

@@ -57,6 +57,13 @@ endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/guest/${BJIT_PLATFORM}/Reservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
 list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # MSVC exposes the MMX intrinsics only for 32-bit targets.
+    enable_language(ASM_MASM)
+    add_library(bJITMMX OBJECT src/guest/amd64/windows/EmptyMMX.asm)
+    list(APPEND BJIT_SOURCES $<TARGET_OBJECTS:bJITMMX>)
+endif()
+
 # The static and shared libraries compile separately because their export decoration differs.
 function(bjit_configure_library target)
     target_sources(${target}
