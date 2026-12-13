@@ -626,6 +626,13 @@ namespace bjit::benchmarks
         named.push_back({ &program.BoundTarget, bound });
         named.push_back({ &program.CallBoundLean, generator.Caller(leanBound) });
         named.push_back({ &program.LeanBoundTarget, leanBound });
+        const Label nested = generator.Small(1);
+        const Label nestedStack = generator.Small(1);
+        named.push_back({ &program.Increment, plain });
+        named.push_back({ &program.CallNested, generator.Caller(nested) });
+        named.push_back({ &program.NestedTarget, nested });
+        named.push_back({ &program.CallNestedStack, generator.Caller(nestedStack) });
+        named.push_back({ &program.NestedStackTarget, nestedStack });
         named.push_back({ &program.CallHooked, generator.Caller(hooked) });
         named.push_back({ &program.HookedTarget, hooked });
         named.push_back({ &program.CallReturned, generator.Caller(returned) });

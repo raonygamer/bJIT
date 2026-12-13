@@ -35,6 +35,39 @@ namespace bjit::tests
             return machine;
         }
 
+        const TestCase BoundTail("A bound tail returns through the stack left by its guest prologue", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0xBB, 0x21, 0x00, 0x00, 0x00,       // mov ebx, 33
+                0x6A, 0x07,                         // push 7
+                0xE8, 0x03, 0x00, 0x00, 0x00,       // call prologue
+                0x01, 0xD8,                         // add eax, ebx
+                0xC3,                               // ret
+                0x53,                               // prologue: push ebx
+                0x31, 0xDB,                         // xor ebx, ebx
+                0xE8, 0x01, 0x00, 0x00, 0x00,       // call helper
+                0xF4,                               // tail replaced by the binding
+                0x43,                               // helper: inc ebx
+                0xC3,                               // ret
+            };
+            constexpr guest::Address Tail = SyntheticXBE::TextAddress + 23;
+            guest::Machine machine = LoadCode(Code);
+            machine.BindFunction(Tail, [](guest::CallFrame& frame)
+            {
+                auto& stack = frame.GetRegister(guest::Register::ESP);
+                auto& value = frame.GetRegister(guest::Register::EBX);
+                BJIT_CHECK(value == 1);
+                value = guest::Load<std::uint32_t>(stack);
+                stack += sizeof(value);
+                BJIT_CHECK(frame.GetReturnAddress() == SyntheticXBE::TextAddress + 12);
+                frame.SetResult(frame.GetArgument(0));
+            }, guest::CallingConvention::Stdcall, 1);
+            const auto stop = machine.Run();
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.EAX == 40);
+            BJIT_CHECK(stop && stop->Registers.ESP % 0x1000 == 0);
+        });
+
         const TestCase Call("A host function calls guest code and gets its result", []
         {
             std::array<std::uint8_t, SyntheticXBE::TextSize> code{};

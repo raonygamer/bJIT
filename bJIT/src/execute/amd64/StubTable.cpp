@@ -38,14 +38,8 @@ namespace bjit::execute
             return x86::ptr(Context, static_cast<std::int32_t>(offset), size);
         }
 
-        /// Both host ABIs' callee-saved general purpose registers.
-        const x86::Gp CalleeSaved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
-        /// The XMM registers enter saves, XMM6-15: Windows also preserves them, and the guest can
-        /// only touch XMM0-7.
-        constexpr std::uint32_t SavedXMMCount = 10;
-        /// The space for the saved XMM registers, plus 8 bytes because after 8 pushes the stack is
-        /// 8 bytes off alignment.
-        constexpr std::int32_t XMMSaveSize = SavedXMMCount * 16 + 8;
+        /// The end of the XMM registers available in translated code, exclusive.
+        constexpr std::uint32_t XMMCount = 16;
         /// XMM8, the first of the registers past the guest's that translated code may keep
         /// values in between instructions: Magnum's stack forwarding stashes in XMM12-15.
         constexpr std::uint32_t FirstUpperXMM = 8;
@@ -114,22 +108,25 @@ namespace bjit::execute
         Label unwind = a.new_label();
         Label sentinel = a.new_label();
 
-        // enter(ThreadContext*)
-        for (const x86::Gp& reg : CalleeSaved)
+        // enter(ThreadContext*). Align RSP after the caller's return address
+        // and the ABI's register pushes. The sentinel goes below this frame.
+        const auto savedRegisters = amd64::GetSavedRegisters();
+        const auto firstSavedXMM = amd64::GetFirstSavedXMM();
+        const auto alignment = savedRegisters.size() % 2 == 0 ? 8 : 0;
+        const auto xmmSaveSize = (XMMCount - firstSavedXMM) * 16 + alignment;
+        for (const x86::Gp& reg : savedRegisters)
         {
             a.push(reg);
         }
-        a.sub(x86::rsp, XMMSaveSize);
-        for (std::uint32_t i = 0; i < SavedXMMCount; i++)
+        a.sub(x86::rsp, xmmSaveSize);
+        for (std::uint32_t i = firstSavedXMM; i < XMMCount; i++)
         {
-            a.movups(x86::ptr(x86::rsp, std::int32_t(i * 16)), x86::xmm(6 + i));
+            a.movups(x86::ptr(x86::rsp, std::int32_t((i - firstSavedXMM) * 16)), x86::xmm(i));
         }
         a.mov(Context, amd64::GetHostArgument(0));
         a.mov(GetField(offsetof(ThreadContext, HostRSP), 8), x86::rsp);
-        // The sentinel frame, right below, and how far return frames may go.
-        a.lea(x86::rax, x86::ptr(sentinel));
-        a.push(x86::rax);
-        a.lea(x86::rax, x86::ptr(x86::rsp, -ReturnStackBudget));
+        // The call below puts the sentinel one word below HostRSP.
+        a.lea(x86::rax, x86::ptr(x86::rsp, -8 - ReturnStackBudget));
         a.mov(GetField(offsetof(ThreadContext, StackLimit), 8), x86::rax);
         a.stmxcsr(GetField(offsetof(ThreadContext, HostMXCSR), 4));
         a.fnstcw(GetField(offsetof(ThreadContext, HostFPUControl), 2));
@@ -148,7 +145,24 @@ namespace bjit::execute
         a.push(GetField(offsetof(ThreadContext, EFLAGS), 8));
         a.popfq();
         LoadRegisters(a, guestBase);
-        a.jmp(GetField(offsetof(ThreadContext, Target), 8));
+        // Pair the guest's final RET with an actual CALL so the processor
+        // predicts the return to the sentinel.
+        a.call(GetField(offsetof(ThreadContext, Target), 8));
+
+        // sentinel: a return with no host call to return to, the guest address in R14D.
+        // The nested call's return has no translated target. Test it without
+        // changing the guest's flags, which an unmatched return may still use.
+        a.bind(sentinel);
+        Label nestedReturn = a.new_label();
+        a.mov(x86::r13, x86::rcx);
+        a.lea(x86::ecx, x86::ptr(x86::r14, 0u - NestedReturnAddress));
+        a.short_().jecxz(x86::ecx, nestedReturn);
+        a.mov(x86::rcx, x86::r13);
+        a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
+        LookUp(a);
+        a.bind(nestedReturn);
+        a.mov(x86::rcx, x86::r13);
+        a.mov(GetField(offsetof(ThreadContext, EIP), 4), x86::r14d);
 
         // exit: R15 is the context, the guest's registers are live.
         a.bind(exit);
@@ -169,12 +183,12 @@ namespace bjit::execute
         a.fldcw(GetField(offsetof(ThreadContext, HostFPUControl), 2));
         // The host's state as enter left it, with RSP at HostRSP and the host's MXCSR.
         a.bind(unwind);
-        for (std::uint32_t i = 0; i < SavedXMMCount; i++)
+        for (std::uint32_t i = firstSavedXMM; i < XMMCount; i++)
         {
-            a.movups(x86::xmm(6 + i), x86::ptr(x86::rsp, std::int32_t(i * 16)));
+            a.movups(x86::xmm(i), x86::ptr(x86::rsp, std::int32_t((i - firstSavedXMM) * 16)));
         }
-        a.add(x86::rsp, XMMSaveSize);
-        for (auto it = std::rbegin(CalleeSaved); it != std::rend(CalleeSaved); ++it)
+        a.add(x86::rsp, xmmSaveSize);
+        for (auto it = std::rbegin(savedRegisters); it != std::rend(savedRegisters); ++it)
         {
             a.pop(*it);
         }
@@ -185,12 +199,6 @@ namespace bjit::execute
         a.bind(miss);
         a.mov(GetField(offsetof(ThreadContext, EIP), 4), x86::r14d);
         a.jmp(exit);
-
-        // sentinel: a return with no host call to return to, the guest address in R14D.
-        // The frame stays for the next one.
-        a.bind(sentinel);
-        a.lea(x86::rsp, x86::ptr(x86::rsp, -8));
-        LookUp(a);
 
         // hook and call: as exit, but host code runs below the return frames, 16-byte
         // aligned, and the guest's state is loaded back after it. Frames past StackLimit
@@ -227,7 +235,7 @@ namespace bjit::execute
             // Stored either way, for a guest call from the host function to enter with.
             a.stmxcsr(GetField(offsetof(ThreadContext, MXCSR), 4));
             a.fnstcw(GetField(offsetof(ThreadContext, FPUControl), 2));
-            const bool keepStashes = anywhere && !amd64::AreUpperXMMPreserved();
+            const bool keepStashes = anywhere && firstSavedXMM > FirstUpperXMM;
             if (keepStashes)
             {
                 a.sub(x86::rsp, StashSaveSize);
@@ -353,10 +361,10 @@ namespace bjit::execute
             return Part{ name, from, reinterpret_cast<std::uintptr_t>(end) - from };
         };
         return {
-            part("bjit_enter", reinterpret_cast<const void*>(enter), exit),
+            part("bjit_enter", reinterpret_cast<const void*>(enter), sentinel),
+            part("bjit_sentinel", sentinel, exit),
             part("bjit_exit", exit, miss),
-            part("bjit_indirect_miss", miss, sentinel),
-            part("bjit_sentinel", sentinel, hook),
+            part("bjit_indirect_miss", miss, hook),
             part("bjit_hook_stub", hook, calls[0]),
             part("bjit_call_stubs", calls[0], codeEnd),
         };

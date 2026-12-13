@@ -22,9 +22,6 @@
 
 namespace bjit::execute
 {
-    /// Guest calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
-    constexpr guest::Address NestedReturnAddress = 0xFFFFFFF4;
-
     /// What a dispatcher runs guest code with. Shared by all guest threads.
     struct Environment
     {
@@ -50,8 +47,7 @@ namespace bjit::execute
     /// Translated code comes back only when it reaches something not linked yet: each time
     /// it does, the dispatcher links the exit it took to the block it found and remembers
     /// that block for indirect branches, so that the next pass stays in translated code.
-    /// Nested loops link and look up as the outermost does; the guest's return from a
-    /// nested call misses, as nothing is at NestedReturnAddress.
+    /// A nested call normally returns through the sentinel directly to its dispatcher.
     ///
     /// The guest escapes a nested call when it unwinds its stack above the call's frame. That
     /// is seen when it next leaves translated code, for the dispatcher or host code: until
@@ -161,10 +157,10 @@ namespace bjit::execute
         /// Runs until the thread stops, or, nested, until the guest returns to
         /// NestedReturnAddress or unwinds its stack above @p escapeESP.
         ///
-        /// @param escapeESP The guest's ESP above the nested call's frame, or nothing for the
+        /// @param escapeESP The guest's ESP above the nested call's frame, or null for the
         ///        outermost loop.
         /// @return How the loop ended.
-        LoopEnd Loop(std::optional<guest::Address> escapeESP);
+        LoopEnd Loop(const guest::Address* escapeESP);
 
         /// Runs the hooks at EIP.
         ///
@@ -233,6 +229,6 @@ namespace bjit::execute
         std::unordered_set<guest::Address> floatingStateReported;
         /// The bound address the loop's next pass runs the guest's code at, for CallOriginal.
         std::optional<guest::Address> bypassAddress;
-        std::optional<guest::Address> innermostEscapeESP; ///< The innermost nested loop's escapeESP.
+        const guest::Address* innermostEscapeESP = nullptr; ///< Points into the active caller's frame until its loop returns.
     };
 }

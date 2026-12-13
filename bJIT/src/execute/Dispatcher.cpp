@@ -185,7 +185,7 @@ namespace bjit::execute
         stop.reset();
         {
             const ActiveDispatcher active(*this);
-            Loop(std::nullopt);
+            Loop(nullptr);
         }
         return std::move(*stop);
     }
@@ -233,14 +233,14 @@ namespace bjit::execute
         return result;
     }
 
-    Dispatcher::LoopEnd Dispatcher::Loop(std::optional<guest::Address> escapeESP)
+    Dispatcher::LoopEnd Dispatcher::Loop(const guest::Address* escapeESP)
     {
         ThreadContext& context = *runningContext;
 
         struct Nesting
         {
-            std::optional<guest::Address>& Current;
-            std::optional<guest::Address> Outer;
+            const guest::Address*& Current;
+            const guest::Address* Outer;
 
             ~Nesting()
             {
@@ -373,7 +373,6 @@ namespace bjit::execute
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         guest::CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), threadID, binding.Convention, this, chain->Key, chain, layer);
-        const guest::Address returnAddress = frame.GetReturnAddress();
         binding.Function(frame);
         if (stop)
         {
@@ -390,9 +389,9 @@ namespace bjit::execute
             Stop(guest::StopReason::ThreadExit);
             return Leave();
         }
-        // Return as the called function would: pop the return address and, for callee
-        // cleanup, the stack arguments.
-        context.EIP = returnAddress;
+        // RET takes the address from the stack the callee leaves. A binding that
+        // follows a translated prologue first unwinds that prologue's frame.
+        context.EIP = frame.GetReturnAddress();
         context.GPR[ESP] += 4 + GetCalleeCleanupBytes(binding);
         return 0;
     }
@@ -456,7 +455,7 @@ namespace bjit::execute
         // Guest functions expect the direction flag clear.
         context.EFLAGS = savedEFLAGS & ~DirectionFlag;
 
-        const LoopEnd end = Loop(escapeESP);
+        const LoopEnd end = Loop(&escapeESP);
         host.Restore(context);
         switch (end)
         {
@@ -509,7 +508,7 @@ namespace bjit::execute
         guest::Store(stackPointer, NestedReturnAddress);
         context.EIP = chain.Key;
         bypassAddress = chain.Key;
-        const LoopEnd end = Loop(stackPointer);
+        const LoopEnd end = Loop(&stackPointer);
         host.Restore(context);
         switch (end)
         {

@@ -24,8 +24,14 @@ namespace bjit::execute::amd64
         assembler.add(x86::rsp, ShadowSpace);
     }
 
-    bool AreUpperXMMPreserved() noexcept
+    std::span<const x86::Gp> GetSavedRegisters() noexcept
     {
-        return true;
+        static constexpr x86::Gp Saved[] = { x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15 };
+        return Saved;
+    }
+
+    std::uint32_t GetFirstSavedXMM() noexcept
+    {
+        return 6;
     }
 }

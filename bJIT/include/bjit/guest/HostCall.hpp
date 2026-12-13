@@ -115,7 +115,8 @@ namespace bjit::guest
     /// A guest thread's call into a host function. The thread is suspended in the call: its
     /// stack holds the return address and then the stack arguments. After the function
     /// returns, bJIT returns to the caller as the calling convention requires, unless the
-    /// function ended the thread.
+    /// function ended the thread. Leave ESP pointing at the return address, including
+    /// where a binding finishes a function whose prologue ran as guest code.
     class CallFrame
     {
     public:

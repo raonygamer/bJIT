@@ -13,12 +13,15 @@ namespace bjit::execute
 {
     struct ThreadContext;
 
+    /// Guest calls from host functions return here. bJIT reserves 0xFFFFFFF0 and up.
+    constexpr guest::Address NestedReturnAddress = 0xFFFFFFF4;
+
     /// The host code that switches between bJIT and translated code, for the host's
     /// processor: amd64/StubTable.cpp, which says which registers hold what.
     ///
     /// enter saves the host's callee-saved state, loads the guest's registers and flags from
     /// the context into the registers translated code keeps them in, with the context, the
-    /// guest's base and what translated code marks its writes with, and jumps to its Target.
+    /// guest's base and what translated code marks its writes with, and calls its Target.
     /// Translated code leaves through exit, which stores the guest's registers and flags
     /// back, restores the host state and returns from enter. Neither touches the guest's
     /// stack.
@@ -28,10 +31,11 @@ namespace bjit::execute
     /// processor predicts. Each return frame holds the host code that goes on after a call; a
     /// return lands there, with the guest address it returned to in a register, which that
     /// code checks. Below enter's frame lies the sentinel, a frame for returns with no host
-    /// call to return to, which looks that address up in the indirect branch table and stays
-    /// in place. Frames left by guest code that does not return, such as a longjmp, are
-    /// dropped whenever a stub finds them past StackLimit, and whenever the guest leaves for
-    /// the dispatcher.
+    /// call to return to. It returns directly to the dispatcher for NestedReturnAddress
+    /// and looks up any other address in the indirect branch table, staying in place.
+    /// Frames left by guest code that does not return, such as a longjmp, are dropped
+    /// whenever a stub finds them past StackLimit, and whenever the guest leaves for the
+    /// dispatcher.
     class StubTable
     {
     public:
@@ -128,7 +132,7 @@ namespace bjit::execute
             std::size_t Size;     ///< Its code's size in bytes.
         };
 
-        /// @return The stubs' code, by part: enter, exit, the indirect miss, the sentinel, the
+        /// @return The stubs' code, by part: enter, the sentinel, exit, the indirect miss, the
         ///         hook stub and the call stub.
         std::array<Part, 6> GetParts() const noexcept;
 

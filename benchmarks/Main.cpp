@@ -157,6 +157,8 @@ namespace bjit::benchmarks
                 { "call plain (baseline)", &Program::CallPlain, n(100e6), CallOne },
                 { "call host binding", &Program::CallBound, n(30e6), CallOne },
                 { "call host binding, lean", &Program::CallBoundLean, n(30e6), CallOne },
+                { "call nested", &Program::CallNested, n(5e6), CallOne },
+                { "call nested, two args", &Program::CallNestedStack, n(5e6), CallOne },
                 { "call hookFunction", &Program::CallHooked, n(30e6), CallOne },
                 { "call hookReturn", &Program::CallReturned, n(30e6), CallOne },
                 { "hookInstruction loop", &Program::InstructionLoop, n(30e6), [](std::uint32_t count)
@@ -201,7 +203,18 @@ namespace bjit::benchmarks
                 frame.SetResult(frame.GetRegister(guest::Register::EAX) + 1);
             };
             machine.BindFunction(program.BoundTarget, increment, guest::CallingConvention::Cdecl, 0);
-            machine.BindFunction(program.LeanBoundTarget, increment, guest::CallingConvention::Cdecl, 0, { .KeepXMM = false, .UseHostControl = false, .KeepFlags = false });
+            constexpr guest::BindingTraits Lean{ .KeepXMM = false, .UseHostControl = false, .KeepFlags = false };
+            machine.BindFunction(program.LeanBoundTarget, increment, guest::CallingConvention::Cdecl, 0, Lean);
+            machine.BindFunction(program.NestedTarget, [target = program.Increment](guest::CallFrame& frame)
+            {
+                frame.Call(target, {});
+            }, guest::CallingConvention::Cdecl, 0, Lean);
+            machine.BindFunction(program.NestedStackTarget, [target = program.Increment](guest::CallFrame& frame)
+            {
+                // The callee ignores these, so the difference measures passing them.
+                const std::uint32_t arguments[] = { 1, 2 };
+                frame.Call(target, arguments);
+            }, guest::CallingConvention::Cdecl, 0, Lean);
             hook::Manager& hooks = machine.GetHookManager();
             hooks.HookFunction(program.HookedTarget, increment, guest::CallingConvention::Cdecl, 0);
             hooks.HookReturn(program.ReturnedTarget, [](guest::CallFrame&)
@@ -300,7 +313,7 @@ namespace bjit::benchmarks
         /// @return Whether an integer was read; a floating-point value always is, and std::stod
         ///         throws where @p text is not a number.
         template <typename Number>
-        bool parse(std::string_view text, Number& value)
+        bool Parse(std::string_view text, Number& value)
         {
             if constexpr (std::is_floating_point_v<Number>)
             {
@@ -348,19 +361,19 @@ int main(int argc, char** argv)
         }
         if (argument == "--functions")
         {
-            parsed = bjit::benchmarks::parse(value, options.Functions);
+            parsed = bjit::benchmarks::Parse(value, options.Functions);
         }
         else if (argument == "--seed")
         {
-            parsed = bjit::benchmarks::parse(value, options.Seed);
+            parsed = bjit::benchmarks::Parse(value, options.Seed);
         }
         else if (argument == "--passes")
         {
-            parsed = bjit::benchmarks::parse(value, options.Passes);
+            parsed = bjit::benchmarks::Parse(value, options.Passes);
         }
         else if (argument == "--scale")
         {
-            parsed = bjit::benchmarks::parse(value, options.Scale);
+            parsed = bjit::benchmarks::Parse(value, options.Scale);
         }
         else if (argument == "--dump-translation")
         {
@@ -373,12 +386,12 @@ int main(int argc, char** argv)
         }
         else if (argument == "--repeats")
         {
-            parsed = bjit::benchmarks::parse(value, options.Repeats);
+            parsed = bjit::benchmarks::Parse(value, options.Repeats);
         }
         else if (argument == "--workers")
         {
             std::uint32_t workers = 0;
-            parsed = bjit::benchmarks::parse(value, workers);
+            parsed = bjit::benchmarks::Parse(value, workers);
             options.Workers = workers;
         }
         else

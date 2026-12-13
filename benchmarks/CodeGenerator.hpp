@@ -40,6 +40,11 @@ namespace bjit::benchmarks
         guest::Address BoundTarget = 0;       ///< The function to bind to the host.
         guest::Address CallBoundLean = 0;     ///< A kernel calling LeanBoundTarget.
         guest::Address LeanBoundTarget = 0;   ///< The function to bind to the host keeping none of BindingTraits.
+        guest::Address CallNested = 0;        ///< A kernel whose host binding calls back into the guest.
+        guest::Address NestedTarget = 0;      ///< The binding that calls the guest without arguments.
+        guest::Address CallNestedStack = 0;   ///< As CallNested, with two stack arguments.
+        guest::Address NestedStackTarget = 0; ///< The binding that passes the arguments.
+        guest::Address Increment = 0;         ///< The guest increment used by the plain and nested calls.
         guest::Address CallHooked = 0;        ///< A kernel calling HookedTarget.
         guest::Address HookedTarget = 0;      ///< The function to hook with hookFunction.
         guest::Address CallReturned = 0;      ///< A kernel calling ReturnedTarget.

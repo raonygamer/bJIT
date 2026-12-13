@@ -211,6 +211,23 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
+        const TestCase UnmatchedReturn("A return without a call preserves ECX and carry through the sentinel", []
+        {
+            static_assert(SyntheticXBE::TextAddress == 0x11000);
+            constexpr std::uint8_t Code[] = {
+                0xB9, 0x29, 0x00, 0x00, 0x00, // mov ecx, 41
+                0x68, 0x0C, 0x10, 0x01, 0x00, // push target
+                0xF9,                         // stc
+                0xC3,                         // ret
+                0x89, 0xC8,                   // target: mov eax, ecx
+                0x83, 0xD0, 0x00,             // adc eax, 0
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.EAX == 42);
+        });
+
         const TestCase RewrittenReturn("A Function that changes its return address returns there", []
         {
             constexpr std::uint8_t Code[] = {
