@@ -343,6 +343,11 @@ namespace bjit::guest
         /// @return The translation threads enter there now, if there is one.
         BJIT_API std::optional<Translation> GetTranslationAt(Address entry) const;
 
+        /// @return Snapshot of active dispatch entries in guest address order, excluding bypass code.
+        /// @note Explicit refresh only. The machine retains the original code until destruction,
+        ///       but a later dispatch may use a different translation.
+        BJIT_API std::vector<Translation> GetTranslations() const;
+
         /// @param address A guest address.
         /// @return The loaded guest instruction there, if it decodes.
         BJIT_API std::optional<DisassembledInstruction> Disassemble(Address address) const;

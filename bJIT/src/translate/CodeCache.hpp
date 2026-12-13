@@ -107,6 +107,10 @@ namespace bjit::translate
         /// @return The block, or null where none is cached.
         const Block* FindBypass(guest::Address entry) const;
 
+        /// @return The current dispatchable blocks, excluding bypass and retired code.
+        /// @note The cache retains the blocks until destruction even if they become inactive.
+        std::vector<const Block*> GetActive() const;
+
         /// Adds @p block unless its entry already has one, which another thread translated
         /// first. Tells @p watches of the block's patch points before any thread can find it.
         ///

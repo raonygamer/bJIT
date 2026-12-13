@@ -551,8 +551,13 @@ namespace bjit::tests
             guest::Machine machine = LoadCode(AddTwo);
             BJIT_CHECK(EAXOf(Run(machine)) == 3);
             BJIT_CHECK(machine.GetTranslationAt(SyntheticXBE::TextAddress).has_value());
+            const auto blocks = machine.GetTranslations();
+            BJIT_CHECK(std::ranges::is_sorted(blocks, {}, &guest::Translation::Entry));
+            BJIT_CHECK(std::ranges::find(blocks, SyntheticXBE::TextAddress, &guest::Translation::Entry) != blocks.end());
             constexpr std::uint8_t AddSeven[] = { 0x83, 0xC0, 0x07 };
             BJIT_CHECK(machine.WriteCode(Hooked, AddSeven));
+            const auto remaining = machine.GetTranslations();
+            BJIT_CHECK(std::ranges::find(remaining, SyntheticXBE::TextAddress, &guest::Translation::Entry) == remaining.end());
             BJIT_CHECK(!machine.GetTranslationAt(SyntheticXBE::TextAddress).has_value());
             BJIT_CHECK(EAXOf(Run(machine)) == 8);
 

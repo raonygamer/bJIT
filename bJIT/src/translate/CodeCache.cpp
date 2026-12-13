@@ -41,6 +41,21 @@ namespace bjit::translate
         return bypassIndex.Find(entry);
     }
 
+    std::vector<const Block*> CodeCache::GetActive() const
+    {
+        std::vector<const Block*> active;
+        std::shared_lock lock(mutex);
+        active.reserve(blocks.size());
+        for (const auto& [key, block] : blocks)
+        {
+            if (!block->Bypass)
+            {
+                active.push_back(block.get());
+            }
+        }
+        return active;
+    }
+
     std::pair<const Block*, bool> CodeCache::Insert(Block block, const translate::WatchTable& watches, std::uint64_t translatedAt)
     {
         std::unique_lock lock(mutex);

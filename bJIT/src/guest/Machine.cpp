@@ -621,19 +621,41 @@ namespace bjit::guest
         return state->Cache.GetGuestAddressAt(reinterpret_cast<std::uintptr_t>(host));
     }
 
+    namespace
+    {
+        /// @param block Translation kept by the cache.
+        /// @return Its public code description.
+        Translation Describe(const translate::Block& block)
+        {
+            return {
+                .Entry = block.Entry,
+                .Code = reinterpret_cast<const void*>(block.HostStart),
+                .Size = block.HostSize,
+                .Instructions = static_cast<std::uint32_t>(block.Instructions.size()),
+            };
+        }
+    }
+
     std::optional<Translation> Machine::GetTranslationAt(guest::Address entry) const
     {
-        const translate::Block* block = state->Cache.Find(entry);
-        if (!block)
+        if (const auto* block = state->Cache.Find(entry))
         {
-            return std::nullopt;
+            return Describe(*block);
         }
-        return Translation{
-            .Entry = block->Entry,
-            .Code = reinterpret_cast<const void*>(block->HostStart),
-            .Size = block->HostSize,
-            .Instructions = static_cast<std::uint32_t>(block->Instructions.size()),
-        };
+        return std::nullopt;
+    }
+
+    std::vector<Translation> Machine::GetTranslations() const
+    {
+        const auto active = state->Cache.GetActive();
+        std::vector<Translation> result;
+        result.reserve(active.size());
+        for (const auto* block : active)
+        {
+            result.push_back(Describe(*block));
+        }
+        std::ranges::sort(result, {}, &Translation::Entry);
+        return result;
     }
 
     std::optional<DisassembledInstruction> Machine::Disassemble(guest::Address address) const
