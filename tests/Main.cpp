@@ -91,8 +91,10 @@ int main(int argc, char** argv)
             continue;
         }
         const int before = bjit::tests::Failures;
+        std::print("{} ... ", test.Name);
+        std::fflush(stdout);
         test.Body();
-        std::println("{} {}", bjit::tests::Failures == before ? "pass" : "FAIL", test.Name);
+        std::println("{}", bjit::tests::Failures == before ? "pass" : "FAIL");
     }
     return bjit::tests::Failures == 0 ? 0 : 1;
 }
