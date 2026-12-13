@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-/// Magnum T1's framework, with passes made for the test: the translator runs none yet.
+/// Magnum T1 passes and the contracts of the pass runner.
 namespace bjit::tests
 {
     namespace
@@ -105,6 +105,49 @@ namespace bjit::tests
                 return changes;
             }
         };
+
+        const TestCase MaskedArgument("T1 reads the low word of a masked stack argument and leaves the flag producer intact", []
+        {
+            static constexpr std::uint8_t Load[] = { 0x8B, 0x44, 0x24, 0x0C };
+            static constexpr std::uint8_t Mask[] = { 0x25, 0xF0, 0x0F, 0, 0 };
+            std::vector block{ Decode(0x11000, Load), Decode(0x11004, Mask) };
+            const auto result = magnum::RunT1(block, magnum::GetT1Passes());
+            BJIT_CHECK(result.Changes == 1 && result.Rounds == 2);
+            BJIT_CHECK(block[0].Rewritten && block[0].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVZX);
+            BJIT_CHECK(block[0].GetNextAddress() == block[1].Address);
+            BJIT_CHECK(block[0].Operands[0].reg.value == ZYDIS_REGISTER_EAX);
+            BJIT_CHECK(block[0].Operands[1].size == 16 && block[0].Operands[1].mem.disp.value == 12);
+            BJIT_CHECK(!block[1].Rewritten && block[1].Instruction.mnemonic == ZYDIS_MNEMONIC_AND);
+        });
+
+        const TestCase PreservesFullLoads("T1 keeps observable, unaligned and unrelated loads intact", []
+        {
+            static constexpr std::uint8_t Load[] = { 0x8B, 0x44, 0x24, 4 };
+            static constexpr std::uint8_t Mask[] = { 0x25, 0xFF, 0, 0, 0 };
+            static constexpr std::uint8_t Negative[] = { 0x83, 0xE0, 0xFE };
+            static constexpr std::uint8_t Other[] = { 0x83, 0xE1, 0x7F };
+            static constexpr std::uint8_t High[] = { 0x25, 0, 0, 1, 0 };
+            static constexpr std::uint8_t Unaligned[] = { 0x8B, 0x44, 0x24, 3 };
+            static constexpr std::uint8_t Heap[] = { 0x8B, 0x41, 4 };
+            const auto unchanged = [](translate::DecodedInstruction load, translate::DecodedInstruction mask)
+            {
+                std::vector block{ load, mask };
+                BJIT_CHECK(magnum::RunT1(block, magnum::GetT1Passes()).Changes == 0);
+            };
+            const auto load = Decode(0x11000, Load);
+            auto mask = Decode(0x11004, Mask);
+            unchanged(load, Decode(0x11004, Negative));
+            unchanged(load, Decode(0x11004, Other));
+            unchanged(load, Decode(0x11004, High));
+            unchanged(Decode(0x11000, Unaligned), mask);
+            unchanged(Decode(0x11001, Heap), mask);
+            unchanged(Decode(0x11000, Load, true), mask);
+            mask.Hooked = true;
+            unchanged(load, mask);
+            mask.Hooked = false;
+            mask.Ruled = true;
+            unchanged(load, mask);
+        });
 
         const TestCase MakesInstructions("Magnum T1 makes instructions that keep the guest's addresses", []
         {

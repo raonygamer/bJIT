@@ -70,9 +70,7 @@ namespace bjit::magnum
     /// The most rounds RunT1 runs, should passes keep undoing each other's work.
     inline constexpr std::uint32_t MaxT1Rounds = 8;
 
-    /// @return The passes the translator runs as Magnum T1, in order. None yet: the guest's
-    ///         compiled code leaves little to rewrite at this level, so a pass joins only once
-    ///         it is measured to pay for itself.
+    /// @return The passes the translator runs as Magnum T1, in order.
     std::span<const GuestPass* const> GetT1Passes() noexcept;
 
     /// Runs @p passes over @p block, in order, round after round until a round changes

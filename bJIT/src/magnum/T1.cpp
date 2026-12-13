@@ -1,5 +1,6 @@
 #include "magnum/T1.hpp"
 
+#include "magnum/MaskedStackLoad.hpp"
 #include "translate/DecodedInstruction.hpp"
 
 #include <algorithm>
@@ -29,7 +30,9 @@ namespace bjit::magnum
 
     std::span<const GuestPass* const> GetT1Passes() noexcept
     {
-        return {};
+        static const MaskedStackLoad Narrow;
+        static const GuestPass* const Passes[] = { &Narrow };
+        return Passes;
     }
 
     T1Result RunT1(std::vector<translate::DecodedInstruction>& block, std::span<const GuestPass* const> passes)
