@@ -1,5 +1,7 @@
 #pragma once
 
+#include "execute/DebugPoint.hpp"
+
 #include <bjit/guest/Execution.hpp>
 
 #include <cstddef>
@@ -67,7 +69,25 @@ namespace bjit::execute
         /// Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         /// abridged tag byte has them.
         std::uint8_t FPUTags;
-        std::uint8_t Reserved; ///< Padding.
+        DebugFlow Flow;                               ///< Control flow of the instruction at a debugger stop.
+        const std::atomic<std::uint8_t>* DebugProbes; ///< Per-dispatcher checks, null in ordinary execution.
+
+        /// @return The integer registers saved by the execution stub.
+        guest::RegisterState GetRegisters() const noexcept
+        {
+            return guest::RegisterState{
+                .EAX = GPR[0],
+                .ECX = GPR[1],
+                .EDX = GPR[2],
+                .EBX = GPR[3],
+                .ESP = GPR[4],
+                .EBP = GPR[5],
+                .ESI = GPR[6],
+                .EDI = GPR[7],
+                .EIP = EIP,
+                .EFLAGS = EFLAGS,
+            };
+        }
     };
 
     static_assert(offsetof(ThreadContext, EIP) == 0x20);

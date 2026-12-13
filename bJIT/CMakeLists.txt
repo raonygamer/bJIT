@@ -15,6 +15,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
     src/guest/FloatingState.cpp
+    src/guest/Debugger.cpp
     src/guest/Machine.cpp
     src/execute/BindingTable.cpp
     src/execute/CallFrame.cpp
@@ -70,6 +71,7 @@ function(bjit_configure_library target)
         PRIVATE ${BJIT_SOURCES}
         PUBLIC FILE_SET HEADERS BASE_DIRS include FILES
             include/bjit/Error.hpp
+            include/bjit/guest/Debugger.hpp
             include/bjit/guest/Execution.hpp
             include/bjit/guest/FloatingState.hpp
             include/bjit/Export.hpp

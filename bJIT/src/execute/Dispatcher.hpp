@@ -12,6 +12,7 @@
 #include "translate/Translator.hpp"
 #include "translate/WatchTable.hpp"
 
+#include <bjit/guest/Debugger.hpp>
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/HostCall.hpp>
 
@@ -37,6 +38,7 @@ namespace bjit::execute
         hook::Activity& Hooks;                                   ///< Which threads run hooks.
         TranslationWorkers* Workers;                             ///< Translate blocks ahead of the guest, where there are any.
         std::chrono::steady_clock::time_point TimeStampEpoch;    ///< When the guest's time-stamp counter was zero, for all its threads.
+        guest::Debugger* Debug = nullptr;                        ///< Receives stops from instrumented translations.
     };
 
     /// Runs one guest thread: finds or translates the block at its EIP and enters it, and
@@ -64,6 +66,19 @@ namespace bjit::execute
             threadID(thread),
             hookMark(environment.Hooks)
         {
+            if (environment.Debug)
+            {
+                probes = environment.Debug->Attach(thread, currentBinding);
+            }
+        }
+
+        /// Retires the probe table once translated code has stopped using it.
+        ~Dispatcher()
+        {
+            if (sharedEnvironment.Debug)
+            {
+                sharedEnvironment.Debug->Detach(threadID);
+            }
         }
 
         /// Runs the thread until it stops, with the dispatcher active on the calling host
@@ -224,7 +239,9 @@ namespace bjit::execute
         std::optional<Result<guest::StopInfo>> stop; ///< How the thread ended, once it has.
         /// Set by a nested loop that the guest escaped, for the host call it escaped from.
         bool escaped = false;
-        hook::Activity::Thread hookMark; ///< See GetHooks.
+        std::atomic<guest::Address> currentBinding = 0;    ///< Host target visible during a debugged call.
+        const std::atomic<std::uint8_t>* probes = nullptr; ///< This thread's probe table in debugger mode.
+        hook::Activity::Thread hookMark;                   ///< See GetHooks.
         /// The hooks' addresses this thread logged the x87 in use at, see ReportFloatingState.
         std::unordered_set<guest::Address> floatingStateReported;
         /// The bound address the loop's next pass runs the guest's code at, for CallOriginal.

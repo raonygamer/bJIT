@@ -45,6 +45,7 @@ namespace bjit::translate
     /// How a block is translated.
     struct Options
     {
+        bool Debug = false;    ///< Preserve each guest instruction and emit a debugger probe before it.
         bool Optimize = false; ///< With Magnum's rewrites.
         /// The guest's own code at a bound address, in place of the call to what is bound.
         bool Bypass = false;

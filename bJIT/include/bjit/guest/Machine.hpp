@@ -4,6 +4,7 @@
 #include <bjit/Export.hpp>
 #include <bjit/Log.hpp>
 #include <bjit/MoveOnlyFunction.hpp>
+#include <bjit/guest/Debugger.hpp>
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/HostCall.hpp>
 #include <bjit/guest/Memory.hpp>
@@ -257,6 +258,14 @@ namespace bjit::guest
         /// @param count How many threads.
         /// @return Nothing, or Running where the machine runs guest code already.
         BJIT_API Result<void> SetTranslationWorkers(std::uint32_t count);
+
+        /// Enables original instruction boundaries for the lifetime of this machine.
+        ///
+        /// @return The machine's debugger, or Running if execution has already started.
+        BJIT_API Result<Debugger*> EnableDebugger();
+
+        /// @return The debugger if enabled, otherwise null.
+        BJIT_API Debugger* GetDebugger() const;
 
         /// The most translation workers the machine starts by default.
         static constexpr std::uint32_t DefaultTranslationWorkers = 2;

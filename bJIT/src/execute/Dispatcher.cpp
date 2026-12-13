@@ -182,6 +182,7 @@ namespace bjit::execute
     {
         runningContext = &context;
         context.Owner = this;
+        context.DebugProbes = probes;
         stop.reset();
         {
             const ActiveDispatcher active(*this);
@@ -225,6 +226,7 @@ namespace bjit::execute
     {
         runningContext = &context;
         context.Owner = this;
+        context.DebugProbes = probes;
         stop.reset();
         escaped = false;
         const ActiveDispatcher active(*this);
@@ -239,14 +241,25 @@ namespace bjit::execute
 
         struct Nesting
         {
+            std::atomic<guest::Address>* Binding;
+            guest::Address Saved;
             const guest::Address*& Current;
             const guest::Address* Outer;
 
             ~Nesting()
             {
+                if (Binding)
+                {
+                    Binding->store(Saved, std::memory_order_relaxed);
+                }
                 Current = Outer;
             }
-        } nesting{ innermostEscapeESP, std::exchange(innermostEscapeESP, escapeESP) };
+        } nesting{ probes ? &currentBinding : nullptr, probes ? currentBinding.load(std::memory_order_relaxed) : 0, innermostEscapeESP, std::exchange(innermostEscapeESP, escapeESP) };
+
+        if (probes)
+        {
+            currentBinding.store(0, std::memory_order_relaxed);
+        }
 
         for (;;)
         {
@@ -373,7 +386,15 @@ namespace bjit::execute
         const auto layer = static_cast<std::uint32_t>(chain->Layers.size() - 1);
         const HostBinding& binding = *chain->Layers[layer].Binding;
         guest::CallFrame frame(std::span<std::uint32_t, 8>(context.GPR), threadID, binding.Convention, this, chain->Key, chain, layer);
+        if (probes)
+        {
+            currentBinding.store(chain->Key, std::memory_order_relaxed);
+        }
         binding.Function(frame);
+        if (probes)
+        {
+            currentBinding.store(0, std::memory_order_relaxed);
+        }
         if (stop)
         {
             return Leave();
@@ -534,6 +555,10 @@ namespace bjit::execute
     std::uint32_t Dispatcher::RunInstructionHooks()
     {
         ThreadContext& context = *runningContext;
+        if (sharedEnvironment.Debug && !sharedEnvironment.Debug->Check(threadID, context))
+        {
+            return Leave();
+        }
         const guest::Address address = context.EIP;
         hook::Activity::Scope marked(hookMark);
         const translate::InstructionHookSet* hooks = sharedEnvironment.InstructionHooks.Find(address);
@@ -615,18 +640,7 @@ namespace bjit::execute
         guest::StopInfo info{};
         info.Reason = reason;
         info.Thread = threadID;
-        info.Registers = guest::RegisterState{
-            .EAX = context.GPR[0],
-            .ECX = context.GPR[1],
-            .EDX = context.GPR[2],
-            .EBX = context.GPR[3],
-            .ESP = context.GPR[4],
-            .EBP = context.GPR[5],
-            .ESI = context.GPR[6],
-            .EDI = context.GPR[7],
-            .EIP = context.EIP,
-            .EFLAGS = context.EFLAGS,
-        };
+        info.Registers = context.GetRegisters();
         info.Fault = context.Fault;
         info.FaultAddress = context.FaultAddress;
         if (reason == guest::StopReason::KernelCall)

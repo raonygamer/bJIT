@@ -2434,7 +2434,7 @@ namespace bjit::translate
         // leave those to them.
         const translate::RuleTable::Reading reading(ruleTable);
         std::vector<Ruling> rulings;
-        if (!reading.GetRules().empty())
+        if (!options.Debug && !reading.GetRules().empty())
         {
             rulings = ApplyRules(decoded, reading.GetRules());
         }
@@ -2488,7 +2488,7 @@ namespace bjit::translate
         Block& block = assembled.Translation;
         BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors);
         builder.SetStackMerging(options.Optimize);
-        const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, AreFlagsLiveAtEntry(decoded));
+        const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, options.Debug || AreFlagsLiveAtEntry(decoded));
         if (!check)
         {
             return Fail(ErrorCode::Unsupported, std::format("the indirect entry of {:#x} does not fit", entry));
@@ -2496,7 +2496,7 @@ namespace bjit::translate
 
         // A five-byte no-op, which a hook's jump replaces whole.
         static constexpr std::uint8_t PatchPointBytes[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
-        const auto begin = [&](guest::Address address, bool watched, std::optional<guest::Address> hookedNext)
+        const auto begin = [&](guest::Address address, bool watched, std::optional<guest::Address> hookedNext, const translate::DecodedInstruction* debugInstruction = nullptr)
         {
             errors.Current = address;
             const auto offset = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
@@ -2506,11 +2506,35 @@ namespace bjit::translate
                 // To the hook stub, with where the hooks are and where to come back; stores and
                 // LEA leave the flags alone.
                 Label resume = assembler.new_label();
+                const bool probe = debugInstruction && !debugInstruction->Hooked;
+                Label skip;
+                if (probe)
+                {
+                    // JRCXZ tests a byte without touching guest flags. R14 is scratch here.
+                    skip = assembler.new_label();
+                    assembler.mov(x86::r14, x86::rcx);
+                    assembler.mov(x86::rcx, x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, DebugProbes))));
+                    assembler.movzx(x86::ecx, x86::byte_ptr(x86::rcx, static_cast<std::int32_t>(execute::ProbeIndex(address))));
+                    assembler.short_().jecxz(x86::rcx, skip);
+                    assembler.mov(x86::rcx, x86::r14);
+                }
+                if (debugInstruction)
+                {
+                    const auto category = debugInstruction->Instruction.meta.category;
+                    const auto flow = category == ZYDIS_CATEGORY_CALL ? execute::DebugFlow::Call : category == ZYDIS_CATEGORY_RET ? execute::DebugFlow::Return
+                                                                                                                                  : execute::DebugFlow::Other;
+                    assembler.mov(x86::byte_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, Flow))), static_cast<std::uint8_t>(flow));
+                }
                 assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
                 assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), *hookedNext);
                 assembler.lea(x86::r14, x86::ptr(resume));
                 assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
                 assembler.jmp(imm(hookStub));
+                if (probe)
+                {
+                    assembler.bind(skip);
+                    assembler.mov(x86::rcx, x86::r14);
+                }
                 assembler.bind(resume);
             }
             if (watched)
@@ -2524,14 +2548,14 @@ namespace bjit::translate
         for (std::uint32_t index = 0; index < decoded.size() && !ended; index++)
         {
             const translate::DecodedInstruction& instruction = decoded[index];
-            const std::optional<guest::Address> hookedNext = instruction.Hooked ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
+            const std::optional<guest::Address> hookedNext = (options.Debug || instruction.Hooked) ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             const bool ruled = ruling != rulings.end() && ruling->Index == index;
             if (hookedNext || instruction.Watched || ruled)
             {
                 // Hooks and watches see ESP, and rules address it, in R9.
                 builder.FlushStack();
             }
-            begin(instruction.Address, instruction.Watched, hookedNext);
+            begin(instruction.Address, instruction.Watched, hookedNext, options.Debug ? &instruction : nullptr);
             if (ruled)
             {
                 // The rule's translation, or else its instructions as they are.
@@ -2547,7 +2571,7 @@ namespace bjit::translate
                 }
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
-            const bool flagsLiveAfter = instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && AreFlagsLiveAtEntry(std::span(decoded).subspan(index + 1));
+            const bool flagsLiveAfter = options.Debug || (instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && AreFlagsLiveAtEntry(std::span(decoded).subspan(index + 1)));
             ended = builder.Translate(instruction.Instruction, instruction.Operands.data(), instruction.Address, index, rewrite, marks[index], flagsLiveAfter) == Outcome::EndBlock;
         }
         if (!ended)

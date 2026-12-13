@@ -114,6 +114,16 @@ The `guest::Machine` also:
 
 For profiling, bJIT writes a perf map of the code it translates, which perf and other profilers read. Each guest instruction is named by its address, with the write marks, return checks and indirect lookups its translation adds, and the blocks' indirect entries and the execution stubs are each named apart, so that a profile tells the guest's own work from bJIT's.
 
+### Instruction debugger
+
+Call `guest::Machine::EnableDebugger()` before running the first guest code. The returned debugger belongs to the machine. Its probe checks run before each original i386 instruction, including linked loop iterations. This mode skips translation rules and Magnum rewrites. Ordinary translations contain no probes.
+
+Use `Pause()` to request stops, `GetThreads()` to see pending requests and host bindings, and `Wait(id, after, timeout)` on an independent host thread to get a new stop. An ID of zero targets all threads for pause and resume, and any thread for a wait or breakpoint. A stop sequence number orders snapshots across threads. A snapshot owns its registers. Its host resume address names translated code, while EIP names the guest instruction about to run. Shared memory can still change on other threads.
+
+`Step` follows a branch or call. `Over` runs a call to its fallthrough at the original stack depth. `Out` follows a return that unwinds the current frame. Both assume ordinary stack discipline. An intervening breakpoint takes priority. Host functions run to the next translated boundary, including any nested guest calls. `Pace` sets a per-thread instruction rate. `Resume` cancels pending steps and pacing.
+
+Keep the controlling thread independent of guest execution. No operation forcibly suspends a thread in host code or alters kernel suspension. `RequestStop` interrupts parked threads. Call `Debugger::Close()` before tearing down the controller so later cleanup calls into guest code cannot park.
+
 ### Translation workers
 
 Worker threads translate blocks ahead of the guest: the first time a guest thread reaches a block, the blocks its exits and direct calls go to are queued, and workers assemble those, one layer and no deeper: nothing of the image is scanned or translated past where the guest goes. A block is placed in executable memory only once the guest reaches it, so translated code lies in the order the guest first runs it, as without workers, and blocks never reached take no code memory. A guest thread that misses a block a worker is assembling waits for it rather than translating it twice. `SetTranslationWorkers` sets how many, two by default, before guest code runs; zero translates on the guest's threads only. In the synthetic benchmark, two workers take the first pass from 380 ms to 214 ms, with the warm passes unchanged.

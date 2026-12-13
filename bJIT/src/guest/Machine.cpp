@@ -126,6 +126,7 @@ namespace bjit::guest
         std::optional<translate::Translator> BlockTranslator; ///< Translates blocks.
         std::optional<execute::FaultHandler> Faults;          ///< Turns faults in translated code into stops.
         std::optional<execute::Environment> Environment;      ///< What guest threads run with.
+        std::unique_ptr<Debugger> Debug;                      ///< Owns instruction stops when requested before execution.
         /// How many translation workers to start; see SetTranslationWorkers.
         std::uint32_t WorkerCount = std::min(DefaultTranslationWorkers, std::max(std::thread::hardware_concurrency(), 1u) - 1);
         /// Translate ahead of the guest; stopped before what they translate with is gone.
@@ -139,6 +140,10 @@ namespace bjit::guest
         /// The guest's threads.
         execute::ThreadTable Threads{ StopRequested, [this]
         {
+            if (Debug)
+            {
+                Debug->Wake();
+            }
             Links.UnlinkAll();
         } };
 
@@ -212,6 +217,7 @@ namespace bjit::guest
             .Hooks = Activity,
             .Workers = nullptr,
             .TimeStampEpoch = std::chrono::steady_clock::now(),
+            .Debug = Debug.get(),
         });
         if (WorkerCount != 0)
         {
@@ -392,6 +398,26 @@ namespace bjit::guest
         }
         state->WorkerCount = count;
         return {};
+    }
+
+    Result<Debugger*> Machine::EnableDebugger()
+    {
+        std::scoped_lock lock(state->EnvironmentMutex);
+        if (state->Environment)
+        {
+            return Fail(ErrorCode::Running, "enable the debugger before guest code runs");
+        }
+        if (!state->Debug)
+        {
+            state->Debug.reset(new Debugger(state->StopRequested));
+        }
+        return state->Debug.get();
+    }
+
+    Debugger* Machine::GetDebugger() const
+    {
+        std::scoped_lock lock(state->EnvironmentMutex);
+        return state->Debug.get();
     }
 
     Result<void> Machine::SetExecutionCallbacks(ExecutionCallbacks callbacks)
