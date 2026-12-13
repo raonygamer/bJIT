@@ -39,14 +39,18 @@ namespace bjit::magnum::amd64
             /// After the instruction, its stored value goes to stash register Action::Stash.
             Stash,
             /// The instruction's load is built from the stash registers in Action::Lanes.
-            Rebuild
+            Rebuild,
+            /// Convert a scalar directly into the stash register its only consumer uses.
+            Convert,
+            /// Store the converted low lane from its stash register.
+            StoreConverted
         };
 
         /// The plan for one instruction.
         struct Action
         {
             Rewrite Kind = Rewrite::None; ///< What is done.
-            /// For Rewrite::Stash, the stash register, counted from FirstStash.
+            /// For a store or its conversion, the stash register, counted from FirstStash.
             std::uint8_t Stash = 0;
             /// For each lane, the stash register holding it, or FromMemory.
             std::array<std::int8_t, LaneCount> Lanes{ FromMemory, FromMemory, FromMemory, FromMemory };

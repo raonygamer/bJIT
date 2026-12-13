@@ -232,6 +232,43 @@ namespace bjit::tests
             return Lanes{ stop->Registers.EAX, stop->Registers.EBX, stop->Registers.ECX, stop->Registers.EDX };
         }
 
+        const TestCase ConvertedLanes("Scalar conversions keep the stored bits, live low lane and untouched high lanes", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x66, 0x0F, 0x76, 0xC9,             // pcmpeqd xmm1, xmm1
+                0xB8, 0xFE, 0xFF, 0xFF, 0xFF,       // mov eax, -2
+                0xF3, 0x0F, 0x2A, 0xC8,             // cvtsi2ss xmm1, eax
+                0xB8, 0x03, 0x00, 0x00, 0x00,       // mov eax, 3
+                0xF3, 0x0F, 0x11, 0x4C, 0x24, 0x10, // movss [esp+0x10], xmm1
+                0xF3, 0x0F, 0x2A, 0xC8,             // cvtsi2ss xmm1, eax
+                0xF3, 0x0F, 0x11, 0x4C, 0x24, 0x14, // movss [esp+0x14], xmm1
+                0xF3, 0x0F, 0x10, 0xC9,             // movss xmm1, xmm1
+                0x0F, 0x28, 0x44, 0x24, 0x10,       // movaps xmm0, [esp+0x10]
+                0x0F, 0x16, 0xC1,                   // movlhps xmm0, xmm1
+            };
+            const auto lanes = Run(Code, 1);
+            BJIT_CHECK(lanes && lanes->EAX == 0xC0000000 && lanes->EBX == 0x40400000);
+            BJIT_CHECK(lanes && lanes->ECX == 0x40400000 && lanes->EDX == 0xFFFFFFFF);
+        });
+
+        const TestCase ConvertedReload("A converted lane is visible through an alias when the next load replaces it", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x8D, 0x54, 0x24, 0x10,             // lea edx, [esp+0x10]
+                0xB8, 0x07, 0x00, 0x00, 0x00,       // mov eax, 7
+                0xF3, 0x0F, 0x2A, 0xC8,             // cvtsi2ss xmm1, eax
+                0xF3, 0x0F, 0x11, 0x4C, 0x24, 0x10, // movss [esp+0x10], xmm1
+                0xF3, 0x0F, 0x10, 0x0A,             // movss xmm1, [edx]
+                0x0F, 0x28, 0x44, 0x24, 0x10,       // movaps xmm0, [esp+0x10]
+                0x0F, 0x16, 0xC1,                   // movlhps xmm0, xmm1
+            };
+            const auto lanes = Run(Code, 1);
+            BJIT_CHECK(lanes && lanes->EAX == 0x40E00000 && lanes->ECX == lanes->EAX && lanes->EDX == 0);
+            constexpr guest::Address Reload = SyntheticXBE::TextAddress + sizeof(Prologue) + 19;
+            const auto watched = Run(Code, 0, Reload);
+            BJIT_CHECK(watched && watched->EAX == 0x40E00000 && watched->ECX == watched->EAX);
+        });
+
         const TestCase RebuildsLanes("Magnum builds a stack load from stashed stores and memory", []
         {
             const std::optional<Lanes> lanes = Run(MixedLanes, 1);

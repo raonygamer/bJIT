@@ -1442,6 +1442,28 @@ namespace bjit::translate
                 {
                     return Outcome::Continue;
                 }
+                if (currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Convert)
+                {
+                    const auto stash = StashRegister(currentRewrite->Stash);
+                    const auto source = GetHostGPR32(currentOperands[1].reg.value);
+                    // Only the low lane is used. An independent merge source breaks the
+                    // dependency between consecutive conversions to the same guest XMM.
+                    if (features.AVX)
+                    {
+                        assembler.vcvtsi2ss(stash, x86::xmm8, source);
+                    }
+                    else
+                    {
+                        assembler.xorps(stash, stash);
+                        assembler.cvtsi2ss(stash, source);
+                    }
+                    return Outcome::Continue;
+                }
+                if (currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::StoreConverted)
+                {
+                    StashStore();
+                    return Outcome::Continue;
+                }
                 const Outcome outcome = Reencode();
                 if (outcome == Outcome::Continue && currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Stash)
                 {
@@ -1464,13 +1486,18 @@ namespace bjit::translate
                 return x86::xmm(static_cast<std::uint32_t>(reg - ZYDIS_REGISTER_XMM0));
             }
 
-            /// Copies the value the store just wrote into its stash register. Moves between
-            /// registers leave the guest's flags alone.
+            /// Saves a store's value, or emits the store itself when the conversion
+            /// already placed the value in its stash. Neither changes flags.
             void StashStore()
             {
                 const x86::Vec stash = StashRegister(currentRewrite->Stash);
                 const ZydisDecodedOperand& source = currentOperands[1];
-                if (source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                if (currentRewrite->Kind == StackForwarding::Rewrite::StoreConverted)
+                {
+                    const auto offset = static_cast<std::int32_t>(currentOperands[0].mem.disp.value);
+                    assembler.movss(x86::dword_ptr(based ? x86::r9 : x86::r9d, offset), stash);
+                }
+                else if (source.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
                     assembler.mov(x86::r14d, static_cast<std::uint32_t>(source.imm.value.u));
                     assembler.movd(stash, x86::r14d);
@@ -1517,22 +1544,25 @@ namespace bjit::translate
                     assembler.movss(temporary, GetStackSlot(displacement + index * 4));
                     return temporary;
                 };
-                const auto first = [&](std::uint8_t index, x86::Vec target)
+                const auto pair = [&](std::uint8_t index, x86::Vec target, x86::Vec temporary)
                 {
-                    const std::int8_t stash = currentRewrite->Lanes[index];
-                    if (stash != StackForwarding::FromMemory)
+                    const auto low = lane(index, target);
+                    const auto high = lane(index + 1, temporary);
+                    if (features.AVX)
                     {
-                        assembler.movaps(target, StashRegister(stash));
+                        assembler.vunpcklps(target, low, high);
                     }
                     else
                     {
-                        assembler.movss(target, GetStackSlot(displacement + index * 4));
+                        if (low != target)
+                        {
+                            assembler.movaps(target, low);
+                        }
+                        assembler.unpcklps(target, high);
                     }
                 };
-                first(0, destination);
-                assembler.unpcklps(destination, lane(1, x86::xmm9));
-                first(2, x86::xmm10);
-                assembler.unpcklps(x86::xmm10, lane(3, x86::xmm11));
+                pair(0, destination, x86::xmm9);
+                pair(2, x86::xmm10, x86::xmm11);
                 assembler.movlhps(destination, x86::xmm10);
                 rebuiltLoads++;
                 return true;

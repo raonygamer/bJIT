@@ -11,6 +11,8 @@ namespace bjit::translate
         /// SSE3's FISTTP, which stores an x87 value truncated, whatever the control word's
         /// rounding.
         bool SSE3 = false;
+        /// Three-operand scalar conversions and interleaves, with OS support for AVX state.
+        bool AVX = false;
 
         /// @return What the processor this runs on has.
         static HostFeatures Detect() noexcept;

@@ -142,6 +142,56 @@ namespace bjit::magnum::amd64
             return source.mem.disp.value;
         }
 
+        /// Redirects a scalar conversion into its store's stash when no other instruction
+        /// observes the low lane. CVTSI2SS leaves the other lanes alone, so leaving the
+        /// guest register untouched until its low lane is overwritten preserves them.
+        ///
+        /// @param block Instructions in execution order.
+        /// @param actions The live stashes and their consumers.
+        /// @param store Index of a store whose value a later vector load uses.
+        void ForwardConversion(std::span<const translate::DecodedInstruction> block, std::span<StackForwarding::Action> actions, std::uint32_t store)
+        {
+            using Rewrite = StackForwarding::Rewrite;
+            if (store == 0 || store + 1 >= block.size() || block[store].Instruction.mnemonic != ZYDIS_MNEMONIC_MOVSS)
+            {
+                return;
+            }
+            const ZydisRegister destination = block[store].Operands[1].reg.value;
+            const auto& next = block[store + 1];
+            if (next.IsBarrier() || next.Ruled || !IsLegacy(next) || !IsGuestXMM(next.Operands[0]) || next.Operands[0].reg.value != destination)
+            {
+                return;
+            }
+            const bool reload = next.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVSS && next.Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY;
+            if (!reload && next.Instruction.mnemonic != ZYDIS_MNEMONIC_CVTSI2SS)
+            {
+                return;
+            }
+            for (std::uint32_t i = store; i != 0;)
+            {
+                const auto& candidate = block[--i];
+                if (candidate.IsBarrier() || candidate.Ruled || !IsLegacy(candidate))
+                {
+                    return;
+                }
+                if (candidate.Instruction.mnemonic == ZYDIS_MNEMONIC_CVTSI2SS)
+                {
+                    if (candidate.Operands[0].reg.value == destination && IsStoredGPR(candidate.Operands[1]))
+                    {
+                        actions[i] = { .Kind = Rewrite::Convert, .Stash = actions[store].Stash };
+                        actions[store].Kind = Rewrite::StoreConverted;
+                    }
+                    return;
+                }
+                // Integer loads may prepare the next lane between conversion and store.
+                const auto mnemonic = candidate.Instruction.mnemonic;
+                if ((mnemonic != ZYDIS_MNEMONIC_MOV && mnemonic != ZYDIS_MNEMONIC_MOVZX && mnemonic != ZYDIS_MNEMONIC_MOVSX) || !IsStoredGPR(candidate.Operands[0]))
+                {
+                    return;
+                }
+            }
+        }
+
         /// Marks every stash register as holding nothing.
         ///
         /// @param slots The stash registers' slots.
@@ -305,6 +355,10 @@ namespace bjit::magnum::amd64
             if (actions[index].Kind == Rewrite::Stash && !read[index])
             {
                 actions[index] = {};
+            }
+            else if (actions[index].Kind == Rewrite::Stash)
+            {
+                ForwardConversion(block, actions, index);
             }
         }
         return actions;

@@ -10,12 +10,13 @@
 /// and the rewrites of the translator's code, in two stages that the log names:
 ///
 /// - Magnum T1 rewrites a block's i386 into i386 that does the same faster, before it is
-///   lowered. It runs no pass yet: one joins once it is measured to pay for itself.
+///   lowered. A stack argument loaded just before an AND that masks off its upper
+///   half can be read as a word, preserving the AND and its flags.
 /// - Magnum T2 plans how the backend lowers the i386 T1 left for the host. Its rewrite
 ///   repairs store forwarding on the guest's stack. Code built for the console's CPU often
 ///   writes a vector's lanes to the stack one at a time and reads them back with one 16-byte
 ///   load, which the host cannot forward from the narrower stores and stalls on until they
-///   reach the cache. The rewrite keeps the stores, also copies each stored value into a host
+///   reach the cache. The rewrite keeps every store and holds each value in a host
 ///   register the guest does not have, and builds the load's value from those registers,
 ///   reading from memory only the lanes the block did not store.
 namespace bjit::magnum
