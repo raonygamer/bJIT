@@ -2443,7 +2443,7 @@ namespace bjit::translate
         // again by address.
         magnum::T1Result t1;
         std::vector<DecodedInstruction> beforeT1;
-        if (options.Optimize && !magnum::GetT1Passes().empty())
+        if (options.T1 && !magnum::GetT1Passes().empty())
         {
             if (activeDump.load(std::memory_order_relaxed))
             {
@@ -2472,7 +2472,7 @@ namespace bjit::translate
         }
         // Magnum T2: how the host lowers the block's i386 better.
         std::vector<StackForwarding::Action> plan;
-        if (options.Optimize)
+        if (options.T2)
         {
             plan = StackForwarding::Plan(decoded);
         }
@@ -2487,7 +2487,7 @@ namespace bjit::translate
         x86::Assembler assembler(&code);
         Block& block = assembled.Translation;
         BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors);
-        builder.SetStackMerging(options.Optimize);
+        builder.SetStackMerging(options.T2);
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, options.Debug || AreFlagsLiveAtEntry(decoded));
         if (!check)
         {

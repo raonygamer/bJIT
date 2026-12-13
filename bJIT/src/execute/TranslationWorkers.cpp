@@ -17,8 +17,10 @@ namespace bjit::execute
         options.Bypass = bypass;
         options.Ahead = ahead;
         options.Debug = environment.Debug != nullptr;
-        options.Optimize = !options.Debug && magnum::GetMode() == magnum::Mode::AtTranslation;
         const std::uint64_t generation = environment.Cache.GetGeneration();
+        const auto mode = options.Debug ? magnum::Mode::Off : magnum::GetMode();
+        options.T1 = magnum::UsesT1(mode);
+        options.T2 = magnum::UsesT2(mode);
         options.Generation = generation;
         Result<std::optional<translate::Assembled>> assembled = environment.BlockTranslator.Assemble(address, options);
         if (!assembled)

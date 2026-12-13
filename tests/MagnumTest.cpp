@@ -340,6 +340,33 @@ namespace bjit::tests
             RunStackRun(std::nullopt, 10);
         });
 
+        const TestCase Stages("Magnum stages select the next translation independently", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x68, 0x34, 0x12, 0x78, 0x56, // push 0x56781234
+                0x51,                         // push ecx
+                0x8B, 0x44, 0x24, 0x04,       // mov eax, [esp+4]
+                0x25, 0xFF, 0xFF, 0x00, 0x00, // and eax, 0xffff
+                0x59, 0x5A,                   // pop ecx; pop edx
+                0xC3,                         // ret
+            };
+            const auto saved = magnum::GetMode();
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+            for (const auto mode : { magnum::Mode::Off, magnum::Mode::T1Only, magnum::Mode::T2Only, magnum::Mode::AtTranslation })
+            {
+                magnum::SetMode(mode);
+                machine.Retranslate(SyntheticXBE::TextAddress, 1);
+                const auto before = magnum::GetStatistics();
+                const auto result = machine.Run();
+                const auto after = magnum::GetStatistics();
+                BJIT_CHECK(result && result->Registers.EAX == 0x1234 && result->Registers.EDX == 0x56781234);
+                BJIT_CHECK((after.T1Changes != before.T1Changes) == magnum::UsesT1(mode));
+                BJIT_CHECK((after.MergedStackMoves != before.MergedStackMoves) == magnum::UsesT2(mode));
+            }
+            magnum::SetMode(saved);
+        });
+
         const TestCase SplitsWatchedStackRuns("Magnum moves ESP before a watched push", []
         {
             // The watch sees ESP where the guest has it: two pushes, then two and the call, and

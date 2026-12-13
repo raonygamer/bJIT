@@ -27,8 +27,26 @@ namespace bjit::magnum
         /// Blocks are translated as they are.
         Off,
         /// Blocks are optimized with both stages as they are translated. The default.
-        AtTranslation
+        AtTranslation,
+        /// Only rewrite guest instructions.
+        T1Only,
+        /// Only optimize lowering to the host.
+        T2Only
     };
+
+    /// @param mode Choice for new translations.
+    /// @return Whether guest rewrites are enabled.
+    constexpr bool UsesT1(Mode mode) noexcept
+    {
+        return mode == Mode::T1Only || mode == Mode::AtTranslation;
+    }
+
+    /// @param mode Choice for new translations.
+    /// @return Whether host rewrites are enabled.
+    constexpr bool UsesT2(Mode mode) noexcept
+    {
+        return mode == Mode::T2Only || mode == Mode::AtTranslation;
+    }
 
     /// Chooses how translations made from now on are optimized, for the whole process.
     ///

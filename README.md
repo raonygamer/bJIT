@@ -140,9 +140,13 @@ It works in two stages, each named in the log:
 | Mode | Behaviour |
 | --- | --- |
 | `Mode::AtTranslation` | The default: optimizes blocks as they are first translated |
+| `Mode::T1Only` | Runs only guest instruction rewrites |
+| `Mode::T2Only` | Runs only host lowering optimizations |
 | `Mode::Off` | Translates blocks as they are |
 
-`magnum::SetMode` sets the mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
+`magnum::SetMode` selects the stages for new translations. Use `Machine::Retranslate` to retire existing blocks in a chosen range. Debugger mode always preserves the original instructions.
+
+`magnum::GetMode` returns the selected mode, and `magnum::GetStatistics` tells what each stage did. With `--dump-translation`, a block that T1 changed also has a `guest.asm` with the guest's own code, and the instructions T1 made are marked in `source.asm`.
 
 ### Logging
 
