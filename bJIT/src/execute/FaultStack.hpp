@@ -4,15 +4,14 @@
 
 namespace bjit::execute
 {
-    /// The stack the fault handler runs on for the thread that creates it, while it exists.
-    /// Translated code runs on the guest's stack, which may be the one that failed, so on
-    /// POSIX each thread that runs guest code needs one. Windows delivers exceptions on the
-    /// faulting stack and needs none.
+    /// Stack space for handling faults even when translated calls have filled the host
+    /// stack. POSIX uses an alternate signal stack. Windows reserves space for exception
+    /// handling on the thread's own stack.
     class FaultStack
     {
     public:
-        /// Makes the calling thread's fault stack and installs it as the thread's signal
-        /// stack. Does nothing on Windows.
+        /// Installs the calling thread's signal stack on POSIX or requests its minimum
+        /// stack guarantee on Windows. Windows retains that guarantee for the thread.
         ///
         /// @return The stack, or OutOfMemory where it cannot be allocated or installed.
         static Result<FaultStack> Create();

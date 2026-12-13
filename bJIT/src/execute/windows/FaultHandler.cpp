@@ -4,6 +4,9 @@
 #include "translate/CodeCache.hpp"
 
 #include <cstdint>
+#include <malloc.h>
+#include <memory>
+#include <utility>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -48,6 +51,50 @@ namespace bjit::execute
             }
         }
 
+        /// Restores the guard page after leaving the exhausted stack, then retries the
+        /// interrupted instruction. Without a guard, a second overflow kills the process.
+        ///
+        /// @param interrupted The translated registers with the call stack unwound.
+        /// @param address The guest instruction to report if the guard cannot be restored.
+        [[noreturn]] void ResumeAfterOverflow(CONTEXT* interrupted, guest::Address address)
+        {
+            if (!_resetstkoflw())
+            {
+                auto* context = reinterpret_cast<ThreadContext*>(interrupted->R15);
+                context->EIP = address;
+                context->Stop = guest::StopReason::Fault;
+                context->Fault = guest::FaultKind::AccessViolation;
+                context->FaultAddress = 0;
+                interrupted->Rip = reinterpret_cast<DWORD64>(ExitStub);
+            }
+            RtlRestoreContext(interrupted, nullptr);
+            std::unreachable();
+        }
+
+        /// Drops abandoned host return frames down to the sentinel. The CRT must restore
+        /// the stack guard after exception dispatch, so keep the interrupted registers
+        /// in the vacated space and enter ResumeAfterOverflow with a Windows x64 frame.
+        ///
+        /// @param registers The registers Windows resumes with.
+        /// @param address The interrupted guest instruction.
+        void DropReturnFrames(CONTEXT& registers, guest::Address address)
+        {
+            constexpr DWORD64 ReturnSlot = sizeof(DWORD64);
+            constexpr DWORD64 ShadowSpace = 4 * sizeof(DWORD64);
+            constexpr DWORD DirectionFlag = 1 << 10;
+            const auto* context = reinterpret_cast<ThreadContext*>(registers.R15);
+            const DWORD64 sentinel = context->HostRSP - ReturnSlot;
+            const DWORD64 saved = (sentinel - sizeof(CONTEXT)) & ~(alignof(CONTEXT) - 1);
+            auto* interrupted = std::construct_at(reinterpret_cast<CONTEXT*>(saved), registers);
+            interrupted->ContextFlags = CONTEXT_FULL;
+            interrupted->Rsp = sentinel;
+            registers.Rsp = saved - ShadowSpace - ReturnSlot;
+            registers.Rip = reinterpret_cast<DWORD64>(&ResumeAfterOverflow);
+            registers.Rcx = saved;
+            registers.Rdx = address;
+            registers.EFlags &= ~DirectionFlag;
+        }
+
         /// Handles an exception, as a vectored exception handler.
         ///
         /// A fault in translated code stops the guest with it and resumes at ExitStub. A stack
@@ -58,18 +105,9 @@ namespace bjit::execute
         ///         EXCEPTION_CONTINUE_SEARCH, to hand it on.
         LONG CALLBACK HandleException(EXCEPTION_POINTERS* exception)
         {
-            // Return frames left by guest code that did not return ran out of host stack:
-            // they are dropped, down to the sentinel, and the write is made again. See
-            // execute::StubTable. The stack's guard page is not set again, so a thread recovers
-            // from this once.
-            if (Cache && exception->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW && Cache->GetGuestAddressAt(static_cast<std::uintptr_t>(exception->ContextRecord->Rip)))
-            {
-                CONTEXT* registers = exception->ContextRecord;
-                registers->Rsp = reinterpret_cast<ThreadContext*>(registers->R15)->HostRSP - 8;
-                return EXCEPTION_CONTINUE_EXECUTION;
-            }
+            const DWORD code = exception->ExceptionRecord->ExceptionCode;
             guest::FaultKind kind;
-            if (!Cache || !ToFaultKind(exception->ExceptionRecord->ExceptionCode, kind))
+            if (!Cache || (code != EXCEPTION_STACK_OVERFLOW && !ToFaultKind(code, kind)))
             {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -78,6 +116,11 @@ namespace bjit::execute
             if (!address)
             {
                 return EXCEPTION_CONTINUE_SEARCH;
+            }
+            if (code == EXCEPTION_STACK_OVERFLOW)
+            {
+                DropReturnFrames(*registers, *address);
+                return EXCEPTION_CONTINUE_EXECUTION;
             }
             auto* context = reinterpret_cast<ThreadContext*>(registers->R15);
             context->EIP = *address;
