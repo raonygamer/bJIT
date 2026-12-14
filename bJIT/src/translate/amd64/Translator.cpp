@@ -1477,6 +1477,12 @@ namespace bjit::translate
             /// @return Whether the block goes on.
             Outcome Rewritten()
             {
+                if (currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Reuse)
+                {
+                    annotations.push_back({ TranslationStage::Reuse, currentAddress, currentAddress, {} });
+                    rebuiltLoads++;
+                    return Outcome::Continue;
+                }
                 if (currentRewrite && currentRewrite->Kind == StackForwarding::Rewrite::Rebuild && RebuildLoad())
                 {
                     return Outcome::Continue;
@@ -1710,6 +1716,20 @@ namespace bjit::translate
                 return found;
             }
 
+            /// @param written The single instruction's write, never a gathered range.
+            /// @return The span whose endpoints need marking after a successful store.
+            /// @note MOVAPS faults unless its 16 bytes are aligned. The page size and
+            /// guest base are multiples of 16, so the first byte covers the whole store.
+            std::int32_t GetMarkSpan(const Writes& written) const
+            {
+                static_assert(guest::WriteMarks::PageShift >= 4);
+                if (written.Operand >= 0 && written.Size == 16 && currentInstruction->mnemonic == ZYDIS_MNEMONIC_MOVAPS)
+                {
+                    return 1;
+                }
+                return written.Size;
+            }
+
             /// Before the instruction, whose writes to its registers would change it: the pages
             /// of its store's first and last bytes into marks::Page and marks::Last, or for a
             /// repeated one, where its base starts. See amd64::marks.
@@ -1722,7 +1742,7 @@ namespace bjit::translate
             {
                 if (written.Operand >= 0)
                 {
-                    return PreparePage(encoderRequest.operands[written.Operand], written.Size);
+                    return PreparePage(encoderRequest.operands[written.Operand], GetMarkSpan(written));
                 }
                 if (written.Implicit != ZYDIS_REGISTER_NONE)
                 {
@@ -1750,7 +1770,7 @@ namespace bjit::translate
                 }
                 else if (written.Any())
                 {
-                    MarkPages(written.Size);
+                    MarkPages(GetMarkSpan(written));
                 }
             }
 
@@ -1794,7 +1814,7 @@ namespace bjit::translate
             }
 
             /// From the address of a store in marks::Page, the pages of its first and last
-            /// bytes; a byte store has no last. Without BMI2, SHR changes the flags, which stay
+            /// bytes. Single-page stores need only the first. Without BMI2, SHR changes the flags, which stay
             /// on the host's stack meanwhile.
             ///
             /// @param size How many bytes it stores.

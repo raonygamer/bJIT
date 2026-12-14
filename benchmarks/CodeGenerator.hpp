@@ -32,6 +32,9 @@ namespace bjit::benchmarks
         guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
+        guest::Address AlignedStore = 0;     ///< A tracked MOVAPS store.
+        guest::Address UnalignedStore = 0;   ///< A tracked MOVUPS store at the same address.
+        guest::Address StackReload = 0;      ///< A round trip through an aligned stack slot.
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address X87 = 0;              ///< A micro kernel: fild, fmul, fistp through the stack.
 

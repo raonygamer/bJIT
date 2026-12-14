@@ -62,7 +62,7 @@ namespace bjit::magnum
         std::uint64_t T1Changes = 0;
         /// Stack stores whose value Magnum T2 also kept in a register.
         std::uint64_t StashedStores = 0;
-        /// Stack loads Magnum T2 built from those registers.
+        /// Stack loads Magnum T2 rebuilt or reused from unchanged registers.
         std::uint64_t RebuiltLoads = 0;
         /// Moves of ESP Magnum T2 merged into others: pushes, pops and direct calls in a row
         /// move it once.

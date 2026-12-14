@@ -488,6 +488,40 @@ namespace bjit::tests
             BJIT_CHECK(machine.TrackWrites(0x60010000, 0x1000).error().Code == ErrorCode::NotFound);
         });
 
+        const TestCase VectorMarks("Aligned vector stores mark one page and unaligned stores and groups can mark two", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x66, 0x0F, 0x76, 0xC0, // pcmpeqd xmm0, xmm0
+                0x39, 0xC0, // cmp eax, eax
+                0xB8, 0xF0, 0x0F, 0x00, 0x40, // mov eax, 0x40000FF0
+                0x0F, 0x29, 0x00, // movaps [eax], xmm0
+                0xBB, 0x00, 0x20, 0x00, 0x40, // mov ebx, 0x40002000
+                0x0F, 0x29, 0x03, // movaps [ebx], xmm0
+                0xBA, 0xF8, 0x4F, 0x00, 0x40, // mov edx, 0x40004FF8
+                0x0F, 0x11, 0x02, // movups [edx], xmm0
+                0xBF, 0xF0, 0x7F, 0x00, 0x40, // mov edi, 0x40007FF0
+                0x0F, 0x29, 0x07, // movaps [edi], xmm0
+                0x0F, 0x29, 0x47, 0x10, // movaps [edi+16], xmm0
+                0x0F, 0x94, 0xC0, // setz al
+                0xC3, // ret
+            };
+            guest::Machine machine = LoadCode(Code);
+            constexpr guest::Address Base = 0x40000000;
+            BJIT_CHECK(machine.ReserveMemoryAt(Base, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            const auto stop = Run(machine);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit && (stop->Registers.EAX & 255) == 1);
+            std::vector<guest::AddressRange> written;
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            const std::vector<guest::Address> expected = { Base, Base + 0x2000, Base + 0x4000, Base + 0x5000, Base + 0x7000, Base + 0x8000 };
+            BJIT_CHECK(PagesOf(written) == expected);
+            for (const auto offset : { 0xFFF, 0x2000, 0x4FFF, 0x5007, 0x7FFF, 0x800F })
+            {
+                BJIT_CHECK(guest::Load<std::uint8_t>(Base + offset) == 0xFF);
+            }
+        });
+
         const TestCase StoresMarked("Guest stores mark the pages they write, and keep the flags", []
         {
             constexpr std::uint8_t Code[] = {

@@ -592,6 +592,36 @@ namespace bjit::benchmarks
             a.pop(x86::ecx);
             a.add(x86::ebx, x86::edx);
         }) });
+        for (const bool aligned : { true, false })
+        {
+            named.push_back({ aligned ? &program.AlignedStore : &program.UnalignedStore, generator.Kernel([&]
+            {
+                a.mov(x86::edx, MicroData + HalfBytes - 16);
+                a.movd(x86::xmm1, x86::ecx);
+                if (aligned)
+                {
+                    a.movaps(x86::ptr(x86::edx), x86::xmm1);
+                }
+                else
+                {
+                    a.movups(x86::ptr(x86::edx), x86::xmm1);
+                }
+                a.inc(x86::ebx);
+            }) });
+        }
+        named.push_back({ &program.StackReload, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::esp);
+            a.and_(x86::esp, -16);
+            a.sub(x86::esp, 32);
+            a.movd(x86::xmm1, x86::ebx);
+            a.movaps(x86::ptr(x86::esp, 16), x86::xmm1);
+            a.mov(x86::edi, x86::eax);
+            a.movaps(x86::xmm1, x86::ptr(x86::esp, 16));
+            a.movd(x86::ebx, x86::xmm1);
+            a.inc(x86::ebx);
+            a.mov(x86::esp, x86::edx);
+        }) });
         named.push_back({ &program.SSE, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

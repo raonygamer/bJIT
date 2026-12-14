@@ -142,6 +142,38 @@ namespace bjit::magnum::amd64
             return source.mem.disp.value;
         }
 
+        /// @param prefix The instructions before the load in this block.
+        /// @param load A vector load from the stack.
+        /// @return Whether the destination still holds the aligned store to this exact slot.
+        /// @note As with stashes, the stack is private to the thread. Only ordinary
+        /// integer moves that leave ESP, memory and every XMM untouched may intervene.
+        bool CanReuse(std::span<const translate::DecodedInstruction> prefix, const translate::DecodedInstruction& load)
+        {
+            if (load.Instruction.mnemonic != ZYDIS_MNEMONIC_MOVAPS)
+            {
+                return false;
+            }
+            for (auto i = prefix.size(); i != 0;)
+            {
+                const auto& prior = prefix[--i];
+                if (prior.IsBarrier() || prior.Ruled || !IsLegacy(prior))
+                {
+                    return false;
+                }
+                const auto& destination = prior.Operands[0];
+                const auto& source = prior.Operands[1];
+                if (prior.Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)
+                {
+                    return IsStackOperand(destination) && IsGuestXMM(source) && source.reg.value == load.Operands[0].reg.value && destination.mem.segment == load.Operands[1].mem.segment && destination.mem.disp.value == load.Operands[1].mem.disp.value;
+                }
+                if (prior.Instruction.mnemonic != ZYDIS_MNEMONIC_MOV || !IsStoredGPR(destination))
+                {
+                    return false;
+                }
+            }
+            return false;
+        }
+
         /// Redirects a scalar conversion into its store's stash when no other instruction
         /// observes the low lane. CVTSI2SS leaves the other lanes alone, so leaving the
         /// guest register untouched until its low lane is overwritten preserves them.
@@ -309,7 +341,11 @@ namespace bjit::magnum::amd64
             }
             if (const std::optional<std::int64_t> displacement = RebuildableLoad(decoded))
             {
-                if (const std::optional<Action> action = Rebuild(slots, *displacement))
+                if (CanReuse(block.first(index), decoded))
+                {
+                    actions[index].Kind = Rewrite::Reuse;
+                }
+                else if (const std::optional<Action> action = Rebuild(slots, *displacement))
                 {
                     actions[index] = *action;
                 }

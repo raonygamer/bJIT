@@ -40,6 +40,8 @@ namespace bjit::magnum::amd64
             Stash,
             /// The instruction's load is built from the stash registers in Action::Lanes.
             Rebuild,
+            /// The aligned stack load would put the same bits back in the same XMM.
+            Reuse,
             /// Convert a scalar directly into the stash register its only consumer uses.
             Convert,
             /// Store the converted low lane from its stash register.

@@ -14,8 +14,8 @@ namespace bjit::translate::amd64
     /// Before the store, LEA computes the guest address of its first byte into Page and of
     /// its last into Last, and SHRX shifts both into page numbers by Count; after it, a store
     /// of guest::WriteMarks::Written at Map + Page and one at Map + Last mark exactly the
-    /// pages written, the same one twice unless the store crossed into the next. A byte store
-    /// has no Last. Marking after the store means whoever sees a mark also sees what was
+    /// pages written, the same one twice unless the store crossed into the next. Stores known
+    /// to fit one page (one byte or aligned MOVAPS) need no Last. Marking after the store means whoever sees a mark also sees what was
     /// written.
     ///
     /// Count is Map's low half: the map is placed so that its address is PageShift modulo 32,

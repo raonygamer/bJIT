@@ -303,6 +303,42 @@ namespace bjit::tests
             BJIT_CHECK(watched && watched->EAX == 0x40E00000 && watched->ECX == watched->EAX);
         });
 
+        const TestCase ReusesVector("Magnum retains the aligned store and reuses only an unchanged register and slot", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x66, 0x0F, 0x76, 0xC0,       // pcmpeqd xmm0, xmm0
+                0x0F, 0x29, 0x44, 0x24, 0x10, // movaps [esp+16], xmm0
+                0x8B, 0x44, 0x24, 0x10,       // mov eax, [esp+16]
+                0x0F, 0x28, 0x44, 0x24, 0x10, // movaps xmm0, [esp+16]
+                0x66, 0x0F, 0x6E, 0xC8,       // movd xmm1, eax
+                0x0F, 0x16, 0xC1,             // movlhps xmm0, xmm1
+            };
+            const auto lanes = Run(Code, 1);
+            BJIT_CHECK(lanes && lanes->EAX == 0xFFFFFFFF && lanes->ECX == lanes->EAX && lanes->EDX == 0);
+            for (const auto offset : { 4, 9, 13 })
+            {
+                const auto watched = Run(Code, 0, SyntheticXBE::TextAddress + sizeof(Prologue) + offset);
+                BJIT_CHECK(watched && watched->EAX == 0xFFFFFFFF && watched->ECX == watched->EAX);
+            }
+
+            constexpr std::uint8_t Changed[] = {
+                0x66, 0x0F, 0x76, 0xC0,       // pcmpeqd xmm0, xmm0
+                0x0F, 0x29, 0x44, 0x24, 0x10, // movaps [esp+16], xmm0
+                0x0F, 0x57, 0xC0,             // xorps xmm0, xmm0
+                0x0F, 0x28, 0x44, 0x24, 0x10, // movaps xmm0, [esp+16]
+                0x0F, 0x29, 0x44, 0x24, 0x20, // movaps [esp+32], xmm0
+                0x0F, 0x28, 0x4C, 0x24, 0x20, // movaps xmm1, [esp+32]
+                0x0F, 0x29, 0x4C, 0x24, 0x10, // movaps [esp+16], xmm1
+                0x0F, 0x28, 0x4C, 0x24, 0x20, // movaps xmm1, [esp+32]
+                0x0F, 0x29, 0x44, 0x24, 0x10, // movaps [esp+16], xmm0
+                0x8D, 0x44, 0x24, 0x10,       // lea eax, [esp+16]
+                0xC7, 0x00, 0x42, 0, 0, 0,    // mov dword [eax], 0x42
+                0x0F, 0x28, 0x44, 0x24, 0x10, // movaps xmm0, [esp+16]
+            };
+            const auto changed = Run(Changed, 0);
+            BJIT_CHECK(changed && changed->EAX == 0x42 && changed->EDX == 0xFFFFFFFF);
+        });
+
         const TestCase RebuildsLanes("Magnum builds a stack load from stashed stores and memory", []
         {
             const std::optional<Lanes> lanes = Run(MixedLanes, 1);

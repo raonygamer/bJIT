@@ -143,6 +143,9 @@ namespace bjit::benchmarks
             {
                 ebx += (ecx & 1023) << 8;
             }) },
+                { "vector movaps", &Program::AlignedStore, n(200e6), std::identity{} },
+                { "vector movups", &Program::UnalignedStore, n(200e6), std::identity{} },
+                { "vector stack", &Program::StackReload, n(100e6), std::identity{} },
                 { "sse scalar", &Program::SSE, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 float value = static_cast<float>(ecx & 1023);

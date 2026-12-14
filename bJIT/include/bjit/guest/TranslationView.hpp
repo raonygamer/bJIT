@@ -23,6 +23,7 @@ namespace bjit::guest
         Rebuild,    ///< Magnum T2 reconstructed a load from earlier stores.
         Convert,    ///< Magnum T2 converted into a private register.
         Probe,      ///< Debugger probe prefix measured on request.
+        Reuse,      ///< Magnum T2 kept an unchanged stack value in its original XMM.
     };
 
     /// One committed change with details expanded for the inspector.
