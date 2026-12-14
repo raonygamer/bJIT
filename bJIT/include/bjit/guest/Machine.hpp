@@ -8,6 +8,7 @@
 #include <bjit/guest/Execution.hpp>
 #include <bjit/guest/HostCall.hpp>
 #include <bjit/guest/Memory.hpp>
+#include <bjit/guest/TranslationView.hpp>
 #include <bjit/hook/Manager.hpp>
 #include <bjit/xbe/File.hpp>
 
@@ -362,6 +363,25 @@ namespace bjit::guest
         /// @param entry A guest address.
         /// @return The translation threads enter there now, if there is one.
         BJIT_API std::optional<Translation> GetTranslationAt(Address entry) const;
+
+        /// Copies the code and actual translation decisions for an active entry.
+        ///
+        /// @param entry Guest block entry.
+        /// @param bypass Inspect the CallOriginal translation instead of the normal entry.
+        /// @return An owned snapshot, or nothing if it is not cached.
+        BJIT_API std::optional<TranslationView> InspectTranslation(Address entry, bool bypass = false) const;
+
+        /// Translates one loaded executable block through the normal dispatcher path without running it.
+        ///
+        /// @param entry Guest instruction at which to start.
+        /// @return The active translation, or an error for unavailable code or translation failure.
+        BJIT_API Result<Translation> EmitBlock(Address entry);
+
+        /// Retires both variants at each specified block entry in one invalidation.
+        ///
+        /// @param entries Guest entry addresses. Duplicates and absent entries are ignored.
+        /// @return Number of active translations dropped.
+        BJIT_API std::size_t RetireBlocks(std::span<const Address> entries);
 
         /// @return Snapshot of active blocks in guest address order, including CallOriginal entries.
         /// @note Explicit refresh only. The machine retains the original code until destruction,

@@ -61,6 +61,11 @@ namespace bjit::translate
         BlockLinker(const BlockLinker&) = delete;
         BlockLinker& operator=(const BlockLinker&) = delete;
 
+        /// Reads translated bytes without racing link and return check updates.
+        /// @param block Translation retained by the cache.
+        /// @return Owned copy of the directly entered code.
+        std::vector<std::uint8_t> CopyCode(const Block& block);
+
         /// Sets where indirect branches go when their target is not in the table: code that
         /// leaves for the dispatcher. Called once, before any guest code runs.
         ///

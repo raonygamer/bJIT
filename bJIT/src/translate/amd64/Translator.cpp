@@ -197,7 +197,22 @@ namespace bjit::translate
             return result;
         }
 
+        using guest::TranslationStage;
         using magnum::amd64::StackForwarding;
+
+        /// @param instruction Guest instruction synthesized by Magnum.
+        /// @return Replacement in Intel syntax, with targets relative to its original address.
+        std::string ReplacementText(const DecodedInstruction& instruction)
+        {
+            ZydisFormatter formatter;
+            ZydisFormatterInit(&formatter, ZYDIS_FORMATTER_STYLE_INTEL);
+            char text[256];
+            if (ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&formatter, &instruction.Instruction, instruction.Operands.data(), instruction.Instruction.operand_count_visible, text, sizeof(text), instruction.Address, nullptr)))
+            {
+                return text;
+            }
+            return {};
+        }
 
         /// How the translation of an instruction leaves the block.
         enum class Outcome
@@ -221,8 +236,9 @@ namespace bjit::translate
             /// @param recordedSpans Where not null, gets the spans of what the translation adds.
             /// @param recordedReturnChecks Gets the calls' checks where they return.
             /// @param recordedSuccessors Gets where the block goes on to directly.
+            /// @param changes Changes kept with the cached block.
             BlockBuilder(
-                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks, std::vector<guest::Address>& recordedSuccessors
+                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks, std::vector<guest::Address>& recordedSuccessors, std::vector<guest::TranslationChange>& changes
             ) :
                 assembler(targetAssembler),
                 exitStub(exitStubAddress),
@@ -230,7 +246,8 @@ namespace bjit::translate
                 features(hostFeatures),
                 spans(recordedSpans),
                 returnChecks(recordedReturnChecks),
-                successors(recordedSuccessors)
+                successors(recordedSuccessors),
+                annotations(changes)
             {
             }
 
@@ -365,7 +382,17 @@ namespace bjit::translate
                     assembler.lea(based ? x86::r9 : x86::r9d, x86::ptr(x86::r9, pendingStack));
                     pendingStackMoves--;
                 }
-                mergedStackMoves += pendingStackMoves;
+                FinishStackMoves();
+            }
+
+            /// Records the moves removed by a flush or an assignment to ESP.
+            void FinishStackMoves()
+            {
+                if (pendingStackMoves)
+                {
+                    annotations.push_back({ TranslationStage::StackMerge, firstMove, lastMove, {} });
+                    mergedStackMoves += pendingStackMoves;
+                }
                 pendingStack = 0;
                 pendingStackMoves = 0;
             }
@@ -888,6 +915,11 @@ namespace bjit::translate
             {
                 // Deferred while the stack moves are being merged, or else done with those
                 // deferred before it.
+                if (!pendingStackMoves)
+                {
+                    firstMove = currentAddress;
+                }
+                lastMove = currentAddress;
                 pendingStack += delta;
                 pendingStackMoves++;
                 if (!deferStack)
@@ -902,9 +934,7 @@ namespace bjit::translate
             void SetStack(x86::Gp value)
             {
                 // ESP is set whole: what was deferred no longer applies.
-                mergedStackMoves += pendingStackMoves;
-                pendingStack = 0;
-                pendingStackMoves = 0;
+                FinishStackMoves();
                 if (based)
                 {
                     assembler.lea(x86::r9, x86::ptr(x86::r12, value.r64()));
@@ -1446,6 +1476,7 @@ namespace bjit::translate
                 {
                     const auto stash = StashRegister(currentRewrite->Stash);
                     const auto source = GetHostGPR32(currentOperands[1].reg.value);
+                    annotations.push_back({ TranslationStage::Convert, currentAddress, currentAddress, {} });
                     // Only the low lane is used. An independent merge source breaks the
                     // dependency between consecutive conversions to the same guest XMM.
                     if (features.AVX)
@@ -1512,6 +1543,7 @@ namespace bjit::translate
                 }
                 stashedBy[currentRewrite->Stash] = currentIndex;
                 stashed[currentRewrite->Stash] = true;
+                annotations.push_back({ TranslationStage::Stash, currentAddress, currentAddress, {} });
                 stashedStores++;
             }
 
@@ -1564,6 +1596,7 @@ namespace bjit::translate
                 pair(0, destination, x86::xmm9);
                 pair(2, x86::xmm10, x86::xmm11);
                 assembler.movlhps(destination, x86::xmm10);
+                annotations.push_back({ TranslationStage::Rebuild, currentAddress, currentAddress, {} });
                 rebuiltLoads++;
                 return true;
             }
@@ -2118,8 +2151,11 @@ namespace bjit::translate
             std::array<std::uint32_t, StackForwarding::StashRegisters> stashedBy{};
             /// Whether each stash register was stashed into, in this translation.
             std::array<bool, StackForwarding::StashRegisters> stashed{};
-            std::uint32_t stashedStores = 0; ///< How many stores were stashed.
-            std::uint32_t rebuiltLoads = 0;  ///< How many loads were rebuilt.
+            std::uint32_t stashedStores = 0;                    ///< How many stores were stashed.
+            std::uint32_t rebuiltLoads = 0;                     ///< How many loads were rebuilt.
+            std::vector<guest::TranslationChange>& annotations; ///< Sparse record of successful rewrites.
+            guest::Address firstMove = 0;                       ///< First adjustment pending for a stack merge.
+            guest::Address lastMove = 0;                        ///< Last adjustment pending for a stack merge.
             /// Whether Magnum T2 merges moves of ESP, see SetStackMerging.
             bool mergeStackMoves = false;
             /// Whether the instruction being translated defers its moves of ESP.
@@ -2381,6 +2417,7 @@ namespace bjit::translate
         code.set_error_handler(&errors);
         {
             x86::Assembler assembler(&code);
+            assembled.Translation.Changes.push_back({ TranslationStage::Binding, entry, entry, {} });
             // What is bound does not read the guest's flags, and the call stub keeps them.
             const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, false);
             if (!check)
@@ -2486,7 +2523,10 @@ namespace bjit::translate
         code.set_error_handler(&errors);
         x86::Assembler assembler(&code);
         Block& block = assembled.Translation;
-        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors);
+        block.T1 = options.T1;
+        block.T2 = options.T2;
+        block.Debug = options.Debug;
+        BlockBuilder builder(assembler, exitStub, based, features, recordSpans.load(std::memory_order_relaxed) ? &block.Spans : nullptr, block.ReturnChecks, block.Successors, block.Changes);
         builder.SetStackMerging(options.T2);
         const std::optional<std::size_t> check = EmitIndirectEntry(assembler, entry, options.Debug || AreFlagsLiveAtEntry(decoded));
         if (!check)
@@ -2549,6 +2589,18 @@ namespace bjit::translate
         {
             const translate::DecodedInstruction& instruction = decoded[index];
             const std::optional<guest::Address> hookedNext = (options.Debug || instruction.Hooked) ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
+            if (instruction.Rewritten)
+            {
+                block.Changes.push_back({ TranslationStage::T1, instruction.Address, instruction.Address, ReplacementText(instruction) });
+            }
+            if (instruction.Hooked)
+            {
+                block.Changes.push_back({ TranslationStage::Hook, instruction.Address, instruction.Address, {} });
+            }
+            if (instruction.Watched)
+            {
+                block.Changes.push_back({ TranslationStage::Watch, instruction.Address, instruction.Address, {} });
+            }
             const bool ruled = ruling != rulings.end() && ruling->Index == index;
             if (hookedNext || instruction.Watched || ruled)
             {
@@ -2562,9 +2614,11 @@ namespace bjit::translate
                 const translate::BlockRuleContext context(decoded, index, based, *this);
                 const std::uint32_t count = ruling->Count;
                 const std::optional<Outcome> outcome = builder.ApplyRule(*ruling->Rule, context, decoded, index, count);
+                const auto* applied = ruling->Rule;
                 ++ruling;
                 if (outcome)
                 {
+                    block.Changes.push_back({ TranslationStage::Rule, instruction.Address, decoded[index + count - 1].Address, std::string(applied->GetName()) });
                     ended = *outcome == Outcome::EndBlock;
                     index += count - 1;
                     continue;

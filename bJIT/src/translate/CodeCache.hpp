@@ -3,6 +3,8 @@
 #include "support/AddressMap.hpp"
 
 #include <bjit/guest/Memory.hpp>
+#include <bjit/guest/TranslationView.hpp>
+#include <span>
 
 #include <atomic>
 #include <cstddef>
@@ -83,6 +85,10 @@ namespace bjit::translate
         /// The guest's own code at a bound address, which only guest::CallFrame::CallOriginal
         /// runs: found by FindBypass, never by Find, so nothing links to it.
         bool Bypass = false;
+        std::vector<guest::TranslationChange> Changes = {}; ///< Only the changes actually emitted.
+        bool Debug = false;                                 ///< Probes emitted.
+        bool T1 = false;                                    ///< Guest passes allowed.
+        bool T2 = false;                                    ///< Host passes allowed.
     };
 
     /// Maps guest addresses to their translations, and host code back to guest addresses.
@@ -172,6 +178,11 @@ namespace bjit::translate
         /// @param end The guest address past the last.
         /// @return The blocks no longer found.
         std::vector<const Block*> Invalidate(guest::Address begin, guest::Address end);
+
+        /// Retires both variants of each block by exact entry under one cache lock.
+        /// @param entries Block entry points.
+        /// @return Retired blocks, for unlinking.
+        std::vector<const Block*> Retire(std::span<const guest::Address> entries);
 
     private:
         /// Writes a block's lines in the perf map, which is open.

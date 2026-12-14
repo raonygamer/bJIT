@@ -232,6 +232,31 @@ namespace bjit::tests
             return Lanes{ stop->Registers.EAX, stop->Registers.EBX, stop->Registers.ECX, stop->Registers.EDX };
         }
 
+        const TestCase TranslationSteps("Inspection keeps both tiers and the translated stack run after the mode changes", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x8B, 0x44, 0x24, 4,       // mov eax, [esp + 4]
+                0x25, 0xFF, 0, 0, 0,       // and eax, 255
+                0x50, 0x51, 0x59, 0x58,    // push eax, push ecx, pop ecx, pop eax
+                0xC3,                      // ret
+            };
+            const auto previous = magnum::GetMode();
+            magnum::SetMode(magnum::Mode::AtTranslation);
+            guest::Machine machine;
+            BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+            constexpr auto Entry = SyntheticXBE::TextAddress;
+            BJIT_CHECK(machine.EmitBlock(Entry));
+            magnum::SetMode(magnum::Mode::Off);
+            const auto view = machine.InspectTranslation(Entry);
+            magnum::SetMode(previous);
+            BJIT_CHECK(view && view->T1 && view->T2 && !view->Debug);
+            BJIT_CHECK(view->Changes.size() == 2);
+            BJIT_CHECK(view->Changes.front().Stage == guest::TranslationStage::T1);
+            BJIT_CHECK(view->Changes.front().Detail.starts_with("movzx"));
+            BJIT_CHECK(view->Changes.back().Stage == guest::TranslationStage::StackMerge);
+            BJIT_CHECK(view->Changes.back().First == Entry + 9 && view->Changes.back().Last == Entry + 12);
+        });
+
         const TestCase ConvertedLanes("Scalar conversions keep the stored bits, live low lane and untouched high lanes", []
         {
             constexpr std::uint8_t Code[] = {

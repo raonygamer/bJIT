@@ -169,6 +169,31 @@ namespace bjit::translate
         return std::prev(instruction)->second;
     }
 
+    std::vector<const Block*> CodeCache::Retire(std::span<const guest::Address> entries)
+    {
+        std::vector<const Block*> removed;
+        if (entries.empty())
+        {
+            return removed;
+        }
+        std::unique_lock lock(mutex);
+        generation.fetch_add(1, std::memory_order_release);
+        for (const auto entry : entries)
+        {
+            for (const bool bypass : { false, true })
+            {
+                const auto* block = bypass ? FindBypass(entry) : Find(entry);
+                if (block)
+                {
+                    GetIndex(*block).Erase(entry);
+                    removed.push_back(block);
+                    retired.push_back(std::move(blocks.extract(GetKey(*block)).mapped()));
+                }
+            }
+        }
+        return removed;
+    }
+
     std::vector<const Block*> CodeCache::Invalidate(guest::Address begin, guest::Address end)
     {
         std::vector<const Block*> removed;

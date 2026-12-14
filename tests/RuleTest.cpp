@@ -123,6 +123,15 @@ namespace bjit::tests
                 emitter.GetAssembler().imul(eax, eax, 10);
                 return true;
             }));
+            BJIT_CHECK(!machine.InspectTranslation(Text));
+            BJIT_CHECK(!machine.EmitBlock(0));
+            const auto emitted = machine.EmitBlock(Text);
+            BJIT_CHECK(emitted && machine.EmitBlock(Text)->Code == emitted->Code);
+            const auto view = machine.InspectTranslation(Text);
+            BJIT_CHECK(view && view->Host == reinterpret_cast<std::uintptr_t>(emitted->Code));
+            BJIT_CHECK(view->Code.size() == emitted->Size && view->Instructions.size() == 4);
+            BJIT_CHECK(view->Changes.size() == 1 && view->Changes[0].Stage == guest::TranslationStage::Rule);
+            BJIT_CHECK(view->Changes[0].First == Text + 5 && view->Changes[0].Detail == "test");
             const auto stop = Run(machine);
             BJIT_CHECK(EAXOf(stop) == 50);
             BJIT_CHECK(stop && stop->Registers.EBX == 50);
@@ -130,8 +139,13 @@ namespace bjit::tests
             const auto disabled = machine.GetTranslationRules();
             BJIT_CHECK(disabled.size() == 1 && disabled[0].ID == id && disabled[0].Name == "test" && !disabled[0].Enabled);
             BJIT_CHECK(EAXOf(Run(machine)) == 50);
-            machine.Retranslate(Text, 1);
+            BJIT_CHECK(machine.InspectTranslation(Text)->Changes.size() == 1);
+            BJIT_CHECK(machine.EmitBlock(Text + 8));
+            BJIT_CHECK(machine.RetireBlocks(std::array{ Text, Text }) == 1);
+            BJIT_CHECK(!machine.InspectTranslation(Text) && machine.InspectTranslation(Text + 8));
             BJIT_CHECK(EAXOf(Run(machine)) == 8);
+            BJIT_CHECK(machine.InspectTranslation(Text)->Changes.empty());
+            BJIT_CHECK(view->Changes[0].Detail == "test");
             BJIT_CHECK(machine.SetTranslationRuleEnabled(id, true));
             machine.Retranslate(Text, 1);
             BJIT_CHECK(EAXOf(Run(machine)) == 50);
@@ -149,6 +163,7 @@ namespace bjit::tests
                 return false;
             }));
             BJIT_CHECK(EAXOf(Run(machine)) == 8);
+            BJIT_CHECK(machine.InspectTranslation(Text)->Changes.empty());
         });
 
         /// Returns 7 in EAX, with the ret at Text + 5 for a rule to take.

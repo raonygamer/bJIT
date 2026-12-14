@@ -6,6 +6,7 @@
 #include "execute/StandaloneThread.hpp"
 #include "execute/StubTable.hpp"
 #include "execute/ThreadTable.hpp"
+#include "execute/TranslationWorkers.hpp"
 #include "guest/Arena.hpp"
 #include "guest/Memory.hpp"
 #include "hook/Parts.hpp"
@@ -104,7 +105,7 @@ namespace bjit::guest
         asmjit::JitAllocator::CreateParams AllocatorParams = GetCodeAllocatorParams();
         asmjit::JitRuntime Runtime{ &AllocatorParams };   ///< Holds translated code.
         std::optional<xbe::Image> Image;                  ///< The executable, once loaded.
-        std::mutex SectionMutex;                          ///< Serializes access to image and standalone thread mappings.
+        std::recursive_mutex SectionMutex;                ///< Serializes access to image and standalone thread mappings.
         guest::Memory Memory;                             ///< The memory the kernel allocates.
         execute::BindingTable Bindings;                   ///< Host functions bound at guest addresses.
         translate::WatchTable Watches;                    ///< Watched instructions.
@@ -661,6 +662,70 @@ namespace bjit::guest
             return Describe(*block);
         }
         return std::nullopt;
+    }
+
+    std::optional<TranslationView> Machine::InspectTranslation(Address entry, bool bypass) const
+    {
+        const auto* block = bypass ? state->Cache.FindBypass(entry) : state->Cache.Find(entry);
+        if (!block)
+        {
+            return std::nullopt;
+        }
+        return TranslationView{
+            .Host = block->HostStart,
+            .Code = state->Links.CopyCode(*block),
+            .Instructions = block->Instructions,
+            .Changes = block->Changes,
+            .Debug = block->Debug,
+            .T1 = block->T1,
+            .T2 = block->T2,
+        };
+    }
+
+    Result<Translation> Machine::EmitBlock(Address entry)
+    {
+        const auto* file = GetExecutable();
+        if (!file)
+        {
+            return Fail(ErrorCode::NotLoaded, "no executable");
+        }
+        // Keep the mapping through assembly. Rules on this thread may inspect guest memory.
+        std::scoped_lock lock(state->SectionMutex);
+        const auto sections = file->GetSections();
+        const bool executable = std::ranges::any_of(sections, [entry](const xbe::Section& section)
+        {
+            return section.Has(xbe::SectionFlags::Executable) && entry >= section.VirtualAddress && entry - section.VirtualAddress < section.VirtualSize;
+        });
+        if (!executable || !Disassemble(entry))
+        {
+            return Fail(ErrorCode::InvalidArgument, "entry is not a decodable instruction in loaded executable memory");
+        }
+        if (const auto active = GetTranslationAt(entry))
+        {
+            return *active;
+        }
+        auto environment = state->GetEnvironment();
+        if (!environment)
+        {
+            return std::unexpected(std::move(environment.error()));
+        }
+        auto translated = execute::TranslateBlock(**environment, entry, false);
+        if (!translated)
+        {
+            return std::unexpected(std::move(translated.error()));
+        }
+        if (!*translated)
+        {
+            return Fail(ErrorCode::NotLoaded, "entry is no longer loaded");
+        }
+        return Describe(**translated);
+    }
+
+    std::size_t Machine::RetireBlocks(std::span<const Address> entries)
+    {
+        const auto removed = state->Cache.Retire(entries);
+        state->Links.Forget(removed);
+        return removed.size();
     }
 
     std::vector<Translation> Machine::GetTranslations() const
