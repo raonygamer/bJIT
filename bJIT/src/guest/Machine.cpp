@@ -664,6 +664,32 @@ namespace bjit::guest
         return std::nullopt;
     }
 
+    std::optional<Translation> Machine::GetTranslationContaining(Address address, bool bypass) const
+    {
+        constexpr auto MaxBytes = translate::Translator::MaxBlockInstructions * ZYDIS_MAX_INSTRUCTION_LENGTH;
+        for (Address distance = 0; distance < MaxBytes && distance <= address; ++distance)
+        {
+            const auto entry = address - distance;
+            const auto* block = bypass ? state->Cache.FindBypass(entry) : state->Cache.Find(entry);
+            if (!block)
+            {
+                continue;
+            }
+            if (std::ranges::any_of(block->Instructions, [address](const auto& item)
+            {
+                return item.second == address;
+            }) ||
+                std::ranges::any_of(block->Changes, [address](const auto& change)
+            {
+                return change.Stage == TranslationStage::Rule && change.First <= address && address <= change.Last;
+            }))
+            {
+                return Describe(*block);
+            }
+        }
+        return std::nullopt;
+    }
+
     std::optional<TranslationView> Machine::InspectTranslation(Address entry, bool bypass) const
     {
         const auto* block = bypass ? state->Cache.FindBypass(entry) : state->Cache.Find(entry);

@@ -131,6 +131,9 @@ namespace bjit::tests
             BJIT_CHECK(view && view->Host == reinterpret_cast<std::uintptr_t>(emitted->Code));
             BJIT_CHECK(view->Code.size() == emitted->Size && view->Instructions.size() == 4);
             BJIT_CHECK(view->Changes.size() == 1 && view->Changes[0].Stage == guest::TranslationStage::Rule);
+            BJIT_CHECK(machine.GetTranslationContaining(Text + 8)->Entry == Text);
+            BJIT_CHECK(!machine.GetTranslationContaining(Text + 6));
+            BJIT_CHECK(!machine.GetTranslationContaining(0));
             BJIT_CHECK(view->Changes[0].First == Text + 5 && view->Changes[0].Detail == "test");
             const auto stop = Run(machine);
             BJIT_CHECK(EAXOf(stop) == 50);
@@ -141,6 +144,7 @@ namespace bjit::tests
             BJIT_CHECK(EAXOf(Run(machine)) == 50);
             BJIT_CHECK(machine.InspectTranslation(Text)->Changes.size() == 1);
             BJIT_CHECK(machine.EmitBlock(Text + 8));
+            BJIT_CHECK(machine.GetTranslationContaining(Text + 8)->Entry == Text + 8);
             BJIT_CHECK(machine.RetireBlocks(std::array{ Text, Text }) == 1);
             BJIT_CHECK(!machine.InspectTranslation(Text) && machine.InspectTranslation(Text + 8));
             BJIT_CHECK(EAXOf(Run(machine)) == 8);

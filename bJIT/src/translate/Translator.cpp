@@ -31,8 +31,6 @@ namespace bjit::translate
 {
     namespace
     {
-        /// The most instructions a block is decoded to.
-        constexpr std::uint32_t MaxBlockInstructions = 64;
         /// How many calls deep the flags are followed before they are taken to matter.
         constexpr std::uint32_t MaxFollowedCalls = 3;
 

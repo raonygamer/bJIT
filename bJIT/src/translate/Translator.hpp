@@ -100,6 +100,9 @@ namespace bjit::translate
     class Translator
     {
     public:
+        /// Maximum number of guest instructions decoded into one block.
+        static constexpr std::uint32_t MaxBlockInstructions = 64;
+
         /// Makes a translator.
         ///
         /// @param decoder Decodes the guest's code.

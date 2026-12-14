@@ -364,6 +364,14 @@ namespace bjit::guest
         /// @return The translation threads enter there now, if there is one.
         BJIT_API std::optional<Translation> GetTranslationAt(Address entry) const;
 
+        /// Finds the nearest active entry covering an instruction, including instructions
+        /// folded into a rule. Never enumerates or sorts the cache.
+        ///
+        /// @param address Guest instruction address.
+        /// @param bypass Search original translations behind host bindings instead.
+        /// @return The matching entry, if any.
+        BJIT_API std::optional<Translation> GetTranslationContaining(Address address, bool bypass = false) const;
+
         /// Copies the code and actual translation decisions for an active entry.
         ///
         /// @param entry Guest block entry.
