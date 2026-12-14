@@ -22,6 +22,7 @@ namespace bjit::guest
         Stash,      ///< Magnum T2 kept the stored value in a host register.
         Rebuild,    ///< Magnum T2 reconstructed a load from earlier stores.
         Convert,    ///< Magnum T2 converted into a private register.
+        Probe,      ///< Debugger probe prefix measured on request.
     };
 
     /// One committed change with details expanded for the inspector.
@@ -31,7 +32,7 @@ namespace bjit::guest
         Address First;              ///< First guest instruction affected.
         Address Last;               ///< Last guest instruction affected, inclusive.
         std::string Detail;         ///< Rule name or the replacement instruction in Intel syntax.
-        std::uint8_t HostBytes = 0; ///< Leading bytes contributed by this hook or watch.
+        std::uint8_t HostBytes = 0; ///< Leading bytes contributed by this hook, probe or watch.
     };
 
     /// Snapshot of the directly entered part of a cached block. Offsets can coincide

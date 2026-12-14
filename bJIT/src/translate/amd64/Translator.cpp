@@ -2408,6 +2408,57 @@ namespace bjit::translate
             return check;
         }
 
+        /// Emits the hook prefix up to the guest instruction's own translation.
+        ///
+        /// @param assembler Destination for the prefix.
+        /// @param hookStub Target of the call into the hook dispatcher.
+        /// @param address Guest instruction.
+        /// @param next Fallthrough instruction.
+        /// @param debugInstruction Guest instruction when the instruction debugger is active.
+        void EmitHook(x86::Assembler& assembler, void* hookStub, guest::Address address, guest::Address next, const DecodedInstruction* debugInstruction)
+        {
+            // To the hook stub, with where the hooks are and where to come back; stores and
+            // LEA leave the flags alone.
+            Label resume = assembler.new_label();
+            const bool probe = debugInstruction && !debugInstruction->Hooked;
+            Label skip;
+            if (probe)
+            {
+                // JRCXZ tests a byte without touching guest flags. R14 is scratch here.
+                skip = assembler.new_label();
+                assembler.mov(x86::r14, x86::rcx);
+                assembler.mov(x86::rcx, x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, DebugProbes))));
+                assembler.movzx(x86::ecx, x86::byte_ptr(x86::rcx, static_cast<std::int32_t>(execute::ProbeIndex(address))));
+                assembler.short_().jecxz(x86::rcx, skip);
+                assembler.mov(x86::rcx, x86::r14);
+            }
+            if (debugInstruction)
+            {
+                const auto category = debugInstruction->Instruction.meta.category;
+                auto flow = execute::DebugFlow::Other;
+                if (category == ZYDIS_CATEGORY_CALL)
+                {
+                    flow = execute::DebugFlow::Call;
+                }
+                else if (category == ZYDIS_CATEGORY_RET)
+                {
+                    flow = execute::DebugFlow::Return;
+                }
+                assembler.mov(x86::byte_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, Flow))), static_cast<std::uint8_t>(flow));
+            }
+            assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
+            assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), next);
+            assembler.lea(x86::r14, x86::ptr(resume));
+            assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
+            assembler.jmp(imm(hookStub));
+            if (probe)
+            {
+                assembler.bind(skip);
+                assembler.mov(x86::rcx, x86::r14);
+            }
+            assembler.bind(resume);
+        }
+
         /// The block's instructions, decoded, reused by each thread's translations.
         thread_local std::vector<translate::DecodedInstruction> Decoded;
     }
@@ -2553,39 +2604,7 @@ namespace bjit::translate
             block.Instructions.emplace_back(offset, address);
             if (hookedNext)
             {
-                // To the hook stub, with where the hooks are and where to come back; stores and
-                // LEA leave the flags alone.
-                Label resume = assembler.new_label();
-                const bool probe = debugInstruction && !debugInstruction->Hooked;
-                Label skip;
-                if (probe)
-                {
-                    // JRCXZ tests a byte without touching guest flags. R14 is scratch here.
-                    skip = assembler.new_label();
-                    assembler.mov(x86::r14, x86::rcx);
-                    assembler.mov(x86::rcx, x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, DebugProbes))));
-                    assembler.movzx(x86::ecx, x86::byte_ptr(x86::rcx, static_cast<std::int32_t>(execute::ProbeIndex(address))));
-                    assembler.short_().jecxz(x86::rcx, skip);
-                    assembler.mov(x86::rcx, x86::r14);
-                }
-                if (debugInstruction)
-                {
-                    const auto category = debugInstruction->Instruction.meta.category;
-                    const auto flow = category == ZYDIS_CATEGORY_CALL ? execute::DebugFlow::Call : category == ZYDIS_CATEGORY_RET ? execute::DebugFlow::Return
-                                                                                                                                  : execute::DebugFlow::Other;
-                    assembler.mov(x86::byte_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, Flow))), static_cast<std::uint8_t>(flow));
-                }
-                assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, EIP))), address);
-                assembler.mov(x86::dword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookNext))), *hookedNext);
-                assembler.lea(x86::r14, x86::ptr(resume));
-                assembler.mov(x86::qword_ptr(Context, static_cast<std::int32_t>(offsetof(execute::ThreadContext, HookResume))), x86::r14);
-                assembler.jmp(imm(hookStub));
-                if (probe)
-                {
-                    assembler.bind(skip);
-                    assembler.mov(x86::rcx, x86::r14);
-                }
-                assembler.bind(resume);
+                EmitHook(assembler, hookStub, address, *hookedNext, debugInstruction);
             }
             if (watched)
             {
@@ -2731,6 +2750,29 @@ namespace bjit::translate
         if (!baseline)
         {
             return;
+        }
+        if (block.Debug)
+        {
+            // Only a comparison needs the exact extent of each probe. Measure with
+            // the same emitter, including short and long displacements into the table.
+            CodeHolder probes;
+            probes.init(runtime.environment());
+            x86::Assembler assembler(&probes);
+            for (const auto& instruction : source)
+            {
+                const auto at = instruction.Address;
+                if (std::ranges::any_of(block.Changes, [at](const auto& mark)
+                {
+                    return mark.First == at && mark.Stage == TranslationStage::Hook;
+                }))
+                {
+                    continue;
+                }
+                const auto start = assembler.offset();
+                EmitHook(assembler, hookStub, at, at + instruction.Instruction.length, &instruction);
+                const auto watch = std::ranges::find(changes, at, &guest::TranslationChange::First);
+                changes.insert(watch, { TranslationStage::Probe, at, at, {}, static_cast<std::uint8_t>(assembler.offset() - start) });
+            }
         }
         BeginWalks(std::nullopt);
         auto plain = Lower(block.Entry, {}, source, end, {}, {}, {});

@@ -80,6 +80,12 @@ namespace bjit::tests
             BJIT_CHECK(!machine.EnableDebugger());
             auto stopped = debugger.Wait(0, 0, 2s);
             BJIT_CHECK(stopped && stopped->Registers.EIP == Entry && stopped->Thread == id && stopped->HostResume);
+            guest::TranslationView plain = {};
+            const auto live = machine.InspectTranslation(Entry, false, &plain);
+            BJIT_CHECK(live && live->Debug && live->Changes.size() == 2);
+            BJIT_CHECK(live->Changes.front().Stage == guest::TranslationStage::Probe);
+            BJIT_CHECK(live->Changes.front().HostBytes == live->Instructions[1].first - plain.Instructions[1].first);
+            BJIT_CHECK(machine.InspectTranslation(Entry)->Changes.empty());
             const auto step = [&](std::uint32_t offset, guest::StepKind kind = guest::StepKind::Into)
             {
                 if (!stopped)
