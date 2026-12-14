@@ -129,7 +129,7 @@ namespace bjit::tests
             BJIT_CHECK(emitted && machine.EmitBlock(Text)->Code == emitted->Code);
             const auto view = machine.InspectTranslation(Text);
             BJIT_CHECK(view && view->Host == reinterpret_cast<std::uintptr_t>(emitted->Code));
-            BJIT_CHECK(view->Code.size() == emitted->Size && view->Instructions.size() == 4);
+            BJIT_CHECK(!view->Code.empty() && view->Code.size() <= emitted->Size && view->Instructions.size() == 4);
             BJIT_CHECK(view->Changes.size() == 1 && view->Changes[0].Stage == guest::TranslationStage::Rule);
             BJIT_CHECK(machine.GetTranslationContaining(Text + 8)->Entry == Text);
             BJIT_CHECK(!machine.GetTranslationContaining(Text + 6));
@@ -166,6 +166,8 @@ namespace bjit::tests
             const auto id = machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 2, [&](translate::RuleEmitter& emitter)
             {
                 ++calls;
+                constexpr std::array<std::byte, 32> Data = {};
+                emitter.AddConstant(Data, 16);
                 emitter.GetAssembler().nop();
                 return true;
             }));
@@ -174,6 +176,7 @@ namespace bjit::tests
             guest::TranslationView plain = {};
             const auto view = machine.InspectTranslation(Text, false, &plain);
             BJIT_CHECK(view && view->Instructions.size() == 3 && plain.Instructions.size() == 4);
+            BJIT_CHECK(view->Code.size() + 32 <= emitted->Size);
             BJIT_CHECK(plain.Instructions[2].second == Text + 8 && plain.Code != view->Code);
             BJIT_CHECK(calls == 1 && machine.GetTranslationAt(Text)->Code == emitted->Code);
             BJIT_CHECK(machine.SetTranslationRuleEnabled(id, false));

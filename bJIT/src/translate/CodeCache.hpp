@@ -115,6 +115,7 @@ namespace bjit::translate
         /// The guest's own code at a bound address, which only guest::CallFrame::CallOriginal
         /// runs: found by FindBypass, never by Find, so nothing links to it.
         bool Bypass = false;
+        std::uint32_t InstructionBytes = 0;        ///< Host code through the last cold path, before rule data and relocation tables.
         std::vector<TranslationMark> Changes = {}; ///< Only the changes actually emitted.
         bool Debug = false;                        ///< Probes emitted.
         bool T1 = false;                           ///< Guest passes allowed.

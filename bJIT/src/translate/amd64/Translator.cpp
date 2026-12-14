@@ -600,7 +600,9 @@ namespace bjit::translate
             /// Ends the block's code: emits the code the block runs only on its uncommon
             /// paths, after all the rest, so that the common ones fall through, and then the
             /// rules' constants.
-            void Finish()
+            ///
+            /// @return Length of the directly entered code, including cold paths but excluding data.
+            std::uint32_t Finish()
             {
                 for (const ColdPath& cold : coldPaths)
                 {
@@ -624,6 +626,7 @@ namespace bjit::translate
                     }
                 }
                 coldPaths.clear();
+                const auto length = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
                 // The rules' data, after all the code.
                 for (const Constant& constant : constants)
                 {
@@ -632,6 +635,7 @@ namespace bjit::translate
                     assembler.embed(constant.Bytes.data(), constant.Bytes.size());
                 }
                 constants.clear();
+                return length;
             }
 
         private:
@@ -2487,6 +2491,7 @@ namespace bjit::translate
             const execute::BindingChain* chain = bindings.Find(entry);
             const guest::BindingTraits traits = chain ? chain->GetTraits() : guest::BindingTraits{};
             assembler.jmp(imm(callStubs[execute::StubTable::GetCallIndex(traits)]));
+            assembled.Translation.InstructionBytes = static_cast<std::uint32_t>(assembler.offset() - IndirectEntrySize);
         }
         code.reset_error_handler();
         if (errors.Failed)
@@ -2679,7 +2684,7 @@ namespace bjit::translate
                 builder.LinkableExit(end.Address);
             }
         }
-        builder.Finish();
+        block.InstructionBytes = builder.Finish();
         code.reset_error_handler();
         if (errors.Failed)
         {
@@ -2789,12 +2794,13 @@ namespace bjit::translate
             return;
         }
         const auto* section = code.text_section();
-        if (section->buffer_size() <= IndirectEntrySize)
+        const auto bytes = (**plain).Translation.InstructionBytes;
+        if (section->buffer_size() < IndirectEntrySize + bytes)
         {
             return;
         }
         baseline->Host = block.HostStart;
-        baseline->Code.assign(section->data() + IndirectEntrySize, section->data() + section->buffer_size());
+        baseline->Code.assign(section->data() + IndirectEntrySize, section->data() + IndirectEntrySize + bytes);
         baseline->Instructions = std::move((**plain).Translation.Instructions);
         baseline->T1 = block.T1;
     }

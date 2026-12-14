@@ -16,7 +16,7 @@ namespace bjit::translate
     std::vector<std::uint8_t> BlockLinker::CopyCode(const Block& block)
     {
         const auto* bytes = reinterpret_cast<const std::uint8_t*>(block.HostStart);
-        std::vector<std::uint8_t> code(block.HostSize);
+        std::vector<std::uint8_t> code(block.InstructionBytes);
         std::scoped_lock lock(mutex);
         std::copy_n(bytes, code.size(), code.begin());
         return code;
