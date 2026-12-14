@@ -376,8 +376,10 @@ namespace bjit::guest
         ///
         /// @param entry Guest block entry.
         /// @param bypass Inspect the CallOriginal translation instead of the normal entry.
+        /// @param baseline Optional output for a plain lowering of the post-T1 guest code without
+        ///        hooks, probes, rules, links or T2. Never published or executed. Empty if unavailable.
         /// @return An owned snapshot, or nothing if it is not cached.
-        BJIT_API std::optional<TranslationView> InspectTranslation(Address entry, bool bypass = false) const;
+        BJIT_API std::optional<TranslationView> InspectTranslation(Address entry, bool bypass = false, TranslationView* baseline = nullptr) const;
 
         /// Translates one loaded executable block through the normal dispatcher path without running it.
         ///

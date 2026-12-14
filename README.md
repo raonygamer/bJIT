@@ -152,6 +152,8 @@ It works in two stages, each named in the log:
 
 Use `Machine::ReadMemory` to copy a guest range under the mapping lock. Reads fail for unmapped pages and ranges crossing a reservation or section boundary. Other guest threads can still write to the allocation. Stop the relevant threads to compare values across a single instruction.
 
+`Machine::InspectTranslation` snapshots an active block. Pass a second `TranslationView` as its optional baseline to compare the cached AMD64 bytes with plain lowering of the post-T1 instructions. The comparison buffer is non-executable and owned by the caller. It never calls a translation rule, publishes code, changes an optimization counter or links an exit. The cache records 16-byte marks for applied changes and shares each distinct rule name across blocks. T1 text is reconstructed on demand from loaded guest instructions. A missing baseline leaves the cached view available.
+
 `Machine::GetTranslations` lists active blocks by guest entry, including the original bodies of hooked functions. Use `GetTranslationRules` to see matching order and `SetTranslationRuleEnabled` to change future translations. The rule retains its ID and position while disabled. To apply changed rule or Magnum settings to a cached block, call `Retranslate(entry, 1)`. Code already running may finish. Repeated full invalidations retain old code until machine destruction.
 
 `Machine::GetHookManager().GetHooks()` lists instruction and function hooks, including disabled registrations. `SetEnabled(id, enabled)` republishes the active chain and invalidates translations at its address. Re-enabling preserves installation order. Disabling a hook keeps its callback alive. To unload its owner, remove the hook and wait for active calls to drain as usual.

@@ -139,6 +139,13 @@ namespace bjit::translate
         ///         error where it cannot be translated.
         Result<std::optional<Assembled>> Assemble(guest::Address entry, const Options& options) const;
 
+        /// Reconstructs the guest pass and, on request, plain host lowering into non-executable memory.
+        ///
+        /// @param block Cached translation to explain.
+        /// @param changes Receives the stages that actually ran.
+        /// @param baseline Receives plain lowering after T1 when requested. Empty on failure.
+        void Inspect(const Block& block, std::vector<guest::TranslationChange>& changes, guest::TranslationView* baseline) const;
+
         /// Places an assembled block's host code in executable memory, and tells the log, the
         /// dump and Magnum's statistics of it.
         ///
@@ -210,7 +217,20 @@ namespace bjit::translate
             std::uint32_t Index;         ///< The index of its first instruction in the block.
             std::uint32_t Count;         ///< How many instructions it translates.
             const translate::Rule* Rule; ///< The rule.
+            const std::string* Name;     ///< Interned name retained when a rule succeeds.
         };
+
+        /// Lowers one prepared block without publishing it.
+        ///
+        /// @param entry Block address.
+        /// @param options Emission options.
+        /// @param decoded Guest instructions after T1.
+        /// @param end Continuation if the block falls through.
+        /// @param rulings Rules retained by the caller for the duration of emission.
+        /// @param t1 Guest pass counts.
+        /// @param beforeT1 Original instructions for a requested dump.
+        /// @return Unplaced host output or an encoding error.
+        Result<std::optional<Assembled>> Lower(guest::Address entry, const Options& options, const std::vector<DecodedInstruction>& decoded, BlockEnd end, std::span<const Ruling> rulings, magnum::T1Result t1, std::vector<DecodedInstruction> beforeT1) const;
 
         /// Asks @p rules about each of @p block's instructions, and marks those they take.
         ///

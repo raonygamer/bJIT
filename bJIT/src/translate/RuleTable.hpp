@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -24,7 +25,7 @@ namespace bjit::translate
         /// A rule added, with its ID.
         struct Entry
         {
-            std::string Name;                            ///< Name copied before publication.
+            const std::string* Name;                     ///< Name copied before publication.
             bool Enabled;                                ///< Whether a translation may ask this rule to match.
             RuleID ID;                                   ///< Removes it with Remove.
             std::shared_ptr<const translate::Rule> Rule; ///< The rule.
@@ -84,6 +85,8 @@ namespace bjit::translate
         mutable std::mutex mutex;
         /// The rules as translations that begin now see them; replaced whole, never changed.
         std::shared_ptr<const Rules> publishedRules = std::make_shared<const Rules>();
+        /// Stable names for cached code, including rules whose modules have since unloaded.
+        std::set<std::string> names;
         /// The ID of the next rule added.
         std::uint64_t nextID = 1;
     };

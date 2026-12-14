@@ -362,7 +362,7 @@ namespace bjit::translate
                 {
                     continue;
                 }
-                rulings.push_back({ index, count, entry.Rule.get() });
+                rulings.push_back({ index, count, entry.Rule.get(), entry.Name });
                 for (std::uint32_t i = index; i < index + count; i++)
                 {
                     block[i].Ruled = true;

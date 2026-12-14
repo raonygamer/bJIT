@@ -59,6 +59,36 @@ namespace bjit::translate
         CodePart Part;       ///< What it does.
     };
 
+    /// A committed transformation. Only a small range and the originating rule survive emission.
+    struct TranslationMark
+    {
+        guest::TranslationStage Stage; ///< Kind of change.
+        std::uint8_t HostBytes = 0;    ///< Leading host bytes contributed by a hook or watch.
+        std::uint16_t Span;            ///< Distance from the first to last affected guest instruction.
+        guest::Address First;          ///< First affected instruction.
+        const std::string* Name;       ///< Interned by the machine's RuleTable, independent of the module.
+
+        /// @param stage Kind of change.
+        /// @param first First guest instruction.
+        /// @param last Last guest instruction within this block.
+        /// @param name Stable rule name, otherwise null.
+        TranslationMark(guest::TranslationStage stage, guest::Address first, guest::Address last, const std::string* name = nullptr) :
+            Stage(stage),
+            Span(static_cast<std::uint16_t>(last - first)),
+            First(first),
+            Name(name)
+        {
+        }
+
+        /// @return Inclusive end of the guest span.
+        guest::Address Last() const noexcept
+        {
+            return First + Span;
+        }
+    };
+
+    static_assert(sizeof(TranslationMark) == 16);
+
     /// The translation of one block of guest code, entered at its first instruction.
     struct Block
     {
@@ -85,10 +115,10 @@ namespace bjit::translate
         /// The guest's own code at a bound address, which only guest::CallFrame::CallOriginal
         /// runs: found by FindBypass, never by Find, so nothing links to it.
         bool Bypass = false;
-        std::vector<guest::TranslationChange> Changes = {}; ///< Only the changes actually emitted.
-        bool Debug = false;                                 ///< Probes emitted.
-        bool T1 = false;                                    ///< Guest passes allowed.
-        bool T2 = false;                                    ///< Host passes allowed.
+        std::vector<TranslationMark> Changes = {}; ///< Only the changes actually emitted.
+        bool Debug = false;                        ///< Probes emitted.
+        bool T1 = false;                           ///< Guest passes allowed.
+        bool T2 = false;                           ///< Host passes allowed.
     };
 
     /// Maps guest addresses to their translations, and host code back to guest addresses.

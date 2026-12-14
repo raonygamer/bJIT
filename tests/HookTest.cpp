@@ -176,6 +176,25 @@ namespace bjit::tests
             BJIT_CHECK(EAXOf(Run(machine)) == 99);
         });
 
+        const TestCase HookComparison("Inspection separates hook setup from the guest instruction", []
+        {
+            auto machine = LoadCode(AddTwo);
+            unsigned calls = 0;
+            machine.GetHookManager().HookInstruction(Hooked, [&](hook::InstructionContext&)
+            {
+                ++calls;
+            });
+            constexpr auto Entry = SyntheticXBE::TextAddress;
+            BJIT_CHECK(machine.EmitBlock(Entry));
+            guest::TranslationView plain = {};
+            const auto view = machine.InspectTranslation(Entry, false, &plain);
+            BJIT_CHECK(view && view->Changes.size() == 1 && view->Changes[0].Stage == guest::TranslationStage::Hook);
+            BJIT_CHECK(view->Changes[0].HostBytes && view->Changes[0].HostBytes == view->Instructions[2].first - plain.Instructions[2].first);
+            const auto start = view->Instructions[1].first + view->Changes[0].HostBytes;
+            BJIT_CHECK(std::equal(plain.Code.begin() + plain.Instructions[1].first, plain.Code.begin() + plain.Instructions[2].first, view->Code.begin() + start));
+            BJIT_CHECK(calls == 0 && EAXOf(Run(machine)) == 3 && calls == 1);
+        });
+
         const TestCase Unhook("An instruction left without hooks runs as before", []
         {
             guest::Machine machine = LoadCode(AddTwo);

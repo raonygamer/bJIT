@@ -579,7 +579,7 @@ namespace bjit::guest
         rules.reserve(reading.GetRules().size());
         for (const auto& entry : reading.GetRules())
         {
-            rules.push_back({ entry.ID, entry.Name, entry.Enabled && !GetDebugger() });
+            rules.push_back({ entry.ID, *entry.Name, entry.Enabled && !GetDebugger() });
         }
         return rules;
     }
@@ -681,7 +681,7 @@ namespace bjit::guest
             }) ||
                 std::ranges::any_of(block->Changes, [address](const auto& change)
             {
-                return change.Stage == TranslationStage::Rule && change.First <= address && address <= change.Last;
+                return change.Stage == TranslationStage::Rule && change.First <= address && address <= change.Last();
             }))
             {
                 return Describe(*block);
@@ -690,22 +690,32 @@ namespace bjit::guest
         return std::nullopt;
     }
 
-    std::optional<TranslationView> Machine::InspectTranslation(Address entry, bool bypass) const
+    std::optional<TranslationView> Machine::InspectTranslation(Address entry, bool bypass, TranslationView* baseline) const
     {
+        if (baseline)
+        {
+            *baseline = {};
+        }
         const auto* block = bypass ? state->Cache.FindBypass(entry) : state->Cache.Find(entry);
         if (!block)
         {
             return std::nullopt;
         }
-        return TranslationView{
+        TranslationView view = {
             .Host = block->HostStart,
             .Code = state->Links.CopyCode(*block),
             .Instructions = block->Instructions,
-            .Changes = block->Changes,
+            .Changes = {},
             .Debug = block->Debug,
             .T1 = block->T1,
             .T2 = block->T2,
         };
+        if (baseline || !block->Changes.empty())
+        {
+            std::scoped_lock lock(state->SectionMutex);
+            state->BlockTranslator->Inspect(*block, view.Changes, baseline);
+        }
+        return view;
     }
 
     Result<Translation> Machine::EmitBlock(Address entry)

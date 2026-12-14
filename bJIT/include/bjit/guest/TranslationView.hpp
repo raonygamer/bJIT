@@ -24,13 +24,14 @@ namespace bjit::guest
         Convert,    ///< Magnum T2 converted into a private register.
     };
 
-    /// One committed change, copied while the translator still owns the rule.
+    /// One committed change with details expanded for the inspector.
     struct TranslationChange
     {
-        TranslationStage Stage; ///< Producer of the change.
-        Address First;          ///< First guest instruction affected.
-        Address Last;           ///< Last guest instruction affected, inclusive.
-        std::string Detail;     ///< Rule name or the replacement instruction in Intel syntax.
+        TranslationStage Stage;     ///< Producer of the change.
+        Address First;              ///< First guest instruction affected.
+        Address Last;               ///< Last guest instruction affected, inclusive.
+        std::string Detail;         ///< Rule name or the replacement instruction in Intel syntax.
+        std::uint8_t HostBytes = 0; ///< Leading bytes contributed by this hook or watch.
     };
 
     /// Snapshot of the directly entered part of a cached block. Offsets can coincide

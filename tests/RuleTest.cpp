@@ -159,6 +159,31 @@ namespace bjit::tests
             BJIT_CHECK(machine.GetTranslationRules().empty());
         });
 
+        const TestCase Inspection("Plain lowering never invokes a rule or republishes the cached block", []
+        {
+            auto machine = LoadCode(Add);
+            std::uint32_t calls = 0;
+            const auto id = machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 2, [&](translate::RuleEmitter& emitter)
+            {
+                ++calls;
+                emitter.GetAssembler().nop();
+                return true;
+            }));
+            const auto emitted = machine.EmitBlock(Text);
+            BJIT_CHECK(emitted && calls == 1);
+            guest::TranslationView plain = {};
+            const auto view = machine.InspectTranslation(Text, false, &plain);
+            BJIT_CHECK(view && view->Instructions.size() == 3 && plain.Instructions.size() == 4);
+            BJIT_CHECK(plain.Instructions[2].second == Text + 8 && plain.Code != view->Code);
+            BJIT_CHECK(calls == 1 && machine.GetTranslationAt(Text)->Code == emitted->Code);
+            BJIT_CHECK(machine.SetTranslationRuleEnabled(id, false));
+            const auto disabled = machine.InspectTranslation(Text, false, &plain);
+            BJIT_CHECK(disabled && disabled->Code == view->Code && plain.Instructions.size() == 4);
+            BJIT_CHECK(machine.RemoveTranslationRule(id));
+            BJIT_CHECK(!machine.InspectTranslation(Text, false, &plain) && plain.Code.empty());
+            BJIT_CHECK(view->Changes[0].Detail == "test");
+        });
+
         const TestCase Declined("A rule that declines leaves its instructions as they are", []
         {
             guest::Machine machine = LoadCode(Add);

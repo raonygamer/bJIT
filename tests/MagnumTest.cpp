@@ -247,8 +247,17 @@ namespace bjit::tests
             constexpr auto Entry = SyntheticXBE::TextAddress;
             BJIT_CHECK(machine.EmitBlock(Entry));
             magnum::SetMode(magnum::Mode::Off);
-            const auto view = machine.InspectTranslation(Entry);
+            const auto before = magnum::GetStatistics();
+            guest::TranslationView plain = {};
+            const auto view = machine.InspectTranslation(Entry, false, &plain);
             magnum::SetMode(previous);
+            BJIT_CHECK(plain.Host == view->Host && plain.T1 && !plain.T2);
+            BJIT_CHECK(plain.Code != view->Code && plain.Instructions.size() == view->Instructions.size());
+            BJIT_CHECK(plain.Changes.empty());
+            BJIT_CHECK(magnum::GetStatistics().MergedStackMoves == before.MergedStackMoves);
+            BJIT_CHECK(magnum::GetStatistics().T1Changes == before.T1Changes);
+            BJIT_CHECK(machine.InspectTranslation(Entry)->Code == view->Code);
+            BJIT_CHECK(!machine.InspectTranslation(0, false, &plain) && plain.Code.empty());
             BJIT_CHECK(view && view->T1 && view->T2 && !view->Debug);
             BJIT_CHECK(view->Changes.size() == 2);
             BJIT_CHECK(view->Changes.front().Stage == guest::TranslationStage::T1);

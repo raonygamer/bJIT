@@ -17,7 +17,8 @@ namespace bjit::translate
         const std::scoped_lock lock(mutex);
         const auto id = static_cast<RuleID>(nextID++);
         auto rules = std::make_shared<Rules>(*publishedRules);
-        rules->push_back({ std::move(name), true, id, std::move(rule) });
+        const auto label = names.insert(std::move(name)).first;
+        rules->push_back({ &*label, true, id, std::move(rule) });
         publishedRules = std::move(rules);
         return id;
     }

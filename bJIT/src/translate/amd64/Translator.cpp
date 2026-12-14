@@ -238,7 +238,7 @@ namespace bjit::translate
             /// @param recordedSuccessors Gets where the block goes on to directly.
             /// @param changes Changes kept with the cached block.
             BlockBuilder(
-                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks, std::vector<guest::Address>& recordedSuccessors, std::vector<guest::TranslationChange>& changes
+                x86::Assembler& targetAssembler, void* exitStubAddress, bool isBased, const HostFeatures& hostFeatures, std::vector<CodeSpan>* recordedSpans, std::vector<ReturnCheck>& recordedReturnChecks, std::vector<guest::Address>& recordedSuccessors, std::vector<TranslationMark>& changes
             ) :
                 assembler(targetAssembler),
                 exitStub(exitStubAddress),
@@ -272,13 +272,6 @@ namespace bjit::translate
                 currentRewrite = rewrite;
                 currentWritePlan = marks;
                 currentFlagsLiveAfter = flagsLiveAfter;
-
-                // Magnum T2: pushes, pops and direct calls in a row move ESP once, at the end.
-                deferStack = mergeStackMoves && IsStackMoveOnly(instruction, operands);
-                if (!deferStack)
-                {
-                    FlushStack();
-                }
 
                 // Guests run at ring 0 and write back the CPU's caches before a device reads
                 // what they wrote, but the host's memory is already what any reader sees.
@@ -363,6 +356,18 @@ namespace bjit::translate
             void SetStackMerging(bool merge) noexcept
             {
                 mergeStackMoves = merge;
+            }
+
+            /// Finish the preceding stack run before recording the next instruction's host offset.
+            ///
+            /// @param instruction Next guest instruction.
+            void PrepareStack(const DecodedInstruction& instruction)
+            {
+                deferStack = mergeStackMoves && IsStackMoveOnly(instruction.Instruction, instruction.Operands.data());
+                if (!deferStack)
+                {
+                    FlushStack();
+                }
             }
 
             /// Moves ESP by what the instructions translated since it last moved left it to
@@ -2151,11 +2156,11 @@ namespace bjit::translate
             std::array<std::uint32_t, StackForwarding::StashRegisters> stashedBy{};
             /// Whether each stash register was stashed into, in this translation.
             std::array<bool, StackForwarding::StashRegisters> stashed{};
-            std::uint32_t stashedStores = 0;                    ///< How many stores were stashed.
-            std::uint32_t rebuiltLoads = 0;                     ///< How many loads were rebuilt.
-            std::vector<guest::TranslationChange>& annotations; ///< Sparse record of successful rewrites.
-            guest::Address firstMove = 0;                       ///< First adjustment pending for a stack merge.
-            guest::Address lastMove = 0;                        ///< Last adjustment pending for a stack merge.
+            std::uint32_t stashedStores = 0;           ///< How many stores were stashed.
+            std::uint32_t rebuiltLoads = 0;            ///< How many loads were rebuilt.
+            std::vector<TranslationMark>& annotations; ///< Sparse record of successful rewrites.
+            guest::Address firstMove = 0;              ///< First adjustment pending for a stack merge.
+            guest::Address lastMove = 0;               ///< Last adjustment pending for a stack merge.
             /// Whether Magnum T2 merges moves of ESP, see SetStackMerging.
             bool mergeStackMoves = false;
             /// Whether the instruction being translated defers its moves of ESP.
@@ -2507,6 +2512,11 @@ namespace bjit::translate
                 beforeT1.clear();
             }
         }
+        return Lower(entry, options, decoded, end, rulings, std::move(t1), std::move(beforeT1));
+    }
+
+    Result<std::optional<Assembled>> Translator::Lower(guest::Address entry, const Options& options, const std::vector<DecodedInstruction>& decoded, BlockEnd end, std::span<const Ruling> rulings, magnum::T1Result t1, std::vector<DecodedInstruction> beforeT1) const
+    {
         // Magnum T2: how the host lowers the block's i386 better.
         std::vector<StackForwarding::Action> plan;
         if (options.T2)
@@ -2591,15 +2601,7 @@ namespace bjit::translate
             const std::optional<guest::Address> hookedNext = (options.Debug || instruction.Hooked) ? std::optional<guest::Address>(instruction.Address + instruction.Instruction.length) : std::nullopt;
             if (instruction.Rewritten)
             {
-                block.Changes.push_back({ TranslationStage::T1, instruction.Address, instruction.Address, ReplacementText(instruction) });
-            }
-            if (instruction.Hooked)
-            {
-                block.Changes.push_back({ TranslationStage::Hook, instruction.Address, instruction.Address, {} });
-            }
-            if (instruction.Watched)
-            {
-                block.Changes.push_back({ TranslationStage::Watch, instruction.Address, instruction.Address, {} });
+                block.Changes.push_back({ TranslationStage::T1, instruction.Address, instruction.Address, nullptr });
             }
             const bool ruled = ruling != rulings.end() && ruling->Index == index;
             if (hookedNext || instruction.Watched || ruled)
@@ -2607,22 +2609,39 @@ namespace bjit::translate
                 // Hooks and watches see ESP, and rules address it, in R9.
                 builder.FlushStack();
             }
+            if (!ruled)
+            {
+                builder.PrepareStack(instruction);
+            }
             begin(instruction.Address, instruction.Watched, hookedNext, options.Debug ? &instruction : nullptr);
+            if (instruction.Hooked)
+            {
+                const auto prefix = assembler.offset() - IndirectEntrySize - block.Instructions.back().first;
+                const auto hookSize = prefix - (instruction.Watched ? sizeof(PatchPointBytes) : 0);
+                auto& mark = block.Changes.emplace_back(TranslationStage::Hook, instruction.Address, instruction.Address);
+                mark.HostBytes = static_cast<std::uint8_t>(hookSize);
+            }
+            if (instruction.Watched)
+            {
+                auto& mark = block.Changes.emplace_back(TranslationStage::Watch, instruction.Address, instruction.Address);
+                mark.HostBytes = sizeof(PatchPointBytes);
+            }
             if (ruled)
             {
                 // The rule's translation, or else its instructions as they are.
                 const translate::BlockRuleContext context(decoded, index, based, *this);
                 const std::uint32_t count = ruling->Count;
                 const std::optional<Outcome> outcome = builder.ApplyRule(*ruling->Rule, context, decoded, index, count);
-                const auto* applied = ruling->Rule;
+                const auto* applied = ruling->Name;
                 ++ruling;
                 if (outcome)
                 {
-                    block.Changes.push_back({ TranslationStage::Rule, instruction.Address, decoded[index + count - 1].Address, std::string(applied->GetName()) });
+                    block.Changes.push_back({ TranslationStage::Rule, instruction.Address, decoded[index + count - 1].Address, applied });
                     ended = *outcome == Outcome::EndBlock;
                     index += count - 1;
                     continue;
                 }
+                builder.PrepareStack(instruction);
             }
             const StackForwarding::Action* rewrite = plan.empty() ? nullptr : &plan[index];
             const bool flagsLiveAfter = options.Debug || (instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL && AreFlagsLiveAtEntry(std::span(decoded).subspan(index + 1)));
@@ -2658,6 +2677,84 @@ namespace bjit::translate
             assembled.BeforeT1 = std::move(beforeT1);
         }
         return assembled;
+    }
+
+    void Translator::Inspect(const Block& block, std::vector<guest::TranslationChange>& changes, guest::TranslationView* baseline) const
+    {
+        static_assert(MaxBlockInstructions * ZYDIS_MAX_INSTRUCTION_LENGTH <= UINT16_MAX);
+        changes.reserve(block.Changes.size());
+        bool rewritten = false;
+        for (const auto& mark : block.Changes)
+        {
+            rewritten |= mark.Stage == TranslationStage::T1;
+            changes.push_back({ mark.Stage, mark.First, mark.Last(), mark.Name ? *mark.Name : std::string{}, mark.HostBytes });
+        }
+        if (!rewritten && !baseline)
+        {
+            return;
+        }
+
+        // A private decode also works while the caller is inside a translation callback.
+        std::vector<DecodedInstruction> source;
+        const auto end = Decode(block.Entry, source);
+        if (source.empty())
+        {
+            return;
+        }
+        for (auto& instruction : source)
+        {
+            instruction.Hooked = false;
+            instruction.Watched = false;
+        }
+        if (rewritten)
+        {
+            auto optimized = source;
+            magnum::RunT1(optimized, magnum::GetT1Passes());
+            // Only accept changes present in the original emission. Never ask a mod to
+            // match or emit again, even when it is still installed.
+            for (auto& change : changes)
+            {
+                if (change.Stage != TranslationStage::T1)
+                {
+                    continue;
+                }
+                const auto replacement = std::ranges::find(optimized, change.First, &DecodedInstruction::Address);
+                const auto input = std::ranges::find(source, change.First, &DecodedInstruction::Address);
+                if (replacement == optimized.end() || !replacement->Rewritten || input == source.end())
+                {
+                    return;
+                }
+                change.Detail = ReplacementText(*replacement);
+                *input = *replacement;
+            }
+        }
+        if (!baseline)
+        {
+            return;
+        }
+        BeginWalks(std::nullopt);
+        auto plain = Lower(block.Entry, {}, source, end, {}, {}, {});
+        if (!plain || !*plain)
+        {
+            return;
+        }
+        // Resolve the private buffer as if it occupied the selected block's address.
+        // This only adjusts displacements. No JIT allocation, linking or publication.
+        auto& code = *(**plain).Code;
+        if (code.flatten() != asmjit::Error::kOk || code.resolve_cross_section_fixups() != asmjit::Error::kOk ||
+            code.relocate_to_base(block.HostStart - IndirectEntrySize) != asmjit::Error::kOk)
+        {
+            return;
+        }
+        const auto* section = code.text_section();
+        if (section->buffer_size() <= IndirectEntrySize)
+        {
+            return;
+        }
+        baseline->Host = block.HostStart;
+        baseline->Code.assign(section->data() + IndirectEntrySize, section->data() + section->buffer_size());
+        baseline->Instructions = std::move((**plain).Translation.Instructions);
+        baseline->T1 = block.T1;
     }
 
     Result<Block> Translator::Place(Assembled assembled) const
