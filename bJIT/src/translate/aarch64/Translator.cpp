@@ -4064,17 +4064,29 @@ namespace bjit::translate
                 MergeScalar(out);
             return true;
         case ZYDIS_MNEMONIC_MOVMSKPS:
+            // Pack each pair of sign bits into the low two bits of a doubleword.
+            a.ushr(v29.s4(), in.s4(), 31);
+            a.usra(v29.d2(), v29.d2(), 31);
+            a.fmov(w8, s29);
+            a.umov(w9, v29.s(2));
+            a.orr(Register(dst.reg.value), w8, w9, lsl(2));
+            return true;
         case ZYDIS_MNEMONIC_PMOVMSKB: {
-            const unsigned lanes = op == ZYDIS_MNEMONIC_MOVMSKPS ? 4 : src.size / 8;
-            a.mov(w8, 0);
-            for (unsigned lane = 0; lane < lanes; ++lane)
+            // Fold 1, 2 and 4 bits at a time. Each doubleword ends with
+            // its eight sign bits in the low byte, in original lane order.
+            const auto result = Register(dst.reg.value);
+            a.ushr(v29.b16(), in.b16(), 7);
+            a.usra(v29.h8(), v29.h8(), 7);
+            a.usra(v29.s4(), v29.s4(), 14);
+            a.usra(v29.d2(), v29.d2(), 28);
+            if (src.size == 64)
+                a.umov(result, v29.b(0));
+            else
             {
-                const unsigned byte = op == ZYDIS_MNEMONIC_MOVMSKPS ? lane * 4 + 3 : lane;
-                a.umov(w9, in.b(byte));
-                a.lsr(w9, w9, 7);
-                a.bfi(w8, w9, lane, 1);
+                a.umov(w8, v29.b(0));
+                a.umov(w9, v29.b(8));
+                a.orr(result, w8, w9, lsl(8));
             }
-            Write(dst, w8);
             return true;
         }
         default:

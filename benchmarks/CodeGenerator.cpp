@@ -985,6 +985,22 @@ namespace bjit::benchmarks
             a.cvttss2si(x86::edx, x86::xmm0);
             a.add(x86::ebx, x86::edx);
         }) });
+        const auto signMask = [&](guest::Address& entry, bool bytes)
+        {
+            named.push_back({ &entry, generator.Kernel([&]
+            {
+                a.imul(x86::edx, x86::ecx, 0x41c64e6d);
+                a.movd(x86::xmm0, x86::edx);
+                a.shufps(x86::xmm0, x86::xmm0, 0);
+                if (bytes)
+                    a.pmovmskb(x86::eax, x86::xmm0);
+                else
+                    a.movmskps(x86::eax, x86::xmm0);
+                a.add(x86::ebx, x86::eax);
+            }) });
+        };
+        signMask(program.SignMask, false);
+        signMask(program.ByteSignMask, true);
         named.push_back({ &program.Clamp, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

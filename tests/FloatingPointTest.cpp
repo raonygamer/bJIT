@@ -407,6 +407,29 @@ namespace bjit::tests
             }, { 3, 1, 1, 2, 2, 3, 1, 1, 2, 3, 8, 5, 7, 5, 6, 8 });
         });
 
+        const TestCase SignMasks("MOVMSKPS and PMOVMSKB preserve lane order and ignore payload bits", []
+        {
+            for (unsigned lane = 0; lane < 16; ++lane)
+            {
+                std::vector<std::uint32_t> input(4, 0x7f7f7f7fu);
+                input[lane / 4] |= 0x80u << ((lane % 4) * 8);
+                const auto bytes = 1u << lane;
+                const auto words = lane % 4 == 3 ? 1u << (lane / 4) : 0u;
+                Expect("one sign bit", input, [](A& a)
+                {
+                    a.movups(x86::xmm0, In(0, 16));
+                    a.movmskps(x86::eax, x86::xmm0);
+                    a.mov(Out(0), x86::eax);
+                    a.pmovmskb(x86::eax, x86::xmm0);
+                    a.mov(Out(1), x86::eax);
+                    a.movq(x86::mm0, In(0, 8));
+                    a.pmovmskb(x86::eax, x86::mm0);
+                    a.mov(Out(2), x86::eax);
+                    a.emms();
+                }, { words, bytes, bytes & 255 });
+            }
+        });
+
         const TestCase LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
         {
             Expect("logic", { Bits(1.0f), Bits(-0.0f), Bits(NaN), Bits(5.0f), Bits(2.0f), Bits(0.0f), Bits(3.0f), Bits(NaN) }, [](A& a)

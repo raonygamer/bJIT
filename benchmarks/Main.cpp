@@ -319,6 +319,16 @@ namespace bjit::benchmarks
                 value += value;
                 ebx += static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
             }) },
+                { "movemask floats", &Program::SignMask, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += 15 * ((ecx * 0x41c64e6du) >> 31);
+            }) },
+                { "movemask bytes", &Program::ByteSignMask, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto word = ecx * 0x41c64e6du;
+                for (unsigned i = 0; i < 4; ++i)
+                    ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
+            }) },
                 { "sse clamp", &Program::Clamp, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += std::clamp(ecx & 255, 64u, 192u);
