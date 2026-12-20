@@ -64,7 +64,7 @@ bJIT does not implement the Xbox kernel. It gives a kernel what it needs to buil
   - Translated code marks exactly the pages each store writes in a map, after the store, with instructions that branch nowhere and leave the flags alone: three for a byte store, and five for a wider one, which marks the pages of its first and last bytes. SHRX shifts the addresses where the processor has BMI2.
   - Stores in a block through registers it does not change between them, within a page's length of each other, share one mark after the last of them.
   - Host code marks what it writes through `guest::Store`, or reports it through `guest::WriteMarks::Note`.
-  - Stores through ESP are not marked, as the stack is not tracked.
+  - Stores through ESP skip marking. ARM64 T2 also skips marks for absolute stores contained in the XBE. The image and stacks live outside the reservations that `Machine::TrackWrites` can observe.
   - Asking which pages were written reads the map, with no system call, on every platform.
 
 ### Hooks

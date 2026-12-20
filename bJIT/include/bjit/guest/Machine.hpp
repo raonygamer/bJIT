@@ -502,10 +502,10 @@ namespace bjit::guest
         /// written, through either address of mirrored memory. Committing or decommitting a
         /// page counts as writing it.
         ///
-        /// Writes are marked in WriteMarks as they are made, whether pages are tracked or
-        /// not: by translated code after each store, except stores through ESP, as the
-        /// stack is not tracked; and by host code that writes through Store, or reports what
-        /// it wrote otherwise, or had the host's kernel write, through WriteMarks::Note.
+        /// Translated code marks writes to reservations even before tracking starts.
+        /// It can omit marks for the stack and stores known to lie entirely in the XBE,
+        /// which live outside those reservations. Host code writes through Store or
+        /// reports other writes through WriteMarks::Note.
         /// Marks are exact: a page is reported only where something was written to it.
         ///
         /// @param address Where the range starts.

@@ -8,6 +8,7 @@
 #include "translate/WritePlan.hpp"
 #include "translate/aarch64/Branches.hpp"
 #include "translate/aarch64/Registers.hpp"
+#include "xbe/Image.hpp"
 
 #include <bjit/guest/Machine.hpp>
 
@@ -230,14 +231,16 @@ namespace bjit::translate
         public:
             /// @param output Destination assembler.
             /// @param owner Translator used to query flags for a rule.
+            /// @param file XBE reservation independent of tracked guest allocations.
             /// @param result Block metadata and counters.
             /// @param instructions Guest instructions after T1.
             /// @param exitAddress Dispatcher exit.
             /// @param hasBase Whether memory needs the arena base.
             /// @param profiling Record host spans for the code map.
-            BlockBuilder(Assembler& output, const Translator& owner, Assembled& result, std::span<const DecodedInstruction> instructions, void* exitAddress, bool hasBase, bool profiling) :
+            BlockBuilder(Assembler& output, const Translator& owner, const xbe::File& file, Assembled& result, std::span<const DecodedInstruction> instructions, void* exitAddress, bool hasBase, bool profiling) :
                 a(output),
                 translator(owner),
+                image(file),
                 assembled(result),
                 block(result.Translation),
                 decoded(instructions),
@@ -691,6 +694,7 @@ namespace bjit::translate
 
             Assembler& a;                                ///< A64 instruction stream.
             const Translator& translator;                ///< Owner of the shared flag walk.
+            const xbe::File& image;                      ///< Permanent extent of the guest executable.
             Assembled& assembled;                        ///< Current translation.
             Block& block;                                ///< Metadata for this block.
             std::span<const DecodedInstruction> decoded; ///< Original instruction locations.
@@ -1010,6 +1014,21 @@ namespace bjit::translate
             /// @param address Address returned by Access or Memory.
             void Mark(const ZydisDecodedOperand& op, const Mem& address)
             {
+                // Image::Map owns the whole XBE. Machine::TrackWrites can
+                // only observe reservations in guest::Memory, even when
+                // image sections are unloaded and loaded again.
+                if (block.T2 && !block.Debug && op.mem.base == ZYDIS_REGISTER_NONE && op.mem.index == ZYDIS_REGISTER_NONE &&
+                    op.mem.segment != ZYDIS_REGISTER_FS && decoded[index].Instruction.address_width == 32)
+                {
+                    const bool span = marks.Mark == WritePlan::Kind::Span;
+                    const auto first = std::uint32_t(span ? marks.First : op.mem.disp.value);
+                    const auto bytes = span ? marks.Size : op.size / 8;
+                    const auto opcode = decoded[index].Instruction.mnemonic;
+                    // A register bit index can select a different word.
+                    if (opcode != ZYDIS_MNEMONIC_BTS && opcode != ZYDIS_MNEMONIC_BTR && opcode != ZYDIS_MNEMONIC_BTC &&
+                        first >= image.GetBaseAddress() && std::uint64_t(first - image.GetBaseAddress()) + bytes <= image.GetImageSize())
+                        return;
+                }
                 // Global checked that the entire store fits in this page.
                 if (address.base_id() == Target.id() && marks.Mark == WritePlan::Kind::Own)
                 {
@@ -4443,7 +4462,7 @@ namespace bjit::translate
         result.Code->set_error_handler(&errors);
         Assembler a(result.Code.get());
         result.IndirectCheck = EmitIndirectEntry(a, entry);
-        BlockBuilder builder(a, *this, result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
+        BlockBuilder builder(a, *this, image.GetFile(), result, decoded, stubs.GetExitAddress(), based, recordSpans.load(std::memory_order_relaxed));
         const auto marks = WritePlan::Plan(decoded);
         const auto live = LiveFlags(decoded, options, marks);
         std::vector<StackForwarding::Action> actions;

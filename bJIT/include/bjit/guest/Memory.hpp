@@ -100,7 +100,7 @@ namespace bjit::guest
     /// Which pages of guest memory were written: a byte for each 4 KB page of the 4 GB,
     /// nonzero once the page is written.
     ///
-    /// Translated code marks the pages of each of its stores; host code marks those it
+    /// Translated code marks stores to trackable pages. Host code marks those it
     /// writes through Store, and reports others through Note. WriteWatch takes the marks
     /// when asked which pages were written; see Machine::TrackWrites.
     ///

@@ -11,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace bjit::tests
 {
@@ -76,14 +77,16 @@ namespace bjit::tests
         // clang-format off
         const TestCase CodeMap("A Code map names instructions apart from their marks and lookups, and the stubs", []
         {
-            constexpr guest::Address Stored = SyntheticXBE::DataAddress + 0x80;
-            constexpr guest::Address Function = SyntheticXBE::TextAddress + 18;
+            constexpr guest::Address Stored = 0x40000000;
+            constexpr guest::Address Global = SyntheticXBE::DataAddress + 0x80;
+            constexpr guest::Address Function = SyntheticXBE::TextAddress + 28;
             constexpr auto Byte = [](guest::Address value, int shift)
             {
                 return static_cast<std::uint8_t>(value >> shift);
             };
-            constexpr std::array<std::uint8_t, 19> Code = {
+            constexpr std::array<std::uint8_t, 29> Code = {
                 0xC7, 0x05, Byte(Stored, 0), Byte(Stored, 8), Byte(Stored, 16), Byte(Stored, 24), 0x01, 0x00, 0x00, 0x00, // mov dword [Stored], 1
+                0xC7, 0x05, Byte(Global, 0), Byte(Global, 8), Byte(Global, 16), Byte(Global, 24), 0x02, 0x00, 0x00, 0x00, // mov dword [Global], 2
                 0xB8, Byte(Function, 0), Byte(Function, 8), Byte(Function, 16), Byte(Function, 24),                         // mov eax, Function
                 0xFF, 0xD0,                                                                                                 // call eax
                 0xC3,                                                                                                       // ret
@@ -91,12 +94,26 @@ namespace bjit::tests
             };
             // clang-format on
             const std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("bjit-Code-map-{}.map", reinterpret_cast<std::uintptr_t>(&path));
+            bool imageMarks = true;
             {
                 guest::Machine machine;
                 BJIT_CHECK(machine.LoadXBE(xbe::File::Parse(SyntheticXBE::Build(Code)).value()));
+                BJIT_CHECK(machine.ReserveMemoryAt(Stored, 0x10000));
+                BJIT_CHECK(machine.CommitMemory(Stored, 0x10000));
+                BJIT_CHECK(machine.TrackWrites(Stored, 0x10000));
+                BJIT_CHECK(!machine.TrackWrites(Global, 4));
                 BJIT_CHECK(machine.SetCodeMap(path));
                 const auto stop = machine.Run();
                 BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+                BJIT_CHECK(guest::Load<std::uint32_t>(Global) == 2);
+                std::vector<guest::AddressRange> written;
+                BJIT_CHECK(machine.TakeWrites(Stored, 0x10000, written));
+                BJIT_CHECK(written.size() == 1 && written.front().Start == Stored && written.front().Size == guest::PageSize);
+#if defined(__aarch64__)
+                const auto view = machine.InspectTranslation(SyntheticXBE::TextAddress);
+                BJIT_CHECK(view);
+                imageMarks = !view || !view->T2;
+#endif
             }
             std::stringstream map;
             map << std::ifstream(path).rdbuf();
@@ -109,8 +126,9 @@ namespace bjit::tests
             constexpr guest::Address Entry = SyntheticXBE::TextAddress;
             BJIT_CHECK(named(std::format("guest_{:08x}", Entry)));
             BJIT_CHECK(named(std::format("guest_{:08x}.marks", Entry)));
+            BJIT_CHECK(named(std::format("guest_{:08x}.marks", Entry + 10)) == imageMarks);
             BJIT_CHECK(named(std::format("guest_{:08x}.indirect", Entry)));
-            BJIT_CHECK(named(std::format("guest_{:08x}.lookup", Entry + 15)));
+            BJIT_CHECK(named(std::format("guest_{:08x}.lookup", Entry + 25)));
             BJIT_CHECK(named("bjit_exit"));
             BJIT_CHECK(named("bjit_sentinel"));
             BJIT_CHECK(named("bjit_indirect_miss"));
