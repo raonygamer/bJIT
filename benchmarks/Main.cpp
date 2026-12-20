@@ -169,10 +169,20 @@ namespace bjit::benchmarks
             {
                 ebx += ecx;
             }) },
+                { "memory counter", &Program::MemoryCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx - 1;
+                if (ecx == 1)
+                    ebx += ecx;
+            }) },
                 { "memory random 16 MB", &Program::MemoryRandom, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {
                 edi = LCG(edi);
                 ebx += (edi >> 10) & (BenchmarkImage::DataSize / 8 - 1);
+            }) },
+                { "global counter", &Program::GlobalCounter, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += (ecx + 1) & 0xffff;
             }) },
                 { "unpredictable branch", &Program::Branches, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t& edi, std::uint32_t&, std::uint32_t)
             {

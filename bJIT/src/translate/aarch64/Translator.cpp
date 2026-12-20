@@ -1209,10 +1209,9 @@ namespace bjit::translate
                         a.bfi(CV, w12, OverflowBit, 1);
                     }
                 }
-                if (bits < 32)
-                {
+                // Narrow stores and BFI already discard the high bits.
+                if (bits < 32 && (flagsLive & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_PF)))
                     a.ubfx(w10, w10, 0, bits);
-                }
                 ResultFlags(w10, bits);
             }
 
@@ -1476,7 +1475,7 @@ namespace bjit::translate
             /// Performs full-width arithmetic directly in the destination. No part of
             /// NZCV crosses an observer. A linked loop consumes NZCV directly.
             /// @param op Arithmetic operation.
-            /// @param dst Register result or first comparison operand.
+            /// @param dst Arithmetic destination or first comparison operand.
             /// @param src Second operand, unused for unary operations.
             /// @param state Use the original W8/W9 loads on either exit path,
             /// even if the memory operand has since changed.
@@ -1508,9 +1507,21 @@ namespace bjit::translate
                 const bool unary = op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC;
                 const bool negate = op == ZYDIS_MNEMONIC_NEG;
                 const bool subtract = op != ZYDIS_MNEMONIC_ADD && op != ZYDIS_MNEMONIC_INC;
-                const Gp result = op == ZYDIS_MNEMONIC_CMP ? FlagResult : Register(dst.reg.value);
+                // Keep the address fixed until the store. For a memory
+                // destination W28 can hold both the result and the lazy flags.
+                const bool store = op != ZYDIS_MNEMONIC_CMP && dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                const auto address = store ? Access(dst, true) : Mem{};
+                if (store)
+                    Load(w8, address, 32);
+                const Gp result = store || op == ZYDIS_MNEMONIC_CMP ? FlagResult : Register(dst.reg.value);
                 const bool shifted = !resume && shiftedAt && shiftedAt == index;
-                const Gp left = shifted ? Register(src.reg.value) : (!resume && copySource ? w(*copySource) : (negate ? wzr : input(dst, w8)));
+                Gp left = wzr;
+                if (shifted)
+                    left = Register(src.reg.value);
+                else if (!resume && copySource)
+                    left = w(*copySource);
+                else if (!negate)
+                    left = store ? w8 : input(dst, w8);
                 const bool auxiliary = live & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (live & ZYDIS_CPUFLAG_CF);
                 const bool overflow = live & ZYDIS_CPUFLAG_OF;
@@ -1555,7 +1566,7 @@ namespace bjit::translate
                 else if (immediate)
                     emit(reverse ? 0u - constant : constant);
                 else if (negate)
-                    emit(result);
+                    emit(store ? w8 : result);
                 else if (shift && src.type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 {
                     // The shifted register form of SUBS aligns the second
@@ -1592,6 +1603,11 @@ namespace bjit::translate
                 }
                 if (shift && (live & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_ZF)))
                     a.asr(result, result, shift);
+                if (store)
+                {
+                    Store(result, address, 32);
+                    Mark(dst, address);
+                }
                 if (resume)
                     StoreResult(result, 32, true);
                 else
@@ -1740,7 +1756,8 @@ namespace bjit::translate
                     ResultFlags(value, bits);
                     return;
                 }
-                if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !mem && (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG)))
+                if (op == ZYDIS_MNEMONIC_CMP || (bits == 32 && !(decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) &&
+                                                 (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG)))
                 {
                     WordArithmetic(op, dst, src);
                     return;
@@ -1863,9 +1880,12 @@ namespace bjit::translate
                 }
                 const Label retry = a.new_label();
                 Gp left = w8;
+                Mem address;
                 if (mem)
                 {
-                    Memory(dst);
+                    // Exclusives and variable bit positions need the full
+                    // address in X13. Other updates can reuse a direct operand.
+                    address = atomic || bit ? Memory(dst) : Access(dst, true);
                     if (bit && src.type == ZYDIS_OPERAND_TYPE_REGISTER)
                     {
                         a.asr(w14, right, std::countr_zero(bits));
@@ -1904,7 +1924,7 @@ namespace bjit::translate
                     }
                     else
                     {
-                        Load(w8, ptr(x13), bits);
+                        Load(w8, address, bits);
                     }
                 }
                 else if (partialMask || lowPair)
@@ -2019,11 +2039,11 @@ namespace bjit::translate
                 }
                 else if (mem)
                 {
-                    Store(w10, ptr(x13), bits);
+                    Store(w10, address, bits);
                 }
                 if (mem)
                 {
-                    Mark(dst);
+                    Mark(dst, address);
                 }
                 if (op == ZYDIS_MNEMONIC_XADD || op == ZYDIS_MNEMONIC_XCHG)
                 {

@@ -541,6 +541,26 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::edx);
             a.add(x86::ebx, x86::esi);
         }) });
+        named.push_back({ &program.MemoryCounter, generator.Kernel([&]
+        {
+            const Label nonzero = a.new_label();
+            a.push(x86::ecx);
+            a.mov(x86::edx, x86::esp);
+            a.dec(x86::dword_ptr(x86::edx));
+            a.jnz(nonzero);
+            a.add(x86::ebx, x86::ecx);
+            a.bind(nonzero);
+            a.pop(x86::edx);
+            a.add(x86::ebx, x86::edx);
+        }) });
+        named.push_back({ &program.GlobalCounter, generator.Kernel([&]
+        {
+            const auto counter = x86::word_ptr(MicroData + HalfBytes - 32);
+            a.mov(counter, x86::cx);
+            a.inc(counter);
+            a.movzx(x86::edx, counter);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.MemoryRandom, generator.Kernel([&]
         {
             a.imul(x86::edi, x86::edi, 1664525);

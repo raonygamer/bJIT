@@ -320,6 +320,32 @@ namespace bjit::tests
             }, { { 0x80000001, 0, 0, 0 }, 0x805, AllFlags, 0 });
         });
 
+        const TestCase MemoryArithmetic("Dword memory arithmetic preserves the address and reports flags", []
+        {
+            Expect("dec with incoming carry", { Buffer, 0, 0, 0 }, 0x80000000, [](A& a)
+            {
+                a.stc();
+                a.dec(x86::dword_ptr(x86::eax));
+            }, { { Buffer, 0, 0, 0 }, 0x815, AllFlags | 0x10, 0x7fffffff });
+            Expect("inc global", {}, 0x7fffffff, [](A& a)
+            {
+                a.clc();
+                a.inc(x86::dword_ptr(Buffer));
+            }, { {}, 0x894, AllFlags | 0x10, 0x80000000 });
+            Expect("add with displaced address", { Buffer - 4, 1, 0, 0 }, 0xffffffff, [](A& a)
+            {
+                a.add(x86::dword_ptr(x86::eax, 4), x86::ebx);
+            }, { { Buffer - 4, 1, 0, 0 }, 0x55, AllFlags | 0x10, 0 });
+            Expect("subtract immediate", { Buffer, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.sub(x86::dword_ptr(x86::eax), 4);
+            }, { { Buffer, 0, 0, 0 }, 0x95, AllFlags | 0x10, 0xfffffffc });
+            Expect("negate memory", { Buffer, 0, 0, 0 }, 1, [](A& a)
+            {
+                a.neg(x86::dword_ptr(x86::eax));
+            }, { { Buffer, 0, 0, 0 }, 0x95, AllFlags | 0x10, 0xffffffff });
+        });
+
         const TestCase AlignedCarry("Dword increments carry across the low nibble at the exact boundary", []
         {
             for (const auto delta : { 4u, 8u, 12u, 16u, 24u, 0xfffffffcu })
