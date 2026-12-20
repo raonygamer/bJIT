@@ -3021,7 +3021,7 @@ namespace bjit::translate
             /// @return True if this was a supported packed or scalar vector operation.
             bool Vector();
 
-            bool scalarPending = false; ///< S29 holds lane zero for the next register operation.
+            unsigned scalarAt = 0; ///< Index of the operation receiving lane zero from S29.
 
             /// @param out Destination whose upper lanes must survive.
             void MergeScalar(Vec out);
@@ -4384,18 +4384,33 @@ namespace bjit::translate
         if (block.T2 && !block.Debug && index + 1 < decoded.size())
         {
             auto cursor = index + 1;
-            // LEA can schedule the address of the eventual scalar store
-            // between two arithmetic operations without observing either.
-            const auto& address = decoded[cursor];
-            if (address.Instruction.mnemonic == ZYDIS_MNEMONIC_LEA && !address.IsBarrier() && !address.Ruled && cursor + 1 < decoded.size())
-                ++cursor;
+            // A dot product can schedule a register copy and rotation
+            // between additions. Both forms of the 0x39 shuffle leave
+            // S29 untouched. Neither input may observe the partial sum.
+            for (; cursor + 1 < decoded.size() && cursor <= index + 2; ++cursor)
+            {
+                const auto& ins = decoded[cursor];
+                if (ins.IsBarrier() || ins.Ruled)
+                    break;
+                const auto op = ins.Instruction.mnemonic;
+                if (op == ZYDIS_MNEMONIC_LEA)
+                    continue;
+                if (op != ZYDIS_MNEMONIC_MOVAPS && op != ZYDIS_MNEMONIC_MOVUPS &&
+                    !(op == ZYDIS_MNEMONIC_SHUFPS && ins.Operands[2].imm.value.u == 0x39))
+                    break;
+                const auto& dst = ins.Operands[0];
+                const auto& src = ins.Operands[1];
+                if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || src.type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                    VectorRegister(dst).id() == out.id() || VectorRegister(src).id() == out.id())
+                    break;
+            }
             const auto& next = decoded[cursor];
             const auto op = next.Instruction.mnemonic;
             if (!next.Ruled && !next.IsBarrier() && next.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                 (op == ZYDIS_MNEMONIC_ADDSS || op == ZYDIS_MNEMONIC_SUBSS || op == ZYDIS_MNEMONIC_MULSS || op == ZYDIS_MNEMONIC_DIVSS || op == ZYDIS_MNEMONIC_SQRTSS) &&
                 VectorRegister(next.Operands[0]).id() == out.id())
             {
-                scalarPending = true;
+                scalarAt = cursor;
                 return;
             }
         }
@@ -4747,9 +4762,9 @@ namespace bjit::translate
                 return false;
         }
         const bool scalar = dst.size == 32;
+        const bool scalarPending = scalarAt && scalarAt == index;
         const auto first = scalarPending ? s29 : (scalar ? out.s() : out.s4());
         const auto second = scalarPending && in.id() == out.id() ? s29 : (scalar ? in.s() : in.s4());
-        scalarPending = false;
         const bool direct = clean && op != ZYDIS_MNEMONIC_CMPSS;
         const auto result = scalar ? (direct ? out.s() : s29) : out.s4();
         const bool wide = dst.size == 128;

@@ -213,6 +213,21 @@ namespace bjit::tests
 
         const TestCase ScalarChain("A scalar chain merges the final value with the original upper lanes", []
         {
+            Expect("a rotation between additions preserves the upper lanes", { Bits(1.f), Bits(2.f), Bits(4.f), Bits(8.f) }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.shufps(x86::xmm1, x86::xmm0, 0x39);
+                a.addss(x86::xmm0, x86::xmm1);
+                a.movaps(x86::xmm2, x86::xmm1);
+                a.shufps(x86::xmm2, x86::xmm1, 0x39);
+                a.addss(x86::xmm0, x86::xmm2);
+                a.movaps(x86::xmm3, x86::xmm0);
+                a.addss(x86::xmm0, x86::xmm1);
+                a.movups(Out(0, 16), x86::xmm3);
+                a.movups(Out(4, 16), x86::xmm0);
+                a.movups(Out(8, 16), x86::xmm2);
+            }, { Bits(7.f), Bits(2.f), Bits(4.f), Bits(8.f), Bits(9.f), Bits(2.f), Bits(4.f), Bits(8.f), Bits(4.f), Bits(8.f), Bits(1.f), Bits(2.f) });
             Expect("scalar chain", { Bits(2.f), 1, 2, 3 }, [](A& a)
             {
                 a.movups(x86::xmm0, In(0, 16));
