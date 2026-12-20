@@ -586,6 +586,47 @@ namespace bjit::tests
             Expect("fallthrough", { 0, 0, 0, 0 }, 2, guard, { { 0, 1, 1, 0 }, 0, AllFlags, 2 });
         });
 
+        const TestCase ScalarSlots("SSE and x87 transfers keep stack values and clear the high lanes of MOVSS loads", []
+        {
+            Expect("scalar return through a stack address", { 0x3f800000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.movd(x86::xmm0, x86::eax);
+                a.movss(x86::xmm1, x86::xmm0);
+                a.addss(x86::xmm1, x86::xmm1);
+                a.lea(x86::edx, x86::ptr(x86::esp));
+                a.addss(x86::xmm1, x86::xmm0);
+                a.movss(x86::dword_ptr(x86::edx), x86::xmm1);
+                a.fld(x86::dword_ptr(x86::esp));
+                a.fstp(x86::dword_ptr(x86::esp));
+                a.movss(x86::xmm1, x86::dword_ptr(x86::esp));
+                a.movd(x86::ebx, x86::xmm1);
+                a.movmskps(x86::ecx, x86::xmm1);
+                a.pop(x86::edx);
+            }, { { 0x3f800000, 0x40400000, 0, 0x40400000 }, 0, 0 });
+            Expect("same register reload", { 0xbf800000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.movd(x86::xmm0, x86::eax);
+                a.shufps(x86::xmm0, x86::xmm0, 0);
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.movss(x86::xmm0, x86::dword_ptr(x86::esp));
+                a.movmskps(x86::ebx, x86::xmm0);
+                a.pop(x86::edx);
+            }, { { 0xbf800000, 1, 0, 0xbf800000 }, 0, 0 });
+            Expect("distinct stack slots", { 0x3f800000, 0x40000000, 0, 0 }, 0, [](A& a)
+            {
+                a.movd(x86::xmm0, x86::eax);
+                a.push(x86::ebx);
+                a.lea(x86::esp, x86::ptr(x86::esp, -4));
+                a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                a.fld(x86::dword_ptr(x86::esp, 4));
+                a.fstp(x86::dword_ptr(Buffer));
+                a.pop(x86::ecx);
+                a.pop(x86::edx);
+            }, { { 0x3f800000, 0x40000000, 0x3f800000, 0x40000000 }, 0, 0, 0x40000000 });
+        });
+
         const TestCase RangeBranches("Ordered guards retain the comparison flags on each exit", []
         {
             const auto guards = [](A& a)

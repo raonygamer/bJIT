@@ -97,6 +97,12 @@ namespace bjit::benchmarks
             ebx += (ecx & 1023) << 8;
         });
 
+        /// Each scalar return feeds the next iteration to expose transfer latency.
+        const auto DoubleScalar = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+        {
+            ebx += ((ebx & 1023) + 1) * 2;
+        });
+
         /// Lists the micro kernels in the order they run.
         ///
         /// @param scale What each kernel's iterations are multiplied by, with at least one
@@ -214,6 +220,8 @@ namespace bjit::benchmarks
                 if (inside(x) && inside(x ^ 341) && inside(x ^ 682))
                     ebx += ecx;
             }) },
+                { "x87 scalar return", &Program::ScalarReturn, n(50e6), DoubleScalar },
+                { "x87 stack return", &Program::StackReturn, n(50e6), DoubleScalar },
                 { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) * (ecx & 1023);

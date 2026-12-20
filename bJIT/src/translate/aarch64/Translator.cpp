@@ -2046,8 +2046,15 @@ namespace bjit::translate
             Vec Round(Vec value);
             /// @param operand Source memory or logical FP name.
             /// @param integer Whether the memory operand is signed integer.
+            /// @param out Destination for memory operands.
             /// @return The source as a double.
-            Vec ReadFP(const ZydisDecodedOperand& operand, bool integer);
+            Vec ReadFP(const ZydisDecodedOperand& operand, bool integer, Vec out = d28);
+
+            unsigned scalarStore = 0; ///< Index following an emitted scalar store.
+            Vec storedLane;           ///< Register containing the stored bits.
+            /// @param load Candidate scalar read from the guest stack.
+            /// @return The preceding store's lane when both access the same private slot.
+            std::optional<Vec> ForwardScalar(const ZydisDecodedOperand& load) const;
 
             /// Loads a double from the block's literal pool.
             /// @param reg Destination scalar register.
@@ -2895,13 +2902,55 @@ namespace bjit::translate
         return false;
     }
 
+    std::optional<Vec> BlockBuilder::ForwardScalar(const ZydisDecodedOperand& load) const
+    {
+        if (!index || scalarStore != index || !block.T2 || block.Debug || decoded[index].IsBarrier() || decoded[index].Ruled ||
+            load.mem.base != ZYDIS_REGISTER_ESP || load.mem.index != ZYDIS_REGISTER_NONE || load.mem.segment != ZYDIS_REGISTER_SS)
+            return std::nullopt;
+
+        const auto& store = decoded[index - 1];
+        const auto& dst = store.Operands[0].mem;
+        if (store.IsBarrier() || store.Ruled || store.Instruction.address_width != 32 || dst.index != ZYDIS_REGISTER_NONE || dst.segment == ZYDIS_REGISTER_FS)
+            return std::nullopt;
+        if (dst.base == ZYDIS_REGISTER_ESP)
+        {
+            if (dst.segment == ZYDIS_REGISTER_SS && dst.disp.value == load.mem.disp.value)
+                return storedLane;
+            return std::nullopt;
+        }
+
+        // Some scalar returns form a pointer to the stack slot before the
+        // final SSE arithmetic and then write through that pointer.
+        for (unsigned i = index - 1; i && index - i <= 2;)
+        {
+            const auto& prev = decoded[--i];
+            if (prev.IsBarrier() || prev.Ruled)
+                break;
+            const auto op = prev.Instruction.mnemonic;
+            if (op == ZYDIS_MNEMONIC_ADDSS || op == ZYDIS_MNEMONIC_MULSS || op == ZYDIS_MNEMONIC_SUBSS || op == ZYDIS_MNEMONIC_DIVSS)
+                continue;
+            const auto& address = prev.Operands[1].mem;
+            if (op == ZYDIS_MNEMONIC_LEA && prev.Operands[0].reg.value == dst.base && address.base == ZYDIS_REGISTER_ESP &&
+                address.index == ZYDIS_REGISTER_NONE && dst.disp.value + address.disp.value == load.mem.disp.value)
+                return storedLane;
+            break;
+        }
+        return std::nullopt;
+    }
+
     void BlockBuilder::MergeScalar(Vec out)
     {
         // Keep a chain in S29 and merge once. A memory operand, hook, watch
         // or rule must see the complete result of the previous instruction.
         if (block.T2 && !block.Debug && index + 1 < decoded.size())
         {
-            const auto& next = decoded[index + 1];
+            auto cursor = index + 1;
+            // LEA can schedule the address of the eventual scalar store
+            // between two arithmetic operations without observing either.
+            const auto& address = decoded[cursor];
+            if (address.Instruction.mnemonic == ZYDIS_MNEMONIC_LEA && !address.IsBarrier() && !address.Ruled && cursor + 1 < decoded.size())
+                ++cursor;
+            const auto& next = decoded[cursor];
             const auto op = next.Instruction.mnemonic;
             if (!next.Ruled && !next.IsBarrier() && next.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                 (op == ZYDIS_MNEMONIC_ADDSS || op == ZYDIS_MNEMONIC_SUBSS || op == ZYDIS_MNEMONIC_MULSS || op == ZYDIS_MNEMONIC_DIVSS || op == ZYDIS_MNEMONIC_SQRTSS) &&
@@ -3038,6 +3087,8 @@ namespace bjit::translate
                 else if (dst.size == 32)
                 {
                     a.str(in.s(), address);
+                    scalarStore = index + 1;
+                    storedLane = in.s();
                 }
                 else if (dst.size == 64)
                 {
@@ -3051,6 +3102,14 @@ namespace bjit::translate
             }
             else if (load)
             {
+                if (src.size == 32)
+                {
+                    if (const auto lane = ForwardScalar(src))
+                    {
+                        a.fmov(out.s(), *lane);
+                        return true;
+                    }
+                }
                 const auto address = Access(src);
                 if (op == ZYDIS_MNEMONIC_MOVLPS || op == ZYDIS_MNEMONIC_MOVHPS)
                 {
@@ -3688,11 +3747,19 @@ namespace bjit::translate
         }
     }
 
-    Vec BlockBuilder::ReadFP(const ZydisDecodedOperand& operand, bool integer)
+    Vec BlockBuilder::ReadFP(const ZydisDecodedOperand& operand, bool integer, Vec out)
     {
         if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
         {
             return fp[operand.reg.value - ZYDIS_REGISTER_ST0];
+        }
+        if (!integer && operand.size == 32)
+        {
+            if (const auto lane = ForwardScalar(operand))
+            {
+                a.fcvt(out, *lane);
+                return out;
+            }
         }
         const Mem address = operand.size == 80 ? Memory(operand) : Access(operand);
         if (integer)
@@ -3705,22 +3772,22 @@ namespace bjit::translate
             {
                 a.ldr(operand.size == 64 ? x8 : w8, address);
             }
-            a.scvtf(d28, operand.size == 64 ? x8 : w8);
+            a.scvtf(out, operand.size == 64 ? x8 : w8);
         }
         else if (operand.size == 32)
         {
-            a.ldr(s28, address);
-            a.fcvt(d28, s28);
+            a.ldr(out.s(), address);
+            a.fcvt(out, out.s());
         }
         else if (operand.size == 80)
         {
-            LoadReal(a, d28, 0);
+            LoadReal(a, out, 0);
         }
         else
         {
-            a.ldr(d28, address);
+            a.ldr(out, address);
         }
-        return d28;
+        return out;
     }
 
     void BlockBuilder::Environment(ZydisMnemonic op, const ZydisDecodedOperand& memory)
@@ -3769,8 +3836,13 @@ namespace bjit::translate
         {
         case ZYDIS_MNEMONIC_FLD:
         case ZYDIS_MNEMONIC_FILD: {
-            const auto value = ReadFP(first, op == ZYDIS_MNEMONIC_FILD);
-            a.fmov(Allocate(), value);
+            if (first.type == ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                const auto value = ReadFP(first, false);
+                a.fmov(Allocate(), value);
+            }
+            else
+                ReadFP(first, op == ZYDIS_MNEMONIC_FILD, Allocate());
             return true;
         }
         case ZYDIS_MNEMONIC_FLD1:
@@ -3865,6 +3937,8 @@ namespace bjit::translate
                 {
                     a.fcvt(s28, top);
                     a.str(s28, address);
+                    scalarStore = index + 1;
+                    storedLane = s28;
                 }
                 else if (first.size == 80)
                 {

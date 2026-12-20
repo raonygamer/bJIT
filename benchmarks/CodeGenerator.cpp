@@ -785,6 +785,29 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::ecx);
             a.bind(outside);
         }) });
+        const auto scalarReturn = [&](guest::Address& address, bool pointer)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.mov(x86::edx, x86::ebx);
+                a.and_(x86::edx, 1023);
+                a.inc(x86::edx);
+                a.cvtsi2ss(x86::xmm0, x86::edx);
+                a.push(x86::edx);
+                if (pointer)
+                    a.lea(x86::edx, x86::ptr(x86::esp));
+                a.addss(x86::xmm0, x86::xmm0);
+                a.movss(x86::dword_ptr(pointer ? x86::edx : x86::esp), x86::xmm0);
+                a.fld(x86::dword_ptr(x86::esp));
+                a.fstp(x86::dword_ptr(x86::esp));
+                a.movss(x86::xmm1, x86::dword_ptr(x86::esp));
+                a.pop(x86::edx);
+                a.cvttss2si(x86::edx, x86::xmm1);
+                a.add(x86::ebx, x86::edx);
+            }) });
+        };
+        scalarReturn(program.ScalarReturn, true);
+        scalarReturn(program.StackReturn, false);
         named.push_back({ &program.X87, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);
