@@ -325,7 +325,6 @@ namespace bjit::translate
             {
                 const Label slot = a.new_label();
                 links.push_back({ slot, address });
-                block.Successors.push_back(address);
                 // Preserve the slot for the shared direct miss stub.
                 a.adr(x15, slot);
             }
@@ -513,6 +512,7 @@ namespace bjit::translate
                     Span(start, CodePart::IndirectLookup);
                 }
                 block.InstructionBytes = Position();
+                block.ReturnChecks.reserve(checks.size());
                 for (const auto& check : checks)
                 {
                     a.bind(check.Slot);
@@ -521,10 +521,13 @@ namespace bjit::translate
                     a.bind(check.Original);
                     a.embed_uint32(check.Expected);
                 }
+                // All exits are known now, including the deferred conditional paths.
+                block.Successors.reserve(links.size());
                 for (const auto& link : links)
                 {
                     a.align(AlignMode::kData, alignof(std::uintptr_t));
                     a.bind(link.Slot);
+                    block.Successors.push_back(link.Address);
                     a.embed_uint64(reinterpret_cast<std::uintptr_t>(directMiss));
                     a.embed_uint32(link.Address);
                 }
