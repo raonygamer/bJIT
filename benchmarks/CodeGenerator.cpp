@@ -621,6 +621,14 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::edx);
             a.add(x86::ebx, x86::esi);
         }) });
+        named.push_back({ &program.ByteMasks, generator.Kernel([&]
+        {
+            a.mov(x86::edx, x86::ecx);
+            a.not_(x86::dl);
+            a.and_(x86::dl, 7);
+            a.or_(x86::dh, 0x40);
+            a.add(x86::ebx, x86::edx);
+        }) });
         named.push_back({ &program.ByteFlags, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

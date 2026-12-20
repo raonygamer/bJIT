@@ -252,6 +252,24 @@ namespace bjit::tests
             {
                 a.test(x86::ch, 0x80);
             }, { { 0, 0, 0x8000, 0 }, 0x80, AllFlags, 0 });
+            Expect("not high byte preserves flags", { 0x12340F56, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::eax, x86::eax);
+                a.not_(x86::ah);
+                a.not_(x86::ecx);
+            }, { { 0x1234F056, 0, 0xFFFFFFFF, 0 }, 0x44, AllFlags });
+            Expect("high byte OR sets sign and parity", { 0x12340102, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.or_(x86::ah, 0x80);
+            }, { { 0x12348102, 0, 0, 0 }, 0x84, AllFlags });
+            Expect("masked byte alone supplies zero", { 0x12348411, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.and_(x86::ah, 0x53);
+            }, { { 0x12340011, 0, 0, 0 }, 0x44, AllFlags });
+            Expect("word XOR with split mask", { 0x12340102, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.xor_(x86::ax, 0xA501);
+            }, { { 0x1234A403, 0, 0, 0 }, 0x84, AllFlags });
             Expect("not dx", { 0, 0, 0, 0x12340F0F }, 0, [](A& a)
             {
                 a.not_(x86::dx);

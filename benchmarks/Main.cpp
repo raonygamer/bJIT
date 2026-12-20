@@ -192,6 +192,10 @@ namespace bjit::benchmarks
                 std::swap(edi, esi);
                 ebx += ecx + esi;
             }) },
+                { "byte masks", &Program::ByteMasks, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += (ecx & ~255u) | (~ecx & 7) | 0x4000;
+            }) },
                 { "byte flags", &Program::ByteFlags, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 0xffff0000u) | 0x100;

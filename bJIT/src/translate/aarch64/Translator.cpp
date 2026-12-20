@@ -1653,7 +1653,8 @@ namespace bjit::translate
                     ResultFlags(FlagResult, 32);
                     return;
                 }
-                const std::uint32_t logicalMask = logic && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits)) : 0;
+                const bool immediateLogic = logic && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+                std::uint32_t logicalMask = immediateLogic ? std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits)) : 0;
                 if (bitBranch)
                 {
                     comparison = mem ? Read(dst, w8) : Register(dst.reg.value);
@@ -1677,6 +1678,25 @@ namespace bjit::translate
                     ResultFlags(FlagResult, logicalMask & (1u << (bits - 1)) ? bits : 32);
                     return;
                 }
+                if (!mem && op == ZYDIS_MNEMONIC_NOT)
+                {
+                    const auto reg = Register(dst.reg.value);
+                    if (bits == 32)
+                        a.mvn(reg, reg);
+                    else
+                        a.eor(reg, reg, ((1u << bits) - 1) << ShiftOf(dst.reg.value));
+                    return;
+                }
+                // Update the containing register directly. Outside the field,
+                // AND must preserve bits with ones, OR and XOR with zeros.
+                const bool partialMask = !mem && bits < 32 && immediateLogic;
+                if (partialMask)
+                {
+                    const auto shift = ShiftOf(dst.reg.value);
+                    logicalMask <<= shift;
+                    if (op == ZYDIS_MNEMONIC_AND)
+                        logicalMask |= ~(((1u << bits) - 1) << shift);
+                }
                 const bool mask = logicalMask && arm::Utils::is_logical_imm(logicalMask, 32);
                 const bool atomic = mem && (op == ZYDIS_MNEMONIC_XCHG || (decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK));
                 const bool bit = op == ZYDIS_MNEMONIC_BT || op == ZYDIS_MNEMONIC_BTC || op == ZYDIS_MNEMONIC_BTS || op == ZYDIS_MNEMONIC_BTR;
@@ -1684,6 +1704,11 @@ namespace bjit::translate
                 if (op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC)
                 {
                     right = Written;
+                }
+                else if (partialMask && !mask)
+                {
+                    a.mov(w9, logicalMask);
+                    right = w9;
                 }
                 else if (!selfTest && !mask && op != ZYDIS_MNEMONIC_NEG && op != ZYDIS_MNEMONIC_NOT)
                 {
@@ -1739,6 +1764,8 @@ namespace bjit::translate
                         Load(w8, ptr(x13), bits);
                     }
                 }
+                else if (partialMask)
+                    left = Register(dst.reg.value);
                 else
                 {
                     left = copySource ? w(*copySource) : Read(dst, w8);
@@ -1770,7 +1797,8 @@ namespace bjit::translate
                 case ZYDIS_MNEMONIC_OR:
                 case ZYDIS_MNEMONIC_XOR: {
                     const bool test = op == ZYDIS_MNEMONIC_TEST;
-                    const Gp result = test ? (selfTest ? left : FlagResult) : (!mem && bits == 32 ? Register(dst.reg.value) : w10);
+                    const bool direct = partialMask || (!mem && bits == 32);
+                    const Gp result = test ? (selfTest ? left : FlagResult) : (direct ? Register(dst.reg.value) : w10);
                     const auto emit = [&](auto operand)
                     {
                         if (op == ZYDIS_MNEMONIC_OR)
@@ -1785,6 +1813,12 @@ namespace bjit::translate
                     else if (!selfTest)
                         emit(right);
                     ClearLogicFlags();
+                    if (partialMask)
+                    {
+                        if (flagsLive & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_PF))
+                            a.sbfx(FlagResult, result, ShiftOf(dst.reg.value), bits);
+                        return;
+                    }
                     ResultFlags(result, bits);
                     if (test || result.id() != w10.id())
                         return;
