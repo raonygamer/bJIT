@@ -2760,6 +2760,9 @@ namespace bjit::translate
             /// @return Whether a following shuffle can read this move's source directly.
             bool ForwardShuffle();
 
+            unsigned packedEnd = 0; ///< End of a packed maximum already emitted.
+            /// @return Whether two copies of one stack value feed a signed MMX maximum.
+            bool PackedMaximum() const;
             unsigned broadcast = 0; ///< Index of the shuffle already emitted with MOVSS.
             /// @return Whether the following shuffle broadcasts the loaded lane.
             bool BroadcastsScalar() const;
@@ -4025,6 +4028,37 @@ namespace bjit::translate
         a.ins(out.s(0), v29.s(0));
     }
 
+    bool BlockBuilder::PackedMaximum() const
+    {
+        if (!block.T2 || block.Debug || index < 2 || index + 3 >= decoded.size())
+            return false;
+        const auto sequence = decoded.subspan(index - 2, 6);
+        constexpr ZydisMnemonic ops[] = { ZYDIS_MNEMONIC_MOVD, ZYDIS_MNEMONIC_MOVD, ZYDIS_MNEMONIC_PCMPGTD,
+                                          ZYDIS_MNEMONIC_PAND, ZYDIS_MNEMONIC_PANDN, ZYDIS_MNEMONIC_POR };
+        for (unsigned i = 0; i < sequence.size(); ++i)
+        {
+            const auto& ins = sequence[i];
+            if (ins.Instruction.mnemonic != ops[i] || ins.IsBarrier() || ins.Ruled || ins.Operands[0].type != ZYDIS_OPERAND_TYPE_REGISTER)
+                return false;
+            const auto& src = ins.Operands[1];
+            if (i == 3 || i == 5)
+            {
+                if (src.type != ZYDIS_OPERAND_TYPE_REGISTER)
+                    return false;
+            }
+            else if (src.type != ZYDIS_OPERAND_TYPE_MEMORY || src.mem.segment != ZYDIS_REGISTER_SS || src.mem.base != ZYDIS_REGISTER_ESP || src.mem.index != ZYDIS_REGISTER_NONE)
+                return false;
+        }
+        const auto first = sequence[0].Operands[0].reg.value;
+        const auto second = sequence[1].Operands[0].reg.value;
+        if (first == second || sequence[2].Operands[0].size != 64 || sequence[2].Operands[0].reg.value != first ||
+            sequence[3].Operands[0].reg.value != second || sequence[3].Operands[1].reg.value != first ||
+            sequence[4].Operands[0].reg.value != first || sequence[5].Operands[0].reg.value != first || sequence[5].Operands[1].reg.value != second)
+            return false;
+        return sequence[0].Operands[1].mem.disp.value == sequence[1].Operands[1].mem.disp.value &&
+               sequence[2].Operands[1].mem.disp.value == sequence[4].Operands[1].mem.disp.value;
+    }
+
     bool BlockBuilder::BroadcastsScalar() const
     {
         const auto& load = decoded[index];
@@ -4293,6 +4327,8 @@ namespace bjit::translate
         default:
             break;
         }
+        if (index < packedEnd)
+            return true;
         const bool bound = op == ZYDIS_MNEMONIC_MINSS || op == ZYDIS_MNEMONIC_MAXSS;
         if (bound)
         {
@@ -4582,6 +4618,17 @@ namespace bjit::translate
             a.cmgt(h, h, rh);
             break;
         case ZYDIS_MNEMONIC_PCMPGTD:
+            if (PackedMaximum())
+            {
+                // Keep the masked copy in the second register. The maximum
+                // itself need not wait for the comparison or either mask.
+                const auto copy = VectorRegister(decoded[index + 1].Operands[0]);
+                a.cmgt(v29.s2(), words, rw);
+                a.smax(words, words, rw);
+                a.and_(copy.b8(), copy.b8(), v29.b8());
+                packedEnd = index + 4;
+                return true;
+            }
             a.cmgt(words, words, rw);
             break;
         case ZYDIS_MNEMONIC_PMAXSW:

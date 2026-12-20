@@ -918,6 +918,35 @@ namespace bjit::tests
             }, { 0xfffe8103, 0x41322314, 0xffff8103, 0x41322314, 0x00007f00, 0x3f2e1d0c, 0x80ff4102, 0x2119120a, 0x00000117, 0x00000000, 0xffffffff, 0xffffffff, 0x01800201, 0x807fffff, 0x03042010, 0x01024030, 0xffffff00, 0xffff00ff, 0x7f7f7f80, 0x7f7f807f, 0x7fff7fff, 0x7fff8000, 0x03040102, 0x010280ff, 0x80000102, 0x01020304, 0x03048001, 0x01022010, 0x80ff8002, 0x00000000, 0x01020304 });
         });
 
+        const TestCase PackedMaximum("MMX signed maximum preserves both outputs and checks both stack operands", []
+        {
+            Expect("masked selection", { 5, 7, 4, 0xffffffff, 9, 10 }, [](A& a)
+            {
+                a.sub(x86::esp, 24);
+                a.movq(x86::mm0, In(0, 8));
+                a.movq(x86::qword_ptr(x86::esp), x86::mm0);
+                a.movups(x86::xmm0, In(2, 16));
+                a.movups(x86::ptr(x86::esp, 8), x86::xmm0);
+                const auto select = [&](int lhs, int copy, int rhs, int other, int out)
+                {
+                    a.movd(x86::mm0, x86::dword_ptr(x86::esp, lhs));
+                    a.movd(x86::mm1, x86::dword_ptr(x86::esp, copy));
+                    a.pcmpgtd(x86::mm0, x86::qword_ptr(x86::esp, rhs));
+                    a.pand(x86::mm1, x86::mm0);
+                    a.pandn(x86::mm0, x86::qword_ptr(x86::esp, other));
+                    a.por(x86::mm0, x86::mm1);
+                    a.movq(Out(out, 8), x86::mm0);
+                    a.movq(Out(out + 2, 8), x86::mm1);
+                };
+                select(0, 0, 8, 8, 0);
+                select(0, 0, 16, 16, 4);
+                select(0, 4, 8, 8, 8);
+                select(0, 0, 16, 8, 12);
+                a.emms();
+                a.add(x86::esp, 24);
+            }, { 5, 0, 5, 0, 9, 10, 0, 0, 7, 0, 7, 0, 4, 0xffffffff, 0, 0 });
+        });
+
         const TestCase LaneTransfers("Partial vector memory transfers preserve the other lane or zero it for MOVD", []
         {
             Expect("lane transfers", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)

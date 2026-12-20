@@ -330,6 +330,10 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "packed select", &Program::PackedSelect, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = (std::int32_t(ebx) > std::int32_t(ecx) ? ebx : ecx) ^ 0x80000000u;
+            }) },
                 { "lane dword", &Program::MoveDword, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ecx;
