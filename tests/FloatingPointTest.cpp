@@ -211,6 +211,24 @@ namespace bjit::tests
             }, { 0xbf400000, 0xbfc00000, 0xbe666667, 0x41700000, 0x3fddb3d7, 0xc0100000, 0xc0100000, 0x40400000, 0x3dcccccd, 0x40400000, 0x00000000, 0x00000000, 0x00000000 });
         });
 
+        const TestCase ScalarChain("A scalar chain merges the final value with the original upper lanes", []
+        {
+            Expect("scalar chain", { Bits(2.f), 1, 2, 3 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movss(x86::xmm1, In(0));
+                a.cvtsi2ss(x86::xmm0, In(3));
+                a.mulss(x86::xmm0, x86::xmm0);
+                a.subss(x86::xmm0, x86::xmm1);
+                a.addss(x86::xmm0, x86::xmm0);
+                a.movups(Out(0, 16), x86::xmm0);
+                a.divss(x86::xmm0, x86::xmm1);
+                a.addss(x86::xmm0, In(0));
+                a.sqrtss(x86::xmm0, x86::xmm0);
+                a.movups(Out(4, 16), x86::xmm0);
+            }, { Bits(14.f), 1, 2, 3, Bits(3.f), 1, 2, 3 });
+        });
+
         const TestCase ScalarUpperLanes("Scalar operations respect changes between zero and packed upper lanes", []
         {
             Expect("scalar upper lanes", { Bits(2.0f), 2, 3, 4 }, [](A& a)

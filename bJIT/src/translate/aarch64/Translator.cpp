@@ -1924,6 +1924,11 @@ namespace bjit::translate
             /// @return True if this was a supported packed or scalar vector operation.
             bool Vector();
 
+            bool scalarPending = false; ///< S29 holds lane zero for the next register operation.
+
+            /// @param out Destination whose upper lanes must survive.
+            void MergeScalar(Vec out);
+
             std::bitset<8> scalarXmm;                                   ///< XMM registers whose upper 96 bits are known zero.
             std::bitset<Translator::MaxBlockInstructions> singleSource; ///< SHUFPS reads a forwarded register copy.
 
@@ -2696,6 +2701,25 @@ namespace bjit::translate
         return false;
     }
 
+    void BlockBuilder::MergeScalar(Vec out)
+    {
+        // Keep a chain in S29 and merge once. A memory operand, hook, watch
+        // or rule must see the complete result of the previous instruction.
+        if (block.T2 && !block.Debug && index + 1 < decoded.size())
+        {
+            const auto& next = decoded[index + 1];
+            const auto op = next.Instruction.mnemonic;
+            if (!next.Ruled && !next.IsBarrier() && next.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                (op == ZYDIS_MNEMONIC_ADDSS || op == ZYDIS_MNEMONIC_SUBSS || op == ZYDIS_MNEMONIC_MULSS || op == ZYDIS_MNEMONIC_DIVSS || op == ZYDIS_MNEMONIC_SQRTSS) &&
+                VectorRegister(next.Operands[0]).id() == out.id())
+            {
+                scalarPending = true;
+                return;
+            }
+        }
+        a.ins(out.s(0), v29.s(0));
+    }
+
     bool BlockBuilder::ForwardShuffle()
     {
         if (!block.T2 || block.Debug)
@@ -2881,7 +2905,7 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_CVTSI2SS:
             a.scvtf(clean ? out.s() : s29, Read(src, w8));
             if (!clean)
-                a.ins(out.s(0), v29.s(0));
+                MergeScalar(out);
             return true;
         case ZYDIS_MNEMONIC_MOVMSKPS:
         case ZYDIS_MNEMONIC_PMOVMSKB: {
@@ -2921,8 +2945,9 @@ namespace bjit::translate
             }
         }
         const bool scalar = dst.size == 32;
-        const auto first = scalar ? out.s() : out.s4();
-        const auto second = scalar ? in.s() : in.s4();
+        const auto first = scalarPending ? s29 : (scalar ? out.s() : out.s4());
+        const auto second = scalarPending && in.id() == out.id() ? s29 : (scalar ? in.s() : in.s4());
+        scalarPending = false;
         const bool direct = clean && op != ZYDIS_MNEMONIC_MINSS && op != ZYDIS_MNEMONIC_MAXSS && op != ZYDIS_MNEMONIC_CMPSS;
         const auto result = scalar ? (direct ? out.s() : s29) : out.s4();
         const bool wide = dst.size == 128;
@@ -3102,9 +3127,7 @@ namespace bjit::translate
             return Packed(op, out, in, wide);
         }
         if (scalar && !direct)
-        {
-            a.ins(out.s(0), v29.s(0));
-        }
+            MergeScalar(out);
         return true;
     }
 
