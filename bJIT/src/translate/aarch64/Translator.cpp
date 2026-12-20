@@ -9,6 +9,8 @@
 
 #include <bjit/guest/Machine.hpp>
 
+#include <asmjit/arm/arm_utils.h>
+
 #include <algorithm>
 #include <bit>
 #include <format>
@@ -524,8 +526,13 @@ namespace bjit::translate
                 }
                 const auto page = [&]
                 {
-                    a.lsr(w14, w13, guest::WriteMarks::PageShift);
-                    a.add(x14, Pages, x14);
+                    if (based)
+                    {
+                        a.lsr(w14, w13, guest::WriteMarks::PageShift);
+                        a.add(x14, Pages, x14);
+                    }
+                    else
+                        a.add(x14, Pages, x13, lsr(guest::WriteMarks::PageShift));
                     // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
                     a.emit(Inst::kIdStlrb, Written, ptr(x14));
                 };
@@ -595,6 +602,8 @@ namespace bjit::translate
                 }
                 else
                 {
+                    if (std::uint32_t(op.imm.value.u) == 0)
+                        return wzr;
                     a.mov(out, std::uint32_t(op.imm.value.u));
                 }
                 return out;
@@ -723,7 +732,8 @@ namespace bjit::translate
 
             /// @param value Result truncated to the operand width.
             /// @param bits Operation width.
-            void ResultFlags(Gp value, unsigned bits)
+            /// @param zeroReady NZCV already describes the full result.
+            void ResultFlags(Gp value, unsigned bits, bool zeroReady = false)
             {
                 if (flagsLive & ZYDIS_CPUFLAG_SF)
                 {
@@ -732,7 +742,10 @@ namespace bjit::translate
                 }
                 if (flagsLive & ZYDIS_CPUFLAG_ZF)
                 {
-                    a.cmp(value, 0);
+                    if (!zeroReady)
+                    {
+                        a.cmp(value, 0);
+                    }
                     a.cset(w12, CondCode::kEQ);
                     a.bfi(Flags, w12, 6, 1);
                 }
@@ -740,8 +753,7 @@ namespace bjit::translate
                 {
                     a.eor(w12, value, value, lsr(4));
                     a.eor(w12, w12, w12, lsr(2));
-                    a.eor(w12, w12, w12, lsr(1));
-                    a.eor(w12, w12, 1);
+                    a.eon(w12, w12, w12, lsr(1));
                     a.bfi(Flags, w12, 2, 1);
                 }
             }
@@ -813,42 +825,44 @@ namespace bjit::translate
             }
 
             /// @param code Low four bits of a condition opcode.
-            /// @return A zero or one in W12.
-            Gp Condition(unsigned code)
+            /// @return Register and bit for the even condition of this pair.
+            std::pair<Gp, unsigned> ConditionBit(unsigned code)
             {
                 switch (code & 14)
                 {
                 case 0:
-                    a.lsr(w12, Flags, 11);
-                    break;
+                    return { Flags, 11 };
                 case 2:
-                    a.mov(w12, Flags);
-                    break;
+                    return { Flags, 0 };
                 case 4:
-                    a.lsr(w12, Flags, 6);
-                    break;
+                    return { Flags, 6 };
                 case 6:
                     a.orr(w12, Flags, Flags, lsr(6));
-                    break;
+                    return { w12, 0 };
                 case 8:
-                    a.lsr(w12, Flags, 7);
-                    break;
+                    return { Flags, 7 };
                 case 10:
-                    a.lsr(w12, Flags, 2);
-                    break;
+                    return { Flags, 2 };
                 default:
                     a.eor(w12, Flags, Flags, lsr(4));
-                    a.lsr(w12, w12, 7);
                     if ((code & 14) == 14)
                     {
-                        a.orr(w12, w12, Flags, lsr(6));
+                        a.orr(w12, w12, Flags, lsl(1));
                     }
+                    return { w12, 7 };
                 }
+            }
+
+            /// @param code Low four bits of a condition opcode.
+            /// @return A zero or one in W12.
+            Gp Condition(unsigned code)
+            {
+                const auto [value, bit] = ConditionBit(code);
+                a.ubfx(w12, value, bit, 1);
                 if (code & 1)
                 {
                     a.eor(w12, w12, 1);
                 }
-                a.and_(w12, w12, 1);
                 return w12;
             }
 
@@ -884,11 +898,80 @@ namespace bjit::translate
                 }
                 else
                 {
-                    a.cbz(Condition(ins.Instruction.opcode), fall);
+                    const auto [value, bit] = ConditionBit(ins.Instruction.opcode);
+                    if (ins.Instruction.opcode & 1)
+                    {
+                        a.tbnz(value, bit, fall);
+                    }
+                    else
+                    {
+                        a.tbz(value, bit, fall);
+                    }
                 }
                 JumpTo(taken);
                 a.bind(fall);
                 JumpTo(next);
+            }
+
+            /// Performs full-width arithmetic directly in the destination. No part of
+            /// NZCV remains live across an instruction or an observer.
+            /// @param op Arithmetic operation.
+            /// @param dst Register result or first comparison operand.
+            /// @param src Second operand, unused for unary operations.
+            void WordArithmetic(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& src)
+            {
+                const bool unary = op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC;
+                const bool negate = op == ZYDIS_MNEMONIC_NEG;
+                const bool subtract = op != ZYDIS_MNEMONIC_ADD && op != ZYDIS_MNEMONIC_INC;
+                const Gp result = op == ZYDIS_MNEMONIC_CMP ? w10 : Register(dst.reg.value);
+                const Gp left = negate ? wzr : Read(dst, w8);
+                const bool auxiliary = flagsLive & ZYDIS_CPUFLAG_AF;
+                const bool carry = !unary && (flagsLive & ZYDIS_CPUFLAG_CF);
+                const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
+                const bool update = carry || overflow || (flagsLive & ZYDIS_CPUFLAG_ZF);
+                const std::uint32_t constant = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) : 1;
+                const bool immediate = unary || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_add_sub_imm(constant) && (!auxiliary || arm::Utils::is_logical_imm(constant, 32)));
+                const auto emit = [&](auto right)
+                {
+                    // AF is bit 4 of left XOR right XOR result, so consume both
+                    // operands before replacing either of them.
+                    if (auxiliary)
+                        a.eor(w11, left, right);
+                    if (subtract)
+                    {
+                        if (update)
+                            a.subs(result, left, right);
+                        else
+                            a.sub(result, left, right);
+                    }
+                    else if (update)
+                        a.adds(result, left, right);
+                    else
+                        a.add(result, left, right);
+                };
+                if (immediate)
+                    emit(constant);
+                else if (negate)
+                    emit(result);
+                else
+                    emit(Read(src, w9));
+                if (carry)
+                {
+                    a.cset(w12, subtract ? CondCode::kCC : CondCode::kCS);
+                    a.bfi(Flags, w12, 0, 1);
+                }
+                if (overflow)
+                {
+                    a.cset(w12, CondCode::kVS);
+                    a.bfi(Flags, w12, 11, 1);
+                }
+                if (auxiliary)
+                {
+                    a.eor(w11, w11, result);
+                    a.lsr(w11, w11, 4);
+                    a.bfi(Flags, w11, 4, 1);
+                }
+                ResultFlags(result, 32, update);
             }
 
             /// @param op Arithmetic, exchange or bit operation.
@@ -899,6 +982,13 @@ namespace bjit::translate
                 const auto& src = args[1];
                 const unsigned bits = dst.size;
                 const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                if (bits == 32 && (op == ZYDIS_MNEMONIC_CMP || (!mem && (op == ZYDIS_MNEMONIC_ADD || op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_NEG))))
+                {
+                    WordArithmetic(op, dst, src);
+                    return;
+                }
+                const bool logic = op == ZYDIS_MNEMONIC_AND || op == ZYDIS_MNEMONIC_OR || op == ZYDIS_MNEMONIC_XOR || op == ZYDIS_MNEMONIC_TEST;
+                const bool mask = logic && bits == 32 && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && arm::Utils::is_logical_imm(std::uint32_t(src.imm.value.u), 32);
                 const bool atomic = mem && (op == ZYDIS_MNEMONIC_XCHG || (decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK));
                 const bool bit = op == ZYDIS_MNEMONIC_BT || op == ZYDIS_MNEMONIC_BTC || op == ZYDIS_MNEMONIC_BTS || op == ZYDIS_MNEMONIC_BTR;
                 Gp right = wzr;
@@ -906,10 +996,10 @@ namespace bjit::translate
                 {
                     right = Written;
                 }
-                else if (op != ZYDIS_MNEMONIC_NEG && op != ZYDIS_MNEMONIC_NOT)
+                else if (!mask && op != ZYDIS_MNEMONIC_NEG && op != ZYDIS_MNEMONIC_NOT)
                 {
                     right = Read(src, w9);
-                    if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && bits < 32)
+                    if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && bits < 32 && !right.is_zr())
                     {
                         a.ubfx(w9, w9, 0, bits);
                     }
@@ -989,33 +1079,41 @@ namespace bjit::translate
                 case ZYDIS_MNEMONIC_AND:
                 case ZYDIS_MNEMONIC_TEST:
                 case ZYDIS_MNEMONIC_OR:
-                case ZYDIS_MNEMONIC_XOR:
-                    if (op == ZYDIS_MNEMONIC_OR)
+                case ZYDIS_MNEMONIC_XOR: {
+                    const bool test = op == ZYDIS_MNEMONIC_TEST;
+                    const Gp result = !test && !mem && bits == 32 ? left : w10;
+                    const bool setZero = (flagsLive & ZYDIS_CPUFLAG_ZF) && (test || op == ZYDIS_MNEMONIC_AND);
+                    const auto emit = [&](auto operand)
                     {
-                        a.orr(w10, left, right);
-                    }
-                    else if (op == ZYDIS_MNEMONIC_XOR)
+                        if (op == ZYDIS_MNEMONIC_OR)
+                            a.orr(result, left, operand);
+                        else if (op == ZYDIS_MNEMONIC_XOR)
+                            a.eor(result, left, operand);
+                        else if (setZero)
+                            a.ands(result, left, operand);
+                        else
+                            a.and_(result, left, operand);
+                    };
+                    if (mask)
+                        emit(std::uint32_t(src.imm.value.u));
+                    else
+                        emit(right);
+                    constexpr unsigned Cleared = ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_AF | ZYDIS_CPUFLAG_OF;
+                    if ((flagsLive & Cleared) == Cleared)
                     {
-                        a.eor(w10, left, right);
+                        a.mov(w12, Cleared);
+                        a.bic(Flags, Flags, w12);
                     }
                     else
                     {
-                        a.and_(w10, left, right);
+                        for (unsigned clear = flagsLive & Cleared; clear; clear &= clear - 1)
+                            a.bfc(Flags, std::countr_zero(clear), 1);
                     }
-                    if (flagsLive & ZYDIS_CPUFLAG_CF)
-                    {
-                        a.bfc(Flags, 0, 1);
-                    }
-                    if (flagsLive & ZYDIS_CPUFLAG_AF)
-                    {
-                        a.bfc(Flags, 4, 1);
-                    }
-                    if (flagsLive & ZYDIS_CPUFLAG_OF)
-                    {
-                        a.bfc(Flags, 11, 1);
-                    }
-                    ResultFlags(w10, bits);
+                    ResultFlags(result, bits, setZero);
+                    if (test || result.id() != w10.id())
+                        return;
                     break;
+                }
                 case ZYDIS_MNEMONIC_BT:
                 case ZYDIS_MNEMONIC_BTR:
                 case ZYDIS_MNEMONIC_BTS:
@@ -1040,7 +1138,7 @@ namespace bjit::translate
                 default:
                     Arithmetic(left, right, bits, op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_CMP || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_SBB, op == ZYDIS_MNEMONIC_ADC || op == ZYDIS_MNEMONIC_SBB, op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_INC);
                 }
-                if (op == ZYDIS_MNEMONIC_CMP || op == ZYDIS_MNEMONIC_TEST || op == ZYDIS_MNEMONIC_BT)
+                if (op == ZYDIS_MNEMONIC_CMP || op == ZYDIS_MNEMONIC_BT)
                 {
                     return;
                 }
@@ -1083,6 +1181,50 @@ namespace bjit::translate
                 }
             }
 
+            /// A constant count needs neither a runtime zero check nor a variable
+            /// shift to find the carry bit. Read bits lost by the shift before writing.
+            /// @param op Shift or rotate without carry.
+            /// @param value Guest word modified in place.
+            /// @param count Effective count, already reduced modulo 32.
+            void ShiftWord(ZydisMnemonic op, Gp value, unsigned count)
+            {
+                if (!count)
+                    return;
+                const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR;
+                const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_ROL;
+                const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
+                if ((flagsLive & ZYDIS_CPUFLAG_CF) || (overflow && left))
+                    a.bfxil(Flags, value, left ? 32 - count : count - 1, 1);
+                if (overflow && !left && !rotate)
+                    a.mov(w11, value);
+                if (rotate)
+                    a.ror(value, value, left ? 32 - count : count);
+                else if (left)
+                    a.lsl(value, value, count);
+                else if (op == ZYDIS_MNEMONIC_SAR)
+                    a.asr(value, value, count);
+                else
+                    a.lsr(value, value, count);
+                if (overflow)
+                {
+                    if (left)
+                        a.eor(w12, Flags, value, lsr(31));
+                    else if (rotate)
+                    {
+                        a.eor(w12, value, value, lsl(1));
+                        a.lsr(w12, w12, 31);
+                    }
+                    else
+                    {
+                        a.eor(w12, w11, value);
+                        a.lsr(w12, w12, 31);
+                    }
+                    a.bfi(Flags, w12, 11, 1);
+                }
+                if (!rotate)
+                    ResultFlags(value, 32);
+            }
+
             /// @param op Shift or rotate.
             /// @param args Decoded operands.
             void Shift(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -1092,6 +1234,11 @@ namespace bjit::translate
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR || op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool through = op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_SHLD || op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_RCL;
+                if (!pair && !through && bits == 32 && args[0].type == ZYDIS_OPERAND_TYPE_REGISTER && args[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    ShiftWord(op, Register(args[0].reg.value), args[1].imm.value.u & 31);
+                    return;
+                }
                 const Gp value = Read(args[0], w8);
                 const Label done = a.new_label();
                 a.and_(w9, Read(args[pair ? 2 : 1], w9), 31);
@@ -1195,6 +1342,24 @@ namespace bjit::translate
                 const unsigned count = decoded[index].Instruction.operand_count_visible;
                 const Gp first = count == 1 ? w0 : Read(args[count - 2], w8);
                 const Gp second = Read(args[count - 1], w9);
+                if (bits == 32 && op == ZYDIS_MNEMONIC_IMUL && count > 1)
+                {
+                    const Gp result = Register(args[0].reg.value);
+                    if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
+                    {
+                        a.smull(x10, first, second);
+                        a.cmp(x10, w10, sxtw(0));
+                        a.cset(w12, CondCode::kNE);
+                        if (flagsLive & ZYDIS_CPUFLAG_CF)
+                            a.bfi(Flags, w12, 0, 1);
+                        if (flagsLive & ZYDIS_CPUFLAG_OF)
+                            a.bfi(Flags, w12, 11, 1);
+                        a.mov(result, w10);
+                    }
+                    else
+                        a.mul(result, first, second);
+                    return;
+                }
                 if (sign)
                 {
                     a.sbfx(x9, second.x(), 0, bits);
@@ -1759,9 +1924,16 @@ namespace bjit::translate
                 after[i] = live;
                 if (const auto* f = instruction.cpu_flags)
                 {
-                    if (instruction.meta.category != ZYDIS_CATEGORY_SHIFT && instruction.meta.category != ZYDIS_CATEGORY_ROTATE && instruction.meta.category != ZYDIS_CATEGORY_STRINGOP)
+                    const auto category = instruction.meta.category;
+                    const bool shift = category == ZYDIS_CATEGORY_SHIFT || category == ZYDIS_CATEGORY_ROTATE;
+                    const auto& count = ins.Operands[1];
+                    const bool fixed = shift && ins.Operands[0].size == 32 && count.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (count.imm.value.u & 31);
+                    if (category != ZYDIS_CATEGORY_STRINGOP && (!shift || fixed))
                     {
                         live &= ~(f->modified | f->set_0 | f->set_1);
+                        // Logic operations deterministically clear the otherwise undefined AF.
+                        if (category == ZYDIS_CATEGORY_LOGICAL && (f->undefined & ZYDIS_CPUFLAG_AF))
+                            live &= ~ZYDIS_CPUFLAG_AF;
                     }
                     live |= f->tested;
                 }

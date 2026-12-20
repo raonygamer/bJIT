@@ -262,6 +262,30 @@ namespace bjit::tests
             }, { { 0, 0, 0, 0 }, 0x84, AllFlags, 0 });
         });
 
+        /// Exercise auxiliary carry, preserved carry and composite branch conditions.
+        const TestCase WordFlags("Word arithmetic carries flags across branch and shift boundaries", []
+        {
+            Expect("inc preserves carry and reports auxiliary carry", { 0x7FFFFFFF, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.stc();
+                a.inc(x86::eax);
+                a.rol(x86::eax, 32);
+            }, { { 0x80000000, 0, 0, 0 }, 0x895, AllFlags | 0x10, 0 });
+            Expect("signed less or equal on overflow", { 0x80000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                const auto taken = a.new_label();
+                a.cmp(x86::eax, 1);
+                a.jle(taken);
+                a.mov(x86::ecx, 1);
+                a.bind(taken);
+            }, { { 0x80000000, 0, 0, 0 }, 0x814, AllFlags | 0x10, 0 });
+            Expect("bit mask and rotate", { 0xFFFF0003, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.and_(x86::eax, 0xFFFF);
+                a.ror(x86::eax, 1);
+            }, { { 0x80000001, 0, 0, 0 }, 0x805, AllFlags, 0 });
+        });
+
         const TestCase Shifts("Shifts and rotates leave i386 results and flags", []
         {
             Expect("shl eax, 1", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
