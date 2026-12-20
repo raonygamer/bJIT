@@ -330,6 +330,14 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "field nibbles", &Program::Nibbles, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx & ~255u) | ((ebx & 15) << 4) | ((ebx >> 4) & 15)) + ecx;
+            }) },
+                { "field shift", &Program::ByteIndex, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx & ~255u) | ((ebx << (ecx & 31)) & 255)) + ecx;
+            }) },
                 { "carry chain", &Program::CarryChain, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 const auto sum = std::uint64_t(ebx) + 0x71234567u;

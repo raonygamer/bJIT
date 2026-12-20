@@ -393,6 +393,34 @@ namespace bjit::tests
             }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
         });
 
+        const TestCase FieldShifts("Byte and word shifts preserve neighboring fields when flags are overwritten", []
+        {
+            Expect("swap nibbles", { 0xdeadbe3c, 0x12345678, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::bl, x86::al);
+                a.shr(x86::bl, 4);
+                a.shl(x86::al, 4);
+                a.or_(x86::bl, x86::al);
+                a.xor_(x86::edx, x86::edx);
+            }, { { 0xdeadbec0, 0x123456c3, 0, 0 }, 0x44, AllFlags });
+            Expect("shifts past field width", { 0xff80aa, 0x12345678, 0x56ff, 0x1234ffff }, 0, [](A& a)
+            {
+                a.sar(x86::ah, 31);
+                a.shr(x86::bx, 16);
+                a.shl(x86::ch, 3);
+                a.shl(x86::dl, 8);
+                a.test(x86::eax, x86::eax);
+            }, { { 0xffffaa, 0x12340000, 0xb0ff, 0x1234ff00 }, 4, AllFlags });
+            Expect("variable shifts from cl", { 0xab80aa, 0x1fffe, 0x2021, 0x10401 }, 0, [](A& a)
+            {
+                a.sar(x86::ah, x86::cl);
+                a.shr(x86::bx, x86::cl);
+                a.shl(x86::ch, x86::cl);
+                a.shl(x86::dl, x86::cl);
+                a.test(x86::edx, x86::edx);
+            }, { { 0xabc0aa, 0x17fff, 0x4021, 0x10402 }, 0, AllFlags });
+        });
+
         const TestCase Shifts("Shifts and rotates leave i386 results and flags", []
         {
             Expect("shl eax, 1", { 0x80000001, 0, 0, 0 }, 0, [](A& a)

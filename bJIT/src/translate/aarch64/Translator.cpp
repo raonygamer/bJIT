@@ -1774,6 +1774,8 @@ namespace bjit::translate
                 }
                 // Update the containing register directly. Outside the field,
                 // AND must preserve bits with ones, OR and XOR with zeros.
+                const bool lowPair = !flagsLive && logic && op != ZYDIS_MNEMONIC_TEST && bits < 32 && !mem &&
+                                     src.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(dst.reg.value) && !ShiftOf(src.reg.value);
                 const bool partialMask = !mem && bits < 32 && immediateLogic;
                 if (partialMask)
                 {
@@ -1790,6 +1792,8 @@ namespace bjit::translate
                 {
                     right = Written;
                 }
+                else if (lowPair)
+                    right = Register(src.reg.value);
                 else if (partialMask && !mask)
                 {
                     a.mov(w9, logicalMask);
@@ -1849,7 +1853,7 @@ namespace bjit::translate
                         Load(w8, ptr(x13), bits);
                     }
                 }
-                else if (partialMask)
+                else if (partialMask || lowPair)
                     left = Register(dst.reg.value);
                 else
                 {
@@ -2031,6 +2035,59 @@ namespace bjit::translate
                     ResultFlags(value, 32);
             }
 
+            /// @param op Logical or arithmetic shift with no live output flags.
+            /// @param dst Byte or word inside a guest register.
+            /// @param count Immediate or CL, masked to five bits on both hosts.
+            void ShiftField(ZydisMnemonic op, const ZydisDecodedOperand& dst, const ZydisDecodedOperand& count)
+            {
+                const auto reg = Register(dst.reg.value);
+                const auto offset = ShiftOf(dst.reg.value);
+                const unsigned bits = dst.size;
+                const bool sign = op == ZYDIS_MNEMONIC_SAR;
+                const bool left = op == ZYDIS_MNEMONIC_SHL;
+                if (count.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    const unsigned n = count.imm.value.u & 31;
+                    if (!n)
+                        return;
+                    if (!sign && n >= bits)
+                    {
+                        Write(dst, wzr);
+                        return;
+                    }
+                    // A right shift is just a narrower extract. Beyond the
+                    // sign bit SAR replicates that bit throughout the field.
+                    if (sign)
+                    {
+                        const auto skip = std::min(n, bits - 1);
+                        a.sbfx(w10, reg, offset + skip, bits - skip);
+                    }
+                    else if (!left)
+                        a.ubfx(w10, reg, offset + n, bits - n);
+                    else if (!offset)
+                        a.lsl(w10, reg, n);
+                    else
+                    {
+                        a.lsr(w10, reg, offset);
+                        a.lsl(w10, w10, n);
+                    }
+                }
+                else
+                {
+                    if (sign)
+                        a.sbfx(w10, reg, offset, bits);
+                    else if (!left || offset)
+                        a.ubfx(w10, reg, offset, bits);
+                    if (left)
+                        a.lsl(w10, offset ? w10 : reg, w1);
+                    else if (sign)
+                        a.asr(w10, w10, w1);
+                    else
+                        a.lsr(w10, w10, w1);
+                }
+                Write(dst, w10);
+            }
+
             /// @param op Shift or rotate.
             /// @param args Decoded operands.
             void Shift(ZydisMnemonic op, const ZydisDecodedOperand* args)
@@ -2040,6 +2097,11 @@ namespace bjit::translate
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR || op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool through = op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_SHLD || op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_RCL;
+                if (!pair && !rotate && !flagsLive && bits < 32 && args[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
+                {
+                    ShiftField(op, args[0], args[1]);
+                    return;
+                }
                 if (!pair && !through && bits == 32 && args[0].type == ZYDIS_OPERAND_TYPE_REGISTER)
                 {
                     const auto reg = Register(args[0].reg.value);
