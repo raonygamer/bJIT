@@ -712,6 +712,32 @@ namespace bjit::benchmarks
             a.pop(x86::edi);
             a.add(x86::ebx, x86::edi);
         }) });
+        // Scan existing bytes independently of the cost of building a
+        // string on the stack. Include both a short name and a longer path.
+        const auto imageScan = [&](guest::Address& address, unsigned length)
+        {
+            const auto text = a.new_label();
+            a.align(AlignMode::kData, 16);
+            a.bind(text);
+            for (unsigned i = 0; i < length; ++i)
+                a.embed_uint8(0x61);
+            a.embed_uint8(0);
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                const auto loop = a.new_label();
+                a.lea(x86::esi, x86::ptr(text));
+                a.mov(x86::edi, x86::esi);
+                a.bind(loop);
+                a.mov(x86::dl, x86::byte_ptr(x86::esi));
+                a.inc(x86::esi);
+                a.test(x86::dl, x86::dl);
+                a.jnz(loop);
+                a.sub(x86::esi, x86::edi);
+                a.add(x86::ebx, x86::esi);
+            }) });
+        };
+        imageScan(program.ShortScan, 7);
+        imageScan(program.LongScan, 127);
         named.push_back({ &program.ByteScan, generator.Kernel([&]
         {
             const auto loop = a.new_label();

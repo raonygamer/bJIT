@@ -600,6 +600,40 @@ namespace bjit::tests
             BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + 0x1000 });
         });
 
+        const TestCase ByteScan("Byte scans stop at the first zero and never read past the last mapped byte", []
+        {
+            constexpr guest::Address base = 0x40000000;
+            const auto check = [&](unsigned from, unsigned length)
+            {
+                const auto address = base + from;
+                const std::uint8_t code[] = {
+                    0xB8, std::uint8_t(address), std::uint8_t(address >> 8), 0x00, 0x40, // mov eax, address
+                    0xBA, 0x12, 0x34, 0x56, 0x78, // mov edx, 0x78563412
+                    0x8A, 0x30,                   // mov dh, [eax]
+                    0x40,                         // inc eax
+                    0x84, 0xF6,                   // test dh, dh
+                    0x75, 0xF9,                   // jnz back to mov
+                    0xC3,                         // ret
+                };
+                auto machine = LoadCode(code);
+                BJIT_CHECK(machine.ReserveMemoryAt(base, 0x10000));
+                BJIT_CHECK(machine.CommitMemory(base, 0x10000));
+                auto bytes = guest::ToPointer<std::uint8_t>(address);
+                std::fill_n(bytes, length, 0x80);
+                bytes[length] = 0;
+                const auto stop = Run(machine);
+                BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+                BJIT_CHECK(stop && stop->Registers.EAX == address + length + 1);
+                BJIT_CHECK(stop && stop->Registers.EDX == 0x78560012);
+                BJIT_CHECK(stop && (stop->Registers.EFLAGS & 0x8c5) == 0x44);
+            };
+            for (unsigned lane = 0; lane < 16; ++lane)
+                check(0x101, 16 + lane);
+            check(0x1ff9, 55);
+            check(0xffff, 0);
+            check(0xffd9, 38);
+        });
+
         const TestCase RepeatedCopy("Repeated copies preserve overlap, tails, flags and exact write marks", []
         {
             constexpr guest::Address base = 0x40000000;

@@ -194,6 +194,7 @@ namespace bjit::translate
             std::optional<std::uint8_t> CopySource; ///< Register feeding a folded MOV and operation.
             bool SignedTest : 1;                    ///< Signed condition on a full-width TEST result.
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
+            bool Scan : 1;                          ///< First load of a zero-terminated byte loop.
             bool SaveResult : 1;                    ///< Keep a comparison across intervening instructions.
             unsigned Live;                          ///< Output flags needed in guest registers.
             std::optional<CondCode> Native;         ///< NZCV is still valid after packing live guest flags.
@@ -442,6 +443,7 @@ namespace bjit::translate
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
+                vectorScan = live.Scan;
                 loopBranch = live.Loop;
                 selection = live.Select;
                 const auto& ins = decoded[index];
@@ -576,6 +578,7 @@ namespace bjit::translate
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
             std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
+            bool vectorScan = false;                     ///< Check a vector before advancing a byte scan.
             bool saveResult = false;                     ///< The result must survive guest moves.
             unsigned comparisonWidth = 0;                ///< TEST operand width.
             std::vector<CompareExit> compareExits;       ///< Signed and unsigned integer exits.
@@ -2140,6 +2143,42 @@ namespace bjit::translate
                 }
             }
 
+            /// Read up to sixteen bytes of a zero-terminated scan. Leave the
+            /// last byte and its address for the original INC, TEST and linked
+            /// back edge, including their normal exit and invalidation paths.
+            /// @param pointer Guest pointer to the byte under test.
+            /// @return First zero or the last nonzero byte in W8.
+            Gp ScanByte(Gp pointer)
+            {
+                constexpr unsigned pageMask = (1u << guest::WriteMarks::PageShift) - 1;
+                const auto scalar = a.new_label();
+                const auto found = a.new_label();
+                const auto done = a.new_label();
+                a.and_(w9, pointer, pageMask);
+                a.cmp(w9, pageMask - 15);
+                a.b_hi(scalar);
+                a.ldr(q28, ptr(Base, pointer.x()));
+                a.cmeq(v29.b16(), v28.b16(), 0);
+                // Each matching byte contributes four adjacent bits. The
+                // first set bit identifies the first terminator.
+                a.shrn(v29.b8(), v29.h8(), 4);
+                a.fmov(x9, d29);
+                a.cbnz(x9, found);
+                a.umov(w8, v28.b(15));
+                a.add(pointer, pointer, 15);
+                a.b(done);
+                a.bind(scalar);
+                a.ldrb(w8, ptr(Base, pointer.x()));
+                a.b(done);
+                a.bind(found);
+                a.rbit(x9, x9);
+                a.clz(x9, x9);
+                a.add(pointer, pointer, w9, lsr(2));
+                a.mov(w8, wzr);
+                a.bind(done);
+                return w8;
+            }
+
             /// Transfer complete vectors of a forward REP MOVS or STOS. Never
             /// speculate across a page boundary or an overlapping source.
             /// @param copy Read ESI for MOVS, otherwise broadcast EAX.
@@ -2489,6 +2528,11 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOVZX:
                 if (copySource)
                     return;
+                if (vectorScan)
+                {
+                    Write(dst, ScanByte(Register(src.mem.base)));
+                    return;
+                }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
                     Write(dst, Read(src, Register(dst.reg.value)));
@@ -2808,6 +2852,29 @@ namespace bjit::translate
             return std::nullopt;
         }
 
+        /// @param block A loop with an eligible linked back edge.
+        /// @return Whether MOV byte, INC pointer, TEST byte, JNZ can scan
+        /// several bytes without skipping any other guest-visible operation.
+        bool ByteScan(std::span<const DecodedInstruction> block)
+        {
+            if (block.size() != 4)
+                return false;
+            const auto& load = block[0];
+            const auto& step = block[1];
+            const auto& test = block[2];
+            const auto& dst = load.Operands[0];
+            const auto& src = load.Operands[1];
+            const auto& pointer = step.Operands[0];
+            return !load.IsBarrier() && !step.IsBarrier() && !load.Ruled && !step.Ruled &&
+                   load.Instruction.mnemonic == ZYDIS_MNEMONIC_MOV && load.Instruction.address_width == 32 &&
+                   dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 8 &&
+                   src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.mem.segment != ZYDIS_REGISTER_FS &&
+                   src.mem.index == ZYDIS_REGISTER_NONE && !src.mem.disp.value &&
+                   step.Instruction.mnemonic == ZYDIS_MNEMONIC_INC && pointer.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                   pointer.size == 32 && pointer.reg.value == src.mem.base && Register(dst.reg.value).id() != Register(src.mem.base).id() &&
+                   test.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && test.Operands[0].reg.value == dst.reg.value;
+        }
+
         /// @param move Candidate register copy or constant one.
         /// @param next Instruction consuming the copy.
         /// @param live Required flags after the operation.
@@ -2985,6 +3052,7 @@ namespace bjit::translate
             {
                 if (const auto loop = FindLoop(block, live))
                 {
+                    after[0].Scan = ByteScan(block);
                     after[loop->Source].Live = 0;
                     after[loop->Source].Loop = loop;
                     after[block.size() - 1].Loop = loop;
