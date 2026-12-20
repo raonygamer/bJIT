@@ -154,12 +154,17 @@ namespace bjit::translate
             // or back edge so loops still pass through interruptible links.
             if (address >= limit)
                 return { address, false };
-            if (follow && count && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR &&
-                instruction.Operands[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && instruction.Operands[0].imm.is_relative && instruction.Operands[0].imm.value.s > 0 &&
-                (decoded[count - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_COMISS || decoded[count - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_UCOMISS))
+            if (follow && count && instruction.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
             {
-                limit = std::min(limit, std::uint64_t(address) + instruction.Operands[0].imm.value.s);
-                continue;
+                const auto previous = decoded[count - 1].Instruction.mnemonic;
+                const bool floating = previous == ZYDIS_MNEMONIC_COMISS || previous == ZYDIS_MNEMONIC_UCOMISS;
+                const bool equal = instruction.Instruction.mnemonic == ZYDIS_MNEMONIC_JZ && (previous == ZYDIS_MNEMONIC_TEST || previous == ZYDIS_MNEMONIC_CMP);
+                const auto& target = instruction.Operands[0];
+                if ((floating || equal) && target.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && target.imm.is_relative && target.imm.value.s > 0)
+                {
+                    limit = std::min(limit, std::uint64_t(address) + target.imm.value.s);
+                    continue;
+                }
             }
 #endif
             // A call's return lands back in the block, see BlockBuilder::Call.

@@ -510,6 +510,32 @@ namespace bjit::tests
             });
         });
 
+        const TestCase EqualBranches("Integer guards preserve the flags of the comparison that took the exit", []
+        {
+            const auto guards = [](x86::Assembler& a)
+            {
+                const auto exit = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.jz(exit);
+                a.cmp(x86::eax, -1);
+                a.jz(exit);
+                a.cmp(x86::ah, x86::bl);
+                a.jz(exit);
+                a.test(x86::dword_ptr(Buffer), 0x10000);
+                a.jz(exit);
+                a.sub(x86::ecx, 1);
+                a.bind(exit);
+            };
+            for (const auto value : { 0u, 0xffffffffu, 0x1255u })
+            {
+                const Registers in{ value, 0x12, 0, 0 };
+                Expect("guard equality", in, 0x10000, guards, { in, 0x44, AllFlags, 0x10000 });
+            }
+            const Registers in{ 1, 0x12, 0, 0 };
+            Expect("guard zero", in, 0, guards, { in, 0x44, AllFlags });
+            Expect("guard fallthrough", in, 0x10000, guards, { { 1, 0x12, 0xffffffff, 0 }, 0x85, AllFlags, 0x10000 });
+        });
+
         const TestCase Bits("BT, BTS, BTR, BTC, BSF, BSR and BSWAP leave i386 results and flags", []
         {
             Expect("bt eax, 5", { 0x20, 0, 0, 0 }, 0, [](A& a)

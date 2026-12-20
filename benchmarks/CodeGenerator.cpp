@@ -555,6 +555,20 @@ namespace bjit::benchmarks
             a.xor_(x86::ebx, 0x55);
             a.bind(end);
         }) });
+        named.push_back({ &program.IntegerGuards, generator.Kernel([&]
+        {
+            const Label skip = a.new_label();
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 63);
+            a.test(x86::edx, x86::edx);
+            a.jz(skip);
+            a.cmp(x86::edx, 63);
+            a.jz(skip);
+            a.cmp(x86::edx, x86::eax);
+            a.jz(skip);
+            a.add(x86::ebx, x86::edx);
+            a.bind(skip);
+        }) });
         const Label doubled = generator.Small(0);
         named.push_back({ &program.CallDirect, generator.Kernel([&]
         {

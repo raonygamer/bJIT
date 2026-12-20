@@ -181,7 +181,7 @@ namespace bjit::translate
         struct FlagPlan
         {
             unsigned Live;                  ///< Output flags needed in guest registers.
-            std::optional<CondCode> Branch; ///< A jump using the preceding FCMP directly.
+            std::optional<CondCode> Branch; ///< A jump using the preceding comparison directly.
         };
 
         /// A direct A64 lowering. W0-W7 and Q0-Q7 stay resident across blocks.
@@ -325,6 +325,14 @@ namespace bjit::translate
             {
                 // Only the taken path needs guest flags. Comparisons with the
                 // same target share the conversion and the patchable link.
+                for (const auto& exit : equalExits)
+                {
+                    a.bind(exit.Slot);
+                    // CMP of equals and TEST yielding zero agree on all six flags.
+                    a.mov(FlagResult, wzr);
+                    a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    Direct(exit.Address, false);
+                }
                 for (const auto& exit : floatExits)
                 {
                     a.bind(exit.Slot);
@@ -383,7 +391,7 @@ namespace bjit::translate
                 marks = plan;
                 rewrite = action;
                 flagsLive = live.Live;
-                floatBranch = live.Branch;
+                directBranch = live.Branch;
                 const auto& ins = decoded[index];
                 if (ins.IsBarrier() || ins.Ruled || block.Debug)
                 {
@@ -482,7 +490,9 @@ namespace bjit::translate
             unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
-            std::optional<CondCode> floatBranch;         ///< Branch on FCMP without packing flags first.
+            std::optional<CondCode> directBranch;        ///< Branch before packing flags.
+            Gp comparison;                               ///< Integer result consumed by an adjacent JZ.
+            std::vector<Link> equalExits;                ///< Taken paths that need the flags for equality.
             std::vector<Link> floatExits;                ///< Taken paths that need FCMP converted.
             std::vector<Link> links;                     ///< Direct exits.
             Label returnMiss;                            ///< Shared by invalidated and mismatched return addresses.
@@ -871,6 +881,7 @@ namespace bjit::translate
             /// @param bits Operation width.
             void ResultFlags(Gp value, unsigned bits)
             {
+                comparison = value;
                 if (flagsLive & (ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_ZF))
                 {
                     // Keep the two halves independent for BSF, SAHF and imported
@@ -1012,11 +1023,16 @@ namespace bjit::translate
                 const auto& ins = decoded[index];
                 const auto next = ins.GetNextAddress();
                 const auto taken = next + std::uint32_t(args[0].imm.value.s);
-                if (floatBranch)
+                if (directBranch)
                 {
-                    const auto exit = std::ranges::find(floatExits, taken, &Link::Address);
-                    const Label target = exit == floatExits.end() ? floatExits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
-                    a.b(*floatBranch, target);
+                    const bool equal = *directBranch == CondCode::kEQ;
+                    auto& exits = equal ? equalExits : floatExits;
+                    const auto exit = std::ranges::find(exits, taken, &Link::Address);
+                    const Label target = exit == exits.end() ? exits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
+                    if (equal)
+                        a.cbz(comparison, target);
+                    else
+                        a.b(*directBranch, target);
                     return;
                 }
                 const Label fall = a.new_label();
@@ -2101,13 +2117,15 @@ namespace bjit::translate
                 const auto& ins = block[i];
                 const auto& instruction = ins.Instruction;
                 // A following overwrite makes EFLAGS dead only along the
-                // fallthrough. Preserve the FCMP result through the branch.
+                // fallthrough. Consume the result directly at the branch.
                 if (!live && i && !debug && !ins.Ruled && !ins.IsBarrier() && instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
                 {
                     const auto& prev = block[i - 1];
                     const auto op = prev.Instruction.mnemonic;
                     if (!prev.Ruled && (op == ZYDIS_MNEMONIC_COMISS || op == ZYDIS_MNEMONIC_UCOMISS))
                         after[i].Branch = FloatCondition(instruction.mnemonic);
+                    else if (!prev.Ruled && instruction.mnemonic == ZYDIS_MNEMONIC_JZ && (op == ZYDIS_MNEMONIC_TEST || op == ZYDIS_MNEMONIC_CMP))
+                        after[i].Branch = CondCode::kEQ;
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))
                 {

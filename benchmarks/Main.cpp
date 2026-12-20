@@ -131,6 +131,12 @@ namespace bjit::benchmarks
                     ebx ^= 0x55;
                 }
             }) },
+                { "integer guards", &Program::IntegerGuards, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 63;
+                if (value > 1 && value < 63)
+                    ebx += value;
+            }) },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;
