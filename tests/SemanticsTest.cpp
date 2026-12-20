@@ -299,6 +299,35 @@ namespace bjit::tests
             }, { { 0x80000001, 0, 0, 0 }, 0x805, AllFlags, 0 });
         });
 
+        const TestCase CopyOperations("Three-operand arithmetic preserves both inputs and handles aliases", []
+        {
+            Expect("copy and mask", { 0x76543210, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.and_(x86::ebx, 0xff00);
+            }, { { 0x76543210, 0x3200, 0, 0 }, 4, AllFlags });
+            Expect("copy and subtract", { 0x80000000, 0, 1, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.sub(x86::ebx, x86::ecx);
+            }, { { 0x80000000, 0x7fffffff, 1, 0 }, 0x804, AllFlags });
+            Expect("constant and add", { 0xffffffff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, 1);
+                a.add(x86::ebx, x86::eax);
+            }, { { 0xffffffff, 0, 0, 0 }, 0x45, AllFlags });
+            Expect("copy feeds both operands", { 5, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.add(x86::ebx, x86::ebx);
+            }, { { 5, 10, 0, 0 }, 4, AllFlags });
+            Expect("copy feeds address", { Buffer, 0, 0, 0 }, 0xab, [](A& a)
+            {
+                a.mov(x86::ebx, x86::eax);
+                a.xor_(x86::ebx, x86::dword_ptr(x86::ebx));
+            }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
+        });
+
         const TestCase Shifts("Shifts and rotates leave i386 results and flags", []
         {
             Expect("shl eax, 1", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
