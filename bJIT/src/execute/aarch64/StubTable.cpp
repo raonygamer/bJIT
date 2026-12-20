@@ -125,9 +125,10 @@ namespace bjit::execute
         a.sub(x16, x16, 32, lsl(12));
         a.str(x16, Field(offsetof(ThreadContext, StackLimit)));
         Transfer(a, true, {});
-        a.adr(x30, sentinel);
+        // Match the first guest RET with a native call, including when a
+        // host binding re-enters guest code with a nested return address.
         a.ldr(x16, Field(offsetof(ThreadContext, Target)));
-        a.br(x16);
+        a.blr(x16);
 
         a.bind(sentinel);
         a.cmn(Target, 0u - NestedReturnAddress);
