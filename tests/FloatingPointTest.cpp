@@ -423,6 +423,32 @@ namespace bjit::tests
             }, { 0x00000001, 0xfffffffe, 0x80000000, 0x80000000, 0x00000002, 0xfffffffe, 0x80000000, 0x00001f80, 0x00000001, 0x40e00000, 0x40e00000, 0xc0400000, 0x00000002, 0xfffffffe, 0x80000000, 0x80000000, 0xc0a00000 });
         });
 
+        /// Signed upper bounds are exactly representable in the source formats.
+        const TestCase ConversionBounds("Scalar and packed conversions reject positive overflow and unordered inputs", []
+        {
+            Expect("signed dword limits", { Bits(0x1.fffffep30f), Bits(0x1p31f), Bits(-0x1p32f), Bits(-NaN) }, [](A& a)
+            {
+                a.cvttps2pi(x86::mm0, In(0, 8));
+                a.movq(Out(0, 8), x86::mm0);
+                a.cvtps2pi(x86::mm1, In(2, 8));
+                a.movq(Out(2, 8), x86::mm1);
+                a.emms();
+                for (int i = 0; i < 4; ++i)
+                {
+                    a.cvttss2si(x86::eax, In(i));
+                    a.mov(Out(4 + i), x86::eax);
+                }
+            }, { 0x7FFFFF80, 0x80000000, 0x80000000, 0x80000000, 0x7FFFFF80, 0x80000000, 0x80000000, 0x80000000 });
+            Expect("signed qword limits", Join({ Bits(0x1p63), Bits(0x1.fffffffffffffp62), Bits(-0x1p64), Bits(DoubleNaN) }), [](A& a)
+            {
+                for (int i = 0; i < 8; i += 2)
+                {
+                    a.fld(In(i, 8));
+                    a.fistp(Out(i, 8));
+                }
+            }, { 0, 0x80000000, 0xFFFFFC00, 0x7FFFFFFF, 0, 0x80000000, 0, 0x80000000 });
+        });
+
         const TestCase CompareFlags("COMISS and UCOMISS set ZF, PF and CF as the i386 does, and clear OF and SF", []
         {
             Expect("comiss", { Bits(1.0f), Bits(2.0f), Bits(NaN) }, [](A& a)

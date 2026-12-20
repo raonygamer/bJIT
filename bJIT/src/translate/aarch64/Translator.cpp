@@ -2188,25 +2188,33 @@ namespace bjit::translate
             a.fmov(out, x16);
         }
 
-        /// Converts an integral FP64 value, including i386's indefinite result.
+        /// Truncates a scalar to a signed word or doubleword, using i386 indefinite
+        /// for invalid inputs. FCVTZS already saturates negative overflow to that
+        /// value. Compare the source in parallel to catch positive overflow and NaN.
         /// @param a Destination assembler.
-        /// @param value Rounded double.
-        /// @param bits Signed destination width.
-        void ToInteger(Assembler& a, Vec value, unsigned bits)
+        /// @param result W or X register for the converted value.
+        /// @param value FP32 or FP64 input, pre-rounded for non-truncating operations.
+        void ToInteger(Assembler& a, Gp result, Vec value)
         {
-            a.fcvtzs(x8, value);
-            a.sbfx(x9, x8, 0, bits);
-            a.scvtf(d31, x9);
-            a.fcmp(value, d31);
-            a.mov(x10, std::uint64_t{ 1 } << (bits - 1));
-            a.csel(x8, x9, x10, CondCode::kEQ);
+            const auto limit = value.size() == 4 ? s31 : d31;
+            const auto bound = value.size() == 4 ? w9 : x9;
+            const unsigned bits = result.size() * 8;
+            if (value.size() == 4)
+                a.mov(bound, std::bit_cast<std::uint32_t>(0x1p31f));
+            else
+                a.mov(bound, std::bit_cast<std::uint64_t>(bits == 64 ? 0x1p63 : 0x1p31));
+            a.fmov(limit, bound);
+            a.fcvtzs(result, value);
+            a.fcmp(value, limit);
+            const Gp indefinite = bits == 64 ? x10 : w10;
+            a.mov(indefinite, std::uint64_t{ 1 } << (bits - 1));
+            a.csel(result, result, indefinite, CondCode::kLO);
         }
     }
 
     Gp BlockBuilder::TruncateFloat()
     {
-        a.frintz(d29, fp.front());
-        ToInteger(a, d29, 64);
+        ToInteger(a, x8, fp.front());
         Release();
         return x8;
     }
@@ -2443,40 +2451,36 @@ namespace bjit::translate
             CompareFlags(a, false);
             return true;
         case ZYDIS_MNEMONIC_CVTSS2SI:
-        case ZYDIS_MNEMONIC_CVTTSS2SI:
+        case ZYDIS_MNEMONIC_CVTTSS2SI: {
+            Vec value = in.s();
             if (op == ZYDIS_MNEMONIC_CVTSS2SI)
             {
-                a.frinti(s29, in.s());
+                a.frinti(s29, value);
+                value = s29;
             }
-            else
-            {
-                a.frintz(s29, in.s());
-            }
-            a.fcvt(d29, s29);
-            ToInteger(a, d29, 32);
-            Write(dst, w8);
+            ToInteger(a, Register(dst.reg.value), value);
             return true;
+        }
         case ZYDIS_MNEMONIC_CVTPI2PS:
             a.scvtf(v29.s2(), in.s2());
             a.ins(out.d(0), v29.d(0));
             return true;
         case ZYDIS_MNEMONIC_CVTPS2PI:
-        case ZYDIS_MNEMONIC_CVTTPS2PI:
+        case ZYDIS_MNEMONIC_CVTTPS2PI: {
+            Vec values = in.s2();
             if (op == ZYDIS_MNEMONIC_CVTPS2PI)
             {
-                a.frinti(v29.s2(), in.s2());
+                a.frinti(v29.s2(), values);
+                values = v29.s2();
             }
-            else
-            {
-                a.frintz(v29.s2(), in.s2());
-            }
-            a.fcvtl(v30.d2(), v29.s2());
-            ToInteger(a, d30, 32);
-            a.fmov(out.s(), w8);
-            a.dup(d29, v30.d(1));
-            ToInteger(a, d29, 32);
-            a.ins(out.s(1), w8);
+            // Use the same ordered upper bound as ToInteger on both MMX lanes.
+            a.movi(v31.s2(), 0x4F, lsl(24));
+            a.fcmgt(v30.s2(), v31.s2(), values);
+            a.fcvtzs(out.s2(), values);
+            a.movi(v31.s2(), 0x80, lsl(24));
+            a.bif(out.b8(), v31.b8(), v30.b8());
             return true;
+        }
         case ZYDIS_MNEMONIC_ADDSS:
         case ZYDIS_MNEMONIC_ADDPS:
             a.fadd(result, first, second);
@@ -3181,15 +3185,23 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_FIST:
         case ZYDIS_MNEMONIC_FISTP:
         case ZYDIS_MNEMONIC_FISTTP:
-            if (op == ZYDIS_MNEMONIC_FISTTP)
+            if (first.size == 16)
             {
-                a.frintz(d29, top);
+                // There is no scalar 16-bit FCVTZS. The sign-extended round trip
+                // also rejects NaNs and overflow in either direction.
+                if (op == ZYDIS_MNEMONIC_FISTTP)
+                    a.frintz(d29, top);
+                else
+                    Round(top);
+                a.fcvtzs(w8, d29);
+                a.sxth(w8, w8);
+                a.scvtf(d31, w8);
+                a.fcmp(d29, d31);
+                a.mov(w10, 0x8000);
+                a.csel(w8, w8, w10, CondCode::kEQ);
             }
             else
-            {
-                Round(top);
-            }
-            ToInteger(a, d29, first.size);
+                ToInteger(a, first.size == 64 ? x8 : w8, op == ZYDIS_MNEMONIC_FISTTP ? top : Round(top));
             Write(first, first.size == 64 ? x8 : w8);
             if (op != ZYDIS_MNEMONIC_FIST)
             {
