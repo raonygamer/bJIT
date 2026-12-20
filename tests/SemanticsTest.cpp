@@ -1974,6 +1974,24 @@ namespace bjit::tests
                 a.lea(x86::ecx, x86::ptr(x86::ebx, INT32_MIN));
                 a.lea(x86::edx, x86::ptr(x86::ecx, 0x8000));
             }, { { 0x21000, 0xffff8000, 0x7fff8000, 0x80000000 }, 0, 0 });
+            Expect("fields after a partial base write", { Buffer - 16, 0, 0, 0 }, 7, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer + 4), 11);
+                a.mov(x86::ebx, x86::dword_ptr(x86::eax, 16));
+                a.mov(x86::ecx, x86::dword_ptr(x86::eax, 20));
+                a.add(x86::al, 4);
+                a.mov(x86::edx, x86::dword_ptr(x86::eax, 16));
+            }, { { Buffer - 12, 7, 11, 11 }, 0, 0, 7 });
+            Expect("a skipped load cannot establish a field base", { Buffer - 8, 0, 0, 0 }, 19, [](A& a)
+            {
+                const auto skip = a.new_label();
+                a.test(x86::ebx, x86::ebx);
+                a.jz(skip);
+                a.mov(x86::ecx, x86::dword_ptr(x86::eax, 4));
+                a.bind(skip);
+                a.mov(x86::edx, x86::dword_ptr(x86::eax, 8));
+                a.xor_(x86::ecx, x86::ecx);
+            }, { { Buffer - 8, 0, 0, 19 }, 0x44, AllFlags, 19 });
             Expect("field address wraps before relocation", { Buffer - 0x12345678u, 0, 0, 0 }, 0x1234abcd, [](A& a)
             {
                 a.mov(x86::eax, x86::dword_ptr(x86::eax, 0x12345678));

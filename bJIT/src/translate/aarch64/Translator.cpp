@@ -345,6 +345,52 @@ namespace bjit::translate
                 a.adr(x15, slot);
             }
 
+            /// @param ins Guest operation between accesses to a cached host address.
+            /// @return Whether its fallthrough leaves X15 and X16 intact.
+            static bool PreservesLinks(const DecodedInstruction& ins)
+            {
+                if (ins.IsBarrier() || ins.Ruled)
+                    return false;
+                // A taken branch can overwrite both registers on its way out.
+                if (ins.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
+                    return true;
+                switch (ins.Instruction.mnemonic)
+                {
+                case ZYDIS_MNEMONIC_MOVAPS:
+                case ZYDIS_MNEMONIC_MOVUPS:
+                case ZYDIS_MNEMONIC_MOVSS:
+                case ZYDIS_MNEMONIC_ADDSS:
+                case ZYDIS_MNEMONIC_SUBSS:
+                case ZYDIS_MNEMONIC_MULSS:
+                case ZYDIS_MNEMONIC_COMISS:
+                case ZYDIS_MNEMONIC_UCOMISS:
+                case ZYDIS_MNEMONIC_XORPS:
+                case ZYDIS_MNEMONIC_MOV:
+                case ZYDIS_MNEMONIC_MOVSX:
+                case ZYDIS_MNEMONIC_MOVZX:
+                case ZYDIS_MNEMONIC_LEA:
+                case ZYDIS_MNEMONIC_AND:
+                case ZYDIS_MNEMONIC_OR:
+                case ZYDIS_MNEMONIC_XOR:
+                case ZYDIS_MNEMONIC_IMUL:
+                case ZYDIS_MNEMONIC_NOT:
+                case ZYDIS_MNEMONIC_ROL:
+                case ZYDIS_MNEMONIC_ROR:
+                case ZYDIS_MNEMONIC_SHL:
+                case ZYDIS_MNEMONIC_SHR:
+                case ZYDIS_MNEMONIC_SAR:
+                case ZYDIS_MNEMONIC_ADD:
+                case ZYDIS_MNEMONIC_SUB:
+                case ZYDIS_MNEMONIC_INC:
+                case ZYDIS_MNEMONIC_DEC:
+                case ZYDIS_MNEMONIC_TEST:
+                case ZYDIS_MNEMONIC_CMP:
+                    return true;
+                default:
+                    return ins.Instruction.meta.category == ZYDIS_CATEGORY_CMOV;
+                }
+            }
+
             /// Keep the link slot in X15 and the entry in X16 across simple
             /// loops. X17 can hold one global page or indexed table base.
             void PrepareLoop()
@@ -352,49 +398,8 @@ namespace bjit::translate
                 std::optional<std::uint32_t> global;
                 for (const auto& ins : decoded.first(decoded.size() - 1))
                 {
-                    if (ins.IsBarrier() || ins.Ruled)
+                    if (!PreservesLinks(ins))
                         return;
-                    // Only the taken path uses the link registers. It
-                    // cannot rejoin this iteration after leaving the block.
-                    if (ins.Instruction.meta.category == ZYDIS_CATEGORY_COND_BR)
-                        continue;
-                    switch (ins.Instruction.mnemonic)
-                    {
-                    case ZYDIS_MNEMONIC_MOVAPS:
-                    case ZYDIS_MNEMONIC_MOVUPS:
-                    case ZYDIS_MNEMONIC_MOVSS:
-                    case ZYDIS_MNEMONIC_ADDSS:
-                    case ZYDIS_MNEMONIC_SUBSS:
-                    case ZYDIS_MNEMONIC_MULSS:
-                    case ZYDIS_MNEMONIC_COMISS:
-                    case ZYDIS_MNEMONIC_UCOMISS:
-                    case ZYDIS_MNEMONIC_XORPS:
-                    case ZYDIS_MNEMONIC_MOV:
-                    case ZYDIS_MNEMONIC_MOVSX:
-                    case ZYDIS_MNEMONIC_MOVZX:
-                    case ZYDIS_MNEMONIC_LEA:
-                    case ZYDIS_MNEMONIC_AND:
-                    case ZYDIS_MNEMONIC_OR:
-                    case ZYDIS_MNEMONIC_XOR:
-                    case ZYDIS_MNEMONIC_IMUL:
-                    case ZYDIS_MNEMONIC_NOT:
-                    case ZYDIS_MNEMONIC_ROL:
-                    case ZYDIS_MNEMONIC_ROR:
-                    case ZYDIS_MNEMONIC_SHL:
-                    case ZYDIS_MNEMONIC_SHR:
-                    case ZYDIS_MNEMONIC_SAR:
-                    case ZYDIS_MNEMONIC_ADD:
-                    case ZYDIS_MNEMONIC_SUB:
-                    case ZYDIS_MNEMONIC_INC:
-                    case ZYDIS_MNEMONIC_DEC:
-                    case ZYDIS_MNEMONIC_TEST:
-                    case ZYDIS_MNEMONIC_CMP:
-                        break;
-                    default:
-                        if (ins.Instruction.meta.category != ZYDIS_CATEGORY_CMOV)
-                            return;
-                        break;
-                    }
                     for (unsigned n = 0; n < ins.Instruction.operand_count_visible; ++n)
                     {
                         const auto& operand = ins.Operands[n];
@@ -584,6 +589,8 @@ namespace bjit::translate
                 if (at)
                 {
                     const auto& previous = decoded[at - 1];
+                    if (fieldBase != ZYDIS_REGISTER_NONE && !KeepsFieldBase(previous))
+                        fieldBase = ZYDIS_REGISTER_NONE;
                     if (previous.IsBarrier() || previous.Ruled || previous.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
                         globalAddress.reset();
                 }
@@ -994,6 +1001,24 @@ namespace bjit::translate
                 return ptr(Target.x(), offset);
             }
 
+            ZydisRegister fieldBase = ZYDIS_REGISTER_NONE; ///< Guest register relocated into X15 for adjacent fields.
+
+            /// @param ins Instruction just emitted, possibly the load that established X15.
+            /// @return Whether the relocated base survived, including a write to a partial register.
+            bool KeepsFieldBase(const DecodedInstruction& ins) const
+            {
+                if (!PreservesLinks(ins))
+                    return false;
+                for (unsigned n = 0; n < ins.Instruction.operand_count; ++n)
+                {
+                    const auto& arg = ins.Operands[n];
+                    if (arg.type == ZYDIS_OPERAND_TYPE_REGISTER && (arg.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) &&
+                        ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, arg.reg.value) == fieldBase)
+                        return false;
+                }
+                return true;
+            }
+
             unsigned offsetAfter = 0; ///< First instruction after a MOV that formed a guest offset in W13.
 
             /// @param op Memory or LEA operand.
@@ -1054,10 +1079,10 @@ namespace bjit::translate
                     const Gp base = Register(m.base).x();
                     if (!m.disp.value)
                         return based ? ptr(Base, base) : ptr(base);
-                    if (!based && FitsOffset(m.disp.value, op.size / 8))
+                    if (FitsOffset(m.disp.value, op.size / 8))
                     {
                         const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer;
-                        const bool field = directFields && m.disp.value > 0 && std::uint64_t(m.disp.value) < guest::Arena::FieldLimit;
+                        const bool field = (based || directFields) && m.disp.value > 0 && std::uint64_t(m.disp.value) < guest::Arena::FieldLimit;
                         // When the span starts at the base, Mark already
                         // has its address. For one positive field, postpone
                         // the exact address until the region needs marking.
@@ -1065,7 +1090,24 @@ namespace bjit::translate
                         const bool near = marks.Mark == WritePlan::Kind::Own && m.disp.value > 0 &&
                                           std::uint64_t(m.disp.value) + op.size / 8 <= (1u << guest::WriteMarks::PageShift);
                         if (m.base == ZYDIS_REGISTER_ESP || ((field || frame) && (!store || marks.Mark == WritePlan::Kind::Later || span || near)))
-                            return ptr(base, m.disp.value);
+                        {
+                            if (!based)
+                                return ptr(base, m.disp.value);
+                            // The arena base is 4 GB aligned. X15's low word
+                            // is still the guest address for write tracking.
+                            // A lone tracked store already needs the exact
+                            // address. Only displace it off an existing base.
+                            const bool reuse = !store || m.base == ZYDIS_REGISTER_ESP || !near || fieldBase == m.base;
+                            if (reuse && block.T2 && !block.Debug && !loopBody.is_valid() && !guarded && PreservesLinks(decoded[index]))
+                            {
+                                if (fieldBase != m.base)
+                                {
+                                    a.add(x15, Base, base);
+                                    fieldBase = m.base;
+                                }
+                                return ptr(x15, m.disp.value);
+                            }
+                        }
                     }
                 }
                 if (m.segment == ZYDIS_REGISTER_FS)
