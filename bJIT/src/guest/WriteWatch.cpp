@@ -34,6 +34,21 @@ namespace bjit::guest
 
     void WriteWatch::Track(Reservation& reservation, Address start, std::size_t size) noexcept
     {
+#if defined(__aarch64__)
+        // Track enables Take on the reservation and its mirror. A grouped
+        // store spans at most one page, so include the preceding region if
+        // its last bytes could straddle the boundary. Never clear a hint
+        // while another reservation or cached translation may rely on it.
+        for (const Address view : GetViews(reservation, reservation.GetBase()))
+        {
+            if (!view)
+                continue;
+            const auto first = (view - 1) >> WriteMarks::RegionShift;
+            const auto last = (std::uint64_t(view) + reservation.GetSize() - 1) >> WriteMarks::RegionShift;
+            for (auto region = first; region <= last; ++region)
+                std::atomic_ref(WriteMarks::Marks.Regions[WriteMarks::RegionCount - 1 - region]).store(1, std::memory_order_release);
+        }
+#endif
         for (const Address view : GetViews(reservation, start))
         {
             if (!view || size == 0)

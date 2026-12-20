@@ -114,6 +114,10 @@ namespace bjit::guest
         static constexpr std::uint32_t PageShift = 12;
         /// How many pages the 4 GB have: a mark for each.
         static constexpr std::size_t MapSize = std::size_t{ 1 } << (32 - PageShift);
+        /// Address bits below one coarse write-watch region.
+        static constexpr unsigned RegionShift = 29;
+        /// One byte per 512 MiB, stored immediately before the page marks.
+        static constexpr unsigned RegionCount = 1u << (32 - RegionShift);
         /// A written page's mark.
         static constexpr std::uint8_t Written = 1;
 
@@ -145,9 +149,13 @@ namespace bjit::guest
         /// WriteMarks.hpp in translate/amd64.
         struct Map
         {
-            std::uint8_t Lead[PageShift]; ///< Padding that places Pages.
-            std::uint8_t Pages[MapSize];  ///< A mark for each page.
+            std::uint8_t Lead[PageShift - RegionCount]; ///< Padding that places Pages.
+            std::uint8_t Regions[RegionCount];          ///< Reverse order for negative indexing from Pages.
+            std::uint8_t Pages[MapSize];                ///< A mark for each page.
         };
+
+        static_assert(offsetof(Map, Pages) == PageShift);
+        static_assert(offsetof(Map, Regions) + RegionCount == offsetof(Map, Pages));
 
         /// The marks, for the whole process.
         alignas(64) BJIT_API static Map Marks;

@@ -432,6 +432,37 @@ namespace bjit::tests
             return pages;
         }
 
+        const TestCase LateWatch("A cached store observes tracking enabled later on a mirrored reservation", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x8B, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+                0xC7, 0x00, 1, 0, 0, 0, // mov dword [eax], 1
+                0xC3, // ret
+            };
+            auto machine = LoadCode(Code);
+            constexpr guest::Address Base = 0xC0000000;
+            constexpr guest::Address Mirror = 0x40000000;
+            BJIT_CHECK(machine.ReserveMirroredMemoryAt(Base, Mirror, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Base, 0x10000));
+            const std::uint32_t args[] = { Mirror + 0x1FFE };
+            BJIT_CHECK(machine.Call(SyntheticXBE::TextAddress, args).Status == guest::CallStatus::Returned);
+            BJIT_CHECK(machine.TrackWrites(Base, 0x10000));
+            std::vector<guest::AddressRange> written;
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written) && written.empty());
+            BJIT_CHECK(machine.Call(SyntheticXBE::TextAddress, args).Status == guest::CallStatus::Returned);
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK((PagesOf(written) == std::vector<guest::Address>{ Base + 0x1000, Base + 0x2000 }));
+
+            // Only the last two bytes land in the watched region.
+            BJIT_CHECK(machine.ReserveMemoryAt(Mirror - 0x10000, 0x10000));
+            BJIT_CHECK(machine.CommitMemory(Mirror - 0x10000, 0x10000));
+            const std::uint32_t crossing[] = { Mirror - 2 };
+            written.clear();
+            BJIT_CHECK(machine.Call(SyntheticXBE::TextAddress, crossing).Status == guest::CallStatus::Returned);
+            BJIT_CHECK(machine.TakeWrites(Base, 0x10000, written));
+            BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base });
+        });
+
         const TestCase TrackedWrites("Writes to tracked guest memory are reported once, through either view", []
         {
             constexpr std::uint8_t Code[] = {

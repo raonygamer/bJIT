@@ -1106,6 +1106,13 @@ namespace bjit::translate
             /// @param bytes Length of a span, or one if only the first page needs a mark.
             void MarkPage(Gp offset, unsigned bytes = 1)
             {
+                // Most object stores miss bRunner's physical-memory watch.
+                // The top three bits select a hint at Pages[-1 - region].
+                // Test it at run time so existing blocks see new watches.
+                const auto done = a.new_label();
+                a.mvn(w14, offset.w(), lsr(guest::WriteMarks::RegionShift));
+                a.ldrb(w14, ptr(Pages, w14, sxtw(0)));
+                a.cbz(w14, done);
                 a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
                 if (bytes > 1)
                 {
@@ -1118,6 +1125,7 @@ namespace bjit::translate
                 a.strb(Written, ptr(Pages, x14));
                 if (bytes > 1)
                     a.strb(Written, ptr(Pages, x13));
+                a.bind(done);
             }
 
             /// Publishes both ends of a guest write after the data store.

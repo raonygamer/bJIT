@@ -502,9 +502,10 @@ namespace bjit::guest
         /// written, through either address of mirrored memory. Committing or decommitting a
         /// page counts as writing it.
         ///
-        /// Translated code marks writes to reservations even before tracking starts.
-        /// It can omit marks for the stack and stores known to lie entirely in the XBE,
-        /// which live outside those reservations. Host code writes through Store or
+        /// Tracking also applies to previously translated code. AArch64 checks the
+        /// destination region at each store and skips publication if no watched
+        /// page is reachable. The stack and XBE live outside the reservations.
+        /// Host code writes through Store or
         /// reports other writes through WriteMarks::Note.
         /// Marks are exact: a page is reported only where something was written to it.
         ///
