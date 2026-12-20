@@ -547,6 +547,73 @@ namespace bjit::tests
             BJIT_CHECK(PagesOf(written) == std::vector<guest::Address>{ Base + 0x1000 });
         });
 
+        const TestCase RepeatedCopy("Repeated copies preserve overlap, tails, flags and exact write marks", []
+        {
+            constexpr guest::Address base = 0x40000000;
+            const auto check = [&](unsigned from, unsigned to, unsigned count, bool words, bool backward)
+            {
+                std::vector<std::uint8_t> code;
+                const auto immediate = [&](std::uint8_t op, unsigned value)
+                {
+                    code.push_back(op);
+                    for (unsigned shift = 0; shift < 32; shift += 8)
+                        code.push_back(std::uint8_t(value >> shift));
+                };
+                immediate(0xBE, base + from); // mov esi, source
+                immediate(0xBF, base + to);   // mov edi, destination
+                immediate(0xB9, count);       // mov ecx, count
+                code.push_back(0xF9);         // stc
+                if (backward)
+                    code.push_back(0xFD);     // std
+                code.push_back(0xF3);
+                code.push_back(words ? 0xA5 : 0xA4);
+                code.push_back(0xFC);         // cld
+                code.push_back(0xC3);
+                auto machine = LoadCode(code);
+                BJIT_CHECK(machine.ReserveMemoryAt(base, 0x10000));
+                BJIT_CHECK(machine.CommitMemory(base, 0x10000));
+                auto memory = guest::ToPointer<std::uint8_t>(base);
+                std::vector<std::uint8_t> expected(0x10000);
+                for (unsigned i = 0; i < expected.size(); ++i)
+                    memory[i] = expected[i] = std::uint8_t(i * 17 + i / 251);
+                const unsigned width = words ? 4 : 1;
+                std::vector<guest::Address> pages;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    std::uint8_t value[4];
+                    std::copy_n(expected.data() + from, width, value);
+                    std::copy_n(value, width, expected.data() + to);
+                    for (unsigned j = 0; j < width; ++j)
+                    {
+                        const auto page = (base + to + j) & ~0xfffu;
+                        if (std::ranges::find(pages, page) == pages.end())
+                            pages.push_back(page);
+                    }
+                    from += backward ? -width : width;
+                    to += backward ? -width : width;
+                }
+                std::ranges::sort(pages);
+                BJIT_CHECK(machine.TrackWrites(base, 0x10000));
+                const auto stop = Run(machine);
+                BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+                BJIT_CHECK(stop && stop->Registers.ECX == 0 && stop->Registers.ESI == base + from && stop->Registers.EDI == base + to);
+                BJIT_CHECK(stop && (stop->Registers.EFLAGS & 1));
+                BJIT_CHECK(std::equal(expected.begin(), expected.end(), memory));
+                std::vector<guest::AddressRange> writes;
+                BJIT_CHECK(machine.TakeWrites(base, 0x10000, writes));
+                BJIT_CHECK(PagesOf(writes) == pages);
+            };
+            check(0x1000, 0x3000, 64, true, false);
+            check(0x1003, 0x2FC3, 39, true, false);
+            check(0x1FF1, 0x3000, 35, false, false);
+            check(0x2000, 0x2001, 97, false, false);
+            check(0x2000, 0x2004, 64, true, false);
+            check(0x2000, 0x2010, 64, true, false);
+            check(0x2020, 0x2000, 89, false, false);
+            check(0x2020, 0x201F, 89, false, true);
+            check(0x1000, 0x3000, 0, true, false);
+        });
+
         const TestCase StoresMarked("Guest stores mark the pages they write, and keep the flags", []
         {
             constexpr std::uint8_t Code[] = {

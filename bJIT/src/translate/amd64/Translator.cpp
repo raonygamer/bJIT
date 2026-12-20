@@ -1856,9 +1856,12 @@ namespace bjit::translate
                 Label backwards = assembler.new_label();
                 Label ordered = assembler.new_label();
                 Label next = assembler.new_label();
+                Label done = assembler.new_label();
                 assembler.pushfq();
                 assembler.mov(x86::r13d, end);
                 assembler.cmp(marks::Page, x86::r13d);
+                // REP with a zero count writes no page, even at a page boundary.
+                assembler.je(done);
                 assembler.ja(backwards);
                 assembler.lea(x86::r13d, x86::ptr(x86::r13d, -1));
                 assembler.jmp(ordered);
@@ -1874,6 +1877,7 @@ namespace bjit::translate
                 assembler.inc(marks::Page);
                 assembler.cmp(marks::Page, x86::r13d);
                 assembler.jbe(next);
+                assembler.bind(done);
                 assembler.popfq();
             }
 
