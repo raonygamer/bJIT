@@ -627,6 +627,25 @@ namespace bjit::tests
             }, { { 0x3f800000, 0x40000000, 0x3f800000, 0x40000000 }, 0, 0, 0x40000000 });
         });
 
+        const TestCase ByteFlags("Byte tests and constants preserve the surrounding word", []
+        {
+            Expect("masked high byte", { 0x1234c0ff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.test(x86::ah, 0x84);
+            }, { { 0x1234c0ff, 0, 0, 0 }, 0x80, AllFlags });
+            Expect("masked low byte", { 0x1234ffff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.test(x86::al, 0x44);
+            }, { { 0x1234ffff, 0, 0, 0 }, 4, AllFlags });
+            Expect("clear byte and set high byte", { 0x1234ffff, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.xor_(x86::al, x86::al);
+                a.mov(x86::ah, 1);
+                a.push(1);
+                a.pop(x86::ebx);
+            }, { { 0x12340100, 1, 0, 0 }, 0x44, AllFlags });
+        });
+
         const TestCase SignedTests("TEST guards preserve their result across moves and clear carry", []
         {
             const auto guards = [](A& a)

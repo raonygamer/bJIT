@@ -1480,7 +1480,24 @@ namespace bjit::translate
                     return;
                 }
                 const bool logic = op == ZYDIS_MNEMONIC_AND || op == ZYDIS_MNEMONIC_OR || op == ZYDIS_MNEMONIC_XOR || op == ZYDIS_MNEMONIC_TEST;
-                const bool selfTest = op == ZYDIS_MNEMONIC_TEST && !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == dst.reg.value;
+                const bool same = !mem && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == dst.reg.value;
+                if (same && op == ZYDIS_MNEMONIC_XOR)
+                {
+                    Write(dst, wzr);
+                    ClearLogicFlags();
+                    ResultFlags(wzr, 32);
+                    return;
+                }
+                const bool selfTest = same && op == ZYDIS_MNEMONIC_TEST;
+                if (selfTest && bits < 32)
+                {
+                    // The signed extract supplies SF directly. Testing for
+                    // zero and computing low-byte parity give the same result.
+                    a.sbfx(FlagResult, Register(dst.reg.value), ShiftOf(dst.reg.value), bits);
+                    ClearLogicFlags();
+                    ResultFlags(FlagResult, 32);
+                    return;
+                }
                 const std::uint32_t logicalMask = logic && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? std::uint32_t(src.imm.value.u) & (0xffffffffu >> (32 - bits)) : 0;
                 if (bitBranch)
                 {
@@ -1488,6 +1505,21 @@ namespace bjit::translate
                     comparisonWidth = bits;
                     testedBit = std::countr_zero(logicalMask) + (mem ? 0 : ShiftOf(dst.reg.value));
                     bitResult = logicalMask == (1u << (bits - 1)) ? 0u - logicalMask : logicalMask;
+                    return;
+                }
+                if (op == ZYDIS_MNEMONIC_TEST && bits < 32 && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    const unsigned shift = mem ? 0 : ShiftOf(dst.reg.value);
+                    const auto value = mem ? Read(dst, w8) : Register(dst.reg.value);
+                    if (!shift && logicalMask && arm::Utils::is_logical_imm(logicalMask, 32))
+                        a.and_(FlagResult, value, logicalMask);
+                    else
+                    {
+                        a.mov(w9, logicalMask);
+                        a.and_(FlagResult, w9, value, lsr(shift));
+                    }
+                    ClearLogicFlags();
+                    ResultFlags(FlagResult, logicalMask & (1u << (bits - 1)) ? bits : 32);
                     return;
                 }
                 const bool mask = logicalMask && arm::Utils::is_logical_imm(logicalMask, 32);
@@ -2297,6 +2329,8 @@ namespace bjit::translate
                     if (dst.reg.value == ZYDIS_REGISTER_EBP && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == ZYDIS_REGISTER_ESP)
                         framePointer = true;
                 }
+                else if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && src.imm.value.u == 1)
+                    Write(dst, Written);
                 else if (op == ZYDIS_MNEMONIC_MOV && src.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(src.reg.value))
                 {
                     // STRB, STRH and BFI already truncate the source.
@@ -2413,7 +2447,7 @@ namespace bjit::translate
                 {
                     break;
                 }
-                Push(Read(dst, w8));
+                Push(dst.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dst.imm.value.u == 1 ? Written : Read(dst, w8));
                 return;
             case ZYDIS_MNEMONIC_POP:
                 if (inst.operand_width != 32)
