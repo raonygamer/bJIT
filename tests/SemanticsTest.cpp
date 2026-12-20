@@ -1039,6 +1039,24 @@ namespace bjit::tests
             Expect("guard fallthrough", in, 0x10000, guards, { { 1, 0x12, 0xffffffff, 0 }, 0x85, AllFlags, 0x10000 });
         });
 
+        const TestCase SharedExit("Guards reaching the same target keep the flags of their own path", []
+        {
+            const auto check = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.jz(done);
+                a.cmp(x86::ebx, x86::ecx);
+                a.jnz(done);
+                a.mov(x86::eax, 2);
+                a.mov(x86::edx, 3);
+                a.bind(done);
+            };
+            Expect("zero exit", { 0, 0, 1, 0 }, 0, check, { { 0, 0, 1, 0 }, 0x44, AllFlags | 16 });
+            Expect("borrow exit", { 1, 0, 1, 0 }, 0, check, { { 1, 0, 1, 0 }, 0x95, AllFlags | 16 });
+            Expect("equal fallthrough", { 1, 1, 1, 0 }, 0, check, { { 2, 1, 1, 3 }, 0x44, AllFlags | 16 });
+        });
+
         const TestCase ScheduledBranches("A branch after guest moves tests the original result and retains sign and parity", []
         {
             const auto check = [](x86::Assembler& a)

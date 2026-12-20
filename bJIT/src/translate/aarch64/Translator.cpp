@@ -424,6 +424,14 @@ namespace bjit::translate
             /// @param call Whether to leave a return address in X30.
             void Direct(guest::Address address, bool call)
             {
+                // Branches with complete flags can enter here after another
+                // edge has prepared its flags and restored the caller link.
+                if (!call && !readyExits.empty())
+                {
+                    const auto exit = std::ranges::find(readyExits, address, &Link::Address);
+                    if (exit != readyExits.end() && !a.code()->is_label_bound(exit->Slot))
+                        a.bind(exit->Slot);
+                }
                 LinkAddress(address);
                 a.ldar(x16, ptr(x15));
                 if (call)
@@ -512,6 +520,11 @@ namespace bjit::translate
                     a.bind(exit.Slot);
                     CompareFlags(a, false);
                     Direct(exit.Address, false);
+                }
+                for (const auto& exit : readyExits)
+                {
+                    if (!a.code()->is_label_bound(exit.Slot))
+                        Direct(exit.Address, false);
                 }
                 for (const auto& fault : divideFaults)
                 {
@@ -811,6 +824,7 @@ namespace bjit::translate
             Gp comparison;                                            ///< Integer result consumed by an adjacent JZ.
             std::pmr::vector<Link> decrementExits{ &temporary };      ///< Zero exits that preserve carry.
             std::pmr::vector<Link> equalExits{ &temporary };          ///< Taken paths that need the flags for equality.
+            std::pmr::vector<Link> readyExits{ &temporary };          ///< Taken paths with complete flags and X30.
             std::pmr::vector<Link> floatExits{ &temporary };          ///< Taken paths that need FCMP converted.
             std::pmr::vector<Link> divideFaults{ &temporary };        ///< Divide errors before writing either guest result.
             std::pmr::vector<Link> links{ &temporary };               ///< Direct exits.
@@ -1795,6 +1809,20 @@ namespace bjit::translate
                         a.cbz(comparison, target);
                     else
                         a.b(*directBranch, target);
+                    return;
+                }
+                // Leave the fallthrough contiguous. The last branch keeps
+                // its inline taken path, as do exits with a stacked link.
+                if (block.T2 && !block.Debug && !savedLink && index + 1 < decoded.size() &&
+                    (nativeBranch || op == ZYDIS_MNEMONIC_JZ || op == ZYDIS_MNEMONIC_JNZ))
+                {
+                    const Label target = Destination(readyExits, taken);
+                    if (nativeBranch)
+                        a.b(*nativeBranch, target);
+                    else if (op == ZYDIS_MNEMONIC_JZ)
+                        a.cbz(FlagResult, target);
+                    else
+                        a.cbnz(FlagResult, target);
                     return;
                 }
                 const Label fall = a.new_label();
