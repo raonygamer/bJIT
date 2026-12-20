@@ -650,6 +650,20 @@ namespace bjit::tests
             }, { { 0xC700, 0, 0, 0 }, 0xC5, AllFlags, 0 });
         });
 
+        /// Address inputs may overlap the output or refer to an unaligned stack slot.
+        const TestCase AddressOperands("Loads and LEA consume the old base before writing the destination", []
+        {
+            Expect("overlapping base and scaled index", { Buffer, 0, 3, 0 }, 0x12345678, [](A& a)
+            {
+                a.lea(x86::eax, x86::ptr(x86::eax, x86::ecx, 2, -12));
+                a.mov(x86::eax, x86::dword_ptr(x86::eax));
+                a.push(x86::eax);
+                a.movzx(x86::ecx, x86::word_ptr(x86::esp, 1));
+                a.movzx(x86::eax, x86::ah);
+                a.pop(x86::edx);
+            }, { { 0x56, 0, 0x3456, 0x12345678 }, 0, 0, 0x12345678 });
+        });
+
         const TestCase Extensions("Sign and zero extensions follow i386 semantics", []
         {
             Expect("cbw, cwde, cdq", { 0x12345680, 0, 0, 0 }, 0, [](A& a)

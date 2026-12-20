@@ -440,33 +440,71 @@ namespace bjit::translate
                 }
             }
 
+            /// Forms the wrapped i386 offset, before segment and arena relocation.
+            /// @param out Destination word, possibly one of the input registers.
             /// @param op Guest memory operand.
-            /// @param lea Omit the segment and arena for LEA.
-            /// @return Host address in X13 with the wrapped offset in its low word.
-            Mem Memory(const ZydisDecodedOperand& op, bool lea = false)
+            void EffectiveOffset(Gp out, const ZydisDecodedOperand& op)
             {
                 const auto& m = op.mem;
                 Gp base = Register(m.base);
                 if (m.index != ZYDIS_REGISTER_NONE)
                 {
-                    a.add(w13, base, Register(m.index), lsl(std::countr_zero(std::max(1u, unsigned(m.scale)))));
-                    base = w13;
+                    a.add(out, base, Register(m.index), lsl(std::countr_zero(std::max(1u, unsigned(m.scale)))));
+                    base = out;
                 }
-                Offset(w13, base, static_cast<std::int32_t>(m.disp.value));
+                Offset(out, base, static_cast<std::int32_t>(m.disp.value));
                 if (decoded[index].Instruction.address_width == 16)
                 {
-                    a.uxth(w13, w13);
+                    a.uxth(out, out);
                 }
-                if (!lea && m.segment == ZYDIS_REGISTER_FS)
+            }
+
+            /// @param op Guest memory operand.
+            /// @return Host address in X13 with the wrapped offset in its low word.
+            Mem Memory(const ZydisDecodedOperand& op)
+            {
+                EffectiveOffset(w13, op);
+                if (op.mem.segment == ZYDIS_REGISTER_FS)
                 {
                     a.ldr(w14, Field(offsetof(ThreadContext, KPCR)));
                     a.add(w13, w13, w14);
                 }
-                if (!lea && based)
+                if (based)
                 {
                     a.add(x13, Base, x13);
                 }
                 return ptr(x13);
+            }
+
+            /// @param offset Byte offset from the stack pointer.
+            /// @param bytes Size of the load or store.
+            /// @return Whether a signed unscaled or unsigned scaled displacement fits.
+            static bool FitsStackOffset(std::int32_t offset, unsigned bytes)
+            {
+                return (offset >= -256 && offset <= 255) || (offset >= 0 && unsigned(offset) % bytes == 0 && unsigned(offset) / bytes < 4096);
+            }
+
+            /// @param op Operand accessed by a single load or store.
+            /// @param store Whether the access needs a write mark.
+            /// @return A direct address where possible, otherwise the address in X13.
+            /// @note BLACK's stack frames lie within the allocated stack. Only ESP-relative
+            /// slots may fold a nonzero displacement without wrapping a guest pointer.
+            Mem Access(const ZydisDecodedOperand& op, bool store = false)
+            {
+                const auto& m = op.mem;
+                if (m.base != ZYDIS_REGISTER_NONE && m.index == ZYDIS_REGISTER_NONE && m.segment != ZYDIS_REGISTER_FS && decoded[index].Instruction.address_width == 32)
+                {
+                    if (!based && m.base == ZYDIS_REGISTER_ESP && FitsStackOffset(m.disp.value, op.size / 8))
+                    {
+                        return ptr(ESP.x(), m.disp.value);
+                    }
+                    if (!m.disp.value && (!store || m.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later))
+                    {
+                        const Gp base = Register(m.base).x();
+                        return based ? ptr(Base, base) : ptr(base);
+                    }
+                }
+                return Memory(op);
             }
 
             /// Marks both ends of a write through X13 using release stores.
@@ -553,7 +591,7 @@ namespace bjit::translate
                 }
                 else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
                 {
-                    Load(out, Memory(op), op.size);
+                    Load(out, Access(op), op.size);
                 }
                 else
                 {
@@ -568,7 +606,7 @@ namespace bjit::translate
             {
                 if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
                 {
-                    Store(value, Memory(op), op.size);
+                    Store(value, Access(op, true), op.size);
                     Mark(op);
                 }
                 else if (op.size == 32)
@@ -621,6 +659,10 @@ namespace bjit::translate
             /// @return The host address of a guest stack slot.
             Mem Stack(int delta)
             {
+                if (!based && FitsStackOffset(pending + delta, 4))
+                {
+                    return ptr(ESP.x(), pending + delta);
+                }
                 Offset(w13, ESP, pending + delta);
                 return ptr(Base, x13);
             }
@@ -1503,15 +1545,29 @@ namespace bjit::translate
             case ZYDIS_MNEMONIC_MOV:
             case ZYDIS_MNEMONIC_MOVNTI:
             case ZYDIS_MNEMONIC_MOVZX:
-                Write(dst, Read(src, w8));
+                if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
+                {
+                    Write(dst, Read(src, Register(dst.reg.value)));
+                }
+                else
+                {
+                    Write(dst, Read(src, w8));
+                }
                 return;
             case ZYDIS_MNEMONIC_MOVSX:
                 a.sbfx(w8, Read(src, w8), 0, src.size);
                 Write(dst, w8);
                 return;
             case ZYDIS_MNEMONIC_LEA:
-                Memory(src, true);
-                Write(dst, w13);
+                if (dst.size == 32)
+                {
+                    EffectiveOffset(Register(dst.reg.value), src);
+                }
+                else
+                {
+                    EffectiveOffset(w13, src);
+                    Write(dst, w13);
+                }
                 return;
             case ZYDIS_MNEMONIC_XLAT:
                 a.uxtb(w8, w0);
@@ -1600,6 +1656,12 @@ namespace bjit::translate
                 if (inst.operand_width != 32)
                 {
                     break;
+                }
+                if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value != ZYDIS_REGISTER_ESP)
+                {
+                    a.ldr(Register(dst.reg.value), Stack(0));
+                    Adjust(4);
+                    return;
                 }
                 a.ldr(w8, Stack(0));
                 Adjust(4);
@@ -1967,7 +2029,7 @@ namespace bjit::translate
                     a.fmov(stash, Read(src, w8));
                 }
             }
-            a.str(stash, Memory(dst));
+            a.str(stash, Access(dst, true));
             ++assembled.StashedStores;
             Annotate(TranslationStage::Stash);
             return true;
@@ -2045,7 +2107,7 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_MOVHPS:
             if (store)
             {
-                const auto address = Memory(dst);
+                const auto address = Access(dst, true);
                 if (op == ZYDIS_MNEMONIC_MOVHPS)
                 {
                     a.umov(x8, in.d(1));
@@ -2067,7 +2129,7 @@ namespace bjit::translate
             }
             else if (load)
             {
-                const auto address = Memory(src);
+                const auto address = Access(src);
                 if (op == ZYDIS_MNEMONIC_MOVLPS || op == ZYDIS_MNEMONIC_MOVHPS)
                 {
                     a.ldr(x8, address);
@@ -2135,7 +2197,7 @@ namespace bjit::translate
         }
         if (load)
         {
-            const auto address = Memory(src);
+            const auto address = Access(src);
             if (src.size == 32)
             {
                 a.ldr(s28, address);
@@ -2319,9 +2381,13 @@ namespace bjit::translate
                 }
                 a.fmov(out.d(), d29);
             }
-            else if (op == ZYDIS_MNEMONIC_PSHUFD && imm8 % 0x55 == 0)
+            else if ((op == ZYDIS_MNEMONIC_PSHUFD || out.id() == in.id()) && imm8 % 0x55 == 0)
             {
                 a.dup(out.s4(), in.s(imm8 & 3));
+            }
+            else if ((op == ZYDIS_MNEMONIC_PSHUFD || out.id() == in.id()) && (imm8 == 0x39 || imm8 == 0x4E || imm8 == 0x93))
+            {
+                a.ext(out.b16(), in.b16(), in.b16(), 4 * (imm8 & 3));
             }
             else
             {
@@ -2712,7 +2778,7 @@ namespace bjit::translate
         {
             return fp[operand.reg.value - ZYDIS_REGISTER_ST0];
         }
-        const Mem address = Memory(operand);
+        const Mem address = operand.size == 80 ? Memory(operand) : Access(operand);
         if (integer)
         {
             if (operand.size == 16)
@@ -2878,7 +2944,7 @@ namespace bjit::translate
             }
             else
             {
-                const auto address = Memory(first);
+                const auto address = first.size == 80 ? Memory(first) : Access(first, true);
                 if (first.size == 32)
                 {
                     a.fcvt(s28, top);

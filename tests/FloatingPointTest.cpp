@@ -313,6 +313,22 @@ namespace bjit::tests
             }, { 0x41300000, 0x41b00000, 0x42040000, 0x42300000, 0x40800000, 0x40400000, 0x41a00000, 0x41200000, 0x3f800000, 0x41200000, 0x40000000, 0x41a00000, 0x40400000, 0x41f00000, 0x40800000, 0x42200000, 0x41f00000, 0x42200000, 0x40400000, 0x40800000, 0x3f800000, 0x40000000, 0x41200000, 0x41a00000, 0xc2b40000, 0xc3340000, 0xc3870000, 0xc3b40000, 0x40800000, 0x3f800000, 0x40000000, 0x40400000 });
         });
 
+        /// A two-source SHUFPS still takes its upper lanes from the second source.
+        const TestCase ShuffleSources("SHUFPS broadcasts, rotations and mixed sources preserve lane order", []
+        {
+            Expect("shuffle sources", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.movups(x86::xmm1, In(4, 16));
+                a.shufps(x86::xmm0, x86::xmm0, 0x39);
+                a.movups(Out(0, 16), x86::xmm0);
+                a.shufps(x86::xmm0, x86::xmm1, 0x55);
+                a.movups(Out(4, 16), x86::xmm0);
+                a.shufps(x86::xmm1, x86::xmm1, 0xAA);
+                a.movups(Out(8, 16), x86::xmm1);
+            }, { 2, 3, 4, 1, 3, 3, 6, 6, 7, 7, 7, 7 });
+        });
+
         const TestCase LogicCompare("SSE logic, MIN, MAX, CMP and MOVMSKPS leave i386 results, NaN as the i386 takes it", []
         {
             Expect("logic", { Bits(1.0f), Bits(-0.0f), Bits(NaN), Bits(5.0f), Bits(2.0f), Bits(0.0f), Bits(3.0f), Bits(NaN) }, [](A& a)
