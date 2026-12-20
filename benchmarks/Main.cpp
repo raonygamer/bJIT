@@ -337,6 +337,14 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "fold shift add", &Program::ShiftAdd, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx << 5) + ecx) ^ 7;
+            }) },
+                { "fold shift xor", &Program::ShiftLogic, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx = ((ebx >> 3) ^ ecx) + ecx;
+            }) },
                 { "loaded byte test", &Program::FieldTest, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 if (ecx & 255)

@@ -616,6 +616,9 @@ namespace bjit::translate
             bool floatAH = false;                        ///< FCMP provides the value of AH.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
+            unsigned shiftedAt = 0;                      ///< Index of an operation with a folded shift.
+            Gp shiftedInput;                             ///< Value before the folded shift.
+            arm::Shift shiftedBy = lsl(0);               ///< Shift on the native second operand.
             unsigned fieldTest = 0;                      ///< A narrow load supplied the signed TEST result in W28.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
             std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
@@ -1489,7 +1492,8 @@ namespace bjit::translate
                 const bool negate = op == ZYDIS_MNEMONIC_NEG;
                 const bool subtract = op != ZYDIS_MNEMONIC_ADD && op != ZYDIS_MNEMONIC_INC;
                 const Gp result = op == ZYDIS_MNEMONIC_CMP ? FlagResult : Register(dst.reg.value);
-                const Gp left = !resume && copySource ? w(*copySource) : (negate ? wzr : input(dst, w8));
+                const bool shifted = !resume && shiftedAt && shiftedAt == index;
+                const Gp left = shifted ? Register(src.reg.value) : (!resume && copySource ? w(*copySource) : (negate ? wzr : input(dst, w8)));
                 const bool auxiliary = live & ZYDIS_CPUFLAG_AF;
                 const bool carry = !unary && (live & ZYDIS_CPUFLAG_CF);
                 const bool overflow = live & ZYDIS_CPUFLAG_OF;
@@ -1529,7 +1533,9 @@ namespace bjit::translate
                     else
                         a.add(result, left, right, transform...);
                 };
-                if (immediate)
+                if (shifted)
+                    emit(shiftedInput, shiftedBy);
+                else if (immediate)
                     emit(reverse ? 0u - constant : constant);
                 else if (negate)
                     emit(result);
@@ -1890,16 +1896,21 @@ namespace bjit::translate
                     const bool test = op == ZYDIS_MNEMONIC_TEST;
                     const bool direct = partialMask || (!mem && bits == 32);
                     const Gp result = test ? (selfTest ? left : FlagResult) : (direct ? Register(dst.reg.value) : w10);
-                    const auto emit = [&](auto operand)
+                    const auto emit = [&](auto operand, auto... shift)
                     {
                         if (op == ZYDIS_MNEMONIC_OR)
-                            a.orr(result, left, operand);
+                            a.orr(result, left, operand, shift...);
                         else if (op == ZYDIS_MNEMONIC_XOR)
-                            a.eor(result, left, operand);
+                            a.eor(result, left, operand, shift...);
                         else
-                            a.and_(result, left, operand);
+                            a.and_(result, left, operand, shift...);
                     };
-                    if (mask)
+                    if (shiftedAt && shiftedAt == index)
+                    {
+                        left = right;
+                        emit(shiftedInput, shiftedBy);
+                    }
+                    else if (mask)
                         emit(logicalMask);
                     else if (!selfTest)
                         emit(right);
@@ -1994,6 +2005,27 @@ namespace bjit::translate
                 const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR;
                 const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_ROL;
                 const auto input = copySource ? w(*copySource) : value;
+                // Exchange the operands of a commutative operation so its
+                // shifted input uses the native barrel shifter. The other
+                // input must still denote the original, unshifted register.
+                if (!rotate && !flagsLive && block.T2 && !block.Debug && index + 1 < decoded.size() &&
+                    !decoded[index].IsBarrier() && !decoded[index].Ruled)
+                {
+                    const auto& next = decoded[index + 1];
+                    const auto operation = next.Instruction.mnemonic;
+                    const auto& lhs = next.Operands[0];
+                    const auto& rhs = next.Operands[1];
+                    if (!next.IsBarrier() && !next.Ruled && lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && lhs.reg.value == decoded[index].Operands[0].reg.value &&
+                        rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.reg.value != lhs.reg.value &&
+                        (operation == ZYDIS_MNEMONIC_ADD || operation == ZYDIS_MNEMONIC_OR || operation == ZYDIS_MNEMONIC_XOR || operation == ZYDIS_MNEMONIC_AND))
+                    {
+                        shiftedAt = index + 1;
+                        shiftedInput = input;
+                        shiftedBy = left ? lsl(count) : op == ZYDIS_MNEMONIC_SAR ? asr(count)
+                                                                                 : lsr(count);
+                        return;
+                    }
+                }
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
                 if ((flagsLive & ZYDIS_CPUFLAG_CF) || (overflow && left))
                 {

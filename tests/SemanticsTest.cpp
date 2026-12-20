@@ -393,6 +393,31 @@ namespace bjit::tests
             }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
         });
 
+        const TestCase ShiftedOperands("Shifted inputs preserve arithmetic flags, source copies and aliasing", []
+        {
+            Expect("shifted signed overflow", { 0x20000000, 0x40000000, 0, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::eax, 1);
+                a.add(x86::eax, x86::ebx);
+            }, { { 0x80000000, 0x40000000, 0, 0 }, 0x884, AllFlags });
+            Expect("shifted copy and carry", { 0, 0xfffffff0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::eax, x86::ebx);
+                a.sar(x86::eax, 4);
+                a.add(x86::eax, x86::ebx);
+            }, { { 0xffffffef, 0xfffffff0, 0, 0 }, 0x81, AllFlags });
+            Expect("shifted alias", { 0x40000000, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::eax, 1);
+                a.add(x86::eax, x86::eax);
+            }, { { 0, 0, 0, 0 }, 0x845, AllFlags });
+            Expect("shifted or", { 0x80000000, 1, 0, 0 }, 0, [](A& a)
+            {
+                a.shr(x86::eax, 24);
+                a.or_(x86::eax, x86::ebx);
+            }, { { 0x81, 1, 0, 0 }, 4, AllFlags });
+        });
+
         const TestCase LoadedFields("Narrow memory loads feed TEST without changing adjacent register bits", []
         {
             Expect("high byte sign and parity", { 0x12345678, 0, 0, 0 }, 0x81, [](A& a)

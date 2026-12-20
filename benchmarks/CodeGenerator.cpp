@@ -1001,6 +1001,18 @@ namespace bjit::benchmarks
         };
         signMask(program.SignMask, false);
         signMask(program.ByteSignMask, true);
+        named.push_back({ &program.ShiftAdd, generator.Kernel([&]
+        {
+            a.shl(x86::ebx, 5);
+            a.add(x86::ebx, x86::ecx);
+            a.xor_(x86::ebx, 7);
+        }) });
+        named.push_back({ &program.ShiftLogic, generator.Kernel([&]
+        {
+            a.shr(x86::ebx, 3);
+            a.xor_(x86::ebx, x86::ecx);
+            a.add(x86::ebx, x86::ecx);
+        }) });
         named.push_back({ &program.FieldTest, generator.Kernel([&]
         {
             const auto skip = a.new_label();
