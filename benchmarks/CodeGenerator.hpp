@@ -64,6 +64,8 @@ namespace bjit::benchmarks
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
         guest::Address AlignedStore = 0;     ///< A tracked MOVAPS store.
         guest::Address UnalignedStore = 0;   ///< A tracked MOVUPS store at the same address.
+        guest::Address MixedLanes = 0;       ///< Rebuild a vector after one scalar overwrite.
+        guest::Address StoredLanes = 0;      ///< Rebuild a vector from four scalar stores.
         guest::Address StackReload = 0;      ///< A round trip through an aligned stack slot.
         guest::Address SSE = 0;              ///< A micro kernel: scalar single-precision multiply and add.
         guest::Address ScalarChain = 0;      ///< Scalar arithmetic starting with cleared upper lanes.

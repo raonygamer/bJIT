@@ -1130,6 +1130,34 @@ namespace bjit::tests
             }, { 0x137F, 0x1F7F, 0x0040 });
         });
 
+        const TestCase StackLanes("partial overwrites rebuild each lane from the correct source", []
+        {
+            for (unsigned mask = 1; mask < 16; ++mask)
+            {
+                std::vector<std::uint32_t> expected = { 1, 2, 3, 4 };
+                for (unsigned lane = 0; lane < 4; ++lane)
+                    if (mask & (1u << lane))
+                        expected[lane] += 4;
+                Expect("stack lanes " + std::to_string(mask), { 1, 2, 3, 4, 5, 6, 7, 8 }, [mask](A& a)
+                {
+                    a.sub(x86::esp, 24);
+                    a.movups(x86::xmm0, In(0, 16));
+                    a.movups(x86::ptr(x86::esp, 4), x86::xmm0);
+                    for (unsigned lane = 0; lane < 4; ++lane)
+                    {
+                        if (mask & (1u << lane))
+                        {
+                            a.movss(x86::xmm0, In(4 + lane));
+                            a.movss(x86::dword_ptr(x86::esp, 4 + lane * 4), x86::xmm0);
+                        }
+                    }
+                    a.movups(x86::xmm0, x86::ptr(x86::esp, 4));
+                    a.movups(Out(0, 16), x86::xmm0);
+                    a.add(x86::esp, 24);
+                }, expected);
+            }
+        });
+
         const TestCase ScalarPointers("scalar reloads through pointers keep the slot and all four lanes", []
         {
             Expect("stack pointers", { Bits(2.f), Bits(3.f) }, [](A& a)

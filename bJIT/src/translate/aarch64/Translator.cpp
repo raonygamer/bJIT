@@ -3649,25 +3649,63 @@ namespace bjit::translate
             Annotate(TranslationStage::Stash);
             return true;
         case Rewrite::Rebuild: {
-            const auto result = VectorRegister(dst);
+            // Build the halves independently. Adjacent unstashed lanes
+            // need one D load, and ZIP1 combines two low lanes without
+            // reading the old destination or touching a covered slot.
             bool addressed = false;
-            for (unsigned lane = 0; lane < 4; ++lane)
+            const auto slot = [&](unsigned lane, unsigned bytes)
             {
-                const int from = rewrite.Lanes[lane];
-                if (from == StackForwarding::FromMemory)
+                const auto offset = std::int32_t(src.mem.disp.value + 4 * lane);
+                if (!based && FitsOffset(offset, bytes))
+                    return ptr(ESP.x(), offset);
+                if (!addressed)
                 {
-                    if (!addressed)
-                    {
-                        Memory(src);
-                    }
+                    Memory(src);
                     addressed = true;
-                    a.ldr(w8, ptr(x13, lane * 4));
-                    a.ins(result.s(lane), w8);
                 }
-                else
+                return ptr(x13, lane * 4);
+            };
+            const auto result = VectorRegister(dst);
+            const auto memory = [&](unsigned lane)
+            {
+                return rewrite.Lanes[lane] == StackForwarding::FromMemory;
+            };
+            if (memory(0) && memory(1) && (memory(2) || memory(3)))
+            {
+                // A common XYZ plus scalar layout. Leave the final insert
+                // for the stashed value to shorten its dependency chain.
+                const unsigned saved = memory(2) ? 3 : 2;
+                const unsigned other = saved ^ 1;
+                a.ldr(w8, slot(other, 4));
+                a.ldr(result.d(), slot(0, 8));
+                a.ins(result.s(other), w8);
+                a.ins(result.s(saved), v(24 + rewrite.Lanes[saved]).s(0));
+            }
+            else
+            {
+                const auto scalar = [&](unsigned lane)
                 {
-                    a.ins(result.s(lane), q(24 + from).s(0));
-                }
+                    if (!memory(lane))
+                        return v(24 + rewrite.Lanes[lane]);
+                    a.ldr(s(28 + lane), slot(lane, 4));
+                    return v(28 + lane);
+                };
+                const auto half = [&](unsigned lane)
+                {
+                    const auto pair = v(28 + lane);
+                    if (memory(lane) && memory(lane + 1))
+                        a.ldr(pair.d(), slot(lane, 8));
+                    else
+                    {
+                        const auto low = scalar(lane);
+                        const auto high = scalar(lane + 1);
+                        a.zip1(pair.s2(), low.s2(), high.s2());
+                    }
+                    return pair;
+                };
+                const auto low = half(0);
+                const auto high = half(2);
+                a.zip1(result.d2(), low.d2(), high.d2());
             }
             ++assembled.RebuiltLoads;
             Annotate(TranslationStage::Rebuild);

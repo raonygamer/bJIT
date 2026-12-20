@@ -936,6 +936,32 @@ namespace bjit::benchmarks
                 a.inc(x86::ebx);
             }) });
         }
+        const auto lanes = [&](guest::Address& address, bool mixed)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.sub(x86::esp, 16);
+                a.movd(x86::xmm0, x86::ecx);
+                a.movd(x86::xmm1, x86::ebx);
+                if (mixed)
+                    a.movups(x86::ptr(x86::esp), x86::xmm0);
+                else
+                {
+                    a.movss(x86::dword_ptr(x86::esp), x86::xmm0);
+                    a.movss(x86::dword_ptr(x86::esp, 4), x86::xmm1);
+                    a.movss(x86::dword_ptr(x86::esp, 8), x86::xmm0);
+                }
+                a.movss(x86::dword_ptr(x86::esp, 12), x86::xmm1);
+                a.movups(x86::xmm0, x86::ptr(x86::esp));
+                a.shufps(x86::xmm0, x86::xmm0, 0xff);
+                a.movd(x86::edx, x86::xmm0);
+                a.add(x86::ebx, x86::edx);
+                a.add(x86::ebx, x86::ecx);
+                a.add(x86::esp, 16);
+            }) });
+        };
+        lanes(program.MixedLanes, true);
+        lanes(program.StoredLanes, false);
         named.push_back({ &program.StackReload, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::esp);
