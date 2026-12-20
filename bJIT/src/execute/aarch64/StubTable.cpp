@@ -79,6 +79,17 @@ namespace bjit::execute
         // AAPCS64. X18 belongs to Android. SP stays aligned at every instruction.
         a.stp(x29, x30, ptr_pre(sp, -16));
         a.mov(x29, sp);
+        // Keep the host FP state in this invocation's frame. X29 is stable
+        // even when guest calls have pushed continuations onto the host stack.
+        a.mrs(x15, Predicate::SysReg::kFPCR);
+        a.mrs(x16, Predicate::SysReg::kFPSR);
+        a.stp(x15, x16, ptr_pre(sp, -16));
+        const auto restoreControl = [&](const Mem& state)
+        {
+            a.ldp(x15, x16, state);
+            a.msr(Predicate::SysReg::kFPCR, x15);
+            a.msr(Predicate::SysReg::kFPSR, x16);
+        };
         for (unsigned i = 19; i < 29; i += 2)
         {
             a.stp(x(i), x(i + 1), ptr_pre(sp, -16));
@@ -91,8 +102,7 @@ namespace bjit::execute
         a.mov(Base, guestBase);
         a.mov(Pages, reinterpret_cast<std::uintptr_t>(guest::WriteMarks::Marks.Pages));
         a.mov(Written.x(), (std::uint64_t(LogicFlags) << 32) | guest::WriteMarks::Written);
-        a.mrs(HostControl, Predicate::SysReg::kFPCR);
-        a.mrs(HostStatus, Predicate::SysReg::kFPSR);
+        a.ldr(Indirect, Field(offsetof(ThreadContext, IndirectTable)));
         a.mov(x16, sp);
         a.str(x16, Field(offsetof(ThreadContext, HostRSP)));
         a.sub(x16, x16, 32, lsl(12));
@@ -119,8 +129,6 @@ namespace bjit::execute
         a.bind(leave);
         a.ldr(x16, Field(offsetof(ThreadContext, HostRSP)));
         a.mov(sp, x16);
-        a.msr(Predicate::SysReg::kFPCR, HostControl);
-        a.msr(Predicate::SysReg::kFPSR, HostStatus);
         for (int i = 14; i >= 8; i -= 2)
         {
             a.ldp(d(i), d(i + 1), ptr_post(sp, 16));
@@ -129,6 +137,7 @@ namespace bjit::execute
         {
             a.ldp(x(i), x(i + 1), ptr_post(sp, 16));
         }
+        restoreControl(ptr_post(sp, 16));
         a.ldp(x29, x30, ptr_post(sp, 16));
         a.ret(x30);
 
@@ -151,8 +160,7 @@ namespace bjit::execute
             a.str(x30, ptr_pre(sp, -16));
             if (traits.UseHostControl)
             {
-                a.msr(Predicate::SysReg::kFPCR, HostControl);
-                a.msr(Predicate::SysReg::kFPSR, HostStatus);
+                restoreControl(ptr(x29, -16));
             }
             a.mov(x0, Context);
             a.mov(x16, reinterpret_cast<std::uintptr_t>(function));

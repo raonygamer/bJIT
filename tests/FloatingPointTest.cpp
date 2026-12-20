@@ -458,6 +458,25 @@ namespace bjit::tests
             }, { 0x3f800000, 0x00000000, 0x40400000, 0x7fc00000, 0x40000000, 0x00000000, 0x40400000, 0x7fc00000, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0x40000000, 0x00000000, 0x00000000, 0x3f400000, 0xffffffff, 0x80000000, 0x7fc00000, 0x40a00000, 0x00000002, 0x3f800000, 0x80000000 });
         });
 
+        const TestCase RoundingModes("MXCSR rounding and flush-to-zero remain independent", []
+        {
+            Expect("rounding directions", { 0x1f80, 0x3f80, 0x5f80, 0x7f80, 0x9f80, Bits(1.5f), Bits(-1.5f), 0x00800000, Bits(0.5f) }, [](A& a)
+            {
+                for (int i = 0; i < 5; ++i)
+                {
+                    a.ldmxcsr(In(i));
+                    a.cvtss2si(x86::eax, In(5));
+                    a.mov(Out(i * 3), x86::eax);
+                    a.cvtss2si(x86::eax, In(6));
+                    a.mov(Out(i * 3 + 1), x86::eax);
+                    a.movss(x86::xmm0, In(7));
+                    a.mulss(x86::xmm0, In(8));
+                    a.movss(Out(i * 3 + 2), x86::xmm0);
+                }
+                a.ldmxcsr(In(0));
+            }, { 2, 0xfffffffe, 0x00400000, 1, 0xfffffffe, 0x00400000, 2, 0xffffffff, 0x00400000, 1, 0xffffffff, 0x00400000, 2, 0xfffffffe, 0 });
+        });
+
         const TestCase Conversions("SSE conversions round as MXCSR says and give the integer indefinite where they do not fit", []
         {
             Expect("conversions", { Bits(1.5f), Bits(-2.5f), Bits(3e9f), Bits(NaN), Bits(2.5f), Bits(-1e10f), 7, 0xFFFFFFFD, 0x3F80, 0x1F80 }, [](A& a)

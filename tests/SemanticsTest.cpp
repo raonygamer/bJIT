@@ -345,6 +345,25 @@ namespace bjit::tests
             }, { { 0x703, 1, 0, 0 }, 0x95, AllFlags | 16 });
         });
 
+        const TestCase CompareCarry("Comparisons carry the low nibble borrow through LAHF and PUSHFD", []
+        {
+            for (const auto delta : { 1, 17, -1, -17 })
+            {
+                for (const auto value : { 0x20u, 0x21u, 0x2eu, 0x2fu })
+                {
+                    const auto borrow = (value & 15) < (delta & 15u) ? 16u : 0u;
+                    Expect("compare immediate", { 0, value, 0, 0 }, 0, [=](A& a)
+                    {
+                        a.cmp(x86::ebx, delta);
+                        a.lahf();
+                        a.pushfd();
+                        a.and_(x86::eax, 0x1000);
+                        a.popfd();
+                    }, { { borrow << 8, value, 0, 0 }, borrow, 16 });
+                }
+            }
+        });
+
         const TestCase CopyOperations("Three-operand arithmetic preserves both inputs and handles aliases", []
         {
             Expect("copy and mask", { 0x76543210, 0, 0, 0 }, 0, [](A& a)

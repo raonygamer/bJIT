@@ -155,6 +155,7 @@ namespace bjit::translate
                 a.lsl(x10, x8, 32);
                 a.csel(FlagResult.x(), x10, x8, CondCode::kEQ);
                 a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                a.mov(Auxiliary, wzr);
                 a.orr(Flags, Flags, w9);
             }
         }
@@ -369,6 +370,7 @@ namespace bjit::translate
                     // CMP of equals and TEST yielding zero agree on all six flags.
                     a.mov(FlagResult, wzr);
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    a.mov(Auxiliary, wzr);
                     Direct(exit.Address, false);
                 }
                 for (const auto& exit : decrementExits)
@@ -376,7 +378,7 @@ namespace bjit::translate
                     a.bind(exit.Slot);
                     // DEC produced zero from one. Neither AF nor OF is set.
                     a.mov(FlagResult, wzr);
-                    a.bfc(Flags, 4, 1);
+                    a.mov(Auxiliary, wzr);
                     a.bfc(Flags, 11, 1);
                     Direct(exit.Address, false);
                 }
@@ -384,6 +386,7 @@ namespace bjit::translate
                 {
                     a.bind(exit.Slot);
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                    a.mov(Auxiliary, wzr);
                     if (exit.Constant)
                         a.mov(FlagResult, exit.Constant);
                     else
@@ -1153,9 +1156,7 @@ namespace bjit::translate
                     a.eor(w11, left, right);
                     if (flagsLive & ZYDIS_CPUFLAG_AF)
                     {
-                        a.eor(w12, w11, w10);
-                        a.lsr(w12, w12, 4);
-                        a.bfi(Flags, w12, 4, 1);
+                        a.eor(Auxiliary, w11, w10);
                     }
                     if (flagsLive & ZYDIS_CPUFLAG_OF)
                     {
@@ -1394,11 +1395,13 @@ namespace bjit::translate
                     JumpTo(next);
             }
 
-            /// Clears carry, auxiliary carry and overflow in one shifted-register instruction.
+            /// Clear the live logical flags, including the deferred auxiliary carry.
             void ClearLogicFlags()
             {
-                if (flagsLive & LogicFlags)
+                if (flagsLive & (ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_OF))
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
+                if (flagsLive & ZYDIS_CPUFLAG_AF)
+                    a.mov(Auxiliary, wzr);
             }
 
             /// For a multiple of four, the carry out of the low nibble
@@ -1411,16 +1414,19 @@ namespace bjit::translate
             {
                 if (!low)
                 {
-                    a.bfc(Flags, 4, 1);
+                    a.mov(Auxiliary, wzr);
                     return;
                 }
                 // Adding 4 needs both bits, 8 needs bit 3, 12 needs either.
-                a.lsr(w11, value, shift + 3);
+                if (shift)
+                    a.lsr(Auxiliary, value, shift - 1);
+                else
+                    a.lsl(Auxiliary, value, 1);
+                const auto align = shift ? lsr(shift - 2) : lsl(2);
                 if (low == 4)
-                    a.and_(w11, w11, value, lsr(shift + 2));
+                    a.and_(Auxiliary, Auxiliary, value, align);
                 else if (low == 12)
-                    a.orr(w11, w11, value, lsr(shift + 2));
-                a.bfi(Flags, w11, 4, 1);
+                    a.orr(Auxiliary, Auxiliary, value, align);
             }
 
             /// What remains available when a comparison reaches an exit.
@@ -1478,12 +1484,13 @@ namespace bjit::translate
                 const bool reverse = !shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
                 const bool immediate = unary || reverse || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (!shift || !constant) && arm::Utils::is_add_sub_imm(constant));
                 const bool multipleOfFour = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !(constant & 3);
+                const bool unchanged = immediate && left.id() != result.id();
                 if (auxiliary && multipleOfFour && !subtract)
                     AuxiliaryCarry(left, constant & 15, shift);
                 const auto emit = [&](auto right, auto... transform)
                 {
                     // Only bit 4 of a constant enters the auxiliary carry.
-                    if (auxiliary && !multipleOfFour)
+                    if (auxiliary && !multipleOfFour && !unchanged)
                     {
                         if (!immediate)
                             a.eor(w11, left, right, transform...);
@@ -1535,9 +1542,12 @@ namespace bjit::translate
                     AuxiliaryCarry(result, constant & 15, shift);
                 else if (auxiliary && !multipleOfFour)
                 {
-                    a.eor(w11, w11, result);
-                    a.lsr(w11, w11, 4 + shift);
-                    a.bfi(Flags, w11, 4, 1);
+                    if (unchanged && (constant & 16))
+                        a.eon(Auxiliary, left, result);
+                    else
+                        a.eor(Auxiliary, unchanged ? left : w11, result);
+                    if (shift)
+                        a.lsr(Auxiliary, Auxiliary, shift);
                 }
                 if (shift && (live & (ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_ZF)))
                     a.asr(result, result, shift);
@@ -1575,7 +1585,7 @@ namespace bjit::translate
                     // CF is unchanged. AF is the same borrow out of bit 3.
                     a.sbfx(result, Flags, 0, 1);
                     if (flagsLive & ZYDIS_CPUFLAG_AF)
-                        a.bfi(Flags, Flags, 4, 1);
+                        a.mov(Auxiliary, result);
                     if (flagsLive & ZYDIS_CPUFLAG_OF)
                         a.bfc(Flags, 11, 1);
                     ResultFlags(result, 32);
@@ -3923,7 +3933,7 @@ namespace bjit::translate
         case ZYDIS_MNEMONIC_LDMXCSR:
             a.ldr(w8, Memory(dst));
             a.str(w8, Field(offsetof(ThreadContext, MXCSR)));
-            LoadControl(a);
+            SetControl(a, w8);
             return true;
         case ZYDIS_MNEMONIC_STMXCSR:
             a.ldr(w8, Field(offsetof(ThreadContext, MXCSR)));
