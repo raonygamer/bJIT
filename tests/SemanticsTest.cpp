@@ -541,6 +541,25 @@ namespace bjit::tests
             }, { { 0, 0, 0, 0x44332211 }, 0, 0, 0 });
         });
 
+        /// PF may cross a block link before a condition or a flags transfer reads it.
+        const TestCase DeferredParity("Parity survives branch, stack and flags transfers", []
+        {
+            Expect("even low byte across a link", { 0x103, 0, 0, 0 }, 0, [](A& a)
+            {
+                const auto taken = a.new_label();
+                a.test(x86::eax, x86::eax);
+                a.jnz(taken);
+                a.mov(x86::ecx, 1);
+                a.bind(taken);
+                a.setp(x86::bl);
+                a.pushfd();
+                a.test(x86::ebx, x86::ebx);
+                a.setnp(x86::dl);
+                a.popfd();
+                a.setp(x86::dh);
+            }, { { 0x103, 1, 0, 0x101 }, 0x04, AllFlags });
+        });
+
         const TestCase Conditions("Conditions read the flags as the i386 does", []
         {
             // SETcc for each condition after a CMP, into the bytes of EBX and EDX.

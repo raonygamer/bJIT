@@ -216,6 +216,8 @@ namespace bjit::translate
             void JumpTo(guest::Address address) override
             {
                 Flush();
+                if (inRule)
+                    LoadParity(a);
                 const Label slot = a.new_label();
                 links.push_back({ slot, a.new_label(), address });
                 block.Successors.push_back(address);
@@ -228,8 +230,15 @@ namespace bjit::translate
             void ReturnFromFunction(std::uint16_t release) override
             {
                 Flush();
-                a.ldr(Target, ptr(Base, x4));
-                Offset(ESP, ESP, 4 + release);
+                if (inRule)
+                    LoadParity(a);
+                if (!based && 4 + release <= 255)
+                    a.ldr(Target, ptr_post(ESP.x(), 4 + release));
+                else
+                {
+                    a.ldr(Target, ptr(Base, x4));
+                    Offset(ESP, ESP, 4 + release);
+                }
                 a.ldr(x30, ptr_post(sp, 16));
                 a.ret(x30);
                 ended = true;
@@ -304,13 +313,8 @@ namespace bjit::translate
                 {
                     Flush();
                 }
-                const auto op = ins.Instruction.mnemonic;
-                const auto& first = ins.Operands[0];
-                const bool simple = first.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (first.type == ZYDIS_OPERAND_TYPE_REGISTER && first.reg.value != ZYDIS_REGISTER_ESP);
-                if (!block.T2 || !simple || (op != ZYDIS_MNEMONIC_PUSH && op != ZYDIS_MNEMONIC_POP && op != ZYDIS_MNEMONIC_CALL))
-                {
+                if (!CanMergeStack(ins))
                     FlushStack();
-                }
                 block.Instructions.emplace_back(Position(), ins.Address);
                 if (ins.Rewritten)
                 {
@@ -325,10 +329,16 @@ namespace bjit::translate
             bool ApplyRule(const Rule& rule, unsigned count, const std::string* name)
             {
                 const auto start = Position();
-                if (!rule.Translate(*this, count))
-                {
+                // RuleEmitter exposes packed EFLAGS in W21, including at an exit
+                // emitted by the rule. Ordinary linked blocks keep PF deferred.
+                PackParity(a);
+                inRule = true;
+                const bool applied = rule.Translate(*this, count);
+                inRule = false;
+                if (!applied)
                     return false;
-                }
+                if (!ended)
+                    LoadParity(a);
                 const auto& last = decoded[index + count - 1];
                 Span(start, CodePart::Rule);
                 block.Changes.emplace_back(TranslationStage::Rule, decoded[index].Address, last.Address, name);
@@ -380,6 +390,7 @@ namespace bjit::translate
             void* exitStub;                              ///< Unlinked dispatcher target.
             bool based;                                  ///< Addressing mode.
             bool record;                                 ///< Emit profiling metadata.
+            bool inRule = false;                         ///< A rule owns the packed flags until its next exit.
             bool ended = false;                          ///< No fallthrough remains.
             unsigned index = 0;                          ///< Current guest instruction.
             unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
@@ -631,14 +642,34 @@ namespace bjit::translate
                 }
             }
 
+            /// @param ins Instruction at a potential stack merge boundary.
+            /// @return Whether it can consume a pending stack adjustment.
+            bool CanMergeStack(const DecodedInstruction& ins) const
+            {
+                if (!block.T2 || block.Debug || ins.IsBarrier() || ins.Ruled)
+                    return false;
+                const auto op = ins.Instruction.mnemonic;
+                const auto& first = ins.Operands[0];
+                const bool simple = first.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (first.type == ZYDIS_OPERAND_TYPE_REGISTER && first.reg.value != ZYDIS_REGISTER_ESP);
+                return simple && (op == ZYDIS_MNEMONIC_PUSH || op == ZYDIS_MNEMONIC_POP || op == ZYDIS_MNEMONIC_CALL);
+            }
+
+            /// @return Whether this access must commit ESP before the next instruction.
+            bool EndsStackRun() const
+            {
+                return decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_CALL || index + 1 == decoded.size() || !CanMergeStack(decoded[index + 1]);
+            }
+
             /// Commits a sequence of pushes and pops as one ESP adjustment.
-            void FlushStack()
+            /// @param committed The last access already updated ESP by indexed addressing.
+            void FlushStack(bool committed = false)
             {
                 if (!moves)
                 {
                     return;
                 }
-                Offset(ESP, ESP, pending);
+                if (!committed)
+                    Offset(ESP, ESP, pending);
                 const unsigned merged = moves - (pending != 0);
                 if (merged)
                 {
@@ -650,7 +681,8 @@ namespace bjit::translate
             }
 
             /// @param delta Signed stack adjustment.
-            void Adjust(int delta)
+            /// @param committed Whether the load or store wrote back ESP.
+            void Adjust(int delta, bool committed = false)
             {
                 lastMove = decoded[index].Address;
                 if (!moves++)
@@ -658,10 +690,8 @@ namespace bjit::translate
                     firstMove = lastMove;
                 }
                 pending += delta;
-                if (!block.T2)
-                {
-                    FlushStack();
-                }
+                if (!block.T2 || committed)
+                    FlushStack(committed);
             }
 
             /// @param delta Displacement relative to logical ESP.
@@ -679,8 +709,13 @@ namespace bjit::translate
             /// @param value Guest word to push.
             void Push(Gp value)
             {
-                a.str(value, Stack(-4));
-                Adjust(-4);
+                // Pre-indexing cannot use ESP as the stored value as well.
+                const bool commit = !based && value.id() != ESP.id() && pending - 4 >= -256 && pending - 4 <= 255 && EndsStackRun();
+                if (commit)
+                    a.str(value, ptr_pre(ESP.x(), pending - 4));
+                else
+                    a.str(value, Stack(-4));
+                Adjust(-4, commit);
             }
 
             /// Restores the register convention before another block or observer.
@@ -751,10 +786,7 @@ namespace bjit::translate
                 }
                 if (flagsLive & ZYDIS_CPUFLAG_PF)
                 {
-                    a.eor(w12, value, value, lsr(4));
-                    a.eor(w12, w12, w12, lsr(2));
-                    a.eon(w12, w12, w12, lsr(1));
-                    a.bfi(Flags, w12, 2, 1);
+                    a.mov(Parity, value);
                 }
             }
 
@@ -842,6 +874,7 @@ namespace bjit::translate
                 case 8:
                     return { Flags, 7 };
                 case 10:
+                    PackParity(a);
                     return { Flags, 2 };
                 default:
                     a.eor(w12, Flags, Flags, lsr(4));
@@ -1793,6 +1826,7 @@ namespace bjit::translate
                 a.orr(Flags, Flags, 1024);
                 return;
             case ZYDIS_MNEMONIC_LAHF:
+                PackParity(a);
                 a.bfi(w0, Flags, 8, 8);
                 return;
             case ZYDIS_MNEMONIC_SAHF:
@@ -1800,13 +1834,16 @@ namespace bjit::translate
                 a.and_(w8, w8, w0, lsr(8));
                 a.orr(w8, w8, 2);
                 a.bfi(Flags, w8, 0, 8);
+                LoadParity(a);
                 return;
             case ZYDIS_MNEMONIC_PUSHFD:
+                PackParity(a);
                 Push(Flags);
                 FlushStack();
                 return;
             case ZYDIS_MNEMONIC_POPFD:
                 a.ldr(Flags, Stack(0));
+                LoadParity(a);
                 a.orr(Flags, Flags, 2);
                 a.add(ESP, ESP, 4);
                 return;
@@ -1824,16 +1861,15 @@ namespace bjit::translate
                 }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.reg.value != ZYDIS_REGISTER_ESP)
                 {
-                    a.ldr(Register(dst.reg.value), Stack(0));
-                    Adjust(4);
+                    const bool commit = !based && pending == 0 && EndsStackRun();
+                    const auto slot = commit ? ptr_post(ESP.x(), 4) : Stack(0);
+                    a.ldr(Register(dst.reg.value), slot);
+                    Adjust(4, commit);
                     return;
                 }
                 a.ldr(w8, Stack(0));
                 Adjust(4);
-                if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || dst.reg.value == ZYDIS_REGISTER_ESP)
-                {
-                    FlushStack();
-                }
+                FlushStack();
                 Write(dst, w8);
                 return;
             case ZYDIS_MNEMONIC_PUSHAD:
@@ -2020,9 +2056,12 @@ namespace bjit::translate
             }
             if (ins.Watched)
             {
+                const auto start = builder.Position();
+                PackParity(a);
                 block.PatchPoints.emplace_back(builder.Position(), ins.Address);
-                block.Changes.emplace_back(TranslationStage::Watch, ins.Address, ins.Address).HostBytes = PatchPointSize;
                 a.nop();
+                LoadParity(a);
+                block.Changes.emplace_back(TranslationStage::Watch, ins.Address, ins.Address).HostBytes = builder.Position() - start;
             }
             if (ruling != rulings.end() && ruling->Index == i)
             {
@@ -2042,8 +2081,10 @@ namespace bjit::translate
                 block.Instructions.emplace_back(builder.Position(), end.Address);
                 if (watches.Contains(end.Address))
                 {
+                    PackParity(a);
                     block.PatchPoints.emplace_back(builder.Position(), end.Address);
                     a.nop();
+                    LoadParity(a);
                 }
                 builder.Stop(guest::StopReason::UndecodableInstruction, end.Address);
             }
@@ -2129,7 +2170,7 @@ namespace bjit::translate
             else
             {
                 a.bfi(Flags, w9, 0, 1);
-                a.bfi(Flags, w8, 2, 1);
+                a.eor(Parity, w8, 1);
                 a.bfi(Flags, w10, 6, 1);
                 a.bfc(Flags, 4, 1);
                 a.bfc(Flags, 7, 1);

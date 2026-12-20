@@ -209,6 +209,32 @@ namespace bjit::tests
             0xC3,                               // ret (ruled)
         };
 
+        /// A rule returning directly observes and can replace the guest's packed PF.
+        const TestCase RuleParity("Rules receive and return packed parity", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0, // xor eax, eax
+                0xC3,       // ret
+            };
+            guest::Machine machine = LoadCode(Code);
+            machine.AddTranslationRule(std::make_shared<TestRule>(Text + 2, 1, [](translate::RuleEmitter& emitter)
+            {
+                auto& a = emitter.GetAssembler();
+#if defined(__aarch64__)
+                a.ubfx(asmjit::a64::w0, asmjit::a64::w21, 2, 1);
+                a.bfc(asmjit::a64::w21, 2, 1);
+#else
+                a.setp(asmjit::x86::al);
+                a.test(asmjit::x86::al, asmjit::x86::al);
+#endif
+                emitter.ReturnFromFunction(0);
+                return true;
+            }));
+            const auto stop = Run(machine);
+            BJIT_CHECK(EAXOf(stop) == 1);
+            BJIT_CHECK(stop && !(stop->Registers.EFLAGS & 4));
+        });
+
         const TestCase Ending("A rule ends the block its last instruction ends", []
         {
             guest::Machine machine = LoadCode(Return);
