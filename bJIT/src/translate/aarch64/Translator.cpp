@@ -977,15 +977,22 @@ namespace bjit::translate
                     }
                     bytes = marks.Size;
                 }
-                MarkPage(offset);
                 // Naturally aligned array entries cannot span two pages.
                 const bool aligned = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.segment != ZYDIS_REGISTER_FS && std::has_single_bit(bytes) &&
                                      op.mem.scale >= bytes && (op.mem.disp.value & (bytes - 1)) == 0;
                 if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)))
                 {
+                    // One release fence publishes all guest writes before
+                    // either byte becomes visible to the write watcher.
+                    a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
                     a.add(w13, offset.w(), bytes - 1);
-                    MarkPage(w13);
+                    a.lsr(w13, w13, guest::WriteMarks::PageShift);
+                    a.dmb(Predicate::DB::kISH);
+                    a.strb(Written, ptr(Pages, x14));
+                    a.strb(Written, ptr(Pages, x13));
                 }
+                else
+                    MarkPage(offset);
                 Span(start, CodePart::WriteMarks);
             }
 
