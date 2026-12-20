@@ -7,6 +7,7 @@
 #include <bjit/hook/Manager.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -364,6 +365,11 @@ namespace bjit::benchmarks
                 { "sse bounds scheduled", &Program::ScheduledBounds, n(50e6), Bounds },
                 { "x87 scalar return", &Program::ScalarReturn, n(50e6), DoubleScalar },
                 { "x87 stack return", &Program::StackReturn, n(50e6), DoubleScalar },
+                { "x87 precision", &Program::Precision, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = static_cast<float>(ecx & 1023) * std::bit_cast<float>(0x3b808081u);
+                ebx += std::bit_cast<std::uint32_t>(value * value);
+            }) },
                 { "x87", &Program::X87, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += (ecx & 1023) * (ecx & 1023);

@@ -1165,6 +1165,34 @@ namespace bjit::benchmarks
         };
         scalarReturn(program.ScalarReturn, true);
         scalarReturn(program.StackReturn, false);
+        {
+            const auto entry = a.new_label();
+            const auto loop = a.new_label();
+            named.push_back({ &program.Precision, entry });
+            a.align(AlignMode::kCode, 16);
+            a.bind(entry);
+            generator.Enter();
+            a.push(0);
+            a.fnstcw(x86::word_ptr(x86::esp));
+            a.push(0x007f);
+            a.fldcw(x86::word_ptr(x86::esp));
+            a.push(0x3b808081);
+            a.bind(loop);
+            a.mov(x86::edx, x86::ecx);
+            a.and_(x86::edx, 1023);
+            a.push(x86::edx);
+            a.fild(x86::dword_ptr(x86::esp));
+            a.fmul(x86::dword_ptr(x86::esp, 4));
+            a.fmul(x86::st0, x86::st0);
+            a.fstp(x86::dword_ptr(x86::esp));
+            a.pop(x86::edx);
+            a.add(x86::ebx, x86::edx);
+            a.dec(x86::ecx);
+            a.jnz(loop);
+            a.fldcw(x86::word_ptr(x86::esp, 8));
+            a.add(x86::esp, 12);
+            generator.Leave();
+        }
         named.push_back({ &program.X87, generator.Kernel([&]
         {
             a.mov(x86::edx, x86::ecx);

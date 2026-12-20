@@ -1277,6 +1277,26 @@ namespace bjit::tests
             }, { Bits(6.f), Bits(3.f), Bits(3.f), Bits(3.f), Bits(3.f), 0, 0, 0, Bits(2.f), Bits(2.f), Bits(2.f), Bits(2.f), Bits(3.f), Bits(2.f) });
         });
 
+        const TestCase SignificandTies("Single-precision x87 arithmetic rounds either sign to even and preserves special values", []
+        {
+            const auto halfway = 1.0 + 0x1p-24;
+            const auto odd = 1.0 + 3 * 0x1p-24;
+            const auto rounded = 1.0 + 0x1p-22;
+            const auto inf = std::numeric_limits<double>::infinity();
+            const auto nan = std::bit_cast<double>(std::uint64_t{ 0x7ff8000012345678 });
+            Expect("24-bit ties", Join({ { 0x007f, 0x027f, Bits(1.f) }, Bits(halfway), Bits(odd), Bits(-halfway), Bits(-odd), Bits(0.0), Bits(-0.0), Bits(inf), Bits(-inf), Bits(nan) }), [](A& a)
+            {
+                a.fldcw(In(0, 2));
+                for (int i = 0; i < 9; ++i)
+                {
+                    a.fld(In(3 + 2 * i, 8));
+                    a.fmul(In(2));
+                    a.fstp(Out(2 * i, 8));
+                }
+                a.fldcw(In(1, 2));
+            }, Join({ Bits(1.0), Bits(rounded), Bits(-1.0), Bits(-rounded), Bits(0.0), Bits(-0.0), Bits(inf), Bits(-inf), Bits(nan) }));
+        });
+
         const TestCase X87Precision("x87 arithmetic rounds to the control word's precision, as the i386 does", []
         {
             // Direct3D leaves the x87 at 24 bits: BLACK's sorted lists compare a priority on the

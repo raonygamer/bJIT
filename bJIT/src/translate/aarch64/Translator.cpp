@@ -4634,16 +4634,17 @@ namespace bjit::translate
         const Label done = a.new_label();
         a.tst(Status, 0x300u << ControlShift);
         a.b_ne(done);
-        a.fmov(x8, value);
-        a.ubfx(x9, x8, 52, 11);
-        a.cmp(w9, 2047);
-        a.b_eq(done);
-        a.ubfx(x9, x8, 29, 1);
-        a.mov(x10, (1u << 28) - 1);
-        a.add(x8, x8, x9);
-        a.add(x8, x8, x10);
-        a.bfc(x8, 0, 29);
-        a.fmov(value, x8);
+        // Leave NaN payloads alone. Infinities and signed zero already
+        // have a zero fraction and survive the integer rounding unchanged.
+        a.fcmp(value, value);
+        a.shl(d29, value, 34);
+        a.b_vs(done);
+        // Bit 29 is the least significant retained bit. Subtract one
+        // before rounding up when it is even, so exact ties round down.
+        a.cmge(d29, d29, 0);
+        a.add(value, value, d29);
+        a.urshr(value, value, 29);
+        a.shl(value, value, 29);
         a.bind(done);
     }
 
