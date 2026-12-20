@@ -71,10 +71,12 @@ namespace bjit::guest
 
     Result<void> Arena::Establish(Addressing addressing)
     {
-        // Guest pages are committed and protected as the host's, so they must be the same.
-        if (Reservation::GetPageSize() != PageSize)
+        // A host page must contain whole guest pages and divide the
+        // smallest arena guard so that its mappings stay aligned.
+        const auto host = Reservation::GetPageSize();
+        if (!host || host % PageSize || GuardBelow % host)
         {
-            return Fail(ErrorCode::Unsupported, std::format("host page size {:#x} is not 4 KB", Reservation::GetPageSize()));
+            return Fail(ErrorCode::Unsupported, std::format("unsupported host page size {:#x}", host));
         }
         if (addressing == Addressing::Based && ArenaStart == 0)
         {

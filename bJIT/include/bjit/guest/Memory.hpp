@@ -22,8 +22,7 @@ namespace bjit::guest
     /// A guest address: 32 bits, as the Xbox's processor has.
     using Address = std::uint32_t;
 
-    /// The size of a guest page, the Xbox's: 4 KB. Every x86-64 host's pages are the same
-    /// size, so guest pages are committed and protected as the host's are.
+    /// The Xbox's 4 KB page size, independent of the host mapping granularity.
     constexpr std::uint32_t PageSize = 0x1000;
 
     /// Where guest memory is in the process.

@@ -341,6 +341,50 @@ namespace bjit::tests
             BJIT_CHECK(again && *again == *base);
         });
 
+        const TestCase SharedPages("Guest page lifetimes remain independent on large host pages", []
+        {
+            constexpr guest::Address Base = 0x40000000;
+            constexpr guest::Address Mirror = 0x50000000;
+            constexpr auto Page = guest::PageSize;
+            for (const bool mirrored : { false, true })
+            {
+                guest::Machine machine;
+                const auto view = mirrored ? Mirror : Base;
+                const auto reserved = mirrored ? machine.ReserveMirroredMemoryAt(Base, Mirror, 0x10000) : machine.ReserveMemoryAt(Base, 0x10000);
+                BJIT_CHECK(reserved);
+                if (!reserved)
+                    continue;
+                BJIT_CHECK(machine.CommitMemory(Base, 12 * Page));
+                for (unsigned i = 0; i < 12; ++i)
+                    guest::Store<std::uint32_t>(view + i * Page, i + 1);
+                // Two partial edges and one entire 16 KB page.
+                BJIT_CHECK(machine.DecommitMemory(view + Page, 10 * Page));
+                std::uint32_t word = 0;
+                auto bytes = std::as_writable_bytes(std::span(&word, 1));
+                BJIT_CHECK(!machine.ReadMemory(Base + Page, bytes));
+                BJIT_CHECK(!machine.ReadMemory(view + 10 * Page, bytes));
+                BJIT_CHECK(machine.ReadMemory(Base, bytes) && word == 1);
+                BJIT_CHECK(machine.ReadMemory(view + 11 * Page, bytes) && word == 12);
+                BJIT_CHECK(machine.CommitMemory(Base, 12 * Page));
+                for (unsigned i = 1; i < 11; ++i)
+                    BJIT_CHECK(guest::Load<std::uint32_t>(view + i * Page) == 0);
+                BJIT_CHECK(guest::Load<std::uint32_t>(Base) == 1);
+                BJIT_CHECK(guest::Load<std::uint32_t>(Base + 11 * Page) == 12);
+                // A hole wholly within one host page, then the last sibling.
+                guest::Store<std::uint32_t>(Base + Page, 42);
+                BJIT_CHECK(machine.DecommitMemory(Base + Page, Page));
+                BJIT_CHECK(machine.DecommitMemory(view + Page, Page));
+                BJIT_CHECK(machine.CommitMemory(view + Page, Page));
+                BJIT_CHECK(guest::Load<std::uint32_t>(Base + Page) == 0);
+                BJIT_CHECK(guest::Load<std::uint32_t>(Base) == 1);
+                BJIT_CHECK(machine.DecommitMemory(Base + Page, 11 * Page));
+                BJIT_CHECK(machine.DecommitMemory(view, Page));
+                BJIT_CHECK(machine.CommitMemory(Base, Page));
+                BJIT_CHECK(guest::Load<std::uint32_t>(view) == 0);
+                BJIT_CHECK(machine.ReleaseMemory(Base));
+            }
+        });
+
         const TestCase MirroredMemory("Mirrored guest memory is one memory at two addresses", []
         {
             guest::Machine machine;

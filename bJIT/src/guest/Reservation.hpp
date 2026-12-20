@@ -14,7 +14,8 @@ namespace bjit::guest
     ///
     /// Its pages start inaccessible. Committed pages can be read and written, never run,
     /// and start zeroed; decommitted ones read as zeros once committed again. Commits and
-    /// decommits are in guest pages, which are the host's, and are serialized by the owner.
+    /// decommits are in guest pages and are serialized by the owner. Guest pages
+    /// sharing a larger host page remain mapped while any sibling is committed.
     class Reservation
     {
     public:
@@ -24,7 +25,7 @@ namespace bjit::guest
         /// @param size Its size, aligned to GetGranularity.
         /// @return The reservation, InvalidImage where the range is not aligned,
         ///         AddressInUse where part of it is mapped already, or Unsupported where
-        ///         the host's pages are not 4 KB.
+        ///         the host page size is incompatible.
         static Result<Reservation> Reserve(Address base, std::size_t size);
 
         /// Reserves the first free range of a size within bounds.
@@ -46,8 +47,7 @@ namespace bjit::guest
         ///         overlap, or AddressInUse where part of either is mapped already.
         static Result<Reservation> ReserveMirrored(Address base, Address mirror, std::size_t size);
 
-        /// @return What a reservation's start and size must be aligned to: 4 KB on Linux,
-        ///         64 KB on Windows.
+        /// @return Reservation alignment, the host page size on POSIX and 64 KB on Windows.
         static std::size_t GetGranularity() noexcept;
 
         /// @return The host's page size, which the system commits and protects memory in.
@@ -146,14 +146,14 @@ namespace bjit::guest
         /// empty.
         void Release() noexcept;
 
-        /// The system's side of Commit, for pages already checked. Platform-specific.
+        /// The system's side of Commit, for whole host pages. Platform-specific.
         ///
         /// @param address Where the pages start.
         /// @param bytes How many bytes of pages.
         /// @return Nothing, or OutOfMemory.
         Result<void> CommitPages(Address address, std::size_t bytes);
 
-        /// The system's side of Decommit, for pages already checked. Platform-specific.
+        /// The system's side of Decommit, for whole host pages. Platform-specific.
         ///
         /// @param address Where the pages start.
         /// @param bytes How many bytes of pages.

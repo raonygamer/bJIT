@@ -1,6 +1,8 @@
 #include "guest/Reservation.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <utility>
 
@@ -75,10 +77,16 @@ namespace bjit::guest
         {
             committed.resize(size / PageSize);
         }
-        auto result = CommitPages(address, bytes);
+        // The OS may expose neighboring guest pages. Keep the bitmap
+        // precise so debugger reads still require every page in the range.
+        const auto host = GetPageSize();
+        const std::size_t offset = address - base;
+        const auto first = offset / host * host;
+        const auto end = (offset + bytes + host - 1) / host * host;
+        auto result = CommitPages(base + Address(first), end - first);
         if (result)
         {
-            std::fill_n(committed.begin() + (address - base) / PageSize, bytes / PageSize, true);
+            std::fill_n(committed.begin() + offset / PageSize, bytes / PageSize, true);
         }
         return result;
     }
@@ -105,13 +113,37 @@ namespace bjit::guest
 
     void Reservation::Decommit(Address address, std::size_t bytes)
     {
-        if (IsWholePages(address - base, bytes, size))
+        const std::size_t offset = address - base;
+        if (committed.empty() || !IsWholePages(offset, bytes, size))
+            return;
+        std::fill_n(committed.begin() + offset / PageSize, bytes / PageSize, false);
+
+        const auto host = GetPageSize();
+        const auto end = offset + bytes;
+        auto first = offset / host * host;
+        auto limit = (end + host - 1) / host * host;
+        // Only the first and last host pages can still have live siblings.
+        // Clear just the released bytes there. Both views share the backing.
+        const auto shared = [&](std::size_t page)
         {
-            if (!committed.empty())
+            const auto begin = committed.begin() + page / PageSize;
+            return std::any_of(begin, begin + host / PageSize, [](bool live)
             {
-                std::fill_n(committed.begin() + (address - base) / PageSize, bytes / PageSize, false);
-            }
-            DecommitPages(address, bytes);
+                return live;
+            });
+        };
+        if (first != offset && shared(first))
+        {
+            std::memset(ToPointer<void>(address), 0, std::min(end, first + host) - offset);
+            first += host;
         }
+        if (first < limit && limit != end && shared(limit - host))
+        {
+            limit -= host;
+            const auto start = std::max(offset, limit);
+            std::memset(ToPointer<void>(base + Address(start)), 0, end - start);
+        }
+        if (first < limit)
+            DecommitPages(base + Address(first), limit - first);
     }
 }

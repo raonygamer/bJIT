@@ -99,7 +99,7 @@ namespace bjit::guest
         /// claims locked.
         ///
         /// @param addressing Identity or Based.
-        /// @return Nothing, Unsupported where the host's pages are not 4 KB, or the error
+        /// @return Nothing, Unsupported for incompatible host pages, or the error
         ///         of reserving the arena.
         static Result<void> Establish(Addressing addressing);
     };
