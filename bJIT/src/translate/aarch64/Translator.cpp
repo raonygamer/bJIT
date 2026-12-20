@@ -3041,9 +3041,9 @@ namespace bjit::translate
                 Span(start, CodePart::WriteMarks);
             }
 
-            /// @return Byte count of a short REP MOVSD with a local constant
-            /// count, or zero when the general loop is needed.
-            unsigned FixedCopyBytes() const
+            /// @param copy REP MOVSD instead of REP STOSD.
+            /// @return Known byte count, or zero for the general loop.
+            unsigned FixedStringBytes(bool copy) const
             {
                 if (decoded[index].IsBarrier() || decoded[index].Ruled)
                     return 0;
@@ -3055,37 +3055,45 @@ namespace bjit::translate
                     const auto op = prev.Instruction.mnemonic;
                     if (op == ZYDIS_MNEMONIC_PUSH)
                         continue;
-                    if (op != ZYDIS_MNEMONIC_MOV && op != ZYDIS_MNEMONIC_LEA)
+                    // The compiler often clears EAX or advances a pointer
+                    // after loading ECX. Stop on any write to CL, CH or CX.
+                    if (op != ZYDIS_MNEMONIC_MOV && op != ZYDIS_MNEMONIC_LEA && op != ZYDIS_MNEMONIC_XOR &&
+                        op != ZYDIS_MNEMONIC_ADD && op != ZYDIS_MNEMONIC_DEC)
                         break;
                     const auto& dst = prev.Operands[0];
                     if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || Register(dst.reg.value) != w1)
                         continue;
                     const auto& src = prev.Operands[1];
-                    if (dst.reg.value == ZYDIS_REGISTER_ECX && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                        src.imm.value.u >= 4 && src.imm.value.u <= 16)
+                    if (op == ZYDIS_MNEMONIC_MOV && dst.reg.value == ZYDIS_REGISTER_ECX && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                        src.imm.value.u >= 4 && src.imm.value.u <= (copy ? 16 : 64))
                         return unsigned(src.imm.value.u) * 4;
                     break;
                 }
                 return 0;
             }
 
-            /// Copy a bounded, page-local range, then publish one write mark.
-            /// @param bytes Exact multiple of four, up to 64 bytes.
-            void FixedCopy(unsigned bytes)
+            /// Transfer a page-local range, then publish one write mark.
+            /// @param copy Read ESI for a copy, otherwise Q28 holds the fill pattern.
+            /// @param bytes Exact multiple of four.
+            void FixedString(bool copy, unsigned bytes)
             {
                 if (based)
                 {
-                    a.add(x8, Base, x6);
+                    if (copy)
+                        a.add(x8, Base, x6);
                     a.add(x9, Base, x7);
                 }
                 const auto src = based ? x8 : x6;
                 const auto dst = based ? x9 : x7;
                 unsigned offset = 0;
+                // Independent STRs benchmark faster than pairs for fills
+                // followed by a scalar read of the filled range.
                 const auto part = [&](Vec reg, unsigned size)
                 {
                     while (offset + size <= bytes)
                     {
-                        a.ldr(reg, ptr(src, offset));
+                        if (copy)
+                            a.ldr(reg, ptr(src, offset));
                         a.str(reg, ptr(dst, offset));
                         offset += size;
                     }
@@ -3096,7 +3104,8 @@ namespace bjit::translate
                 const auto start = Position();
                 MarkPage(w7);
                 Span(start, CodePart::WriteMarks);
-                a.add(w6, w6, bytes);
+                if (copy)
+                    a.add(w6, w6, bytes);
                 a.add(w7, w7, bytes);
                 a.mov(w1, wzr);
             }
@@ -3106,7 +3115,7 @@ namespace bjit::translate
             /// @param copy Read ESI for MOVS, otherwise broadcast EAX.
             /// @param bits Width of one guest element.
             /// @param done Continuation when no scalar tail remains.
-            /// @param fixed Byte count of a known short copy, or zero for a loop.
+            /// @param fixed Byte count of a known short transfer, or zero for a loop.
             void VectorString(bool copy, unsigned bits, Label done, unsigned fixed)
             {
                 constexpr unsigned pageMask = (1u << guest::WriteMarks::PageShift) - 1;
@@ -3141,7 +3150,7 @@ namespace bjit::translate
                 a.b_hi(scalar);
                 if (fixed)
                 {
-                    FixedCopy(fixed);
+                    FixedString(copy, fixed);
                     a.b(done);
                     a.bind(scalar);
                     return;
@@ -3183,7 +3192,7 @@ namespace bjit::translate
                 if (rep)
                 {
                     const bool vector = block.T2 && !block.Debug && inst.address_width == 32 && (copy || store);
-                    const auto fixed = vector && copy && bits == 32 ? FixedCopyBytes() : 0;
+                    const auto fixed = vector && bits == 32 ? FixedStringBytes(copy) : 0;
                     if (!fixed)
                         a.cbz(w1, done);
                     if (vector)

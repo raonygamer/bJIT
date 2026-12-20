@@ -105,7 +105,7 @@ namespace bjit::benchmarks
             ebx += ebx + 1;
         });
 
-        /// The reference of the string copy kernels, which sum the source offsets.
+        /// The string copy and fill kernels sum their data offsets.
         const auto CopyOffset = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
         {
             ebx += (ecx & 1023) << 8;
@@ -446,6 +446,9 @@ namespace bjit::benchmarks
             {
                 ebx += ebx + (ecx & 15) * 3 + 1;
             }) },
+                { "rep stosd 44 B", &Program::StringFill44, n(20e6), CopyOffset },
+                { "rep stosd 64 B", &Program::StringFill64, n(20e6), CopyOffset },
+                { "rep stosd 256 B", &Program::StringFill256, n(20e6), CopyOffset },
                 { "rep movsd 256 B", &Program::StringCopy, n(20e6), CopyOffset },
                 { "rep movsd 32 B", &Program::StringCopy32, n(20e6), CopyOffset },
                 { "rep movsd 64 B", &Program::StringCopy64, n(20e6), CopyOffset },

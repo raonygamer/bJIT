@@ -2004,6 +2004,32 @@ namespace bjit::tests
                 a.mov(x86::ebx, x86::esi);
                 a.mov(x86::edx, x86::edi);
             }, { { 0, Buffer - 1, 0, Buffer }, 0, 0, 0x33221111 });
+            Expect("fixed dword fill with a twelve-byte tail", { 0x12345678, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::dword_ptr(Buffer + 44), 7);
+                a.mov(x86::ecx, 11);
+                a.mov(x86::edi, Buffer);
+                a.rep().stosd();
+                a.mov(x86::ebx, x86::dword_ptr(Buffer + 40));
+                a.mov(x86::edx, x86::dword_ptr(x86::edi));
+            }, { { 0x12345678, 0x12345678, 0, 7 }, 0, 0, 0x12345678 });
+            Expect("partial change to a constant fill count", { 5, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::edi, Buffer);
+                a.mov(x86::ecx, 16);
+                a.dec(x86::cl);
+                a.rep().stosd();
+                a.mov(x86::edx, x86::edi);
+            }, { { 5, 0, 0, Buffer + 60 }, 0, 0, 5 });
+            Expect("backward fixed dword fill", { 17, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.std();
+                a.mov(x86::edi, Buffer + 60);
+                a.mov(x86::ecx, 16);
+                a.rep().stosd();
+                a.cld();
+                a.mov(x86::edx, x86::edi);
+            }, { { 17, 0, 0, Buffer - 4 }, 0, 0, 17 });
             Expect("rep stosw fills 64 bytes", { 0x12345678, 0, 0, 0 }, 0, [](A& a)
             {
                 a.mov(x86::edi, Buffer);

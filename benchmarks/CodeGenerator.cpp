@@ -1213,6 +1213,25 @@ namespace bjit::benchmarks
             a.call(x86::ptr(smallTable, x86::edx, 2, 0, 4));
             a.add(x86::ebx, x86::eax);
         }) });
+        const auto stringFill = [&](guest::Address& address, unsigned words)
+        {
+            named.push_back({ &address, generator.Kernel([&]
+            {
+                a.mov(x86::edx, x86::ecx);
+                a.and_(x86::edx, 1023);
+                a.shl(x86::edx, 8);
+                a.push(x86::ecx);
+                a.mov(x86::ecx, words);
+                a.mov(x86::eax, x86::edx);
+                a.lea(x86::edi, x86::ptr_abs(MicroData + (4u << 20), x86::edx));
+                a.rep().stosd();
+                a.pop(x86::ecx);
+                a.add(x86::ebx, x86::dword_ptr(x86::edi, -4));
+            }) });
+        };
+        stringFill(program.StringFill44, 11);
+        stringFill(program.StringFill64, 16);
+        stringFill(program.StringFill256, 64);
         const auto stringCopy = [&](guest::Address& address, unsigned words)
         {
             named.push_back({ &address, generator.Kernel([&]
