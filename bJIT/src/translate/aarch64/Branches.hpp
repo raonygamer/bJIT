@@ -8,6 +8,26 @@
 
 namespace bjit::translate::aarch64
 {
+    /// @param ins Instruction scheduled between a comparison and its consumer.
+    /// @return Whether the move leaves EFLAGS, NZCV and the saved result intact.
+    inline bool PreservesComparison(const DecodedInstruction& ins)
+    {
+        if (ins.Ruled || ins.IsBarrier())
+            return false;
+        switch (ins.Instruction.mnemonic)
+        {
+        case ZYDIS_MNEMONIC_PUSH:
+        case ZYDIS_MNEMONIC_POP:
+        case ZYDIS_MNEMONIC_MOV:
+        case ZYDIS_MNEMONIC_LEA:
+        case ZYDIS_MNEMONIC_MOVAPS:
+        case ZYDIS_MNEMONIC_MOVSS:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     /// @param prefix Instructions through the conditional jump.
     /// @return The comparison whose result the jump can consume.
     inline std::optional<std::size_t> BranchSource(std::span<const DecodedInstruction> prefix)
@@ -17,6 +37,8 @@ namespace bjit::translate::aarch64
         for (auto i = prefix.size() - 1; i-- > 0;)
         {
             const auto& ins = prefix[i];
+            if (PreservesComparison(ins))
+                continue;
             if (ins.Ruled || ins.IsBarrier())
                 break;
             switch (ins.Instruction.mnemonic)
@@ -46,14 +68,6 @@ namespace bjit::translate::aarch64
                                                    jump == ZYDIS_MNEMONIC_JNL || jump == ZYDIS_MNEMONIC_JLE || jump == ZYDIS_MNEMONIC_JNLE))
                     return i;
                 return std::nullopt;
-            // These leave EFLAGS, NZCV and the reserved result register intact.
-            case ZYDIS_MNEMONIC_PUSH:
-            case ZYDIS_MNEMONIC_POP:
-            case ZYDIS_MNEMONIC_MOV:
-            case ZYDIS_MNEMONIC_LEA:
-            case ZYDIS_MNEMONIC_MOVAPS:
-            case ZYDIS_MNEMONIC_MOVSS:
-                break;
             default:
                 return std::nullopt;
             }

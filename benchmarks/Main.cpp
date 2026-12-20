@@ -294,6 +294,11 @@ namespace bjit::benchmarks
                 if (value >= 2 && value <= 61)
                     ebx += value;
             }) },
+                { "scheduled select", &Program::ScheduledSelect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                const auto value = ecx & 63;
+                ebx = (ebx + std::min(value, 32u) + 1) ^ ((value >> 2) & 1);
+            }) },
                 { "count selected", &Program::CountSelect, n(5e6), [](std::uint32_t iterations)
             {
                 return iterations * 31;

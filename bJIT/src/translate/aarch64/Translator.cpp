@@ -1475,7 +1475,7 @@ namespace bjit::translate
             /// slot, or a fresh load for other memory.
             Gp SelectValue(const ZydisDecodedOperand& src)
             {
-                if (selection && src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.size == 32 && src.mem.base == ZYDIS_REGISTER_ESP &&
+                if (selection && decoded[index - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_CMP && src.type == ZYDIS_OPERAND_TYPE_MEMORY && src.size == 32 && src.mem.base == ZYDIS_REGISTER_ESP &&
                     src.mem.index == ZYDIS_REGISTER_NONE && src.mem.segment == ZYDIS_REGISTER_SS)
                 {
                     const auto& rhs = decoded[index - 1].Operands[1];
@@ -4026,7 +4026,10 @@ namespace bjit::translate
                 const auto category = instruction.meta.category;
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled && (category == ZYDIS_CATEGORY_CMOV || category == ZYDIS_CATEGORY_SETCC))
                 {
-                    const auto& prev = block[i - 1];
+                    auto source = i - 1;
+                    while (source && aarch64::PreservesComparison(block[source]))
+                        --source;
+                    const auto& prev = block[source];
                     const auto& lhs = prev.Operands[0];
                     const auto& rhs = prev.Operands[1];
                     const bool same = lhs.type == ZYDIS_OPERAND_TYPE_REGISTER && rhs.type == ZYDIS_OPERAND_TYPE_REGISTER && lhs.reg.value == rhs.reg.value;
@@ -4037,7 +4040,7 @@ namespace bjit::translate
                     if (!prev.Ruled && !prev.IsBarrier() && (zero || prev.Instruction.mnemonic == ZYDIS_MNEMONIC_CMP))
                     {
                         after[i].Select = SubtractCondition(instruction.opcode);
-                        after[i - 1].Select = after[i].Select;
+                        after[source].Select = after[i].Select;
                     }
                 }
                 if (options.T2 && i && !debug && !ins.IsBarrier() && !ins.Ruled &&

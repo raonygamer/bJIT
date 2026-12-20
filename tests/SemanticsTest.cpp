@@ -1517,6 +1517,22 @@ namespace bjit::tests
 
         const TestCase NativeSelections("Comparisons feed SETcc and CMOVcc without losing observable flags", []
         {
+            Expect("stack load between comparison and selection", { 7, 3, 0, 0 }, 0, [](A& a)
+            {
+                a.push(x86::ebx);
+                a.cmp(x86::eax, 6);
+                a.mov(x86::edx, x86::dword_ptr(x86::esp));
+                a.cmova(x86::eax, x86::dword_ptr(x86::esp));
+                a.pop(x86::ecx);
+            }, { { 3, 3, 3, 3 }, 0, AllFlags });
+            Expect("replace the tested byte before SETcc", { 0x100, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.test(x86::ah, 1);
+                a.mov(x86::eax, 0);
+                a.setnz(x86::bl);
+                a.movzx(x86::ebx, x86::bl);
+                a.add(x86::eax, x86::ebx);
+            }, { { 1, 1, 0, 0 }, 0, AllFlags });
             Expect("stack minimum", { 7, 3, 0, 0 }, 0, [](A& a)
             {
                 a.push(x86::ebx);
