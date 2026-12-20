@@ -304,6 +304,16 @@ namespace bjit::translate
                 if (ins.IsBarrier() || ins.Ruled || block.Debug)
                 {
                     Flush();
+                    framePointer = false;
+                }
+                else if (framePointer)
+                {
+                    for (unsigned i = 0; i < ins.Instruction.operand_count; ++i)
+                    {
+                        const auto& operand = ins.Operands[i];
+                        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER && (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) && (operand.reg.value == ZYDIS_REGISTER_EBP || operand.reg.value == ZYDIS_REGISTER_BP))
+                            framePointer = false;
+                    }
                 }
                 if (!CanMergeStack(ins))
                     FlushStack();
@@ -382,6 +392,7 @@ namespace bjit::translate
             bool based;                                  ///< Addressing mode.
             bool record;                                 ///< Emit profiling metadata.
             bool inRule = false;                         ///< A rule owns the packed flags until its next exit.
+            bool framePointer = false;                   ///< EBP still contains a known stack address.
             bool ended = false;                          ///< No fallthrough remains.
             unsigned index = 0;                          ///< Current guest instruction.
             unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
@@ -490,30 +501,41 @@ namespace bjit::translate
 
             /// @param op Operand accessed by a single load or store.
             /// @param store Whether the access needs a write mark.
-            /// @return A direct address where possible, otherwise the address in X13.
-            /// @note BLACK's stack frames lie within the allocated stack. Only ESP-relative
-            /// slots may fold a nonzero displacement without wrapping a guest pointer.
+            /// @return A direct address where possible, otherwise a wrapped offset in W13.
+            /// @note Only fold a nonzero displacement on proven stack bases. Other guest
+            /// pointers may wrap even on identity mappings.
             Mem Access(const ZydisDecodedOperand& op, bool store = false)
             {
                 const auto& m = op.mem;
                 if (m.base != ZYDIS_REGISTER_NONE && m.index == ZYDIS_REGISTER_NONE && m.segment != ZYDIS_REGISTER_FS && decoded[index].Instruction.address_width == 32)
                 {
-                    if (!based && m.base == ZYDIS_REGISTER_ESP && FitsStackOffset(m.disp.value, op.size / 8))
-                    {
-                        return ptr(ESP.x(), m.disp.value);
-                    }
-                    if (!m.disp.value && (!store || m.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later))
-                    {
-                        const Gp base = Register(m.base).x();
+                    const Gp base = Register(m.base).x();
+                    if (!m.disp.value)
                         return based ? ptr(Base, base) : ptr(base);
-                    }
+                    const bool frame = m.base == ZYDIS_REGISTER_EBP && framePointer && (!store || marks.Mark == WritePlan::Kind::Later);
+                    if (!based && (m.base == ZYDIS_REGISTER_ESP || frame) && FitsStackOffset(m.disp.value, op.size / 8))
+                        return ptr(base, m.disp.value);
+                }
+                if (based && m.segment != ZYDIS_REGISTER_FS)
+                {
+                    EffectiveOffset(w13, op);
+                    return ptr(Base, x13);
                 }
                 return Memory(op);
             }
 
-            /// Marks both ends of a write through X13 using release stores.
+            /// Marks the guest offset used by a single store, including a direct register base.
             /// @param op Original memory operand.
-            void Mark(const ZydisDecodedOperand& op)
+            /// @param address Address returned by Access or Memory.
+            void Mark(const ZydisDecodedOperand& op, const Mem& address)
+            {
+                Mark(op, w(address.has_index() ? address.index_id() : address.base_id()));
+            }
+
+            /// Marks both ends of a write using release stores.
+            /// @param op Original memory operand.
+            /// @param offset Guest offset, possibly still in its guest register.
+            void Mark(const ZydisDecodedOperand& op, Gp offset = w13)
             {
                 if (op.mem.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later)
                 {
@@ -523,25 +545,27 @@ namespace bjit::translate
                 unsigned bytes = op.size / 8;
                 if (marks.Mark == WritePlan::Kind::Span)
                 {
-                    Offset(w13, w13, std::int32_t(std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value)));
+                    Offset(w13, offset, std::int32_t(std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value)));
+                    offset = w13;
                     bytes = marks.Size;
                 }
                 const auto page = [&]
                 {
                     if (based)
                     {
-                        a.lsr(w14, w13, guest::WriteMarks::PageShift);
+                        a.lsr(w14, offset, guest::WriteMarks::PageShift);
                         a.add(x14, Pages, x14);
                     }
                     else
-                        a.add(x14, Pages, x13, lsr(guest::WriteMarks::PageShift));
+                        a.add(x14, Pages, offset.x(), lsr(guest::WriteMarks::PageShift));
                     // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
                     a.emit(Inst::kIdStlrb, Written, ptr(x14));
                 };
                 page();
                 if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
                 {
-                    a.add(w13, w13, bytes - 1);
+                    a.add(w13, offset, bytes - 1);
+                    offset = w13;
                     page();
                 }
                 Span(start, CodePart::WriteMarks);
@@ -617,8 +641,9 @@ namespace bjit::translate
             {
                 if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
                 {
-                    Store(value, Access(op, true), op.size);
-                    Mark(op);
+                    const auto address = Access(op, true);
+                    Store(value, address, op.size);
+                    Mark(op, address);
                 }
                 else if (op.size == 32)
                 {
@@ -719,6 +744,7 @@ namespace bjit::translate
             /// @param op Call target, direct or indirect.
             void Call(const ZydisDecodedOperand& op)
             {
+                framePointer = false;
                 const auto next = decoded[index].GetNextAddress();
                 const bool direct = op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
                 if (!direct)
@@ -1737,16 +1763,30 @@ namespace bjit::translate
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
                     Write(dst, Read(src, Register(dst.reg.value)));
+                    if (dst.reg.value == ZYDIS_REGISTER_EBP && src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value == ZYDIS_REGISTER_ESP)
+                        framePointer = true;
+                }
+                else if (op == ZYDIS_MNEMONIC_MOV && src.type == ZYDIS_OPERAND_TYPE_REGISTER && !ShiftOf(src.reg.value))
+                {
+                    // STRB, STRH and BFI already truncate the source.
+                    Write(dst, Register(src.reg.value));
                 }
                 else
                 {
                     Write(dst, Read(src, w8));
                 }
                 return;
-            case ZYDIS_MNEMONIC_MOVSX:
-                a.sbfx(w8, Read(src, w8), 0, src.size);
-                Write(dst, w8);
+            case ZYDIS_MNEMONIC_MOVSX: {
+                const Gp out = dst.size == 32 ? Register(dst.reg.value) : w8;
+                if (src.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                    a.sbfx(out, Register(src.reg.value), ShiftOf(src.reg.value), src.size);
+                else if (src.size == 8)
+                    a.ldrsb(out, Access(src));
+                else
+                    a.ldrsh(out, Access(src));
+                Write(dst, out);
                 return;
+            }
             case ZYDIS_MNEMONIC_LEA:
                 if (dst.size == 32)
                 {
@@ -2337,7 +2377,7 @@ namespace bjit::translate
                 {
                     a.str(in.q(), address);
                 }
-                Mark(dst);
+                Mark(dst, address);
             }
             else if (load)
             {
@@ -3166,7 +3206,7 @@ namespace bjit::translate
                 {
                     a.str(top, address);
                 }
-                Mark(first);
+                Mark(first, address);
             }
             if (op != ZYDIS_MNEMONIC_FST)
             {

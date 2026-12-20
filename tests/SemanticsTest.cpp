@@ -720,6 +720,16 @@ namespace bjit::tests
             {
                 a.cwd();
             }, { { 0x8000, 0, 0, 0x1234FFFF }, 0, 0, 0 });
+            Expect("byte stores and overlapping signed loads", { 0x126380FF, Buffer, 0xABCDEF42, 0 }, 0, [](A& a)
+            {
+                a.mov(x86::byte_ptr(x86::ebx), x86::al);
+                a.mov(x86::byte_ptr(x86::ebx, 1), x86::ah);
+                a.mov(x86::word_ptr(x86::ebx, 2), x86::cx);
+                a.movsx(x86::eax, x86::ah);
+                a.movsx(x86::ebx, x86::word_ptr(x86::ebx));
+                a.mov(x86::dh, x86::cl);
+                a.movsx(x86::ecx, x86::ch);
+            }, { { 0xFFFFFF80, 0xFFFF80FF, 0xFFFFFFEF, 0x4200 }, 0, 0, 0xEF4280FF });
             Expect("movsx and movzx", { 0, Buffer, 0, 0 }, 0x8081, [](A& a)
             {
                 a.movsx(x86::eax, x86::byte_ptr(x86::ebx));
