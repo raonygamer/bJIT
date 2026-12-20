@@ -4452,19 +4452,28 @@ namespace bjit::translate
         const auto dst = decoded[index].Operands[0].reg.value;
         const auto src = decoded[index].Operands[1].reg.value;
         // Dot products often schedule another copy or a scalar add between
-        // the copy and the shuffle. Do not cross observers or memory accesses.
+        // the copy and the shuffle. Retain the copy across a scalar store
+        // for fault visibility, but the shuffle still has equal inputs.
+        bool keep = false;
         for (auto i = index + 1; i < decoded.size() && i <= index + 3; ++i)
         {
             const auto& next = decoded[i];
             const auto op = next.Instruction.mnemonic;
             const auto& left = next.Operands[0];
             const auto& right = next.Operands[1];
-            if (next.Ruled || next.IsBarrier() || left.type != ZYDIS_OPERAND_TYPE_REGISTER || right.type != ZYDIS_OPERAND_TYPE_REGISTER)
+            if (next.Ruled || next.IsBarrier() || right.type != ZYDIS_OPERAND_TYPE_REGISTER)
+                break;
+            if (op == ZYDIS_MNEMONIC_MOVSS && left.type == ZYDIS_OPERAND_TYPE_MEMORY)
+            {
+                keep = true;
+                continue;
+            }
+            if (left.type != ZYDIS_OPERAND_TYPE_REGISTER)
                 break;
             if (op == ZYDIS_MNEMONIC_SHUFPS && left.reg.value == dst && right.reg.value == src)
             {
                 singleSource.set(i);
-                return true;
+                return !keep;
             }
             if (op != ZYDIS_MNEMONIC_MOVAPS && op != ZYDIS_MNEMONIC_MOVUPS && op != ZYDIS_MNEMONIC_ADDSS && op != ZYDIS_MNEMONIC_SHUFPS)
                 break;
@@ -4906,6 +4915,18 @@ namespace bjit::translate
             }
             else if (imm8 == 0x94)
             {
+                // UNPCKHPS b, a already put a2 in b1. Only b2 is new.
+                if (block.T2 && index && !block.Debug && !ins.IsBarrier() && !ins.Ruled && !load)
+                {
+                    const auto& prev = decoded[index - 1];
+                    if (!prev.IsBarrier() && !prev.Ruled && prev.Instruction.mnemonic == ZYDIS_MNEMONIC_UNPCKHPS &&
+                        prev.Operands[0].reg.value == src.reg.value && prev.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                        prev.Operands[1].reg.value == dst.reg.value)
+                    {
+                        a.ins(out.s(3), in.s(2));
+                        return true;
+                    }
+                }
                 // [a0, a1, b1, b2]. Insert the middle pair together.
                 a.ext(v29.b16(), in.b16(), in.b16(), 4);
                 a.ins(out.d(1), v29.d(0));

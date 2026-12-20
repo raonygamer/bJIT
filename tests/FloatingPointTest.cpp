@@ -371,6 +371,15 @@ namespace bjit::tests
 
         const TestCase ShufflePairs("Mixed SHUFPS rotations and middle pairs select the correct source", []
         {
+            Expect("scalar store sees the copy before the rotation", { 1, 2, 3, 4 }, [](A& a)
+            {
+                a.movups(x86::xmm0, In(0, 16));
+                a.xorps(x86::xmm1, x86::xmm1);
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.movss(Out(0), x86::xmm1);
+                a.shufps(x86::xmm1, x86::xmm0, 0x39);
+                a.movups(Out(1, 16), x86::xmm1);
+            }, { 1, 2, 3, 4, 1 });
             Expect("mixed lane pairs", { 1, 2, 3, 4, 5, 6, 7, 8 }, [](A& a)
             {
                 a.movups(x86::xmm0, In(0, 16));
