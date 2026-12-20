@@ -622,6 +622,14 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::edx);
             a.bind(skip);
         }) });
+        named.push_back({ &program.ShiftFlags, generator.Kernel([&]
+        {
+            a.shl(x86::ebx, 1);
+            a.seto(x86::al);
+            a.adc(x86::ebx, x86::ecx);
+            a.movzx(x86::eax, x86::al);
+            a.xor_(x86::ebx, x86::eax);
+        }) });
         named.push_back({ &program.ShiftCarry, generator.Kernel([&]
         {
             a.mov(x86::edx, 0x89221133);

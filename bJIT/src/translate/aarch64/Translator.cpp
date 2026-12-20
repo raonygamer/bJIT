@@ -2311,20 +2311,41 @@ namespace bjit::translate
                     }
                 }
                 const bool overflow = flagsLive & ZYDIS_CPUFLAG_OF;
-                if ((flagsLive & ZYDIS_CPUFLAG_CF) || (overflow && left))
+                // SHL and ROL take carry from the last discarded bit,
+                // ROR from the new sign. With carry in bit 31, XOR puts
+                // overflow in bit 30 without disturbing carry.
+                const auto capture = [&](Gp top)
                 {
-                    const unsigned bit = left ? 32 - count : count - 1;
-                    a.ror(CV, input, (32 + bit - CarryBit) & 31);
+                    a.eor(CV, top, top, lsr(1));
+                    a.lsr(CV, CV, 31 - CarryBit);
+                };
+                if (overflow && left)
+                {
+                    if (count > 1)
+                        a.lsl(CV, input, count - 1);
+                    capture(count > 1 ? CV : input);
                 }
-                if (overflow && !left && !rotate)
+                else if (overflow && op == ZYDIS_MNEMONIC_SHR && count == 1)
                 {
-                    // SAR retains the sign. SHR clears it.
-                    if (op == ZYDIS_MNEMONIC_SAR)
-                        a.bfc(CV, OverflowBit, 1);
-                    else
+                    // Bit zero and the original sign straddle the wrap.
+                    a.ror(CV, input, 32 - CarryBit);
+                }
+                else if (!rotate || !overflow)
+                {
+                    if (flagsLive & ZYDIS_CPUFLAG_CF)
                     {
-                        a.lsr(w12, input, 31);
-                        a.bfi(CV, w12, OverflowBit, 1);
+                        const unsigned bit = left ? 32 - count : count - 1;
+                        a.ror(CV, input, (32 + bit - CarryBit) & 31);
+                    }
+                    if (overflow)
+                    {
+                        if (op == ZYDIS_MNEMONIC_SAR)
+                            a.bfc(CV, OverflowBit, 1);
+                        else
+                        {
+                            a.lsr(w12, input, 31);
+                            a.bfi(CV, w12, OverflowBit, 1);
+                        }
                     }
                 }
                 if (rotate)
@@ -2335,20 +2356,8 @@ namespace bjit::translate
                     a.asr(value, input, count);
                 else
                     a.lsr(value, input, count);
-                if (overflow && (left || rotate))
-                {
-                    if (left)
-                    {
-                        a.lsr(w12, CV, CarryBit);
-                        a.eor(w12, w12, value, lsr(31));
-                    }
-                    else
-                    {
-                        a.eor(w12, value, value, lsl(1));
-                        a.lsr(w12, w12, 31);
-                    }
-                    a.bfi(CV, w12, OverflowBit, 1);
-                }
+                if (overflow && op == ZYDIS_MNEMONIC_ROR)
+                    capture(value);
                 if (!rotate)
                     ShiftFlags(value, 32);
             }

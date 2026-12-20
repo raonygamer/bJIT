@@ -642,6 +642,22 @@ namespace bjit::tests
             {
                 a.shl(x86::eax, 1);
             }, { { 2, 0, 0, 0 }, 0x801, AllFlags, 0 });
+            Expect("shl carry without overflow", { 0xC0000003, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.shl(x86::eax, 1);
+            }, { { 0x80000006, 0, 0, 0 }, 0x85, AllFlags });
+            Expect("shr from sign and low bit", { 0x80000001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.shr(x86::eax, 1);
+            }, { { 0x40000000, 0, 0, 0 }, 0x805, AllFlags });
+            Expect("rol equal top bits", { 0xC0000001, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.rol(x86::eax, 1);
+            }, { { 0x80000003, 0, 0, 0 }, 1, CarryOverflow });
+            Expect("ror low bit into sign", { 1, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.ror(x86::eax, 1);
+            }, { { 0x80000000, 0, 0, 0 }, 0x801, CarryOverflow });
             Expect("shl al, 4", { 0x1F, 0, 0, 0 }, 0, [](A& a)
             {
                 a.shl(x86::al, 4);
