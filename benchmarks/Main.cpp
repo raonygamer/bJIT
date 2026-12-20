@@ -86,6 +86,12 @@ namespace bjit::benchmarks
             };
         }
 
+        /// Mix two constants that need both halves of a register.
+        const auto MixConstants = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
+        {
+            ebx = (ebx + 0x3456789a) ^ 0x12345678;
+        });
+
         /// Sum the loop counts whose low three bits are zero.
         const auto EqualZero = Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
         {
@@ -337,6 +343,8 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "large push", &Program::LargePush, n(100e6), MixConstants },
+                { "large move", &Program::LargeMove, n(100e6), MixConstants },
                 { "fold shift add", &Program::ShiftAdd, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx = ((ebx << 5) + ecx) ^ 7;

@@ -939,9 +939,17 @@ namespace bjit::translate
                 }
                 else
                 {
-                    if (std::uint32_t(op.imm.value.u) == 0)
+                    const auto value = std::uint32_t(op.imm.value.u);
+                    if (!value)
                         return wzr;
-                    a.mov(out, std::uint32_t(op.imm.value.u));
+                    // MOVZ, MOVN and ORR cover the single-instruction cases.
+                    // A literal occupies the same space as MOVZ plus MOVK.
+                    const auto high = value >> 16;
+                    const auto low = value & 0xffffu;
+                    if (low && high && low != 0xffff && high != 0xffff && !arm::Utils::is_logical_imm(value, 32))
+                        a.ldr(out, AddConstant(std::as_bytes(std::span(&value, 1)), 4));
+                    else
+                        a.mov(out, value);
                 }
                 return out;
             }
