@@ -1358,6 +1358,28 @@ namespace bjit::translate
                     a.bic(Flags.x(), Flags.x(), Written.x(), lsr(32));
             }
 
+            /// For a multiple of four, the carry out of the low nibble
+            /// depends only on bits 2 and 3. A subtraction borrows exactly
+            /// when adding the same amount back to its result carries.
+            /// @param value Addend or subtraction result.
+            /// @param low Low four bits of the immediate.
+            /// @param shift Position of the operand in the native register.
+            void AuxiliaryCarry(Gp value, unsigned low, unsigned shift)
+            {
+                if (!low)
+                {
+                    a.bfc(Flags, 4, 1);
+                    return;
+                }
+                // Adding 4 needs both bits, 8 needs bit 3, 12 needs either.
+                a.lsr(w11, value, shift + 3);
+                if (low == 4)
+                    a.and_(w11, w11, value, lsr(shift + 2));
+                else if (low == 12)
+                    a.orr(w11, w11, value, lsr(shift + 2));
+                a.bfi(Flags, w11, 4, 1);
+            }
+
             /// What remains available when a comparison reaches an exit.
             enum class ComparisonState
             {
@@ -1412,11 +1434,13 @@ namespace bjit::translate
                 // and unsigned carry as subtraction for an encodable magnitude.
                 const bool reverse = !shift && !negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && constant > 0x80000000u && arm::Utils::is_add_sub_imm(0u - constant);
                 const bool immediate = unary || reverse || (!negate && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && (!shift || !constant) && arm::Utils::is_add_sub_imm(constant));
-                const bool aligned = (immediate || (shift && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)) && (constant & 15) == 0;
+                const bool multipleOfFour = src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !(constant & 3);
+                if (auxiliary && multipleOfFour && !subtract)
+                    AuxiliaryCarry(left, constant & 15, shift);
                 const auto emit = [&](auto right, auto... transform)
                 {
                     // Only bit 4 of a constant enters the auxiliary carry.
-                    if (auxiliary && !aligned)
+                    if (auxiliary && !multipleOfFour)
                     {
                         if (!immediate)
                             a.eor(w11, left, right, transform...);
@@ -1464,9 +1488,9 @@ namespace bjit::translate
                     a.cset(w12, CondCode::kVS);
                     a.bfi(Flags, w12, 11, 1);
                 }
-                if (auxiliary && aligned)
-                    a.bfc(Flags, 4, 1);
-                else if (auxiliary)
+                if (auxiliary && multipleOfFour && subtract)
+                    AuxiliaryCarry(result, constant & 15, shift);
+                else if (auxiliary && !multipleOfFour)
                 {
                     a.eor(w11, w11, result);
                     a.lsr(w11, w11, 4 + shift);

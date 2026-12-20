@@ -764,6 +764,15 @@ namespace bjit::benchmarks
             a.add(x86::ebx, x86::edx);
         }) });
         const Label doubled = generator.Small(0);
+        named.push_back({ &program.StackCleanup, generator.Kernel([&]
+        {
+            a.push(x86::ecx);
+            a.push(x86::ebx);
+            a.mov(x86::eax, x86::dword_ptr(x86::esp, 4));
+            a.add(x86::esp, 8);
+            a.call(doubled);
+            a.add(x86::ebx, x86::eax);
+        }) });
         named.push_back({ &program.CallDirect, generator.Kernel([&]
         {
             a.mov(x86::eax, x86::ebx);

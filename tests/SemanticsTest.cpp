@@ -299,6 +299,31 @@ namespace bjit::tests
             }, { { 0x80000001, 0, 0, 0 }, 0x805, AllFlags, 0 });
         });
 
+        const TestCase AlignedCarry("Dword increments carry across the low nibble at the exact boundary", []
+        {
+            for (const auto delta : { 4u, 8u, 12u, 16u, 24u, 0xfffffffcu })
+            {
+                for (const auto value : { 0u, 3u, 4u, 7u, 8u, 11u, 12u, 15u })
+                {
+                    const auto carry = (value + (delta & 15)) & 16;
+                    const auto borrow = value < (delta & 15) ? 16u : 0u;
+                    Expect("add dwords", { value, 0, 0, 0 }, 0, [=](A& a)
+                    {
+                        a.add(x86::eax, static_cast<std::int32_t>(delta));
+                    }, { { value + delta, 0, 0, 0 }, carry, 16 });
+                    Expect("subtract dwords", { value, 0, 0, 0 }, 0, [=](A& a)
+                    {
+                        a.sub(x86::eax, static_cast<std::int32_t>(delta));
+                    }, { { value - delta, 0, 0, 0 }, borrow, 16 });
+                }
+            }
+            Expect("byte borrow", { 0x703, 0, 0, 0 }, 0, [](A& a)
+            {
+                a.cmp(x86::ah, 8);
+                a.setb(x86::bl);
+            }, { { 0x703, 1, 0, 0 }, 0x95, AllFlags | 16 });
+        });
+
         const TestCase CopyOperations("Three-operand arithmetic preserves both inputs and handles aliases", []
         {
             Expect("copy and mask", { 0x76543210, 0, 0, 0 }, 0, [](A& a)

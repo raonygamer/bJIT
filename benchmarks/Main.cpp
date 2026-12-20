@@ -240,6 +240,10 @@ namespace bjit::benchmarks
                 if (ecx & 7)
                     ebx += ecx;
             }) },
+                { "call stack cleanup", &Program::StackCleanup, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                ebx += ecx;
+            }) },
                 { "call direct", &Program::CallDirect, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t)
             {
                 ebx += ebx;
