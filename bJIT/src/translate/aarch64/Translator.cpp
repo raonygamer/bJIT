@@ -215,6 +215,7 @@ namespace bjit::translate
             bool BitBranch : 1;                     ///< A single tested bit feeds TBZ or TBNZ.
             ByteAction Scan : 2;                    ///< MOV in a vectorized byte loop.
             bool SaveResult : 1;                    ///< Keep a comparison across intervening instructions.
+            bool AnotherCall : 1;                   ///< Another call follows without an intervening exit.
             unsigned Live;                          ///< Output flags needed in guest registers.
             std::optional<CondCode> Native;         ///< NZCV is still valid after packing live guest flags.
             std::optional<CondCode> Branch;         ///< A jump using the preceding comparison directly.
@@ -557,6 +558,7 @@ namespace bjit::translate
                 signedTest = live.SignedTest;
                 bitBranch = live.BitBranch;
                 saveResult = live.SaveResult;
+                anotherCall = live.AnotherCall;
                 vectorScan = live.Scan;
                 loopBranch = live.Loop;
                 selection = live.Select;
@@ -718,6 +720,7 @@ namespace bjit::translate
             std::pmr::vector<Link> floatExits{ &temporary };          ///< Taken paths that need FCMP converted.
             std::pmr::vector<Link> divideFaults{ &temporary };        ///< Divide errors before writing either guest result.
             std::pmr::vector<Link> links{ &temporary };               ///< Direct exits.
+            bool anotherCall = false;                                 ///< The current call can leave the link on the stack.
             bool savedLink = false;                                   ///< X30 is still on the host stack between calls.
             Label savedMiss;                                          ///< A return mismatch with the caller link still stacked.
             Label returnMiss;                                         ///< Shared by invalidated and mismatched return addresses.
@@ -1203,31 +1206,6 @@ namespace bjit::translate
                     a.mov(Target, source);
             }
 
-            /// @return Whether another call follows straight-line argument setup.
-            bool AnotherCall() const
-            {
-                if (!block.T2 || block.Debug)
-                    return false;
-                for (unsigned i = index + 1; i < decoded.size(); ++i)
-                {
-                    const auto& ins = decoded[i];
-                    if (ins.IsBarrier() || ins.Ruled)
-                        return false;
-                    switch (ins.Instruction.mnemonic)
-                    {
-                    case ZYDIS_MNEMONIC_MOV:
-                    case ZYDIS_MNEMONIC_LEA:
-                    case ZYDIS_MNEMONIC_PUSH:
-                        break;
-                    case ZYDIS_MNEMONIC_CALL:
-                        return ins.Instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_FAR;
-                    default:
-                        return false;
-                    }
-                }
-                return false;
-            }
-
             /// @param op Call target, direct or indirect.
             void Call(const ZydisDecodedOperand& op)
             {
@@ -1260,7 +1238,7 @@ namespace bjit::translate
                 }
                 // A series of calls shares the outer link. A mismatch must
                 // release it before resuming at an arbitrary guest address.
-                savedLink = AnotherCall();
+                savedLink = anotherCall;
                 if (!savedLink)
                     a.ldr(x30, ptr_post(sp, 16));
                 else if (!savedMiss.is_valid())
@@ -3754,6 +3732,7 @@ namespace bjit::translate
             std::array<FlagPlan, Translator::MaxBlockInstructions> after{};
             unsigned live = ArithmeticFlags;
             bool ruledTail = false;
+            bool nextCall = false;
             for (auto i = block.size(); i-- > 0;)
             {
                 const auto& ins = block[i];
@@ -3893,6 +3872,12 @@ namespace bjit::translate
                 }
                 if (debug || ins.Ruled || EndsBlock(instruction))
                 {
+                    // Every possible exit must recover X30 first. Between two
+                    // calls the native stack stays untouched by guest arithmetic.
+                    const bool call = options.T2 && !debug && !ins.Ruled && category == ZYDIS_CATEGORY_CALL &&
+                                      instruction.meta.branch_type != ZYDIS_BRANCH_TYPE_FAR;
+                    after[i].AnotherCall = call && nextCall;
+                    nextCall = call;
                     live = ArithmeticFlags;
                 }
                 after[i].Live = live;
@@ -3915,6 +3900,7 @@ namespace bjit::translate
                     live = preserved;
                 if (ins.IsBarrier() || ins.Ruled)
                 {
+                    nextCall = false;
                     live = ArithmeticFlags;
                 }
             }

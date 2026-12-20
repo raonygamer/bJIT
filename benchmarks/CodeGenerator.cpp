@@ -1028,6 +1028,22 @@ namespace bjit::benchmarks
             a.call(addOne);
             a.add(x86::ebx, x86::eax);
         }) });
+        const Label argument = a.new_label();
+        a.align(AlignMode::kCode, 16);
+        a.bind(argument);
+        a.mov(x86::eax, x86::dword_ptr(x86::esp, 4));
+        a.inc(x86::eax);
+        a.ret();
+        named.push_back({ &program.CallArguments, generator.Kernel([&]
+        {
+            a.push(x86::ecx);
+            a.call(argument);
+            a.add(x86::esp, 4);
+            a.push(x86::eax);
+            a.call(argument);
+            a.add(x86::esp, 4);
+            a.add(x86::ebx, x86::eax);
+        }) });
         std::vector<Label> smalls;
         for (std::int32_t index = 0; index < 16; index++)
         {

@@ -69,6 +69,7 @@ namespace bjit::benchmarks
         guest::Address PairReturn = 0;       ///< Restore two registers and return.
         guest::Address CallDirect = 0;       ///< A micro kernel: a call to a small function and its return.
         guest::Address CallSeries = 0;       ///< Three small calls with argument setup between them.
+        guest::Address CallArguments = 0;    ///< Two calls with caller cleanup between them.
         guest::Address CallIndirect = 0;     ///< A micro kernel: a call through a table of 16 small functions.
         guest::Address StringCopy32 = 0;     ///< A micro kernel: rep movsd of 32 bytes.
         guest::Address StringCopy64 = 0;     ///< A micro kernel: rep movsd of 64 bytes.
