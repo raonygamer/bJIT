@@ -211,6 +211,28 @@ namespace bjit::tests
             }, { 0xbf400000, 0xbfc00000, 0xbe666667, 0x41700000, 0x3fddb3d7, 0xc0100000, 0xc0100000, 0x40400000, 0x3dcccccd, 0x40400000, 0x00000000, 0x00000000, 0x00000000 });
         });
 
+        const TestCase ScalarUpperLanes("Scalar operations respect changes between zero and packed upper lanes", []
+        {
+            Expect("scalar upper lanes", { Bits(2.0f), 2, 3, 4 }, [](A& a)
+            {
+                a.movss(x86::xmm0, In(0));
+                a.movaps(x86::xmm1, x86::xmm0);
+                a.mulss(x86::xmm1, x86::xmm0);
+                a.addss(x86::xmm1, x86::xmm0);
+                a.movups(Out(0, 16), x86::xmm1);
+                a.movups(x86::xmm1, In(0, 16));
+                a.addss(x86::xmm1, x86::xmm0);
+                a.movups(Out(4, 16), x86::xmm1);
+                a.movaps(x86::xmm0, x86::xmm1);
+                a.mulss(x86::xmm0, x86::xmm1);
+                a.movups(Out(8, 16), x86::xmm0);
+                a.xorps(x86::xmm1, x86::xmm1);
+                a.cvtsi2ss(x86::xmm1, In(2));
+                a.subss(x86::xmm1, In(0));
+                a.movups(Out(12, 16), x86::xmm1);
+            }, { Bits(6.f), 0, 0, 0, Bits(4.f), 2, 3, 4, Bits(16.f), 2, 3, 4, Bits(1.f), 0, 0, 0 });
+        });
+
         // An x87 result stored as a single and read back by SSE arithmetic in one block: the
         // lowering keeps the read memory where its x87 conversion keeps the operation off the vector
         // path.

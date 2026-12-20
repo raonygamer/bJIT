@@ -394,8 +394,11 @@ namespace bjit::translate
                 flagsLive = live.Live;
                 directBranch = live.Branch;
                 const auto& ins = decoded[index];
+                if (EndsBlock(ins.Instruction) || rewrite.Kind != StackForwarding::Rewrite::None)
+                    scalarXmm.reset();
                 if (ins.IsBarrier() || ins.Ruled || block.Debug)
                 {
+                    scalarXmm.reset();
                     Flush();
                     framePointer = false;
                 }
@@ -1791,6 +1794,7 @@ namespace bjit::translate
             /// @return True if this was a supported packed or scalar vector operation.
             bool Vector();
 
+            std::bitset<8> scalarXmm;                                   ///< XMM registers whose upper 96 bits are known zero.
             std::bitset<Translator::MaxBlockInstructions> singleSource; ///< SHUFPS reads a forwarded register copy.
 
             /// @return Whether a following shuffle can read this move's source directly.
@@ -2357,13 +2361,14 @@ namespace bjit::translate
         void ToInteger(Assembler& a, Gp result, Vec value)
         {
             const auto limit = value.size() == 4 ? s31 : d31;
-            const auto bound = value.size() == 4 ? w9 : x9;
             const unsigned bits = result.size() * 8;
             if (value.size() == 4)
-                a.mov(bound, std::bit_cast<std::uint32_t>(0x1p31f));
+                a.movi(v31.s2(), 0x4F, lsl(24));
             else
-                a.mov(bound, std::bit_cast<std::uint64_t>(bits == 64 ? 0x1p63 : 0x1p31));
-            a.fmov(limit, bound);
+            {
+                a.mov(x9, std::bit_cast<std::uint64_t>(bits == 64 ? 0x1p63 : 0x1p31));
+                a.fmov(limit, x9);
+            }
             a.fcvtzs(result, value);
             a.fcmp(value, limit);
             const Gp indefinite = bits == 64 ? x10 : w10;
@@ -2511,6 +2516,19 @@ namespace bjit::translate
         const Vec in = VectorRegister(src);
         const bool load = src.type == ZYDIS_OPERAND_TYPE_MEMORY;
         const bool store = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+        // Scalar A64 operations clear the rest of the destination. After a
+        // scalar load or a zero idiom this is exactly the SSE register state.
+        const bool clean = out.id() < 8 && scalarXmm[out.id()];
+        if (out.id() < 8 && (dst.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+        {
+            if ((op == ZYDIS_MNEMONIC_MOVSS && load) || op == ZYDIS_MNEMONIC_MOVD ||
+                ((op == ZYDIS_MNEMONIC_XORPS || op == ZYDIS_MNEMONIC_PXOR) && out.id() == in.id()))
+                scalarXmm.set(out.id());
+            else if (op == ZYDIS_MNEMONIC_MOVAPS || op == ZYDIS_MNEMONIC_MOVUPS)
+                scalarXmm[out.id()] = in.id() < 8 && scalarXmm[in.id()];
+            else if (dst.size != 32)
+                scalarXmm.reset(out.id());
+        }
         switch (op)
         {
         case ZYDIS_MNEMONIC_LDMXCSR:
@@ -2613,8 +2631,9 @@ namespace bjit::translate
             Write(dst, w8);
             return true;
         case ZYDIS_MNEMONIC_CVTSI2SS:
-            a.scvtf(s29, Read(src, w8));
-            a.ins(out.s(0), v29.s(0));
+            a.scvtf(clean ? out.s() : s29, Read(src, w8));
+            if (!clean)
+                a.ins(out.s(0), v29.s(0));
             return true;
         case ZYDIS_MNEMONIC_MOVMSKPS:
         case ZYDIS_MNEMONIC_PMOVMSKB: {
@@ -2656,7 +2675,8 @@ namespace bjit::translate
         const bool scalar = dst.size == 32;
         const auto first = scalar ? out.s() : out.s4();
         const auto second = scalar ? in.s() : in.s4();
-        const auto result = scalar ? s29 : out.s4();
+        const bool direct = clean && op != ZYDIS_MNEMONIC_MINSS && op != ZYDIS_MNEMONIC_MAXSS && op != ZYDIS_MNEMONIC_CMPSS;
+        const auto result = scalar ? (direct ? out.s() : s29) : out.s4();
         const bool wide = dst.size == 128;
         const auto bytes = wide ? out.b16() : out.b8();
         const auto other = wide ? in.b16() : in.b8();
@@ -2833,7 +2853,7 @@ namespace bjit::translate
         default:
             return Packed(op, out, in, wide);
         }
-        if (scalar)
+        if (scalar && !direct)
         {
             a.ins(out.s(0), v29.s(0));
         }
