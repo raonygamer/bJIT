@@ -939,20 +939,24 @@ namespace bjit::translate
 
             /// @param offset A zero-extended guest offset (W) or a host address
             /// (X) whose upper word can contain the arena base.
-            void MarkPage(Gp offset)
+            /// @param bytes Length of a span, or one if only the first page needs a mark.
+            void MarkPage(Gp offset, unsigned bytes = 1)
             {
-                if (based && offset.is_gp64())
+                a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
+                if (bytes > 1)
                 {
-                    a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
-                    a.add(x14, Pages, x14);
+                    a.add(w13, offset.w(), bytes - 1);
+                    a.lsr(w13, w13, guest::WriteMarks::PageShift);
                 }
-                else
-                    a.add(x14, Pages, offset.x(), lsr(guest::WriteMarks::PageShift));
-                // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
-                a.emit(Inst::kIdStlrb, Written, ptr(x14));
+                // One release fence publishes all guest writes before
+                // either byte becomes visible to the write watcher.
+                a.dmb(Predicate::DB::kISH);
+                a.strb(Written, ptr(Pages, x14));
+                if (bytes > 1)
+                    a.strb(Written, ptr(Pages, x13));
             }
 
-            /// Marks both ends of a write using release stores.
+            /// Publishes both ends of a guest write after the data store.
             /// @param op Original memory operand.
             /// @param offset Guest offset (W) or relocated address (X), as in MarkPage.
             void Mark(const ZydisDecodedOperand& op, Gp offset = x13)
@@ -980,19 +984,9 @@ namespace bjit::translate
                 // Naturally aligned array entries cannot span two pages.
                 const bool aligned = op.mem.base == ZYDIS_REGISTER_NONE && op.mem.segment != ZYDIS_REGISTER_FS && std::has_single_bit(bytes) &&
                                      op.mem.scale >= bytes && (op.mem.disp.value & (bytes - 1)) == 0;
-                if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS)))
-                {
-                    // One release fence publishes all guest writes before
-                    // either byte becomes visible to the write watcher.
-                    a.lsr(w14, offset.w(), guest::WriteMarks::PageShift);
-                    a.add(w13, offset.w(), bytes - 1);
-                    a.lsr(w13, w13, guest::WriteMarks::PageShift);
-                    a.dmb(Predicate::DB::kISH);
-                    a.strb(Written, ptr(Pages, x14));
-                    a.strb(Written, ptr(Pages, x13));
-                }
-                else
-                    MarkPage(offset);
+                if (marks.Mark == WritePlan::Kind::Own && (aligned || decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
+                    bytes = 1;
+                MarkPage(offset, bytes);
                 Span(start, CodePart::WriteMarks);
             }
 
@@ -2845,7 +2839,11 @@ namespace bjit::translate
                     a.ldr(q28, ptr(Base, x6));
                 a.str(q28, ptr(Base, x7));
                 const auto start = Position();
-                MarkPage(w7);
+                // Streaming copies benefit from overlapping iterations.
+                // Use a release store here to avoid a full barrier per vector.
+                a.add(x14, Pages, x7, lsr(guest::WriteMarks::PageShift));
+                // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
+                a.emit(Inst::kIdStlrb, Written, ptr(x14));
                 Span(start, CodePart::WriteMarks);
                 if (copy)
                     a.add(w6, w6, 16);
