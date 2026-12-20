@@ -23,15 +23,20 @@ namespace bjit::execute
         /// The general purpose registers, in i386 encoding order: EAX, ECX, EDX, EBX, ESP,
         /// EBP, ESI, EDI.
         std::uint32_t GPR[8];
-        guest::Address EIP;           ///< Where the thread goes on.
-        std::uint32_t EFLAGS;         ///< The guest's flags.
-        std::uint32_t EFLAGSHigh;     ///< Zero, so that EFLAGS loads as the quadword popfq expects.
-        std::uint32_t MXCSR;          ///< The guest's MXCSR, which enter loads.
+        guest::Address EIP;       ///< Where the thread goes on.
+        std::uint32_t EFLAGS;     ///< The guest's flags.
+        std::uint32_t EFLAGSHigh; ///< Zero, so that EFLAGS loads as the quadword popfq expects.
+        std::uint32_t MXCSR;      ///< The guest's MXCSR, which enter loads.
+#if defined(__aarch64__)
+        std::uint16_t FPUStatus;  ///< Comparison and TOP bits, packed below FPUControl in W25.
+        std::uint16_t FPUControl; ///< The guest's x87 control word.
+#else
         std::uint16_t FPUControl;     ///< The guest's x87 control word, which enter loads.
         std::uint16_t HostFPUControl; ///< The host's x87 control word, which exit gives back.
         std::uint32_t HostMXCSR;      ///< The host's MXCSR, which exit gives back.
-        std::uint64_t HostRSP;        ///< The host's RSP in enter's frame, which exit returns from.
-        std::uint64_t Target;         ///< The translated code that the enter stub jumps to.
+#endif
+        std::uint64_t HostRSP; ///< The host's RSP in enter's frame, which exit returns from.
+        std::uint64_t Target;  ///< The translated code that the enter stub jumps to.
         /// The linkable jump the last exit left through, for the dispatcher to point at the
         /// block it went on to; zero when the exit was not a linkable one.
         std::uint64_t ExitLink;
@@ -65,8 +70,6 @@ namespace bjit::execute
         alignas(16) double FP[8];
         /// MMX values in D16-D23 across a host call.
         std::uint64_t MM[8];
-        /// Guest-visible comparison and TOP bits for FNSTSW.
-        std::uint16_t FPUStatus;
 #else
         /// The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
         /// FPR[(FPUTop + i) % 8].

@@ -18,7 +18,8 @@ namespace bjit::execute
         /// @param a Destination assembler.
         /// @param load True on the way into translated code.
         /// @param traits Registers the host callback needs to retain.
-        void Transfer(Assembler& a, bool load, guest::BindingTraits traits)
+        /// @param resume Returning from a callback with the prior guest flags in callee-saved registers.
+        void Transfer(Assembler& a, bool load, guest::BindingTraits traits, bool resume = false)
         {
             const auto pair = [&](auto first, auto second, std::size_t offset)
             {
@@ -43,22 +44,36 @@ namespace bjit::execute
             }
             if (load)
             {
-                if (traits.KeepFlags)
+                if (!resume)
                 {
                     a.ldr(Flags, Field(offsetof(ThreadContext, EFLAGS)));
                     LoadResult(a);
                 }
-                a.ldrh(w12, Field(offsetof(ThreadContext, FPUControl)));
-                a.ldrh(Status, Field(offsetof(ThreadContext, FPUStatus)));
-                a.bfi(Status, w12, ControlShift, 16);
+                else if (traits.KeepFlags)
+                {
+                    // AAPCS64 preserves the deferred results and W21. Rebuild
+                    // them only if a hook or nested call changed EFLAGS.
+                    const auto unchanged = a.new_label();
+                    a.ldp(Target, w12, Field(offsetof(ThreadContext, EIP)));
+                    a.cmp(w12, Flags);
+                    a.b_eq(unchanged);
+                    a.mov(Flags, w12);
+                    LoadResult(a);
+                    a.bind(unchanged);
+                }
+                else
+                    a.ldr(Target, Field(offsetof(ThreadContext, EIP)));
+                // MXCSR and the packed x87 state occupy consecutive words.
+                static_assert(offsetof(ThreadContext, FPUStatus) == offsetof(ThreadContext, MXCSR) + 4);
+                static_assert(offsetof(ThreadContext, FPUControl) == offsetof(ThreadContext, FPUStatus) + 2);
+                a.ldp(w15, Status, Field(offsetof(ThreadContext, MXCSR)));
+                SetControl(a, w15);
             }
             else
             {
                 PackResult(a);
                 a.str(Flags, Field(offsetof(ThreadContext, EFLAGS)));
-                a.lsr(w12, Status, ControlShift);
-                a.strh(w12, Field(offsetof(ThreadContext, FPUControl)));
-                a.strh(Status, Field(offsetof(ThreadContext, FPUStatus)));
+                a.str(Status, Field(offsetof(ThreadContext, FPUStatus)));
             }
         }
     }
@@ -110,7 +125,6 @@ namespace bjit::execute
         a.sub(x16, x16, 32, lsl(12));
         a.str(x16, Field(offsetof(ThreadContext, StackLimit)));
         Transfer(a, true, {});
-        LoadControl(a);
         a.adr(x30, sentinel);
         a.ldr(x16, Field(offsetof(ThreadContext, Target)));
         a.br(x16);
@@ -169,8 +183,7 @@ namespace bjit::execute
             a.blr(x16);
             a.cbnz(w0, leave);
             a.ldr(x30, ptr_post(sp, 16));
-            Transfer(a, true, traits);
-            LoadControl(a);
+            Transfer(a, true, traits, true);
         };
         a.bind(hook);
         invoke(runHooks, {});
@@ -181,7 +194,6 @@ namespace bjit::execute
             entries[index] = a.new_label();
             a.bind(entries[index]);
             invoke(callHost, GetCallTraits(index));
-            a.ldr(Target, Field(offsetof(ThreadContext, EIP)));
             a.ret(x30);
         }
         if (errors.Failed)

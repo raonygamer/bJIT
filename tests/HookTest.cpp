@@ -95,6 +95,24 @@ namespace bjit::tests
         /// The address of AddTwo's add, which the tests hook.
         constexpr guest::Address Hooked = SyntheticXBE::TextAddress + 5;
 
+        const TestCase ChangedFlags("An instruction hook can replace the arithmetic flags before the guest reads them", []
+        {
+            constexpr std::uint8_t code[] = {
+                0x31, 0xC0,                     // xor eax, eax
+                0x90,                           // nop (hooked)
+                0x9C,                           // pushfd
+                0x58,                           // pop eax
+                0xC3,                           // ret
+            };
+            auto machine = LoadCode(code);
+            machine.GetHookManager().HookInstruction(SyntheticXBE::TextAddress + 2, [](hook::InstructionContext& context)
+            {
+                auto& flags = context.GetFlags();
+                flags = (flags & ~0x8d5u) | 0x891u;
+            });
+            BJIT_CHECK((EAXOf(Run(machine)) & 0x8d5u) == 0x891u);
+        });
+
         const TestCase GuestControl("An instruction hook reads the guest's x87 rounding mode without changing it", []
         {
             constexpr std::uint8_t code[] = {

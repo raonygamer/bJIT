@@ -111,11 +111,4 @@ namespace bjit::translate::aarch64
         a.lsl(w16, w16, 22);
         a.msr(Predicate::SysReg::kFPCR, x16);
     }
-
-    /// @param a Destination assembler. W15 and W16 are scratch.
-    inline void LoadControl(Assembler& a)
-    {
-        a.ldr(w15, Field(offsetof(execute::ThreadContext, MXCSR)));
-        SetControl(a, w15);
-    }
 }
