@@ -22,6 +22,10 @@ namespace bjit::execute
         /// return frame, or flags pushed.
         constexpr std::uintptr_t HostStackReach = 64;
 
+#if defined(__aarch64__)
+        /// The sentinel occupies one aligned AAPCS64 frame.
+        constexpr std::uintptr_t SentinelFrame = 16;
+#else
         /// Where the stack pointer goes, below HostRSP, to drop the return frames: right above
         /// the sentinel's, which is 8 bytes. See execute::StubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
@@ -57,6 +61,8 @@ namespace bjit::execute
         {
             return static_cast<std::uintptr_t>(machine.uc_mcontext.gregs[REG_R15]);
         }
+
+#endif
 
         /// The code cache whose translated code the installed handler handles faults in, or null
         /// when none is installed.
@@ -98,24 +104,40 @@ namespace bjit::execute
             ucontext_t& machine = *static_cast<ucontext_t*>(raw);
             if (Cache)
             {
-                if (const auto address = Cache->GetGuestAddressAt(GetRegister(machine, REG_RIP)))
+#if defined(__aarch64__)
+                auto& pc = machine.uc_mcontext.pc;
+                auto& stack = machine.uc_mcontext.sp;
+                const auto owner = machine.uc_mcontext.regs[19];
+#else
+                const auto pc = GetRegister(machine, REG_RIP);
+                const auto stack = GetRegister(machine, REG_RSP);
+                const auto owner = GetContextRegister(machine);
+#endif
+                if (const auto address = Cache->GetGuestAddressAt(pc))
                 {
-                    auto* context = reinterpret_cast<ThreadContext*>(GetContextRegister(machine));
+                    auto* context = reinterpret_cast<ThreadContext*>(owner);
                     // Return frames left by guest code that did not return ran out of host
                     // stack: they are dropped, down to the sentinel, and the write is made
                     // again. See execute::StubTable.
-                    const std::uintptr_t stack = GetRegister(machine, REG_RSP);
                     const auto written = reinterpret_cast<std::uintptr_t>(info->si_addr);
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                     {
+#if defined(__aarch64__)
+                        stack = context->HostRSP - SentinelFrame;
+#else
                         SetRegister(machine, REG_RSP, context->HostRSP - SentinelFrame);
+#endif
                         return;
                     }
                     context->EIP = *address;
                     context->Stop = guest::StopReason::Fault;
                     context->Fault = ToFaultKind(signal);
                     context->FaultAddress = static_cast<guest::Address>(reinterpret_cast<std::uintptr_t>(info->si_addr));
+#if defined(__aarch64__)
+                    pc = reinterpret_cast<std::uintptr_t>(ExitStub);
+#else
                     SetRegister(machine, REG_RIP, reinterpret_cast<std::uintptr_t>(ExitStub));
+#endif
                     return;
                 }
             }

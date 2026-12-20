@@ -119,8 +119,13 @@ namespace bjit::tests
             guest::Machine machine = LoadCode(Add);
             const auto id = machine.AddTranslationRule(std::make_shared<TestRule>(Text + 5, 1, [](translate::RuleEmitter& emitter)
             {
-                const asmjit::x86::Gp eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
+                const auto eax = emitter.GetHostRegister(ZYDIS_REGISTER_EAX);
+#if defined(__aarch64__)
+                emitter.GetAssembler().mov(asmjit::a64::w8, 10);
+                emitter.GetAssembler().mul(eax, eax, asmjit::a64::w8);
+#else
                 emitter.GetAssembler().imul(eax, eax, 10);
+#endif
                 return true;
             }));
             BJIT_CHECK(!machine.InspectTranslation(Text));

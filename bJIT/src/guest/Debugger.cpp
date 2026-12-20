@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
+#if !defined(__aarch64__)
 #include <immintrin.h>
+#endif
 #include <map>
 #include <mutex>
 #include <set>
@@ -29,6 +31,13 @@ namespace bjit::guest
             snapshot.HostResume = context.HookResume;
             snapshot.MXCSR = context.MXCSR;
             std::memcpy(snapshot.XMM.data(), context.XMM, sizeof(context.XMM));
+#if defined(__aarch64__)
+            snapshot.FPUControl = context.FPUControl;
+            snapshot.FPUStatus = context.FPUStatus;
+            // The debugger's ST fields are 80-bit physical register dumps.
+            // A64 has no physical x87 registers or tags.
+            snapshot.FPUTags = 0;
+#else
             alignas(16) std::array<std::uint8_t, 512> area{};
             _fxsave64(area.data());
             snapshot.FPUControl = context.FPUControl;
@@ -38,6 +47,7 @@ namespace bjit::guest
             {
                 std::memcpy(snapshot.ST[index].data(), area.data() + 32 + index * 16, snapshot.ST[index].size());
             }
+#endif
         }
 
         /// One stable record per dispatcher, including threads attached by the host.

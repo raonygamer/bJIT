@@ -32,8 +32,13 @@ namespace bjit::tests
         };
         /// The address of Code's add, which the tests watch.
         constexpr guest::Address Watched = SyntheticXBE::TextAddress + 5;
+#if defined(__aarch64__)
+        /// One A64 NOP.
+        constexpr std::uint8_t NoOp[PatchPointSize] = { 0x1F, 0x20, 0x03, 0xD5 };
+#else
         /// What a patch point holds until it is patched: a five-byte nop.
         constexpr std::uint8_t NoOp[PatchPointSize] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+#endif
 
         /// Loads code as the entry point of a synthetic image, without running it.
         ///
@@ -75,6 +80,7 @@ namespace bjit::tests
             const auto length = reinterpret_cast<std::uintptr_t>(point) + code.size() - start;
             BJIT_CHECK(mprotect(reinterpret_cast<void*>(start), length, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
             std::memcpy(point, code.data(), code.size());
+            __builtin___clear_cache(static_cast<char*>(point), static_cast<char*>(point) + code.size());
             mprotect(reinterpret_cast<void*>(start), length, PROT_READ | PROT_EXEC);
 #endif
         }
@@ -106,8 +112,13 @@ namespace bjit::tests
             guest::Machine machine = LoadCode(Code);
             machine.WatchInstruction(Watched, [](guest::Address, void* point)
             {
+#if defined(__aarch64__)
+                // add w0, w0, #10
+                constexpr std::uint8_t AddTen[] = { 0x00, 0x28, 0x00, 0x11 };
+#else
                 // add eax, 10 occupies the five bytes of the patch point.
                 constexpr std::uint8_t AddTen[] = { 0x05, 0x0A, 0x00, 0x00, 0x00 };
+#endif
                 Patch(point, AddTen);
             });
             const auto stop = Run(machine);

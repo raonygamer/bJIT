@@ -14,7 +14,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/HostArchitecture.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Dependencies.cmake")
 
 set(BJIT_SOURCES
-    src/guest/FloatingState.cpp
+    src/guest/${BJIT_HOST_ARCHITECTURE}/FloatingState.cpp
     src/guest/Debugger.cpp
     src/guest/Machine.cpp
     src/execute/BindingTable.cpp
@@ -48,7 +48,7 @@ set(BJIT_SOURCES
     src/xbe/File.cpp
     src/xbe/Image.cpp
 )
-list(APPEND BJIT_SOURCES src/execute/amd64/StubTable.cpp src/translate/amd64/Translator.cpp)
+list(APPEND BJIT_SOURCES src/execute/StubTable.cpp src/execute/${BJIT_HOST_ARCHITECTURE}/StubTable.cpp src/translate/${BJIT_HOST_ARCHITECTURE}/Translator.cpp)
 
 if(WIN32)
     set(BJIT_PLATFORM windows)
@@ -56,7 +56,9 @@ else()
     set(BJIT_PLATFORM posix)
 endif()
 list(APPEND BJIT_SOURCES src/execute/${BJIT_PLATFORM}/FaultHandler.cpp src/execute/${BJIT_PLATFORM}/FaultStack.cpp src/guest/${BJIT_PLATFORM}/Reservation.cpp src/support/${BJIT_PLATFORM}/ProcessBarrier.cpp src/support/${BJIT_PLATFORM}/ThreadName.cpp)
-list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
+if(BJIT_TARGETS_AMD64)
+    list(APPEND BJIT_SOURCES src/execute/amd64/${BJIT_PLATFORM}/HostCall.cpp)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # MSVC exposes the MMX intrinsics only for 32-bit targets.

@@ -116,6 +116,18 @@ namespace bjit::translate
         }
     }
 
+#if defined(__aarch64__)
+    // A64 jumps read an aligned literal. No live instructions are patched.
+    std::uintptr_t BlockLinker::GetDestination(std::uintptr_t jump) noexcept
+    {
+        return std::atomic_ref(*reinterpret_cast<std::uintptr_t*>(jump)).load(std::memory_order_relaxed);
+    }
+
+    bool BlockLinker::Patch(std::uintptr_t jump, std::uintptr_t destination)
+    {
+        return Store(jump, destination);
+    }
+#else
     std::uintptr_t BlockLinker::GetDestination(std::uintptr_t jump) noexcept
     {
         const auto displacement = std::atomic_ref(*reinterpret_cast<std::int32_t*>(jump + 1)).load(std::memory_order_relaxed);
@@ -131,6 +143,7 @@ namespace bjit::translate
         }
         return Store(jump + 1, static_cast<std::uint32_t>(static_cast<std::int32_t>(displacement)));
     }
+#endif
 
     template <typename Value>
     bool BlockLinker::Store(std::uintptr_t code, Value value)

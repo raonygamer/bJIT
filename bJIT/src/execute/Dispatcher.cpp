@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#if !defined(__aarch64__)
 #include <immintrin.h>
+#endif
 #include <span>
 #include <utility>
 
@@ -598,6 +600,10 @@ namespace bjit::execute
 
     void Dispatcher::ReportFloatingState(guest::Address address)
     {
+#if defined(__aarch64__)
+        // Host functions cannot disturb an x87 register file here.
+        static_cast<void>(address);
+#else
         // Nothing between the hook stub and here uses the x87, so it is as the guest left it.
         alignas(16) std::array<std::uint8_t, 512> area{};
         _fxsave64(area.data());
@@ -612,6 +618,7 @@ namespace bjit::execute
         // MMX's instructions tag every register as holding a value and set TOP to 0.
         const bool mmx = used == 0xFF && top == 0;
         sharedEnvironment.Diagnostics.Print(LogCategory::Hooks, "Hook 0x{:08X}: the x87 in use, registers {:08b} hold values, TOP {}{}", address, used, top, mmx ? ", as MMX leaves it" : "");
+#endif
     }
 
     Result<const translate::Block*> Dispatcher::GetBlockAt(guest::Address address, bool bypass) const

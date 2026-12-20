@@ -60,6 +60,14 @@ namespace bjit::execute
         std::uint64_t StackLimit;
         /// The guest's XMM0 to XMM7.
         alignas(16) std::uint8_t XMM[8][16];
+#if defined(__aarch64__)
+        /// Spill slots for the fixed D8-D15 return convention at host transitions only.
+        alignas(16) double FP[8];
+        /// MMX values in D16-D23 across a host call.
+        std::uint64_t MM[8];
+        /// Guest-visible comparison and TOP bits for FNSTSW.
+        std::uint16_t FPUStatus;
+#else
         /// The x87 registers by their physical numbers, f80s as FXSAVE writes them: ST(i) is
         /// FPR[(FPUTop + i) % 8].
         alignas(16) std::uint8_t FPR[8][16];
@@ -69,6 +77,7 @@ namespace bjit::execute
         /// Which x87 registers hold a value: bit i, physical register i, as FXSAVE's
         /// abridged tag byte has them.
         std::uint8_t FPUTags;
+#endif
         DebugFlow Flow;                               ///< Control flow of the instruction at a debugger stop.
         const std::atomic<std::uint8_t>* DebugProbes; ///< Per-dispatcher checks, null in ordinary execution.
 
@@ -94,5 +103,7 @@ namespace bjit::execute
     static_assert(offsetof(ThreadContext, EFLAGS) == 0x24);
     static_assert(offsetof(ThreadContext, XMM) % 16 == 0);
     static_assert(offsetof(ThreadContext, ExitLink) % 8 == 0);
+#if !defined(__aarch64__)
     static_assert(offsetof(ThreadContext, FPR) % 16 == 0);
+#endif
 }

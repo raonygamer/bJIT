@@ -26,9 +26,13 @@ namespace bjit
     /// @return bJIT's version, as its build names it.
     BJIT_API std::string_view GetVersion() noexcept;
 
-    /// The size of the no-op that starts each translation of a watched instruction:
-    /// x86-64's five-byte NOP. See guest::Machine::WatchInstruction.
+#if defined(__aarch64__)
+    /// One aligned A64 instruction. Flush the instruction cache after patching.
+    inline constexpr std::size_t PatchPointSize = 4;
+#else
+    /// The five-byte NOP at a watched instruction.
     inline constexpr std::size_t PatchPointSize = 5;
+#endif
 
     /// Told of a translation of a watched guest instruction: the instruction's address,
     /// and the host code of the translation's patch point. See

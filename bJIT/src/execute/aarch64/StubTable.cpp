@@ -1,0 +1,193 @@
+#include "execute/StubTable.hpp"
+
+#include "translate/EncodingErrors.hpp"
+#include "translate/aarch64/Registers.hpp"
+
+#include <format>
+
+namespace bjit::execute
+{
+    namespace
+    {
+        using namespace asmjit;
+        using namespace translate::aarch64;
+
+        /// Transfers values at a host boundary. X0-X7 and Q0-Q7 are guest registers.
+        /// The floating return convention uses D8-D15, MMX uses D16-D23.
+        ///
+        /// @param a Destination assembler.
+        /// @param load True on the way into translated code.
+        /// @param traits Registers the host callback needs to retain.
+        void Transfer(Assembler& a, bool load, guest::BindingTraits traits)
+        {
+            const auto pair = [&](auto first, auto second, std::size_t offset)
+            {
+                if (load)
+                {
+                    a.ldp(first, second, Field(offset));
+                }
+                else
+                {
+                    a.stp(first, second, Field(offset));
+                }
+            };
+            for (unsigned i = 0; i < 8; i += 2)
+            {
+                pair(w(i), w(i + 1), offsetof(ThreadContext, GPR) + i * 4);
+                if (traits.KeepXMM)
+                {
+                    pair(q(i), q(i + 1), offsetof(ThreadContext, XMM) + i * 16);
+                }
+                pair(d(i + 8), d(i + 9), offsetof(ThreadContext, FP) + i * 8);
+                pair(d(i + 16), d(i + 17), offsetof(ThreadContext, MM) + i * 8);
+            }
+            if (load)
+            {
+                if (traits.KeepFlags)
+                {
+                    a.ldr(Flags, Field(offsetof(ThreadContext, EFLAGS)));
+                }
+                a.ldrh(Control, Field(offsetof(ThreadContext, FPUControl)));
+                a.ldrh(Status, Field(offsetof(ThreadContext, FPUStatus)));
+            }
+            else
+            {
+                a.str(Flags, Field(offsetof(ThreadContext, EFLAGS)));
+                a.strh(Control, Field(offsetof(ThreadContext, FPUControl)));
+                a.strh(Status, Field(offsetof(ThreadContext, FPUStatus)));
+            }
+        }
+    }
+
+    Result<StubTable> StubTable::Create(JitRuntime& runtime, std::uintptr_t guestBase, HostRunner runHooks, HostRunner callHost)
+    {
+        CodeHolder code;
+        code.init(runtime.environment());
+        translate::EncodingErrors errors;
+        code.set_error_handler(&errors);
+        Assembler a(&code);
+        const Label sentinel = a.new_label();
+        const Label exit = a.new_label();
+        const Label leave = a.new_label();
+        const Label miss = a.new_label();
+        const Label hook = a.new_label();
+        std::array<Label, CallStubCount> entries;
+
+        // AAPCS64. X18 belongs to Android. SP stays aligned at every instruction.
+        a.stp(x29, x30, ptr_pre(sp, -16));
+        a.mov(x29, sp);
+        for (unsigned i = 19; i < 29; i += 2)
+        {
+            a.stp(x(i), x(i + 1), ptr_pre(sp, -16));
+        }
+        for (unsigned i = 8; i < 16; i += 2)
+        {
+            a.stp(d(i), d(i + 1), ptr_pre(sp, -16));
+        }
+        a.mov(Context, x0);
+        a.mov(Base, guestBase);
+        a.mov(Pages, reinterpret_cast<std::uintptr_t>(guest::WriteMarks::Marks.Pages));
+        a.mov(Written, guest::WriteMarks::Written);
+        a.mrs(HostControl, Predicate::SysReg::kFPCR);
+        a.mrs(HostStatus, Predicate::SysReg::kFPSR);
+        a.mov(x16, sp);
+        a.str(x16, Field(offsetof(ThreadContext, HostRSP)));
+        a.sub(x16, x16, 32, lsl(12));
+        a.str(x16, Field(offsetof(ThreadContext, StackLimit)));
+        Transfer(a, true, {});
+        LoadControl(a);
+        a.adr(x30, sentinel);
+        a.str(x30, ptr_pre(sp, -16));
+        a.ldr(x16, Field(offsetof(ThreadContext, Target)));
+        a.br(x16);
+
+        a.bind(sentinel);
+        a.cmn(Target, 0u - NestedReturnAddress);
+        a.b_eq(miss);
+        a.str(x30, ptr_pre(sp, -16));
+        LookUp(a);
+
+        a.bind(exit);
+        Transfer(a, false, {});
+        a.bind(leave);
+        a.ldr(x16, Field(offsetof(ThreadContext, HostRSP)));
+        a.mov(sp, x16);
+        a.msr(Predicate::SysReg::kFPCR, HostControl);
+        a.msr(Predicate::SysReg::kFPSR, HostStatus);
+        for (int i = 14; i >= 8; i -= 2)
+        {
+            a.ldp(d(i), d(i + 1), ptr_post(sp, 16));
+        }
+        for (int i = 27; i >= 19; i -= 2)
+        {
+            a.ldp(x(i), x(i + 1), ptr_post(sp, 16));
+        }
+        a.ldp(x29, x30, ptr_post(sp, 16));
+        a.ret(x30);
+
+        a.bind(miss);
+        a.str(Target, Field(offsetof(ThreadContext, EIP)));
+        a.b(exit);
+
+        const auto invoke = [&](HostRunner function, guest::BindingTraits traits)
+        {
+            Transfer(a, false, traits);
+            a.ldr(x16, Field(offsetof(ThreadContext, StackLimit)));
+            a.cmp(sp, x16);
+            const Label ready = a.new_label();
+            a.b(CondCode::kHS, ready);
+            a.ldr(x16, Field(offsetof(ThreadContext, HostRSP)));
+            a.sub(sp, x16, 16);
+            a.bind(ready);
+            if (traits.UseHostControl)
+            {
+                a.msr(Predicate::SysReg::kFPCR, HostControl);
+                a.msr(Predicate::SysReg::kFPSR, HostStatus);
+            }
+            a.mov(x0, Context);
+            a.mov(x16, reinterpret_cast<std::uintptr_t>(function));
+            a.blr(x16);
+            a.cbnz(w0, leave);
+            Transfer(a, true, traits);
+            LoadControl(a);
+        };
+        a.bind(hook);
+        invoke(runHooks, {});
+        a.ldr(x16, Field(offsetof(ThreadContext, HookResume)));
+        a.br(x16);
+        for (std::uint32_t index = 0; index < CallStubCount; ++index)
+        {
+            entries[index] = a.new_label();
+            a.bind(entries[index]);
+            invoke(callHost, GetCallTraits(index));
+            a.ldr(Target, Field(offsetof(ThreadContext, EIP)));
+            a.ldr(x30, ptr_post(sp, 16));
+            a.ret(x30);
+        }
+        if (errors.Failed)
+        {
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode A64 stubs: {}", errors.Message));
+        }
+        void* start = nullptr;
+        if (auto error = runtime._add(&start, &code); error != asmjit::Error::kOk)
+        {
+            return Fail(ErrorCode::OutOfMemory, std::format("cannot place A64 stubs: {}", std::uint32_t(error)));
+        }
+        const auto at = [&](Label label)
+        {
+            return static_cast<std::uint8_t*>(start) + code.label_offset_from_base(label);
+        };
+        StubTable result;
+        result.enter = reinterpret_cast<EnterFunction>(start);
+        result.sentinel = at(sentinel);
+        result.exit = at(exit);
+        result.miss = at(miss);
+        result.hook = at(hook);
+        for (std::uint32_t index = 0; index < CallStubCount; ++index)
+        {
+            result.calls[index] = at(entries[index]);
+        }
+        result.codeEnd = static_cast<std::uint8_t*>(start) + code.code_size();
+        return result;
+    }
+}

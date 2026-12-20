@@ -3,7 +3,11 @@
 #include <bjit/guest/Memory.hpp>
 
 #include <Zydis/Zydis.h>
+#if defined(__aarch64__)
+#include <asmjit/a64.h>
+#else
 #include <asmjit/x86.h>
+#endif
 
 #include <array>
 #include <cstddef>
@@ -14,6 +18,14 @@
 
 namespace bjit::translate
 {
+#if defined(__aarch64__)
+    /// Native assembler and operands available to a rule.
+    namespace host = asmjit::a64;
+#else
+    /// Native assembler and operands available to a rule.
+    namespace host = asmjit::x86;
+#endif
+
     /// Identifies a translation rule, to remove it with guest::Machine::RemoveTranslationRule.
     /// Never zero, and not reused.
     enum class RuleID : std::uint64_t
@@ -86,7 +98,7 @@ namespace bjit::translate
         }
 
         /// @return Whether the guest's memory is based: see guest::Addressing. Memory
-        ///         operands then add R12, the base, to the guest's 32-bit address.
+        ///         operands then add the arena base to the guest's 32-bit address.
         virtual bool IsBased() const noexcept = 0;
 
         /// Tells whether a translation must leave the arithmetic flags as the guest's
@@ -106,7 +118,7 @@ namespace bjit::translate
 
     /// What a translation rule emits a translation with, at the instructions it took.
     ///
-    /// The code runs as translated code does: the guest's EAX to EDI in the host's 32-bit
+    /// On amd64, EAX to EDI live in the host's 32-bit
     /// registers, zero-extended, but for ESP, which is in R9 (with based memory, ESP plus
     /// the base); R15 holds the thread's context, and R12 the base where memory is based.
     /// The code may use R11, R13 and R14 and XMM8 to XMM15 as it likes, and R12 where
@@ -114,32 +126,51 @@ namespace bjit::translate
     /// instructions it translates would, and no other register. The host's stack is RSP,
     /// which holds return frames: the code may push and pop on it, leaving it as it found
     /// it. MXCSR and the x87 control word are the guest's.
+    ///
+    /// On AArch64, W0 through W7 hold EAX through EDI in encoding order, including
+    /// ESP as an offset. Q0 through Q7 hold XMM, D16 through D23 hold MMX. X20 is
+    /// the arena base, W21 holds EFLAGS. Rules may use X8 through X17, V24 through
+    /// V31 and NZCV as scratch. SP belongs to the host. Floating returns go through
+    /// the translator's register allocation.
     class RuleEmitter : public RuleContext
     {
     public:
         /// @return The assembler the translation is emitted with, at the block's code.
-        virtual asmjit::x86::Assembler& GetAssembler() noexcept = 0;
+        virtual host::Assembler& GetAssembler() noexcept = 0;
+
+#if defined(__aarch64__)
+        /// Consumes the current floating return value like a 64-bit FISTTP.
+        /// @return Signed result in X8. Clobbers X9, X10, D29 and D31.
+        virtual host::Gp TruncateFloat() = 0;
+
+        /// Emits the same paired reduction and series as FSINCOS, without changing
+        /// the live floating operands. Uses W8 and D28 through D31 as scratch.
+        /// @param radians FP64 input, consumed by the reduction.
+        /// @param sine FP64 sine destination.
+        /// @param cosine FP64 cosine destination.
+        virtual void SineCosine(host::Vec radians, host::Vec sine, host::Vec cosine) = 0;
+#endif
 
         /// Finds where a guest general register lives in the host.
         ///
         /// @param reg The guest register, in the size wanted, from 8 to 32 bits.
-        /// @return The host register it is in, in that size: ESP's is R9's low half.
-        virtual asmjit::x86::Gp GetHostRegister(ZydisRegister reg) const = 0;
+        /// @return The corresponding register on amd64 or the containing W register on AArch64.
+        virtual host::Gp GetHostRegister(ZydisRegister reg) const = 0;
 
         /// Makes a memory operand of one of the instructions into one the host reaches.
         ///
-        /// It may emit code that computes the address into R13 first, so it is asked for
+        /// It may emit code that computes the address into R13 on amd64 or X13 on AArch64, so it is asked for
         /// right before the access, where the registers it uses hold the values they would.
         ///
         /// @param operand A memory operand of one of the instructions taken.
         /// @return The operand as the host reaches it, in its size; nothing where it cannot
         ///         be reached, as through a segment other than the flat ones.
-        virtual std::optional<asmjit::x86::Mem> GetMemory(const ZydisDecodedOperand& operand) = 0;
+        virtual std::optional<host::Mem> GetMemory(const ZydisDecodedOperand& operand) = 0;
 
         /// Emits code that marks the pages a store wrote. It is emitted after the store,
         /// where the registers the operand uses hold the values they had for it. Stores
         /// through ESP need none, as the stack is not tracked. The code uses R10, R8 and
-        /// R11, and leaves the flags as they are.
+        /// R11 on amd64 or X13 and X14 on AArch64. Guest flags are preserved.
         ///
         /// @param memory The memory operand of one of the instructions that the store went
         ///        through.
@@ -151,7 +182,7 @@ namespace bjit::translate
         /// @param bytes The data.
         /// @param alignment The alignment it is placed at, in bytes.
         /// @return The data as the code reads it.
-        virtual asmjit::x86::Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
+        virtual host::Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment) = 0;
 
         /// Ends the block: goes on at a guest address, as a jump there would.
         ///
@@ -200,7 +231,7 @@ namespace bjit::translate
         ///         least one; zero where it does not translate the context's.
         virtual std::uint32_t Match(const RuleContext& context) const = 0;
 
-        /// Emits the translation of the instructions Match took, as x86-64 code.
+        /// Emits the translation of the instructions Match took, as native code.
         ///
         /// Where the last ends the block, the translation ends it, through
         /// RuleEmitter::JumpTo or RuleEmitter::ReturnFromFunction; elsewhere the block goes

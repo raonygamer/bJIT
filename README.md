@@ -9,9 +9,11 @@ A dynamic recompiler for original Xbox `.xbe` executables, designed around BLACK
 
 ## Target
 
-bJIT translates the guest's i386 code at run time into x86-64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz.
+bJIT translates the guest's i386 code at run time into x86-64 or AArch64 code that keeps i386 semantics, and runs it natively in the embedding process, without isolating a guest from a host. Its time-stamp counter runs at the Xbox CPU's 733.33 MHz.
 
-x86-64 is the only host. The AArch64 backend that ran BLACK on Android is kept at the tag `aarch64-backend`.
+AArch64 hosts run Linux or Android. Both backends share decoding, Magnum T1, stack forwarding analysis, translation rules and block placement. Each emits its own instructions and entry, call and exit stubs.
+
+On AArch64, SSE1 and MMX use NEON and floating returns use scalar FP registers. The translator resolves x87 operand names while building each block. Balanced load and store pairs need no runtime stack operations. At block boundaries D8 carries ST(0). Guest code can still observe control and comparison bits. Arithmetic uses doubles with explicit significand rounding for the title's single-precision mode. Ten-byte operands are converted at memory boundaries. Transcendentals use inline approximations for game inputs. Extended precision, exception emulation and x87 debugger tag reconstruction are outside this model.
 
 ### Memory
 
@@ -98,7 +100,7 @@ A translation rule (`translate::Rule`, `<bjit/translate/Rule.hpp>`) translates a
 
 - `Rule::Match` examines an instruction and its surrounding block and returns the number of instructions the rule covers.
 - `Rule::Translate` emits host code through AsmJit. It has access to guest registers, memory operands, write marks, constants and block exits. If it declines, bJIT translates the instructions normally.
-- Rules apply on amd64 hosts.
+- Rule matching is shared. Emit code for the build host using the register convention in [Rule.hpp](bJIT/include/bjit/translate/Rule.hpp).
 - Rules are added and removed at any time with `AddTranslationRule` and `RemoveTranslationRule`, which drop the translations they change. Removal waits for the translations in progress, so that a rule's code can then be unloaded.
 
 AsmJit, Zydis and Zycore are shared libraries shipped beside bJIT, which rules link with it.
@@ -210,7 +212,7 @@ add_subdirectory(external/bJIT)
 target_link_libraries(your_target PRIVATE bJIT::bJIT)
 ```
 
-- The parent project must target x86-64 and build position-independent executables, so that nothing of its own loads below 4 GB, where guests run at their own addresses.
+- The parent project must target x86-64 or AArch64 and build position-independent executables, so that nothing of its own loads below 4 GB, where guests run at their own addresses.
 - When embedded, only the static library is built; set `BJIT_BUILD_SHARED=ON` to add the shared one.
 
 ## Contributing

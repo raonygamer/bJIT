@@ -1,0 +1,3257 @@
+#include "translate/Translator.hpp"
+
+#include "execute/BindingTable.hpp"
+#include "magnum/StackForwarding.hpp"
+#include "translate/EncodingErrors.hpp"
+#include "translate/WatchTable.hpp"
+#include "translate/WritePlan.hpp"
+#include "translate/aarch64/Registers.hpp"
+
+#include <bjit/guest/Machine.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <format>
+#include <limits>
+#include <numbers>
+
+namespace bjit::translate
+{
+    namespace
+    {
+        using namespace asmjit;
+        using namespace aarch64;
+        using execute::ThreadContext;
+        using guest::TranslationStage;
+        using magnum::StackForwarding;
+
+        /// @param reg An i386 register or one of its subregisters.
+        /// @return W0-W7 in encoding order. AH through BH share the low four words.
+        Gp Register(ZydisRegister reg)
+        {
+            if (reg == ZYDIS_REGISTER_NONE)
+            {
+                return wzr;
+            }
+            if (reg >= ZYDIS_REGISTER_AL && reg <= ZYDIS_REGISTER_BH)
+            {
+                return w((reg - ZYDIS_REGISTER_AL) % 4);
+            }
+            if (reg >= ZYDIS_REGISTER_AX && reg <= ZYDIS_REGISTER_DI)
+            {
+                return w(reg - ZYDIS_REGISTER_AX);
+            }
+            return w(reg - ZYDIS_REGISTER_EAX);
+        }
+
+        /// @param reg An i386 integer register.
+        /// @return Its low bit in its containing word.
+        unsigned ShiftOf(ZydisRegister reg)
+        {
+            return reg >= ZYDIS_REGISTER_AH && reg <= ZYDIS_REGISTER_BH ? 8 : 0;
+        }
+
+        /// @param address Address to dispatch to.
+        /// @param a Destination assembler.
+        void StoreIP(Assembler& a, guest::Address address)
+        {
+            a.mov(w16, address);
+            a.str(w16, Field(offsetof(ThreadContext, EIP)));
+        }
+
+        /// Emits an absolute transfer independent of the distance between JIT allocations.
+        /// @param a Destination assembler.
+        /// @param stub Permanent stub address.
+        void Transfer(Assembler& a, void* stub)
+        {
+            a.mov(x16, reinterpret_cast<std::uintptr_t>(stub));
+            a.br(x16);
+        }
+
+        /// Reserves the common prefix. Only indirect transfers enter here.
+        /// @param a Destination assembler.
+        /// @param entry Guest key to check after indexing by the low bits.
+        void EmitIndirectEntry(Assembler& a, guest::Address entry)
+        {
+            const Label hit = a.new_label();
+            a.mov(w16, entry);
+            a.cmp(Target, w16);
+            a.b_eq(hit);
+            a.ldr(x16, Field(offsetof(ThreadContext, IndirectMiss)));
+            a.br(x16);
+            while (a.offset() < IndirectEntrySize)
+            {
+                a.nop();
+            }
+            a.bind(hit);
+        }
+
+        /// Emits a hook or conditional debugger stop without touching guest registers.
+        /// @param a Destination assembler.
+        /// @param stub Hook entry.
+        /// @param instruction Guest location and control flow.
+        /// @param debug Whether the instruction debugger is active.
+        void EmitHook(Assembler& a, void* stub, const DecodedInstruction& instruction, bool debug)
+        {
+            const Label resume = a.new_label();
+            if (debug)
+            {
+                if (!instruction.Hooked)
+                {
+                    a.ldr(x16, Field(offsetof(ThreadContext, DebugProbes)));
+                    a.ldrb(w16, ptr(x16, execute::ProbeIndex(instruction.Address)));
+                    a.cbz(w16, resume);
+                }
+                auto flow = execute::DebugFlow::Other;
+                if (instruction.Instruction.meta.category == ZYDIS_CATEGORY_CALL)
+                {
+                    flow = execute::DebugFlow::Call;
+                }
+                else if (instruction.Instruction.meta.category == ZYDIS_CATEGORY_RET)
+                {
+                    flow = execute::DebugFlow::Return;
+                }
+                a.mov(w16, std::uint32_t(flow));
+                a.strb(w16, Field(offsetof(ThreadContext, Flow)));
+            }
+            StoreIP(a, instruction.Address);
+            a.mov(w16, instruction.GetNextAddress());
+            a.str(w16, Field(offsetof(ThreadContext, HookNext)));
+            a.adr(x16, resume);
+            a.str(x16, Field(offsetof(ThreadContext, HookResume)));
+            Transfer(a, stub);
+            a.bind(resume);
+        }
+
+        /// A direct A64 lowering. W0-W7 and Q0-Q7 stay resident across blocks.
+        /// W8-W17 and V28-V31 are scratch. X18 is never allocated.
+        class BlockBuilder final : public RuleEmitter
+        {
+        public:
+            /// @param output Destination assembler.
+            /// @param owner Translator used to query flags for a rule.
+            /// @param result Block metadata and counters.
+            /// @param instructions Guest instructions after T1.
+            /// @param exitAddress Dispatcher exit.
+            /// @param hasBase Whether memory needs the arena base.
+            /// @param profiling Record host spans for the code map.
+            BlockBuilder(Assembler& output, const Translator& owner, Assembled& result, std::span<const DecodedInstruction> instructions, void* exitAddress, bool hasBase, bool profiling) :
+                a(output),
+                translator(owner),
+                assembled(result),
+                block(result.Translation),
+                decoded(instructions),
+                exitStub(exitAddress),
+                based(hasBase),
+                record(profiling)
+            {
+            }
+
+            Assembler& GetAssembler() noexcept override
+            {
+                return a;
+            }
+
+            std::span<const DecodedInstruction> GetBlock() const noexcept override
+            {
+                return decoded;
+            }
+
+            std::uint32_t GetIndex() const noexcept override
+            {
+                return index;
+            }
+
+            bool IsBased() const noexcept override
+            {
+                return based;
+            }
+
+            bool AreFlagsLiveAfter(std::uint32_t count) const override
+            {
+                return translator.AreFlagsLiveAtEntry(decoded.subspan(std::min<std::size_t>(index + count, decoded.size())));
+            }
+
+            /// @return The current floating return truncated to an integer in X8.
+            Gp TruncateFloat() override;
+            /// Emits one argument reduction for both results.
+            /// @param radians Input, consumed by range reduction.
+            /// @param sine FP64 sine output.
+            /// @param cosine FP64 cosine output.
+            void SineCosine(Vec radians, Vec sine, Vec cosine) override;
+
+            Gp GetHostRegister(ZydisRegister reg) const override
+            {
+                return Register(reg);
+            }
+
+            std::optional<Mem> GetMemory(const ZydisDecodedOperand& operand) override
+            {
+                if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY || operand.mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                {
+                    return std::nullopt;
+                }
+                return Memory(operand);
+            }
+
+            bool MarkWritten(const ZydisDecodedOperand& memory) override
+            {
+                if (!GetMemory(memory))
+                {
+                    return false;
+                }
+                Mark(memory);
+                return true;
+            }
+
+            Mem AddConstant(std::span<const std::byte> bytes, std::uint32_t alignment) override
+            {
+                const Label data = a.new_label();
+                literals.push_back({ data, alignment, { bytes.begin(), bytes.end() } });
+                return ptr(data);
+            }
+
+            void JumpTo(guest::Address address) override
+            {
+                Flush();
+                const Label slot = a.new_label();
+                links.push_back({ slot, a.new_label(), address });
+                block.Successors.push_back(address);
+                a.adr(x16, slot);
+                a.ldar(x16, ptr(x16));
+                a.br(x16);
+                ended = true;
+            }
+
+            void ReturnFromFunction(std::uint16_t release) override
+            {
+                Flush();
+                a.ldr(Target, ptr(Base, x4));
+                Offset(ESP, ESP, 4 + release);
+                a.ldr(x30, ptr_post(sp, 16));
+                a.ret(x30);
+                ended = true;
+            }
+
+            /// @return Current offset from the direct entry.
+            std::uint32_t Position() const
+            {
+                return static_cast<std::uint32_t>(a.offset() - IndirectEntrySize);
+            }
+
+            /// Emits the dispatcher paths before the independently patchable data.
+            void Finish()
+            {
+                for (const auto& link : links)
+                {
+                    a.bind(link.Cold);
+                    a.adr(x16, link.Slot);
+                    a.str(x16, Field(offsetof(ThreadContext, ExitLink)));
+                    StoreIP(a, link.Address);
+                    Transfer(a, exitStub);
+                }
+                block.InstructionBytes = Position();
+                for (const auto& check : checks)
+                {
+                    a.bind(check.Slot);
+                    block.ReturnChecks.push_back({ Position(), guest::ThreadExitAddress + 1 });
+                    a.embed_uint32(check.Expected);
+                }
+                if (!links.empty())
+                {
+                    a.align(AlignMode::kData, 8);
+                    for (const auto& link : links)
+                    {
+                        a.bind(link.Slot);
+                        a.embed_label(link.Cold);
+                    }
+                }
+                for (const auto& literal : literals)
+                {
+                    a.align(AlignMode::kData, literal.Alignment);
+                    a.bind(literal.At);
+                    a.embed(literal.Bytes.data(), literal.Bytes.size());
+                }
+            }
+
+            /// @param reason Why execution cannot continue.
+            /// @param address Guest instruction to report.
+            void Stop(guest::StopReason reason, guest::Address address)
+            {
+                Flush();
+                StoreIP(a, address);
+                a.mov(w16, std::uint32_t(reason));
+                a.str(w16, Field(offsetof(ThreadContext, Stop)));
+                Transfer(a, exitStub);
+                ended = true;
+            }
+
+            /// Begins one guest instruction at an observer or optimization boundary.
+            /// @param at Instruction index.
+            /// @param plan Store marking plan.
+            /// @param action T2 action.
+            /// @param live Flags needed after the instruction.
+            void Begin(unsigned at, WritePlan plan, StackForwarding::Action action, std::uint32_t live)
+            {
+                index = at;
+                marks = plan;
+                rewrite = action;
+                flagsLive = live;
+                const auto& ins = decoded[index];
+                if (ins.IsBarrier() || ins.Ruled || block.Debug)
+                {
+                    Flush();
+                }
+                const auto op = ins.Instruction.mnemonic;
+                const auto& first = ins.Operands[0];
+                const bool simple = first.type == ZYDIS_OPERAND_TYPE_IMMEDIATE || (first.type == ZYDIS_OPERAND_TYPE_REGISTER && first.reg.value != ZYDIS_REGISTER_ESP);
+                if (!block.T2 || !simple || (op != ZYDIS_MNEMONIC_PUSH && op != ZYDIS_MNEMONIC_POP && op != ZYDIS_MNEMONIC_CALL))
+                {
+                    FlushStack();
+                }
+                block.Instructions.emplace_back(Position(), ins.Address);
+                if (ins.Rewritten)
+                {
+                    Annotate(TranslationStage::T1);
+                }
+            }
+
+            /// @param rule Rule selected for this range.
+            /// @param count Number of original instructions claimed.
+            /// @param name Stable name for inspection.
+            /// @return Whether the rule supplied code.
+            bool ApplyRule(const Rule& rule, unsigned count, const std::string* name)
+            {
+                const auto start = Position();
+                if (!rule.Translate(*this, count))
+                {
+                    return false;
+                }
+                const auto& last = decoded[index + count - 1];
+                Span(start, CodePart::Rule);
+                block.Changes.emplace_back(TranslationStage::Rule, decoded[index].Address, last.Address, name);
+                if (!ended && EndsBlock(last.Instruction))
+                {
+                    Stop(guest::StopReason::UnsupportedInstruction, last.Address);
+                }
+                return true;
+            }
+
+            /// @return Whether control already left this block.
+            bool HasEnded() const
+            {
+                return ended;
+            }
+
+            /// Lowers the current guest instruction.
+            void Translate();
+
+        private:
+            /// An edge with its own writable destination.
+            struct Link
+            {
+                Label Slot;             ///< Atomic pointer.
+                Label Cold;             ///< Unlinked path.
+                guest::Address Address; ///< Direct successor.
+            };
+
+            /// A guest continuation which may be invalidated.
+            struct Check
+            {
+                Label Slot;              ///< Expected guest address.
+                guest::Address Expected; ///< Fallthrough.
+            };
+
+            /// A rule's constant pool entry.
+            struct Literal
+            {
+                Label At;                     ///< Address in the data tail.
+                unsigned Alignment;           ///< Required byte alignment.
+                std::vector<std::byte> Bytes; ///< Owned constant data.
+            };
+
+            Assembler& a;                                ///< A64 instruction stream.
+            const Translator& translator;                ///< Owner of the shared flag walk.
+            Assembled& assembled;                        ///< Current translation.
+            Block& block;                                ///< Metadata for this block.
+            std::span<const DecodedInstruction> decoded; ///< Original instruction locations.
+            void* exitStub;                              ///< Unlinked dispatcher target.
+            bool based;                                  ///< Addressing mode.
+            bool record;                                 ///< Emit profiling metadata.
+            bool ended = false;                          ///< No fallthrough remains.
+            unsigned index = 0;                          ///< Current guest instruction.
+            unsigned flagsLive = ArithmeticFlags;        ///< Live output flags.
+            WritePlan marks;                             ///< Coalesced stores.
+            StackForwarding::Action rewrite;             ///< T2 plan.
+            std::vector<Link> links;                     ///< Direct exits.
+            std::vector<Check> checks;                   ///< Return address literals.
+            std::vector<Literal> literals;               ///< Rule data.
+            int pending = 0;                             ///< Deferred ESP displacement.
+            unsigned moves = 0;                          ///< Operations in the current stack run.
+            guest::Address firstMove = 0;                ///< First merged adjustment.
+            guest::Address lastMove = 0;                 ///< Last merged adjustment.
+
+            /// @param part Change to record for the current instruction.
+            void Annotate(TranslationStage part)
+            {
+                const auto at = decoded[index].Address;
+                block.Changes.emplace_back(part, at, at);
+            }
+
+            /// @param start First byte.
+            /// @param part Profiled responsibility.
+            void Span(std::uint32_t start, CodePart part)
+            {
+                if (record && start < Position())
+                {
+                    block.Spans.push_back({ start, Position(), part });
+                }
+            }
+
+            /// Adds a wrapping byte displacement. W14 is scratch.
+            /// @param out Destination.
+            /// @param from Guest base offset.
+            /// @param delta Signed displacement.
+            void Offset(Gp out, Gp from, std::int32_t delta)
+            {
+                if (from.is_zr())
+                {
+                    a.mov(out, std::uint32_t(delta));
+                }
+                else if (!delta)
+                {
+                    if (from.id() != out.id())
+                    {
+                        a.mov(out, from);
+                    }
+                }
+                else if (delta > 0 && delta <= 4095)
+                {
+                    a.add(out, from, delta);
+                }
+                else if (delta < 0 && delta >= -4095)
+                {
+                    a.sub(out, from, -delta);
+                }
+                else
+                {
+                    a.mov(w14, std::uint32_t(delta));
+                    a.add(out, from, w14);
+                }
+            }
+
+            /// @param op Guest memory operand.
+            /// @param lea Omit the segment and arena for LEA.
+            /// @return Host address in X13 with the wrapped offset in its low word.
+            Mem Memory(const ZydisDecodedOperand& op, bool lea = false)
+            {
+                const auto& m = op.mem;
+                Gp base = Register(m.base);
+                if (m.index != ZYDIS_REGISTER_NONE)
+                {
+                    a.add(w13, base, Register(m.index), lsl(std::countr_zero(std::max(1u, unsigned(m.scale)))));
+                    base = w13;
+                }
+                Offset(w13, base, static_cast<std::int32_t>(m.disp.value));
+                if (decoded[index].Instruction.address_width == 16)
+                {
+                    a.uxth(w13, w13);
+                }
+                if (!lea && m.segment == ZYDIS_REGISTER_FS)
+                {
+                    a.ldr(w14, Field(offsetof(ThreadContext, KPCR)));
+                    a.add(w13, w13, w14);
+                }
+                if (!lea && based)
+                {
+                    a.add(x13, Base, x13);
+                }
+                return ptr(x13);
+            }
+
+            /// Marks both ends of a write through X13 using release stores.
+            /// @param op Original memory operand.
+            void Mark(const ZydisDecodedOperand& op)
+            {
+                if (op.mem.base == ZYDIS_REGISTER_ESP || marks.Mark == WritePlan::Kind::Later)
+                {
+                    return;
+                }
+                const auto start = Position();
+                unsigned bytes = op.size / 8;
+                if (marks.Mark == WritePlan::Kind::Span)
+                {
+                    Offset(w13, w13, std::int32_t(std::uint32_t(marks.First) - std::uint32_t(op.mem.disp.value)));
+                    bytes = marks.Size;
+                }
+                const auto page = [&]
+                {
+                    a.lsr(w14, w13, guest::WriteMarks::PageShift);
+                    a.add(x14, Pages, x14);
+                    // The typed AsmJit stlrb overload selects STLLRB (Armv8.1).
+                    a.emit(Inst::kIdStlrb, Written, ptr(x14));
+                };
+                page();
+                if (bytes > 1 && !(marks.Mark == WritePlan::Kind::Own && decoded[index].Instruction.mnemonic == ZYDIS_MNEMONIC_MOVAPS))
+                {
+                    a.add(w13, w13, bytes - 1);
+                    page();
+                }
+                Span(start, CodePart::WriteMarks);
+            }
+
+            /// @param out Destination word.
+            /// @param mem Host address.
+            /// @param bits Width in bits.
+            void Load(Gp out, Mem mem, unsigned bits)
+            {
+                if (bits == 8)
+                {
+                    a.ldrb(out, mem);
+                }
+                else if (bits == 16)
+                {
+                    a.ldrh(out, mem);
+                }
+                else
+                {
+                    a.ldr(out, mem);
+                }
+            }
+
+            /// @param value Source word.
+            /// @param mem Host address.
+            /// @param bits Width in bits.
+            void Store(Gp value, Mem mem, unsigned bits)
+            {
+                if (bits == 8)
+                {
+                    a.strb(value, mem);
+                }
+                else if (bits == 16)
+                {
+                    a.strh(value, mem);
+                }
+                else
+                {
+                    a.str(value, mem);
+                }
+            }
+
+            /// @param op Source.
+            /// @param out Scratch for narrow operands, constants and loads.
+            /// @return Zero-extended source, possibly its original register.
+            Gp Read(const ZydisDecodedOperand& op, Gp out)
+            {
+                if (op.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                {
+                    if (op.size == 32)
+                    {
+                        return Register(op.reg.value);
+                    }
+                    a.ubfx(out, Register(op.reg.value), ShiftOf(op.reg.value), op.size);
+                }
+                else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
+                {
+                    Load(out, Memory(op), op.size);
+                }
+                else
+                {
+                    a.mov(out, std::uint32_t(op.imm.value.u));
+                }
+                return out;
+            }
+
+            /// @param op Destination, preserving any untouched register bits.
+            /// @param value Result.
+            void Write(const ZydisDecodedOperand& op, Gp value)
+            {
+                if (op.type == ZYDIS_OPERAND_TYPE_MEMORY)
+                {
+                    Store(value, Memory(op), op.size);
+                    Mark(op);
+                }
+                else if (op.size == 32)
+                {
+                    if (Register(op.reg.value).id() != value.id())
+                    {
+                        a.mov(Register(op.reg.value), value);
+                    }
+                }
+                else
+                {
+                    a.bfi(Register(op.reg.value), value, ShiftOf(op.reg.value), op.size);
+                }
+            }
+
+            /// Commits a sequence of pushes and pops as one ESP adjustment.
+            void FlushStack()
+            {
+                if (!moves)
+                {
+                    return;
+                }
+                Offset(ESP, ESP, pending);
+                const unsigned merged = moves - (pending != 0);
+                if (merged)
+                {
+                    block.Changes.emplace_back(TranslationStage::StackMerge, firstMove, lastMove);
+                    assembled.MergedStackMoves += merged;
+                }
+                moves = 0;
+                pending = 0;
+            }
+
+            /// @param delta Signed stack adjustment.
+            void Adjust(int delta)
+            {
+                lastMove = decoded[index].Address;
+                if (!moves++)
+                {
+                    firstMove = lastMove;
+                }
+                pending += delta;
+                if (!block.T2)
+                {
+                    FlushStack();
+                }
+            }
+
+            /// @param delta Displacement relative to logical ESP.
+            /// @return The host address of a guest stack slot.
+            Mem Stack(int delta)
+            {
+                Offset(w13, ESP, pending + delta);
+                return ptr(Base, x13);
+            }
+
+            /// @param value Guest word to push.
+            void Push(Gp value)
+            {
+                a.str(value, Stack(-4));
+                Adjust(-4);
+            }
+
+            /// Restores the register convention before another block or observer.
+            void Flush()
+            {
+                FlushStack();
+                NormalizeFP();
+            }
+
+            /// @param op Call target, direct or indirect.
+            void Call(const ZydisDecodedOperand& op)
+            {
+                const auto next = decoded[index].GetNextAddress();
+                const bool direct = op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+                if (!direct)
+                {
+                    a.mov(Target, Read(op, w8));
+                }
+                a.mov(w8, next);
+                Push(w8);
+                Flush();
+                const Label resume = a.new_label();
+                a.adr(x30, resume);
+                a.str(x30, ptr_pre(sp, -16));
+                if (direct)
+                {
+                    JumpTo(next + std::uint32_t(op.imm.value.s));
+                }
+                else
+                {
+                    const auto lookup = Position();
+                    LookUp(a);
+                    Span(lookup, CodePart::IndirectLookup);
+                }
+                ended = false;
+                a.bind(resume);
+                const auto start = Position();
+                const Label hit = a.new_label();
+                const Label slot = a.new_label();
+                checks.push_back({ slot, next });
+                a.adr(x16, slot);
+                a.ldar(w16, ptr(x16));
+                a.cmp(Target, w16);
+                a.b_eq(hit);
+                LookUp(a);
+                a.bind(hit);
+                Span(start, CodePart::ReturnCheck);
+            }
+
+            /// @param value Result truncated to the operand width.
+            /// @param bits Operation width.
+            void ResultFlags(Gp value, unsigned bits)
+            {
+                if (flagsLive & ZYDIS_CPUFLAG_SF)
+                {
+                    a.lsr(w12, value, bits - 1);
+                    a.bfi(Flags, w12, 7, 1);
+                }
+                if (flagsLive & ZYDIS_CPUFLAG_ZF)
+                {
+                    a.cmp(value, 0);
+                    a.cset(w12, CondCode::kEQ);
+                    a.bfi(Flags, w12, 6, 1);
+                }
+                if (flagsLive & ZYDIS_CPUFLAG_PF)
+                {
+                    a.eor(w12, value, value, lsr(4));
+                    a.eor(w12, w12, w12, lsr(2));
+                    a.eor(w12, w12, w12, lsr(1));
+                    a.eor(w12, w12, 1);
+                    a.bfi(Flags, w12, 2, 1);
+                }
+            }
+
+            /// Adds or subtracts into W10. A 64-bit result retains carry or borrow
+            /// at bit 8, 16 or 32, including for ADC and SBB.
+            /// @param left First unsigned operand.
+            /// @param right Second operand.
+            /// @param bits Width.
+            /// @param sub Subtract the right operand.
+            /// @param carry Include CF in the result.
+            /// @param keep Preserve CF for INC and DEC.
+            void Arithmetic(Gp left, Gp right, unsigned bits, bool sub, bool carry = false, bool keep = false)
+            {
+                if (sub)
+                {
+                    a.sub(x10, left.x(), right.x());
+                }
+                else
+                {
+                    a.add(x10, left.x(), right.x());
+                }
+                if (carry)
+                {
+                    a.and_(w11, Flags, 1);
+                    if (sub)
+                    {
+                        a.sub(x10, x10, x11);
+                    }
+                    else
+                    {
+                        a.add(x10, x10, x11);
+                    }
+                }
+                if (!keep && (flagsLive & ZYDIS_CPUFLAG_CF))
+                {
+                    a.lsr(x11, x10, bits);
+                    a.bfi(Flags, w11, 0, 1);
+                }
+                if (flagsLive & (ZYDIS_CPUFLAG_OF | ZYDIS_CPUFLAG_AF))
+                {
+                    a.eor(w11, left, right);
+                    if (flagsLive & ZYDIS_CPUFLAG_AF)
+                    {
+                        a.eor(w12, w11, w10);
+                        a.lsr(w12, w12, 4);
+                        a.bfi(Flags, w12, 4, 1);
+                    }
+                    if (flagsLive & ZYDIS_CPUFLAG_OF)
+                    {
+                        a.eor(w12, left, w10);
+                        if (sub)
+                        {
+                            a.and_(w12, w12, w11);
+                        }
+                        else
+                        {
+                            a.bic(w12, w12, w11);
+                        }
+                        a.lsr(w12, w12, bits - 1);
+                        a.bfi(Flags, w12, 11, 1);
+                    }
+                }
+                if (bits < 32)
+                {
+                    a.ubfx(w10, w10, 0, bits);
+                }
+                ResultFlags(w10, bits);
+            }
+
+            /// @param code Low four bits of a condition opcode.
+            /// @return A zero or one in W12.
+            Gp Condition(unsigned code)
+            {
+                switch (code & 14)
+                {
+                case 0:
+                    a.lsr(w12, Flags, 11);
+                    break;
+                case 2:
+                    a.mov(w12, Flags);
+                    break;
+                case 4:
+                    a.lsr(w12, Flags, 6);
+                    break;
+                case 6:
+                    a.orr(w12, Flags, Flags, lsr(6));
+                    break;
+                case 8:
+                    a.lsr(w12, Flags, 7);
+                    break;
+                case 10:
+                    a.lsr(w12, Flags, 2);
+                    break;
+                default:
+                    a.eor(w12, Flags, Flags, lsr(4));
+                    a.lsr(w12, w12, 7);
+                    if ((code & 14) == 14)
+                    {
+                        a.orr(w12, w12, Flags, lsr(6));
+                    }
+                }
+                if (code & 1)
+                {
+                    a.eor(w12, w12, 1);
+                }
+                a.and_(w12, w12, 1);
+                return w12;
+            }
+
+            /// @param op Instruction mnemonic.
+            /// @param args Decoded operands.
+            void Branch(ZydisMnemonic op, const ZydisDecodedOperand* args)
+            {
+                Flush();
+                const auto& ins = decoded[index];
+                const auto next = ins.GetNextAddress();
+                const auto taken = next + std::uint32_t(args[0].imm.value.s);
+                const Label fall = a.new_label();
+                if (op == ZYDIS_MNEMONIC_JECXZ || op == ZYDIS_MNEMONIC_JCXZ)
+                {
+                    if (op == ZYDIS_MNEMONIC_JCXZ)
+                    {
+                        a.uxth(w8, w1);
+                    }
+                    a.cbnz(op == ZYDIS_MNEMONIC_JCXZ ? w8 : w1, fall);
+                }
+                else if (op == ZYDIS_MNEMONIC_LOOP || op == ZYDIS_MNEMONIC_LOOPE || op == ZYDIS_MNEMONIC_LOOPNE)
+                {
+                    a.sub(w1, w1, 1);
+                    a.cbz(w1, fall);
+                    if (op == ZYDIS_MNEMONIC_LOOPE)
+                    {
+                        a.tbz(Flags, 6, fall);
+                    }
+                    if (op == ZYDIS_MNEMONIC_LOOPNE)
+                    {
+                        a.tbnz(Flags, 6, fall);
+                    }
+                }
+                else
+                {
+                    a.cbz(Condition(ins.Instruction.opcode), fall);
+                }
+                JumpTo(taken);
+                a.bind(fall);
+                JumpTo(next);
+            }
+
+            /// @param op Arithmetic, exchange or bit operation.
+            /// @param args Operand pair. The memory address is formed before any writeback.
+            void Binary(ZydisMnemonic op, const ZydisDecodedOperand* args)
+            {
+                const auto& dst = args[0];
+                const auto& src = args[1];
+                const unsigned bits = dst.size;
+                const bool mem = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+                const bool atomic = mem && (op == ZYDIS_MNEMONIC_XCHG || (decoded[index].Instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK));
+                const bool bit = op == ZYDIS_MNEMONIC_BT || op == ZYDIS_MNEMONIC_BTC || op == ZYDIS_MNEMONIC_BTS || op == ZYDIS_MNEMONIC_BTR;
+                Gp right = wzr;
+                if (op == ZYDIS_MNEMONIC_INC || op == ZYDIS_MNEMONIC_DEC)
+                {
+                    right = Written;
+                }
+                else if (op != ZYDIS_MNEMONIC_NEG && op != ZYDIS_MNEMONIC_NOT)
+                {
+                    right = Read(src, w9);
+                    if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && bits < 32)
+                    {
+                        a.ubfx(w9, w9, 0, bits);
+                    }
+                }
+                const Label retry = a.new_label();
+                Gp left = w8;
+                if (mem)
+                {
+                    Memory(dst);
+                    if (bit && src.type == ZYDIS_OPERAND_TYPE_REGISTER)
+                    {
+                        a.asr(w14, right, std::countr_zero(bits));
+                        a.add(w13, w13, w14, lsl(std::countr_zero(bits / 8)));
+                        if (based)
+                        {
+                            a.add(x13, Base, x13);
+                        }
+                    }
+                    if (atomic)
+                    {
+                        // Retry with the incoming carry even if the previous
+                        // exclusive store lost a race after computing new flags.
+                        const bool carry = op == ZYDIS_MNEMONIC_ADC || op == ZYDIS_MNEMONIC_SBB;
+                        if (carry)
+                        {
+                            a.mov(w16, Flags);
+                        }
+                        a.bind(retry);
+                        if (carry)
+                        {
+                            a.mov(Flags, w16);
+                        }
+                        if (bits == 8)
+                        {
+                            a.ldaxrb(w8, ptr(x13));
+                        }
+                        else if (bits == 16)
+                        {
+                            a.ldaxrh(w8, ptr(x13));
+                        }
+                        else
+                        {
+                            a.ldaxr(w8, ptr(x13));
+                        }
+                    }
+                    else
+                    {
+                        Load(w8, ptr(x13), bits);
+                    }
+                }
+                else
+                {
+                    left = Read(dst, w8);
+                    if (op == ZYDIS_MNEMONIC_XADD || op == ZYDIS_MNEMONIC_XCHG || op == ZYDIS_MNEMONIC_CMPXCHG)
+                    {
+                        a.mov(w8, left);
+                        left = w8;
+                    }
+                }
+                switch (op)
+                {
+                case ZYDIS_MNEMONIC_XCHG:
+                    a.mov(w10, right);
+                    break;
+                case ZYDIS_MNEMONIC_CMPXCHG:
+                    a.ubfx(w15, w0, 0, bits);
+                    Arithmetic(w15, left, bits, true);
+                    a.cmp(w15, left);
+                    a.csel(w10, right, left, CondCode::kEQ);
+                    break;
+                case ZYDIS_MNEMONIC_NOT:
+                    a.mvn(w10, left);
+                    break;
+                case ZYDIS_MNEMONIC_NEG:
+                    Arithmetic(wzr, left, bits, true);
+                    break;
+                case ZYDIS_MNEMONIC_AND:
+                case ZYDIS_MNEMONIC_TEST:
+                case ZYDIS_MNEMONIC_OR:
+                case ZYDIS_MNEMONIC_XOR:
+                    if (op == ZYDIS_MNEMONIC_OR)
+                    {
+                        a.orr(w10, left, right);
+                    }
+                    else if (op == ZYDIS_MNEMONIC_XOR)
+                    {
+                        a.eor(w10, left, right);
+                    }
+                    else
+                    {
+                        a.and_(w10, left, right);
+                    }
+                    if (flagsLive & ZYDIS_CPUFLAG_CF)
+                    {
+                        a.bfc(Flags, 0, 1);
+                    }
+                    if (flagsLive & ZYDIS_CPUFLAG_AF)
+                    {
+                        a.bfc(Flags, 4, 1);
+                    }
+                    if (flagsLive & ZYDIS_CPUFLAG_OF)
+                    {
+                        a.bfc(Flags, 11, 1);
+                    }
+                    ResultFlags(w10, bits);
+                    break;
+                case ZYDIS_MNEMONIC_BT:
+                case ZYDIS_MNEMONIC_BTR:
+                case ZYDIS_MNEMONIC_BTS:
+                case ZYDIS_MNEMONIC_BTC:
+                    a.and_(w11, right, bits - 1);
+                    a.lsr(w12, left, w11);
+                    a.bfi(Flags, w12, 0, 1);
+                    a.lsl(w11, Written, w11);
+                    if (op == ZYDIS_MNEMONIC_BTS)
+                    {
+                        a.orr(w10, left, w11);
+                    }
+                    else if (op == ZYDIS_MNEMONIC_BTR)
+                    {
+                        a.bic(w10, left, w11);
+                    }
+                    else
+                    {
+                        a.eor(w10, left, w11);
+                    }
+                    break;
+                default:
+                    Arithmetic(left, right, bits, op == ZYDIS_MNEMONIC_SUB || op == ZYDIS_MNEMONIC_CMP || op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_SBB, op == ZYDIS_MNEMONIC_ADC || op == ZYDIS_MNEMONIC_SBB, op == ZYDIS_MNEMONIC_DEC || op == ZYDIS_MNEMONIC_INC);
+                }
+                if (op == ZYDIS_MNEMONIC_CMP || op == ZYDIS_MNEMONIC_TEST || op == ZYDIS_MNEMONIC_BT)
+                {
+                    return;
+                }
+                if (atomic)
+                {
+                    if (bits == 8)
+                    {
+                        a.stlxrb(w14, w10, ptr(x13));
+                    }
+                    else if (bits == 16)
+                    {
+                        a.stlxrh(w14, w10, ptr(x13));
+                    }
+                    else
+                    {
+                        a.stlxr(w14, w10, ptr(x13));
+                    }
+                    a.cbnz(w14, retry);
+                    a.dmb(11);
+                }
+                else if (mem)
+                {
+                    Store(w10, ptr(x13), bits);
+                }
+                if (mem)
+                {
+                    Mark(dst);
+                }
+                if (op == ZYDIS_MNEMONIC_XADD || op == ZYDIS_MNEMONIC_XCHG)
+                {
+                    Write(src, left);
+                }
+                if (op == ZYDIS_MNEMONIC_CMPXCHG)
+                {
+                    a.bfi(w0, left, 0, bits);
+                }
+                if (!mem)
+                {
+                    Write(dst, w10);
+                }
+            }
+
+            /// @param op Shift or rotate.
+            /// @param args Decoded operands.
+            void Shift(ZydisMnemonic op, const ZydisDecodedOperand* args)
+            {
+                const unsigned bits = args[0].size;
+                const bool pair = op == ZYDIS_MNEMONIC_SHLD || op == ZYDIS_MNEMONIC_SHRD;
+                const bool rotate = op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_ROR || op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
+                const bool through = op == ZYDIS_MNEMONIC_RCL || op == ZYDIS_MNEMONIC_RCR;
+                const bool left = op == ZYDIS_MNEMONIC_SHL || op == ZYDIS_MNEMONIC_SHLD || op == ZYDIS_MNEMONIC_ROL || op == ZYDIS_MNEMONIC_RCL;
+                const Gp value = Read(args[0], w8);
+                const Label done = a.new_label();
+                a.and_(w9, Read(args[pair ? 2 : 1], w9), 31);
+                if (through && bits < 32)
+                {
+                    a.mov(w11, bits + 1);
+                    a.udiv(w12, w9, w11);
+                    a.msub(w9, w12, w11, w9);
+                }
+                a.cbz(w9, done);
+                if (rotate)
+                {
+                    const unsigned width = bits + through;
+                    if (!through && bits < 32)
+                    {
+                        a.and_(w9, w9, bits - 1);
+                    }
+                    a.mov(w11, width);
+                    a.sub(w11, w11, w9);
+                    a.mov(w10, value);
+                    if (through)
+                    {
+                        a.bfi(x10, Flags.x(), bits, 1);
+                    }
+                    a.lsl(x12, x10, left ? x9 : x11);
+                    a.lsr(x10, x10, left ? x11 : x9);
+                    a.orr(x10, x10, x12);
+                    a.lsr(x11, x10, through ? bits : (left ? 0 : bits - 1));
+                }
+                else
+                {
+                    a.mov(w11, bits);
+                    a.sub(w11, w11, w9);
+                    if (left)
+                    {
+                        a.lsl(x10, value.x(), x9);
+                        a.lsr(x12, x10, bits);
+                    }
+                    else
+                    {
+                        a.sub(w12, w9, 1);
+                        a.lsr(w12, value, w12);
+                        if (op == ZYDIS_MNEMONIC_SAR)
+                        {
+                            a.sbfx(w10, value, 0, bits);
+                            a.asr(w10, w10, w9);
+                        }
+                        else
+                        {
+                            a.lsr(w10, value, w9);
+                        }
+                    }
+                    if (pair)
+                    {
+                        const Gp second = Read(args[1], w15);
+                        if (left)
+                        {
+                            a.lsr(w11, second, w11);
+                        }
+                        else
+                        {
+                            a.lsl(w11, second, w11);
+                        }
+                        a.orr(w10, w10, w11);
+                    }
+                    a.mov(w11, w12);
+                }
+                a.bfi(Flags, w11, 0, 1);
+                a.lsr(w12, w10, bits - 1);
+                if (left)
+                {
+                    a.eor(w12, w12, w11);
+                }
+                else if (rotate)
+                {
+                    a.eor(w12, w12, w10, lsr(bits - 2));
+                }
+                else
+                {
+                    a.eor(w12, w12, value, lsr(bits - 1));
+                }
+                a.bfi(Flags, w12, 11, 1);
+                if (bits < 32)
+                {
+                    a.ubfx(w10, w10, 0, bits);
+                }
+                if (!rotate)
+                {
+                    ResultFlags(w10, bits);
+                }
+                Write(args[0], w10);
+                a.bind(done);
+            }
+
+            /// @param op Signed or unsigned multiplication or division.
+            /// @param args Decoded operands.
+            void Product(ZydisMnemonic op, const ZydisDecodedOperand* args)
+            {
+                const unsigned bits = args[0].size;
+                const bool sign = op == ZYDIS_MNEMONIC_IMUL || op == ZYDIS_MNEMONIC_IDIV;
+                const unsigned count = decoded[index].Instruction.operand_count_visible;
+                const Gp first = count == 1 ? w0 : Read(args[count - 2], w8);
+                const Gp second = Read(args[count - 1], w9);
+                if (sign)
+                {
+                    a.sbfx(x9, second.x(), 0, bits);
+                }
+                else
+                {
+                    a.ubfx(x9, second.x(), 0, bits);
+                }
+                if (op == ZYDIS_MNEMONIC_DIV || op == ZYDIS_MNEMONIC_IDIV)
+                {
+                    Flush();
+                    const Label fault = a.new_label();
+                    const Label done = a.new_label();
+                    a.cbz(x9, fault);
+                    a.mov(w8, w0);
+                    if (bits != 8)
+                    {
+                        a.bfi(x8, x2, bits, bits);
+                    }
+                    if (sign)
+                    {
+                        a.sbfx(x8, x8, 0, bits * 2);
+                    }
+                    else
+                    {
+                        a.ubfx(x8, x8, 0, bits * 2);
+                    }
+                    if (sign)
+                    {
+                        a.sdiv(x10, x8, x9);
+                    }
+                    else
+                    {
+                        a.udiv(x10, x8, x9);
+                    }
+                    if (sign)
+                    {
+                        a.sbfx(x11, x10, 0, bits);
+                    }
+                    else
+                    {
+                        a.ubfx(x11, x10, 0, bits);
+                    }
+                    a.cmp(x10, x11);
+                    a.b_ne(fault);
+                    a.msub(x11, x10, x9, x8);
+                    a.bfi(w0, w10, 0, bits);
+                    a.bfi(bits == 8 ? w0 : w2, w11, bits == 8 ? 8 : 0, bits);
+                    a.b(done);
+                    a.bind(fault);
+                    a.mov(w16, unsigned(guest::FaultKind::Arithmetic));
+                    a.str(w16, Field(offsetof(ThreadContext, Fault)));
+                    Stop(guest::StopReason::Fault, decoded[index].Address);
+                    ended = false;
+                    a.bind(done);
+                    return;
+                }
+                if (sign)
+                {
+                    a.sbfx(x8, first.x(), 0, bits);
+                }
+                else
+                {
+                    a.ubfx(x8, first.x(), 0, bits);
+                }
+                a.mul(x10, x8, x9);
+                if (sign)
+                {
+                    a.sbfx(x11, x10, 0, bits);
+                }
+                else
+                {
+                    a.ubfx(x11, x10, 0, bits);
+                }
+                a.cmp(x10, x11);
+                a.cset(w12, CondCode::kNE);
+                a.bfi(Flags, w12, 0, 1);
+                a.bfi(Flags, w12, 11, 1);
+                if (count != 1)
+                {
+                    Write(args[0], w10);
+                }
+                else if (bits == 8)
+                {
+                    a.bfi(w0, w10, 0, 16);
+                }
+                else
+                {
+                    a.bfi(w0, w10, 0, bits);
+                    a.lsr(x11, x10, bits);
+                    a.bfi(w2, w11, 0, bits);
+                }
+            }
+
+            /// @param ins String operation including any repeat prefix.
+            void String(const DecodedInstruction& ins)
+            {
+                const auto& inst = ins.Instruction;
+                const auto op = inst.mnemonic;
+                const unsigned bits = inst.operand_width;
+                const bool rep = inst.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE);
+                const bool load = op == ZYDIS_MNEMONIC_LODSB || op == ZYDIS_MNEMONIC_LODSW || op == ZYDIS_MNEMONIC_LODSD;
+                const bool copy = op == ZYDIS_MNEMONIC_MOVSB || op == ZYDIS_MNEMONIC_MOVSW || op == ZYDIS_MNEMONIC_MOVSD;
+                const bool store = op == ZYDIS_MNEMONIC_STOSB || op == ZYDIS_MNEMONIC_STOSW || op == ZYDIS_MNEMONIC_STOSD;
+                const bool compare = op == ZYDIS_MNEMONIC_CMPSB || op == ZYDIS_MNEMONIC_CMPSW || op == ZYDIS_MNEMONIC_CMPSD;
+                const bool scan = op == ZYDIS_MNEMONIC_SCASB || op == ZYDIS_MNEMONIC_SCASW || op == ZYDIS_MNEMONIC_SCASD;
+                const Label loop = a.new_label();
+                const Label done = a.new_label();
+                if (rep)
+                {
+                    a.cbz(w1, done);
+                }
+                a.tst(Flags, 0x400);
+                a.mov(w15, bits / 8);
+                a.cneg(w15, w15, CondCode::kNE);
+                a.bind(loop);
+                if (load || copy || compare)
+                {
+                    Load(w8, ptr(Base, x6), bits);
+                }
+                else
+                {
+                    a.ubfx(w8, w0, 0, bits);
+                }
+                if (load)
+                {
+                    a.bfi(w0, w8, 0, bits);
+                }
+                if (store || copy)
+                {
+                    a.add(x13, Base, x7);
+                    Store(w8, ptr(x13), bits);
+                    Mark(ins.Operands[0]);
+                }
+                if (compare || scan)
+                {
+                    Load(w9, ptr(Base, x7), bits);
+                    flagsLive |= ZYDIS_CPUFLAG_ZF;
+                    Arithmetic(w8, w9, bits, true);
+                }
+                if (load || copy || compare)
+                {
+                    a.add(w6, w6, w15);
+                }
+                if (!load)
+                {
+                    a.add(w7, w7, w15);
+                }
+                if (rep)
+                {
+                    a.sub(w1, w1, 1);
+                    if (compare || scan)
+                    {
+                        if (inst.attributes & ZYDIS_ATTRIB_HAS_REPNE)
+                        {
+                            a.tbnz(Flags, 6, done);
+                        }
+                        else
+                        {
+                            a.tbz(Flags, 6, done);
+                        }
+                    }
+                    a.cbnz(w1, loop);
+                }
+                a.bind(done);
+            }
+
+            /// Register allocation during translation only. The emitted code has
+            /// neither indexed x87 storage nor a runtime stack pointer.
+            std::array<Vec, 8> fp = { d8, d9, d10, d11, d12, d13, d14, d15 };
+            int depthChange = 0; ///< Deferred TOP bits for observed status words.
+
+            /// @return Register assigned to a new floating result.
+            Vec Allocate()
+            {
+                std::rotate(fp.rbegin(), fp.rbegin() + 1, fp.rend());
+                --depthChange;
+                return fp.front();
+            }
+
+            /// Releases the current result without emitting any code.
+            void Release()
+            {
+                std::rotate(fp.begin(), fp.begin() + 1, fp.end());
+                ++depthChange;
+            }
+
+            /// Folds the block's change in depth into FNSTSW's visible bits.
+            void CommitStatus()
+            {
+                const unsigned delta = unsigned(depthChange) & 7;
+                if (delta)
+                {
+                    a.ubfx(w11, Status, 11, 3);
+                    a.add(w11, w11, delta);
+                    a.bfi(Status, w11, 11, 3);
+                }
+                depthChange = 0;
+            }
+
+            /// @param value FP64 arithmetic result to round to the selected precision.
+            void Precision(Vec value);
+            /// @param value Source of FRNDINT or an integer store.
+            /// @return The integer-valued double in D29.
+            Vec Round(Vec value);
+            /// @param operand Source memory or logical FP name.
+            /// @param integer Whether the memory operand is signed integer.
+            /// @return The source as a double.
+            Vec ReadFP(const ZydisDecodedOperand& operand, bool integer);
+
+            /// Loads a double from the block's literal pool.
+            /// @param reg Destination scalar register.
+            /// @param value Constant to load.
+            void Number(Vec reg, double value)
+            {
+                a.ldr(reg, AddConstant(std::as_bytes(std::span(&value, 1)), 8));
+            }
+
+            /// Emits a Horner chain using D31 for each coefficient.
+            /// @param result Destination scalar register.
+            /// @param input Reduced argument.
+            /// @param degree Highest power.
+            /// @param coefficient Maps a power to its coefficient at translation time.
+            void Polynomial(Vec result, Vec input, int degree, auto coefficient)
+            {
+                Number(result, coefficient(degree));
+                for (int i = degree - 1; i >= 0; --i)
+                {
+                    Number(d31, coefficient(i));
+                    a.fmadd(result, result, input, d31);
+                }
+            }
+
+            /// @param op Transcendental or scale operation.
+            /// @return Whether the operation was handled.
+            bool Function(ZydisMnemonic op);
+            /// @param op Environment save or restore.
+            /// @param memory Guest memory operand.
+            void Environment(ZydisMnemonic op, const ZydisDecodedOperand& memory);
+
+            /// Reconciles the floating register allocation with the inter-block ABI.
+            void NormalizeFP();
+            /// @return True if this was a supported floating instruction.
+            bool Floating();
+            /// @return True if this was a supported packed or scalar vector operation.
+            bool Vector();
+            /// @param op Packed integer instruction.
+            /// @param out Destination NEON register.
+            /// @param in Source register.
+            /// @param wide True for 128-bit XMM operands.
+            /// @return True when lowered.
+            bool Packed(ZydisMnemonic op, Vec out, Vec in, bool wide);
+            /// @return True when a T2 rewrite supplied the complete instruction.
+            bool RewriteStack();
+        };
+
+        void BlockBuilder::Translate()
+        {
+            const auto& ins = decoded[index];
+            const auto& inst = ins.Instruction;
+            const auto op = inst.mnemonic;
+            const auto* args = ins.Operands.data();
+            const auto& dst = args[0];
+            const auto& src = args[1];
+            if (op == ZYDIS_MNEMONIC_WBINVD)
+            {
+                return;
+            }
+            if (op == ZYDIS_MNEMONIC_RDTSC)
+            {
+                Flush();
+                a.mov(w16, unsigned(execute::ServiceRequest::ReadTimeStampCounter));
+                a.str(w16, Field(offsetof(ThreadContext, Service)));
+                StoreIP(a, ins.GetNextAddress());
+                Transfer(a, exitStub);
+                ended = true;
+                return;
+            }
+            if ((inst.attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) || inst.meta.branch_type == ZYDIS_BRANCH_TYPE_FAR)
+            {
+                Stop(guest::StopReason::UnsupportedInstruction, ins.Address);
+                return;
+            }
+            if (rewrite.Kind != StackForwarding::Rewrite::None && RewriteStack())
+            {
+                return;
+            }
+            switch (inst.meta.category)
+            {
+            case ZYDIS_CATEGORY_COND_BR:
+                Branch(op, args);
+                return;
+            case ZYDIS_CATEGORY_CALL:
+                Call(dst);
+                return;
+            case ZYDIS_CATEGORY_RET:
+                ReturnFromFunction(inst.operand_count_visible ? dst.imm.value.u : 0);
+                return;
+            case ZYDIS_CATEGORY_UNCOND_BR:
+                if (dst.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                {
+                    JumpTo(ins.GetNextAddress() + std::uint32_t(dst.imm.value.s));
+                }
+                else
+                {
+                    Flush();
+                    const auto start = Position();
+                    a.mov(Target, Read(dst, w8));
+                    LookUp(a);
+                    Span(start, CodePart::IndirectLookup);
+                    ended = true;
+                }
+                return;
+            case ZYDIS_CATEGORY_CMOV: {
+                const auto value = Read(src, w8);
+                a.cmp(Condition(inst.opcode), 0);
+                a.csel(w10, value, Register(dst.reg.value), CondCode::kNE);
+                Write(dst, w10);
+                return;
+            }
+            case ZYDIS_CATEGORY_SETCC:
+                Write(dst, Condition(inst.opcode));
+                return;
+            case ZYDIS_CATEGORY_STRINGOP:
+                String(ins);
+                return;
+            default:
+                break;
+            }
+            switch (op)
+            {
+            case ZYDIS_MNEMONIC_NOP:
+            case ZYDIS_MNEMONIC_PREFETCHNTA:
+            case ZYDIS_MNEMONIC_PREFETCHT0:
+            case ZYDIS_MNEMONIC_PREFETCHT1:
+            case ZYDIS_MNEMONIC_PREFETCHT2:
+            case ZYDIS_MNEMONIC_EMMS:
+            case ZYDIS_MNEMONIC_FWAIT:
+                return;
+            case ZYDIS_MNEMONIC_PAUSE:
+                a.yield();
+                return;
+            case ZYDIS_MNEMONIC_SFENCE:
+            case ZYDIS_MNEMONIC_LFENCE:
+            case ZYDIS_MNEMONIC_MFENCE:
+                a.dmb(11);
+                return;
+            case ZYDIS_MNEMONIC_MOV:
+            case ZYDIS_MNEMONIC_MOVNTI:
+            case ZYDIS_MNEMONIC_MOVZX:
+                Write(dst, Read(src, w8));
+                return;
+            case ZYDIS_MNEMONIC_MOVSX:
+                a.sbfx(w8, Read(src, w8), 0, src.size);
+                Write(dst, w8);
+                return;
+            case ZYDIS_MNEMONIC_LEA:
+                Memory(src, true);
+                Write(dst, w13);
+                return;
+            case ZYDIS_MNEMONIC_XLAT:
+                a.uxtb(w8, w0);
+                a.add(w8, w8, w3);
+                a.ldrb(w8, ptr(Base, x8));
+                a.bfi(w0, w8, 0, 8);
+                return;
+            case ZYDIS_MNEMONIC_CBW:
+                a.sxtb(w8, w0);
+                a.bfi(w0, w8, 0, 16);
+                return;
+            case ZYDIS_MNEMONIC_CWDE:
+                a.sxth(w0, w0);
+                return;
+            case ZYDIS_MNEMONIC_CWD:
+                a.sbfx(w8, w0, 15, 1);
+                a.bfi(w2, w8, 0, 16);
+                return;
+            case ZYDIS_MNEMONIC_CDQ:
+                a.asr(w2, w0, 31);
+                return;
+            case ZYDIS_MNEMONIC_BSWAP:
+                a.rev(Register(dst.reg.value), Register(dst.reg.value));
+                return;
+            case ZYDIS_MNEMONIC_BSF:
+            case ZYDIS_MNEMONIC_BSR: {
+                const auto value = Read(src, w8);
+                a.cmp(value, 0);
+                a.cset(w11, CondCode::kEQ);
+                a.bfi(Flags, w11, 6, 1);
+                if (op == ZYDIS_MNEMONIC_BSF)
+                {
+                    a.rbit(w10, value);
+                    a.clz(w10, w10);
+                }
+                else
+                {
+                    a.clz(w10, value);
+                    a.eor(w10, w10, 31);
+                }
+                a.csel(w10, Register(dst.reg.value), w10, CondCode::kEQ);
+                Write(dst, w10);
+                return;
+            }
+            case ZYDIS_MNEMONIC_CLC:
+                a.bfc(Flags, 0, 1);
+                return;
+            case ZYDIS_MNEMONIC_STC:
+                a.orr(Flags, Flags, 1);
+                return;
+            case ZYDIS_MNEMONIC_CMC:
+                a.eor(Flags, Flags, 1);
+                return;
+            case ZYDIS_MNEMONIC_CLD:
+                a.bfc(Flags, 10, 1);
+                return;
+            case ZYDIS_MNEMONIC_STD:
+                a.orr(Flags, Flags, 1024);
+                return;
+            case ZYDIS_MNEMONIC_LAHF:
+                a.bfi(w0, Flags, 8, 8);
+                return;
+            case ZYDIS_MNEMONIC_SAHF:
+                a.mov(w8, 0xd5);
+                a.and_(w8, w8, w0, lsr(8));
+                a.orr(w8, w8, 2);
+                a.bfi(Flags, w8, 0, 8);
+                return;
+            case ZYDIS_MNEMONIC_PUSHFD:
+                Push(Flags);
+                FlushStack();
+                return;
+            case ZYDIS_MNEMONIC_POPFD:
+                a.ldr(Flags, Stack(0));
+                a.orr(Flags, Flags, 2);
+                a.add(ESP, ESP, 4);
+                return;
+            case ZYDIS_MNEMONIC_PUSH:
+                if (inst.operand_width != 32)
+                {
+                    break;
+                }
+                Push(Read(dst, w8));
+                return;
+            case ZYDIS_MNEMONIC_POP:
+                if (inst.operand_width != 32)
+                {
+                    break;
+                }
+                a.ldr(w8, Stack(0));
+                Adjust(4);
+                if (dst.type != ZYDIS_OPERAND_TYPE_REGISTER || dst.reg.value == ZYDIS_REGISTER_ESP)
+                {
+                    FlushStack();
+                }
+                Write(dst, w8);
+                return;
+            case ZYDIS_MNEMONIC_PUSHAD:
+                for (unsigned i = 0; i < 8; ++i)
+                {
+                    a.str(w(i), Stack(-4 * int(i + 1)));
+                }
+                a.sub(ESP, ESP, 32);
+                return;
+            case ZYDIS_MNEMONIC_POPAD:
+                for (unsigned i = 0; i < 8; ++i)
+                {
+                    if (i != 4)
+                    {
+                        a.ldr(w(i), Stack(28 - 4 * int(i)));
+                    }
+                }
+                a.add(ESP, ESP, 32);
+                return;
+            case ZYDIS_MNEMONIC_LEAVE:
+                a.mov(ESP, w5);
+                a.ldr(w5, Stack(0));
+                a.add(ESP, ESP, 4);
+                return;
+            case ZYDIS_MNEMONIC_ADD:
+            case ZYDIS_MNEMONIC_ADC:
+            case ZYDIS_MNEMONIC_SUB:
+            case ZYDIS_MNEMONIC_SBB:
+            case ZYDIS_MNEMONIC_CMP:
+            case ZYDIS_MNEMONIC_INC:
+            case ZYDIS_MNEMONIC_DEC:
+            case ZYDIS_MNEMONIC_NEG:
+            case ZYDIS_MNEMONIC_AND:
+            case ZYDIS_MNEMONIC_OR:
+            case ZYDIS_MNEMONIC_XOR:
+            case ZYDIS_MNEMONIC_NOT:
+            case ZYDIS_MNEMONIC_TEST:
+            case ZYDIS_MNEMONIC_XCHG:
+            case ZYDIS_MNEMONIC_XADD:
+            case ZYDIS_MNEMONIC_CMPXCHG:
+            case ZYDIS_MNEMONIC_BT:
+            case ZYDIS_MNEMONIC_BTS:
+            case ZYDIS_MNEMONIC_BTR:
+            case ZYDIS_MNEMONIC_BTC:
+                Binary(op, args);
+                return;
+            case ZYDIS_MNEMONIC_SHL:
+            case ZYDIS_MNEMONIC_SHR:
+            case ZYDIS_MNEMONIC_SAR:
+            case ZYDIS_MNEMONIC_SHLD:
+            case ZYDIS_MNEMONIC_SHRD:
+            case ZYDIS_MNEMONIC_ROL:
+            case ZYDIS_MNEMONIC_ROR:
+            case ZYDIS_MNEMONIC_RCL:
+            case ZYDIS_MNEMONIC_RCR:
+                Shift(op, args);
+                return;
+            case ZYDIS_MNEMONIC_MUL:
+            case ZYDIS_MNEMONIC_IMUL:
+            case ZYDIS_MNEMONIC_DIV:
+            case ZYDIS_MNEMONIC_IDIV:
+                Product(op, args);
+                return;
+            default:
+                if (Floating() || Vector())
+                {
+                    return;
+                }
+            }
+            Stop(guest::StopReason::UnsupportedInstruction, ins.Address);
+        }
+
+        /// @param block Unmodified guest instruction boundaries.
+        /// @param debug Whether every boundary may read EFLAGS.
+        /// @return Output flags needed before the next unconditional overwrite.
+        std::array<unsigned, Translator::MaxBlockInstructions> LiveFlags(std::span<const DecodedInstruction> block, bool debug)
+        {
+            std::array<unsigned, Translator::MaxBlockInstructions> after{};
+            unsigned live = ArithmeticFlags;
+            for (auto i = block.size(); i-- > 0;)
+            {
+                const auto& ins = block[i];
+                const auto& instruction = ins.Instruction;
+                if (debug || ins.Ruled || EndsBlock(instruction))
+                {
+                    live = ArithmeticFlags;
+                }
+                after[i] = live;
+                if (const auto* f = instruction.cpu_flags)
+                {
+                    if (instruction.meta.category != ZYDIS_CATEGORY_SHIFT && instruction.meta.category != ZYDIS_CATEGORY_ROTATE && instruction.meta.category != ZYDIS_CATEGORY_STRINGOP)
+                    {
+                        live &= ~(f->modified | f->set_0 | f->set_1);
+                    }
+                    live |= f->tested;
+                }
+                if (ins.IsBarrier() || ins.Ruled)
+                {
+                    live = ArithmeticFlags;
+                }
+            }
+            return after;
+        }
+
+        /// Initializes the private code holder without publishing it.
+        /// @param runtime Destination runtime.
+        /// @param entry Guest start address.
+        /// @param options Translation mode.
+        /// @return The partially assembled block.
+        Assembled Start(JitRuntime& runtime, guest::Address entry, const Options& options)
+        {
+            Assembled result{};
+            result.From = options;
+            result.Code = std::make_unique<CodeHolder>();
+            result.Code->init(runtime.environment());
+            result.Translation.Entry = entry;
+            result.Translation.Bypass = options.Bypass;
+            result.Translation.Debug = options.Debug;
+            result.Translation.T1 = options.T1;
+            result.Translation.T2 = options.T2;
+            return result;
+        }
+    }
+
+    Result<std::optional<Assembled>> Translator::AssembleCall(guest::Address entry, const Options& options) const
+    {
+        auto result = Start(runtime, entry, options);
+        result.BoundCall = true;
+        EncodingErrors errors;
+        result.Code->set_error_handler(&errors);
+        Assembler a(result.Code.get());
+        EmitIndirectEntry(a, entry);
+        result.Translation.Instructions.emplace_back(0, entry);
+        result.Translation.Changes.emplace_back(TranslationStage::Binding, entry, entry);
+        StoreIP(a, entry);
+        const auto* binding = bindings.Find(entry);
+        Transfer(a, callStubs[execute::StubTable::GetCallIndex(binding ? binding->GetTraits() : guest::BindingTraits{})]);
+        result.Translation.InstructionBytes = a.offset() - IndirectEntrySize;
+        result.Code->reset_error_handler();
+        if (errors.Failed)
+        {
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode call at {:#x}: {}", entry, errors.Message));
+        }
+        return result;
+    }
+
+    Result<std::optional<Assembled>> Translator::Lower(guest::Address entry, const Options& options, const std::vector<DecodedInstruction>& decoded, BlockEnd end, std::span<const Ruling> rulings, magnum::T1Result t1, std::vector<DecodedInstruction> beforeT1) const
+    {
+        auto result = Start(runtime, entry, options);
+        auto& block = result.Translation;
+        EncodingErrors errors;
+        result.Code->set_error_handler(&errors);
+        Assembler a(result.Code.get());
+        EmitIndirectEntry(a, entry);
+        BlockBuilder builder(a, *this, result, decoded, exitStub, based, recordSpans.load(std::memory_order_relaxed));
+        const auto live = LiveFlags(decoded, options.Debug);
+        const auto marks = WritePlan::Plan(decoded);
+        std::vector<StackForwarding::Action> actions;
+        if (options.T2)
+        {
+            actions = StackForwarding::Plan(decoded);
+        }
+        auto ruling = rulings.begin();
+        for (unsigned i = 0; i < decoded.size() && !builder.HasEnded(); ++i)
+        {
+            const auto& ins = decoded[i];
+            errors.Current = ins.Address;
+            builder.Begin(i, marks[i], actions.empty() ? StackForwarding::Action{} : actions[i], live[i]);
+            if (ins.Hooked || options.Debug)
+            {
+                const auto start = builder.Position();
+                EmitHook(a, hookStub, ins, options.Debug);
+                if (ins.Hooked)
+                {
+                    block.Changes.emplace_back(TranslationStage::Hook, ins.Address, ins.Address).HostBytes = builder.Position() - start;
+                }
+            }
+            if (ins.Watched)
+            {
+                block.PatchPoints.emplace_back(builder.Position(), ins.Address);
+                block.Changes.emplace_back(TranslationStage::Watch, ins.Address, ins.Address).HostBytes = PatchPointSize;
+                a.nop();
+            }
+            if (ruling != rulings.end() && ruling->Index == i)
+            {
+                const auto& rule = *ruling++;
+                if (builder.ApplyRule(*rule.Rule, rule.Count, rule.Name))
+                {
+                    i += rule.Count - 1;
+                    continue;
+                }
+            }
+            builder.Translate();
+        }
+        if (!builder.HasEnded())
+        {
+            if (end.Undecodable)
+            {
+                block.Instructions.emplace_back(builder.Position(), end.Address);
+                if (watches.Contains(end.Address))
+                {
+                    block.PatchPoints.emplace_back(builder.Position(), end.Address);
+                    a.nop();
+                }
+                builder.Stop(guest::StopReason::UndecodableInstruction, end.Address);
+            }
+            else
+            {
+                builder.JumpTo(end.Address);
+            }
+        }
+        builder.Finish();
+        result.Code->reset_error_handler();
+        if (errors.Failed)
+        {
+            return Fail(ErrorCode::Unsupported, std::format("cannot encode {:#x}: {}", errors.At, errors.Message));
+        }
+        result.T1 = std::move(t1);
+        if (activeDump.load(std::memory_order_relaxed))
+        {
+            result.Decoded = decoded;
+            result.BeforeT1 = std::move(beforeT1);
+        }
+        return result;
+    }
+
+    void Translator::MeasureProbes(const Block& block, std::span<const DecodedInstruction> source, std::vector<guest::TranslationChange>& changes) const
+    {
+        CodeHolder code;
+        code.init(runtime.environment());
+        Assembler a(&code);
+        for (const auto& ins : source)
+        {
+            const auto at = ins.Address;
+            if (std::ranges::any_of(block.Changes, [at](const auto& mark)
+            {
+                return mark.First == at && mark.Stage == TranslationStage::Hook;
+            }))
+            {
+                continue;
+            }
+            const auto start = a.offset();
+            EmitHook(a, hookStub, ins, true);
+            changes.insert(std::ranges::find(changes, at, &guest::TranslationChange::First), { TranslationStage::Probe, at, at, {}, std::uint8_t(a.offset() - start) });
+        }
+    }
+
+    namespace
+    {
+        /// @param op Decoded register operand.
+        /// @return Its NEON register. XMM0-XMM7 use Q0-Q7, MM0-MM7 use D16-D23.
+        Vec VectorRegister(const ZydisDecodedOperand& op)
+        {
+            if (op.type != ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                return v28;
+            }
+            if (op.reg.value >= ZYDIS_REGISTER_MM0 && op.reg.value <= ZYDIS_REGISTER_MM7)
+            {
+                return q(16 + op.reg.value - ZYDIS_REGISTER_MM0);
+            }
+            if (op.reg.value >= ZYDIS_REGISTER_XMM0 && op.reg.value <= ZYDIS_REGISTER_XMM7)
+            {
+                return q(op.reg.value - ZYDIS_REGISTER_XMM0);
+            }
+            return v28;
+        }
+
+        /// Encodes FCMP's less, equal and unordered cases as CF, ZF and PF.
+        /// @param a Destination assembler.
+        /// @param status True for C0/C3/C2 instead of EFLAGS.
+        void CompareFlags(Assembler& a, bool status)
+        {
+            a.cset(w8, CondCode::kVS);
+            a.cset(w9, CondCode::kLO);
+            a.cset(w10, CondCode::kEQ);
+            a.orr(w9, w9, w8);
+            a.orr(w10, w10, w8);
+            if (status)
+            {
+                a.bfi(Status, w9, 8, 1);
+                a.bfi(Status, w8, 10, 1);
+                a.bfi(Status, w10, 14, 1);
+                a.bfc(Status, 9, 1);
+            }
+            else
+            {
+                a.bfi(Flags, w9, 0, 1);
+                a.bfi(Flags, w8, 2, 1);
+                a.bfi(Flags, w10, 6, 1);
+                a.bfc(Flags, 4, 1);
+                a.bfc(Flags, 7, 1);
+                a.bfc(Flags, 11, 1);
+            }
+        }
+
+        /// Materializes a floating constant without a host call.
+        /// @param a Destination assembler.
+        /// @param out FP64 register.
+        /// @param value Exact double.
+        void Constant(Assembler& a, Vec out, double value)
+        {
+            a.mov(x16, std::bit_cast<std::uint64_t>(value));
+            a.fmov(out, x16);
+        }
+
+        /// Converts an integral FP64 value, including i386's indefinite result.
+        /// @param a Destination assembler.
+        /// @param value Rounded double.
+        /// @param bits Signed destination width.
+        void ToInteger(Assembler& a, Vec value, unsigned bits)
+        {
+            a.fcvtzs(x8, value);
+            a.sbfx(x9, x8, 0, bits);
+            a.scvtf(d31, x9);
+            a.fcmp(value, d31);
+            a.mov(x10, std::uint64_t{ 1 } << (bits - 1));
+            a.csel(x8, x9, x10, CondCode::kEQ);
+        }
+    }
+
+    Gp BlockBuilder::TruncateFloat()
+    {
+        a.frintz(d29, fp.front());
+        ToInteger(a, d29, 64);
+        Release();
+        return x8;
+    }
+
+    bool BlockBuilder::RewriteStack()
+    {
+        using Rewrite = StackForwarding::Rewrite;
+        const auto& dst = decoded[index].Operands[0];
+        const auto& src = decoded[index].Operands[1];
+        const auto stash = s(24 + rewrite.Stash);
+        switch (rewrite.Kind)
+        {
+        case Rewrite::None:
+            return false;
+        case Rewrite::Reuse:
+            ++assembled.RebuiltLoads;
+            Annotate(TranslationStage::Reuse);
+            return true;
+        case Rewrite::Convert:
+            a.scvtf(stash, Register(src.reg.value));
+            Annotate(TranslationStage::Convert);
+            return true;
+        case Rewrite::Stash:
+        case Rewrite::StoreConverted:
+            if (rewrite.Kind == Rewrite::Stash)
+            {
+                if (src.type == ZYDIS_OPERAND_TYPE_REGISTER && src.reg.value >= ZYDIS_REGISTER_XMM0)
+                {
+                    a.fmov(stash, VectorRegister(src).s());
+                }
+                else
+                {
+                    a.fmov(stash, Read(src, w8));
+                }
+            }
+            a.str(stash, Memory(dst));
+            ++assembled.StashedStores;
+            Annotate(TranslationStage::Stash);
+            return true;
+        case Rewrite::Rebuild: {
+            const auto result = VectorRegister(dst);
+            bool addressed = false;
+            for (unsigned lane = 0; lane < 4; ++lane)
+            {
+                const int from = rewrite.Lanes[lane];
+                if (from == StackForwarding::FromMemory)
+                {
+                    if (!addressed)
+                    {
+                        Memory(src);
+                    }
+                    addressed = true;
+                    a.ldr(w8, ptr(x13, lane * 4));
+                    a.ins(result.s(lane), w8);
+                }
+                else
+                {
+                    a.ins(result.s(lane), q(24 + from).s(0));
+                }
+            }
+            ++assembled.RebuiltLoads;
+            Annotate(TranslationStage::Rebuild);
+            return true;
+        }
+        }
+        return false;
+    }
+
+    bool BlockBuilder::Vector()
+    {
+        const auto& ins = decoded[index];
+        const auto op = ins.Instruction.mnemonic;
+        const auto& dst = ins.Operands[0];
+        const auto& src = ins.Operands[1];
+        const auto imm8 = std::uint8_t(ins.Operands[2].imm.value.u);
+        const Vec out = VectorRegister(dst);
+        const Vec in = VectorRegister(src);
+        const bool load = src.type == ZYDIS_OPERAND_TYPE_MEMORY;
+        const bool store = dst.type == ZYDIS_OPERAND_TYPE_MEMORY;
+        switch (op)
+        {
+        case ZYDIS_MNEMONIC_LDMXCSR:
+            a.ldr(w8, Memory(dst));
+            a.str(w8, Field(offsetof(ThreadContext, MXCSR)));
+            LoadControl(a);
+            return true;
+        case ZYDIS_MNEMONIC_STMXCSR:
+            a.ldr(w8, Field(offsetof(ThreadContext, MXCSR)));
+            Write(dst, w8);
+            return true;
+        case ZYDIS_MNEMONIC_MOVD:
+            if (out.id() == 28)
+            {
+                a.fmov(w8, in.s());
+                Write(dst, w8);
+            }
+            else
+            {
+                a.fmov(out.s(), Read(src, w8));
+            }
+            return true;
+        case ZYDIS_MNEMONIC_MOVQ:
+        case ZYDIS_MNEMONIC_MOVNTQ:
+        case ZYDIS_MNEMONIC_MOVAPS:
+        case ZYDIS_MNEMONIC_MOVUPS:
+        case ZYDIS_MNEMONIC_MOVDQA:
+        case ZYDIS_MNEMONIC_MOVDQU:
+        case ZYDIS_MNEMONIC_MOVNTPS:
+        case ZYDIS_MNEMONIC_MOVSS:
+        case ZYDIS_MNEMONIC_MOVLPS:
+        case ZYDIS_MNEMONIC_MOVHPS:
+            if (store)
+            {
+                const auto address = Memory(dst);
+                if (op == ZYDIS_MNEMONIC_MOVHPS)
+                {
+                    a.umov(x8, in.d(1));
+                    a.str(x8, address);
+                }
+                else if (dst.size == 32)
+                {
+                    a.str(in.s(), address);
+                }
+                else if (dst.size == 64)
+                {
+                    a.str(in.d(), address);
+                }
+                else
+                {
+                    a.str(in.q(), address);
+                }
+                Mark(dst);
+            }
+            else if (load)
+            {
+                const auto address = Memory(src);
+                if (op == ZYDIS_MNEMONIC_MOVLPS || op == ZYDIS_MNEMONIC_MOVHPS)
+                {
+                    a.ldr(x8, address);
+                    a.ins(out.d(op == ZYDIS_MNEMONIC_MOVHPS), x8);
+                }
+                else if (src.size == 32)
+                {
+                    a.ldr(out.s(), address);
+                }
+                else if (src.size == 64)
+                {
+                    a.ldr(out.d(), address);
+                }
+                else
+                {
+                    a.ldr(out.q(), address);
+                }
+            }
+            else if (op == ZYDIS_MNEMONIC_MOVSS)
+            {
+                a.ins(out.s(0), in.s(0));
+            }
+            else if (op == ZYDIS_MNEMONIC_MOVQ)
+            {
+                a.fmov(out.d(), in.d());
+            }
+            else
+            {
+                a.mov(out.b16(), in.b16());
+            }
+            return true;
+        case ZYDIS_MNEMONIC_MOVHLPS:
+            a.ins(out.d(0), in.d(1));
+            return true;
+        case ZYDIS_MNEMONIC_MOVLHPS:
+            a.ins(out.d(1), in.d(0));
+            return true;
+        case ZYDIS_MNEMONIC_PINSRW:
+            a.ins(out.h(imm8 & (dst.size / 16 - 1)), Read(src, w8));
+            return true;
+        case ZYDIS_MNEMONIC_PEXTRW:
+            a.umov(w8, in.h(imm8 & (src.size / 16 - 1)));
+            Write(dst, w8);
+            return true;
+        case ZYDIS_MNEMONIC_CVTSI2SS:
+            a.scvtf(s29, Read(src, w8));
+            a.ins(out.s(0), v29.s(0));
+            return true;
+        case ZYDIS_MNEMONIC_MOVMSKPS:
+        case ZYDIS_MNEMONIC_PMOVMSKB: {
+            const unsigned lanes = op == ZYDIS_MNEMONIC_MOVMSKPS ? 4 : src.size / 8;
+            a.mov(w8, 0);
+            for (unsigned lane = 0; lane < lanes; ++lane)
+            {
+                const unsigned byte = op == ZYDIS_MNEMONIC_MOVMSKPS ? lane * 4 + 3 : lane;
+                a.umov(w9, in.b(byte));
+                a.lsr(w9, w9, 7);
+                a.bfi(w8, w9, lane, 1);
+            }
+            Write(dst, w8);
+            return true;
+        }
+        default:
+            break;
+        }
+        if (load)
+        {
+            const auto address = Memory(src);
+            if (src.size == 32)
+            {
+                a.ldr(s28, address);
+            }
+            else if (src.size == 64)
+            {
+                a.ldr(d28, address);
+            }
+            else if (src.size == 128)
+            {
+                a.ldr(q28, address);
+            }
+            else
+            {
+                return false;
+            }
+        }
+        const bool scalar = dst.size == 32;
+        const auto first = scalar ? out.s() : out.s4();
+        const auto second = scalar ? in.s() : in.s4();
+        const auto result = scalar ? s29 : out.s4();
+        const bool wide = dst.size == 128;
+        const auto bytes = wide ? out.b16() : out.b8();
+        const auto other = wide ? in.b16() : in.b8();
+        switch (op)
+        {
+        case ZYDIS_MNEMONIC_COMISS:
+        case ZYDIS_MNEMONIC_UCOMISS:
+            a.fcmp(out.s(), in.s());
+            CompareFlags(a, false);
+            return true;
+        case ZYDIS_MNEMONIC_CVTSS2SI:
+        case ZYDIS_MNEMONIC_CVTTSS2SI:
+            if (op == ZYDIS_MNEMONIC_CVTSS2SI)
+            {
+                a.frinti(s29, in.s());
+            }
+            else
+            {
+                a.frintz(s29, in.s());
+            }
+            a.fcvt(d29, s29);
+            ToInteger(a, d29, 32);
+            Write(dst, w8);
+            return true;
+        case ZYDIS_MNEMONIC_CVTPI2PS:
+            a.scvtf(v29.s2(), in.s2());
+            a.ins(out.d(0), v29.d(0));
+            return true;
+        case ZYDIS_MNEMONIC_CVTPS2PI:
+        case ZYDIS_MNEMONIC_CVTTPS2PI:
+            if (op == ZYDIS_MNEMONIC_CVTPS2PI)
+            {
+                a.frinti(v29.s2(), in.s2());
+            }
+            else
+            {
+                a.frintz(v29.s2(), in.s2());
+            }
+            a.fcvtl(v30.d2(), v29.s2());
+            ToInteger(a, d30, 32);
+            a.fmov(out.s(), w8);
+            a.dup(d29, v30.d(1));
+            ToInteger(a, d29, 32);
+            a.ins(out.s(1), w8);
+            return true;
+        case ZYDIS_MNEMONIC_ADDSS:
+        case ZYDIS_MNEMONIC_ADDPS:
+            a.fadd(result, first, second);
+            break;
+        case ZYDIS_MNEMONIC_SUBSS:
+        case ZYDIS_MNEMONIC_SUBPS:
+            a.fsub(result, first, second);
+            break;
+        case ZYDIS_MNEMONIC_MULSS:
+        case ZYDIS_MNEMONIC_MULPS:
+            a.fmul(result, first, second);
+            break;
+        case ZYDIS_MNEMONIC_DIVSS:
+        case ZYDIS_MNEMONIC_DIVPS:
+            a.fdiv(result, first, second);
+            break;
+        case ZYDIS_MNEMONIC_SQRTSS:
+        case ZYDIS_MNEMONIC_SQRTPS:
+            a.fsqrt(result, second);
+            break;
+        case ZYDIS_MNEMONIC_RSQRTSS:
+        case ZYDIS_MNEMONIC_RSQRTPS:
+        case ZYDIS_MNEMONIC_RCPSS:
+        case ZYDIS_MNEMONIC_RCPPS: {
+            const auto divisor = scalar ? s30 : v30.s4();
+            if (op == ZYDIS_MNEMONIC_RSQRTSS || op == ZYDIS_MNEMONIC_RSQRTPS)
+            {
+                a.fsqrt(divisor, second);
+            }
+            else
+            {
+                a.mov(v30.b16(), in.b16());
+            }
+            a.fmov(v31.s4(), 1.0f);
+            a.fdiv(result, scalar ? s31 : v31.s4(), divisor);
+            break;
+        }
+        case ZYDIS_MNEMONIC_MINSS:
+        case ZYDIS_MNEMONIC_MINPS:
+        case ZYDIS_MNEMONIC_MAXSS:
+        case ZYDIS_MNEMONIC_MAXPS:
+            // Ordered strict comparison selects the second operand on equality or NaN.
+            if (op == ZYDIS_MNEMONIC_MINSS || op == ZYDIS_MNEMONIC_MINPS)
+            {
+                a.fcmgt(v29.s4(), in.s4(), out.s4());
+            }
+            else
+            {
+                a.fcmgt(v29.s4(), out.s4(), in.s4());
+            }
+            a.bsl(v29.b16(), out.b16(), in.b16());
+            if (!scalar)
+            {
+                a.mov(out.b16(), v29.b16());
+            }
+            break;
+        case ZYDIS_MNEMONIC_CMPSS:
+        case ZYDIS_MNEMONIC_CMPPS:
+            switch (imm8 & 3)
+            {
+            case 0:
+                a.fcmeq(v29.s4(), out.s4(), in.s4());
+                break;
+            case 1:
+                a.fcmgt(v29.s4(), in.s4(), out.s4());
+                break;
+            case 2:
+                a.fcmge(v29.s4(), in.s4(), out.s4());
+                break;
+            case 3:
+                a.fcmeq(v29.s4(), out.s4(), out.s4());
+                a.fcmeq(v30.s4(), in.s4(), in.s4());
+                a.and_(v29.b16(), v29.b16(), v30.b16());
+                break;
+            }
+            if (((imm8 & 4) != 0) != ((imm8 & 3) == 3))
+            {
+                a.not_(v29.b16(), v29.b16());
+            }
+            if (!scalar)
+            {
+                a.mov(out.b16(), v29.b16());
+            }
+            break;
+        case ZYDIS_MNEMONIC_ANDNPS:
+        case ZYDIS_MNEMONIC_PANDN:
+            a.bic(bytes, other, bytes);
+            return true;
+        case ZYDIS_MNEMONIC_ANDPS:
+        case ZYDIS_MNEMONIC_PAND:
+            a.and_(bytes, bytes, other);
+            return true;
+        case ZYDIS_MNEMONIC_ORPS:
+        case ZYDIS_MNEMONIC_POR:
+            a.orr(bytes, bytes, other);
+            return true;
+        case ZYDIS_MNEMONIC_XORPS:
+        case ZYDIS_MNEMONIC_PXOR:
+            a.eor(bytes, bytes, other);
+            return true;
+        case ZYDIS_MNEMONIC_UNPCKLPS:
+            a.zip1(out.s4(), out.s4(), in.s4());
+            return true;
+        case ZYDIS_MNEMONIC_UNPCKHPS:
+            a.zip2(out.s4(), out.s4(), in.s4());
+            return true;
+        case ZYDIS_MNEMONIC_SHUFPS:
+        case ZYDIS_MNEMONIC_PSHUFD:
+        case ZYDIS_MNEMONIC_PSHUFW:
+            if (op == ZYDIS_MNEMONIC_PSHUFW)
+            {
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    a.ins(v29.h(i), in.h((imm8 >> (i * 2)) & 3));
+                }
+                a.fmov(out.d(), d29);
+            }
+            else if (op == ZYDIS_MNEMONIC_PSHUFD && imm8 % 0x55 == 0)
+            {
+                a.dup(out.s4(), in.s(imm8 & 3));
+            }
+            else
+            {
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    const auto from = op == ZYDIS_MNEMONIC_SHUFPS && i < 2 ? out : in;
+                    a.ins(v29.s(i), from.s((imm8 >> (i * 2)) & 3));
+                }
+                a.mov(out.b16(), v29.b16());
+            }
+            return true;
+        default:
+            return Packed(op, out, in, wide);
+        }
+        if (scalar)
+        {
+            a.ins(out.s(0), v29.s(0));
+        }
+        return true;
+    }
+
+    bool BlockBuilder::Packed(ZydisMnemonic op, Vec out, Vec in, bool wide)
+    {
+        const auto b = wide ? out.b16() : out.b8();
+        const auto h = wide ? out.h8() : out.h4();
+        const auto words = wide ? out.s4() : out.s2();
+        const auto longs = wide ? out.d2() : out.d();
+        const auto rb = wide ? in.b16() : in.b8();
+        const auto rh = wide ? in.h8() : in.h4();
+        const auto rw = wide ? in.s4() : in.s2();
+        const auto rl = wide ? in.d2() : in.d();
+        switch (op)
+        {
+        case ZYDIS_MNEMONIC_PADDB:
+            a.add(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PADDW:
+            a.add(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PADDD:
+            a.add(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PADDQ:
+            a.add(longs, longs, rl);
+            break;
+        case ZYDIS_MNEMONIC_PSUBB:
+            a.sub(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PSUBW:
+            a.sub(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PSUBD:
+            a.sub(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PSUBQ:
+            a.sub(longs, longs, rl);
+            break;
+        case ZYDIS_MNEMONIC_PADDSB:
+            a.sqadd(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PADDSW:
+            a.sqadd(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PADDUSB:
+            a.uqadd(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PADDUSW:
+            a.uqadd(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PSUBSB:
+            a.sqsub(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PSUBSW:
+            a.sqsub(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PSUBUSB:
+            a.uqsub(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PSUBUSW:
+            a.uqsub(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PCMPEQB:
+            a.cmeq(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PCMPEQW:
+            a.cmeq(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PCMPEQD:
+            a.cmeq(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PCMPGTB:
+            a.cmgt(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PCMPGTW:
+            a.cmgt(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PCMPGTD:
+            a.cmgt(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PMAXSW:
+            a.smax(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PMINSW:
+            a.smin(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PMAXUB:
+            a.umax(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PMINUB:
+            a.umin(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PAVGB:
+            a.urhadd(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PAVGW:
+            a.urhadd(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKLBW:
+            a.zip1(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKHBW:
+            a.zip2(b, b, rb);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKLWD:
+            a.zip1(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKHWD:
+            a.zip2(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKLDQ:
+            a.zip1(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PUNPCKHDQ:
+            a.zip2(words, words, rw);
+            break;
+        case ZYDIS_MNEMONIC_PMULLW:
+            a.mul(h, h, rh);
+            break;
+        case ZYDIS_MNEMONIC_PMULHW:
+        case ZYDIS_MNEMONIC_PMULHUW:
+        case ZYDIS_MNEMONIC_PMADDWD:
+            if (op == ZYDIS_MNEMONIC_PMULHUW)
+            {
+                a.umull(v29.s4(), out.h4(), in.h4());
+            }
+            else
+            {
+                a.smull(v29.s4(), out.h4(), in.h4());
+            }
+            if (wide)
+            {
+                if (op == ZYDIS_MNEMONIC_PMULHUW)
+                {
+                    a.umull2(v30.s4(), h, rh);
+                }
+                else
+                {
+                    a.smull2(v30.s4(), h, rh);
+                }
+            }
+            if (op == ZYDIS_MNEMONIC_PMADDWD)
+            {
+                a.addp(out.s4(), v29.s4(), wide ? v30.s4() : v29.s4());
+            }
+            else
+            {
+                a.shrn(out.h4(), v29.s4(), 16);
+                if (wide)
+                {
+                    a.shrn2(out.h8(), v30.s4(), 16);
+                }
+            }
+            break;
+        case ZYDIS_MNEMONIC_PSADBW:
+            a.uabd(b, b, rb);
+            a.uaddlp(h, b);
+            a.uaddlp(words, h);
+            a.uaddlp(wide ? out.d2() : out.d(), words);
+            break;
+        case ZYDIS_MNEMONIC_PACKSSDW:
+        case ZYDIS_MNEMONIC_PACKSSWB:
+        case ZYDIS_MNEMONIC_PACKUSWB:
+            if (!wide)
+            {
+                a.ins(out.d(1), in.d(0));
+                if (op == ZYDIS_MNEMONIC_PACKSSDW)
+                {
+                    a.sqxtn(out.h4(), out.s4());
+                }
+                else if (op == ZYDIS_MNEMONIC_PACKSSWB)
+                {
+                    a.sqxtn(out.b8(), out.h8());
+                }
+                else
+                {
+                    a.sqxtun(out.b8(), out.h8());
+                }
+            }
+            else
+            {
+                if (op == ZYDIS_MNEMONIC_PACKSSDW)
+                {
+                    a.sqxtn(v29.h4(), words);
+                    a.sqxtn2(v29.h8(), rw);
+                }
+                else if (op == ZYDIS_MNEMONIC_PACKSSWB)
+                {
+                    a.sqxtn(v29.b8(), h);
+                    a.sqxtn2(v29.b16(), rh);
+                }
+                else
+                {
+                    a.sqxtun(v29.b8(), h);
+                    a.sqxtun2(v29.b16(), rh);
+                }
+                a.mov(b, v29.b16());
+            }
+            break;
+        case ZYDIS_MNEMONIC_PSLLW:
+        case ZYDIS_MNEMONIC_PSLLD:
+        case ZYDIS_MNEMONIC_PSLLQ:
+        case ZYDIS_MNEMONIC_PSRLW:
+        case ZYDIS_MNEMONIC_PSRLD:
+        case ZYDIS_MNEMONIC_PSRLQ:
+        case ZYDIS_MNEMONIC_PSRAW:
+        case ZYDIS_MNEMONIC_PSRAD: {
+            const auto& src = decoded[index].Operands[1];
+            const bool left = op == ZYDIS_MNEMONIC_PSLLW || op == ZYDIS_MNEMONIC_PSLLD || op == ZYDIS_MNEMONIC_PSLLQ;
+            if (src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            {
+                a.mov(w8, std::min<std::uint64_t>(64, src.imm.value.u));
+            }
+            else
+            {
+                a.fmov(x8, in.d());
+                a.mov(w9, 64);
+                a.cmp(x8, x9);
+                a.csel(w8, w8, w9, CondCode::kLO);
+            }
+            if (!left)
+            {
+                a.neg(w8, w8);
+            }
+            a.dup(v29.b16(), w8);
+            if (op == ZYDIS_MNEMONIC_PSRAW)
+            {
+                a.sshl(h, h, wide ? v29.h8() : v29.h4());
+            }
+            else if (op == ZYDIS_MNEMONIC_PSRAD)
+            {
+                a.sshl(words, words, wide ? v29.s4() : v29.s2());
+            }
+            else if (op == ZYDIS_MNEMONIC_PSLLW || op == ZYDIS_MNEMONIC_PSRLW)
+            {
+                a.ushl(h, h, wide ? v29.h8() : v29.h4());
+            }
+            else if (op == ZYDIS_MNEMONIC_PSLLD || op == ZYDIS_MNEMONIC_PSRLD)
+            {
+                a.ushl(words, words, wide ? v29.s4() : v29.s2());
+            }
+            else
+            {
+                a.ushl(longs, longs, wide ? v29.d2() : d29);
+            }
+            break;
+        }
+        default:
+            return false;
+        }
+        return true;
+    }
+
+    void BlockBuilder::NormalizeFP()
+    {
+        CommitStatus();
+        // Resolve parallel register copies cycle by cycle. A balanced group
+        // (including the usual FLD, arithmetic, FSTP) generates no copies.
+        for (unsigned i = 0; i < fp.size(); ++i)
+        {
+            if (fp[i].id() == i + 8)
+            {
+                continue;
+            }
+            a.fmov(d31, d(i + 8));
+            unsigned next = i;
+            while (fp[next].id() != i + 8)
+            {
+                const unsigned source = fp[next].id() - 8;
+                a.fmov(d(next + 8), fp[next]);
+                fp[next] = d(next + 8);
+                next = source;
+            }
+            a.fmov(d(next + 8), d31);
+            fp[next] = d(next + 8);
+        }
+    }
+
+    void BlockBuilder::Precision(Vec value)
+    {
+        // Direct3D's 0x007F mode: the priority walk in BLACK compares a live
+        // result with its stored float. See FloatingPointTest::X87Precision.
+        // Round the significand to nearest-even without narrowing the exponent.
+        const Label done = a.new_label();
+        a.tst(Control, 0x300);
+        a.b_ne(done);
+        a.fmov(x8, value);
+        a.ubfx(x9, x8, 52, 11);
+        a.cmp(w9, 2047);
+        a.b_eq(done);
+        a.ubfx(x9, x8, 29, 1);
+        a.mov(x10, (1u << 28) - 1);
+        a.add(x8, x8, x9);
+        a.add(x8, x8, x10);
+        a.bfc(x8, 0, 29);
+        a.fmov(value, x8);
+        a.bind(done);
+    }
+
+    Vec BlockBuilder::Round(Vec value)
+    {
+        const Label done = a.new_label();
+        const Label directed = a.new_label();
+        a.ubfx(w8, Control, 10, 2);
+        a.cbnz(w8, directed);
+        a.frintn(d29, value);
+        a.b(done);
+        a.bind(directed);
+        a.frintz(d29, value);
+        a.frintm(d30, value);
+        a.cmp(w8, 1);
+        a.fcsel(d29, d30, d29, CondCode::kEQ);
+        a.frintp(d30, value);
+        a.cmp(w8, 2);
+        a.fcsel(d29, d30, d29, CondCode::kEQ);
+        a.bind(done);
+        return d29;
+    }
+
+    namespace
+    {
+        /// Decodes a ten-byte memory operand into a normal FP64 register.
+        /// No extended-precision arithmetic is needed in translated code.
+        /// @param a Destination assembler.
+        /// @param out FP64 value.
+        /// @param offset Byte offset from X13.
+        void LoadReal(Assembler& a, Vec out, int offset)
+        {
+            a.ldr(x8, ptr(x13, offset));
+            a.ldrh(w9, ptr(x13, offset + 8));
+            a.lsr(x8, x8, 11);
+            a.bfc(x8, 52, 1);
+            a.and_(w10, w9, 0x7fff);
+            a.mov(w11, 16383 - 1023);
+            a.sub(w11, w10, w11);
+            a.cmp(w10, 0);
+            a.csel(w11, wzr, w11, CondCode::kEQ);
+            a.bfi(x8, x11, 52, 11);
+            a.lsr(w9, w9, 15);
+            a.bfi(x8, x9, 63, 1);
+            a.fmov(out, x8);
+        }
+
+        /// Writes a double at the i386 memory boundary.
+        /// @param a Destination assembler.
+        /// @param value FP64 value.
+        /// @param offset Byte offset from X13.
+        void StoreReal(Assembler& a, Vec value, int offset)
+        {
+            a.fmov(x8, value);
+            a.ubfx(x9, x8, 52, 11);
+            a.lsl(x10, x8, 11);
+            a.mov(w11, 16383 - 1023);
+            a.add(w11, w9, w11);
+            a.cmp(w9, 0);
+            a.csel(w11, wzr, w11, CondCode::kEQ);
+            a.cset(w12, CondCode::kNE);
+            a.bfi(x10, x12, 63, 1);
+            a.lsr(x8, x8, 63);
+            a.bfi(w11, w8, 15, 1);
+            a.str(x10, ptr(x13, offset));
+            a.strh(w11, ptr(x13, offset + 8));
+        }
+    }
+
+    Vec BlockBuilder::ReadFP(const ZydisDecodedOperand& operand, bool integer)
+    {
+        if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER)
+        {
+            return fp[operand.reg.value - ZYDIS_REGISTER_ST0];
+        }
+        const Mem address = Memory(operand);
+        if (integer)
+        {
+            if (operand.size == 16)
+            {
+                a.ldrsh(w8, address);
+            }
+            else
+            {
+                a.ldr(operand.size == 64 ? x8 : w8, address);
+            }
+            a.scvtf(d28, operand.size == 64 ? x8 : w8);
+        }
+        else if (operand.size == 32)
+        {
+            a.ldr(s28, address);
+            a.fcvt(d28, s28);
+        }
+        else if (operand.size == 80)
+        {
+            LoadReal(a, d28, 0);
+        }
+        else
+        {
+            a.ldr(d28, address);
+        }
+        return d28;
+    }
+
+    void BlockBuilder::Environment(ZydisMnemonic op, const ZydisDecodedOperand& memory)
+    {
+        CommitStatus();
+        Memory(memory);
+        if (op == ZYDIS_MNEMONIC_FRSTOR || op == ZYDIS_MNEMONIC_FLDENV)
+        {
+            a.ldrh(Control, ptr(x13));
+            a.ldrh(Status, ptr(x13, 4));
+            if (op == ZYDIS_MNEMONIC_FRSTOR)
+            {
+                for (unsigned i = 0; i < 8; ++i)
+                {
+                    LoadReal(a, fp[i], 28 + i * 10);
+                }
+            }
+            return;
+        }
+        a.str(Control, ptr(x13));
+        a.str(Status, ptr(x13, 4));
+        a.stp(xzr, xzr, ptr(x13, 8));
+        a.str(wzr, ptr(x13, 24));
+        if (op == ZYDIS_MNEMONIC_FNSAVE)
+        {
+            for (unsigned i = 0; i < 8; ++i)
+            {
+                StoreReal(a, fp[i], 28 + i * 10);
+            }
+            a.mov(Control, 0x37f);
+            a.mov(Status, 0);
+        }
+        Mark(memory);
+    }
+
+    bool BlockBuilder::Floating()
+    {
+        const auto& ins = decoded[index];
+        const auto op = ins.Instruction.mnemonic;
+        const auto& first = ins.Operands[0];
+        const auto& second = ins.Operands[1];
+        const auto top = fp[0];
+        const bool pair = ins.Instruction.operand_count_visible == 2;
+        const auto& input = pair ? second : first;
+        switch (op)
+        {
+        case ZYDIS_MNEMONIC_FLD:
+        case ZYDIS_MNEMONIC_FILD: {
+            const auto value = ReadFP(first, op == ZYDIS_MNEMONIC_FILD);
+            a.fmov(Allocate(), value);
+            return true;
+        }
+        case ZYDIS_MNEMONIC_FLD1:
+            a.fmov(Allocate(), 1.0);
+            return true;
+        case ZYDIS_MNEMONIC_FLDZ:
+            a.fmov(Allocate(), xzr);
+            return true;
+        case ZYDIS_MNEMONIC_FLDPI:
+            Constant(a, Allocate(), std::numbers::pi);
+            return true;
+        case ZYDIS_MNEMONIC_FLDL2E:
+            Constant(a, Allocate(), std::numbers::log2e);
+            return true;
+        case ZYDIS_MNEMONIC_FLDLN2:
+            Constant(a, Allocate(), std::numbers::ln2);
+            return true;
+        case ZYDIS_MNEMONIC_FLDL2T:
+            Constant(a, Allocate(), std::numbers::ln10 * std::numbers::log2e);
+            return true;
+        case ZYDIS_MNEMONIC_FLDLG2:
+            Constant(a, Allocate(), std::numbers::ln2 * std::numbers::log10e);
+            return true;
+        case ZYDIS_MNEMONIC_FLDENV:
+        case ZYDIS_MNEMONIC_FNSTENV:
+        case ZYDIS_MNEMONIC_FNSAVE:
+        case ZYDIS_MNEMONIC_FRSTOR:
+            Environment(op, first);
+            return true;
+        case ZYDIS_MNEMONIC_FNSTSW:
+            CommitStatus();
+            Write(first, Status);
+            return true;
+        case ZYDIS_MNEMONIC_FNSTCW:
+            Write(first, Control);
+            return true;
+        case ZYDIS_MNEMONIC_FLDCW:
+            a.ldrh(Control, Memory(first));
+            a.and_(Control, Control, 0x1fff);
+            a.bfc(Control, 7, 1);
+            a.orr(Control, Control, 64);
+            return true;
+        case ZYDIS_MNEMONIC_FNINIT:
+            a.mov(Control, 0x37f);
+            a.mov(Status, 0);
+            depthChange = 0;
+            return true;
+        case ZYDIS_MNEMONIC_FFREEP:
+        case ZYDIS_MNEMONIC_FINCSTP:
+            Release();
+            return true;
+        case ZYDIS_MNEMONIC_FDECSTP:
+            Allocate();
+            return true;
+        // FFREE changes only the tag word. BLACK uses it to discard the
+        // unused result at 0x0015ABC7 (USA), with no physical tags to clear here.
+        case ZYDIS_MNEMONIC_FFREE:
+        case ZYDIS_MNEMONIC_FNCLEX:
+        case ZYDIS_MNEMONIC_FNOP:
+            return true;
+        case ZYDIS_MNEMONIC_FXCH:
+            std::swap(fp[0], fp[first.reg.value - ZYDIS_REGISTER_ST0]);
+            return true;
+        case ZYDIS_MNEMONIC_FABS:
+            a.fabs(top, top);
+            return true;
+        case ZYDIS_MNEMONIC_FCHS:
+            a.fneg(top, top);
+            return true;
+        case ZYDIS_MNEMONIC_FSQRT:
+            a.fsqrt(top, top);
+            Precision(top);
+            return true;
+        case ZYDIS_MNEMONIC_FRNDINT:
+            a.fmov(top, Round(top));
+            return true;
+        case ZYDIS_MNEMONIC_FST:
+        case ZYDIS_MNEMONIC_FSTP:
+        case ZYDIS_MNEMONIC_FSTPNCE:
+            if (first.type == ZYDIS_OPERAND_TYPE_REGISTER)
+            {
+                const auto dest = fp[first.reg.value - ZYDIS_REGISTER_ST0];
+                if (top.id() != dest.id())
+                {
+                    a.fmov(dest, top);
+                }
+            }
+            else
+            {
+                const auto address = Memory(first);
+                if (first.size == 32)
+                {
+                    a.fcvt(s28, top);
+                    a.str(s28, address);
+                }
+                else if (first.size == 80)
+                {
+                    StoreReal(a, top, 0);
+                }
+                else
+                {
+                    a.str(top, address);
+                }
+                Mark(first);
+            }
+            if (op != ZYDIS_MNEMONIC_FST)
+            {
+                Release();
+            }
+            return true;
+        case ZYDIS_MNEMONIC_FIST:
+        case ZYDIS_MNEMONIC_FISTP:
+        case ZYDIS_MNEMONIC_FISTTP:
+            if (op == ZYDIS_MNEMONIC_FISTTP)
+            {
+                a.frintz(d29, top);
+            }
+            else
+            {
+                Round(top);
+            }
+            ToInteger(a, d29, first.size);
+            Write(first, first.size == 64 ? x8 : w8);
+            if (op != ZYDIS_MNEMONIC_FIST)
+            {
+                Release();
+            }
+            return true;
+        case ZYDIS_MNEMONIC_FXAM:
+            a.fmov(x8, top);
+            a.lsr(x9, x8, 63);
+            a.bfi(Status, w9, 9, 1);
+            a.ubfx(x9, x8, 52, 11);
+            a.cmp(w9, 2047);
+            a.cset(w10, CondCode::kEQ);
+            a.bfi(Status, w10, 8, 1);
+            a.lsl(x8, x8, 1);
+            a.cmp(x8, 0);
+            a.cset(w11, CondCode::kEQ);
+            a.bfi(Status, w11, 14, 1);
+            a.orr(w10, w10, w11);
+            a.eor(w10, w10, 1);
+            a.bfi(Status, w10, 10, 1);
+            return true;
+        case ZYDIS_MNEMONIC_FCOM:
+        case ZYDIS_MNEMONIC_FCOMP:
+        case ZYDIS_MNEMONIC_FCOMPP:
+        case ZYDIS_MNEMONIC_FUCOM:
+        case ZYDIS_MNEMONIC_FUCOMP:
+        case ZYDIS_MNEMONIC_FUCOMPP:
+        case ZYDIS_MNEMONIC_FCOMI:
+        case ZYDIS_MNEMONIC_FCOMIP:
+        case ZYDIS_MNEMONIC_FUCOMI:
+        case ZYDIS_MNEMONIC_FUCOMIP:
+        case ZYDIS_MNEMONIC_FICOM:
+        case ZYDIS_MNEMONIC_FICOMP:
+        case ZYDIS_MNEMONIC_FTST: {
+            const bool twice = op == ZYDIS_MNEMONIC_FCOMPP || op == ZYDIS_MNEMONIC_FUCOMPP;
+            const bool integerFlags = op == ZYDIS_MNEMONIC_FCOMI || op == ZYDIS_MNEMONIC_FCOMIP || op == ZYDIS_MNEMONIC_FUCOMI || op == ZYDIS_MNEMONIC_FUCOMIP;
+            if (op == ZYDIS_MNEMONIC_FTST)
+            {
+                a.fcmp(top, 0.0);
+            }
+            else if (twice)
+            {
+                a.fcmp(top, fp[1]);
+            }
+            else
+            {
+                a.fcmp(top, ReadFP(input, op == ZYDIS_MNEMONIC_FICOM || op == ZYDIS_MNEMONIC_FICOMP));
+            }
+            CompareFlags(a, !integerFlags);
+            if (twice)
+            {
+                Release();
+                Release();
+            }
+            else if (op == ZYDIS_MNEMONIC_FCOMP || op == ZYDIS_MNEMONIC_FUCOMP || op == ZYDIS_MNEMONIC_FCOMIP || op == ZYDIS_MNEMONIC_FUCOMIP || op == ZYDIS_MNEMONIC_FICOMP)
+            {
+                Release();
+            }
+            return true;
+        }
+        case ZYDIS_MNEMONIC_FCMOVB:
+        case ZYDIS_MNEMONIC_FCMOVNB:
+        case ZYDIS_MNEMONIC_FCMOVBE:
+        case ZYDIS_MNEMONIC_FCMOVNBE:
+        case ZYDIS_MNEMONIC_FCMOVE:
+        case ZYDIS_MNEMONIC_FCMOVNE:
+        case ZYDIS_MNEMONIC_FCMOVU:
+        case ZYDIS_MNEMONIC_FCMOVNU: {
+            constexpr unsigned Conditions[] = { 2, 4, 6, 10 };
+            const unsigned code = Conditions[ins.Instruction.raw.modrm.reg & 3] + (ins.Instruction.opcode & 1);
+            a.cmp(Condition(code), 0);
+            a.fcsel(top, ReadFP(second, false), top, CondCode::kNE);
+            return true;
+        }
+        case ZYDIS_MNEMONIC_FADD:
+        case ZYDIS_MNEMONIC_FADDP:
+        case ZYDIS_MNEMONIC_FIADD:
+        case ZYDIS_MNEMONIC_FMUL:
+        case ZYDIS_MNEMONIC_FMULP:
+        case ZYDIS_MNEMONIC_FIMUL:
+        case ZYDIS_MNEMONIC_FSUB:
+        case ZYDIS_MNEMONIC_FSUBP:
+        case ZYDIS_MNEMONIC_FISUB:
+        case ZYDIS_MNEMONIC_FSUBR:
+        case ZYDIS_MNEMONIC_FSUBRP:
+        case ZYDIS_MNEMONIC_FISUBR:
+        case ZYDIS_MNEMONIC_FDIV:
+        case ZYDIS_MNEMONIC_FDIVP:
+        case ZYDIS_MNEMONIC_FIDIV:
+        case ZYDIS_MNEMONIC_FDIVR:
+        case ZYDIS_MNEMONIC_FDIVRP:
+        case ZYDIS_MNEMONIC_FIDIVR: {
+            const auto dest = pair ? fp[first.reg.value - ZYDIS_REGISTER_ST0] : top;
+            const bool integer = op == ZYDIS_MNEMONIC_FIADD || op == ZYDIS_MNEMONIC_FIMUL || op == ZYDIS_MNEMONIC_FISUB || op == ZYDIS_MNEMONIC_FISUBR || op == ZYDIS_MNEMONIC_FIDIV || op == ZYDIS_MNEMONIC_FIDIVR;
+            const auto rhs = ReadFP(input, integer);
+            if (op == ZYDIS_MNEMONIC_FADD || op == ZYDIS_MNEMONIC_FADDP || op == ZYDIS_MNEMONIC_FIADD)
+            {
+                a.fadd(dest, dest, rhs);
+            }
+            else if (op == ZYDIS_MNEMONIC_FMUL || op == ZYDIS_MNEMONIC_FMULP || op == ZYDIS_MNEMONIC_FIMUL)
+            {
+                a.fmul(dest, dest, rhs);
+            }
+            else if (op == ZYDIS_MNEMONIC_FSUB || op == ZYDIS_MNEMONIC_FSUBP || op == ZYDIS_MNEMONIC_FISUB)
+            {
+                a.fsub(dest, dest, rhs);
+            }
+            else if (op == ZYDIS_MNEMONIC_FSUBR || op == ZYDIS_MNEMONIC_FSUBRP || op == ZYDIS_MNEMONIC_FISUBR)
+            {
+                a.fsub(dest, rhs, dest);
+            }
+            else if (op == ZYDIS_MNEMONIC_FDIV || op == ZYDIS_MNEMONIC_FDIVP || op == ZYDIS_MNEMONIC_FIDIV)
+            {
+                a.fdiv(dest, dest, rhs);
+            }
+            else
+            {
+                a.fdiv(dest, rhs, dest);
+            }
+            Precision(dest);
+            if (op == ZYDIS_MNEMONIC_FADDP || op == ZYDIS_MNEMONIC_FMULP || op == ZYDIS_MNEMONIC_FSUBP || op == ZYDIS_MNEMONIC_FSUBRP || op == ZYDIS_MNEMONIC_FDIVP || op == ZYDIS_MNEMONIC_FDIVRP)
+            {
+                Release();
+            }
+            return true;
+        }
+        default:
+            return Function(op);
+        }
+    }
+
+    void BlockBuilder::SineCosine(Vec x, Vec sine, Vec cosine)
+    {
+        constexpr double HalfPi = std::numbers::pi / 2;
+        // Reduce to [-pi/4, pi/4] once, then evaluate the odd and even
+        // series. The second term corrects the rounded double pi/2.
+        Number(d29, 1 / HalfPi);
+        a.fmul(d29, x, d29);
+        a.frintn(d29, d29);
+        a.fcvtzs(x8, d29);
+        Number(d28, HalfPi);
+        a.fmsub(x, d29, d28, x);
+        Number(d28, 6.123233995736766e-17);
+        a.fmsub(x, d29, d28, x);
+        a.fmul(d28, x, x);
+        const auto reciprocal = [](int n)
+        {
+            double term = (n & 2) ? -1 : 1;
+            for (int j = 2; j <= n; ++j)
+            {
+                term /= j;
+            }
+            return term;
+        };
+        Polynomial(d29, d28, 7, [&](int i)
+        {
+            return reciprocal(2 * i + 1);
+        });
+        a.fmul(d29, d29, x);
+        Polynomial(d30, d28, 7, [&](int i)
+        {
+            return reciprocal(2 * i);
+        });
+        a.tst(w8, 1);
+        a.fcsel(d28, d29, d30, CondCode::kEQ);
+        a.fcsel(d30, d30, d29, CondCode::kEQ);
+        a.fneg(d29, d28);
+        a.tst(w8, 2);
+        a.fcsel(d28, d28, d29, CondCode::kEQ);
+        a.add(w8, w8, 1);
+        a.tst(w8, 2);
+        a.fneg(d29, d30);
+        a.fcsel(d30, d30, d29, CondCode::kEQ);
+        a.bfc(Status, 10, 1);
+        if (sine.id() != d28.id())
+        {
+            a.fmov(sine, d28);
+        }
+        if (cosine.id() != d30.id())
+        {
+            a.fmov(cosine, d30);
+        }
+    }
+
+    bool BlockBuilder::Function(ZydisMnemonic op)
+    {
+        const auto x = fp[0];
+        const auto y = fp[1];
+        constexpr double HalfPi = std::numbers::pi / 2;
+        constexpr double QuarterPi = HalfPi / 2;
+        switch (op)
+        {
+        case ZYDIS_MNEMONIC_FSIN:
+        case ZYDIS_MNEMONIC_FCOS:
+        case ZYDIS_MNEMONIC_FSINCOS:
+        case ZYDIS_MNEMONIC_FPTAN: {
+            SineCosine(x, d28, d30);
+            if (op == ZYDIS_MNEMONIC_FPTAN)
+            {
+                a.fdiv(x, d28, d30);
+                a.fmov(Allocate(), 1.0);
+            }
+            else
+            {
+                a.fmov(x, op == ZYDIS_MNEMONIC_FCOS ? d30 : d28);
+                if (op == ZYDIS_MNEMONIC_FSINCOS)
+                {
+                    a.fmov(Allocate(), d30);
+                }
+            }
+            return true;
+        }
+        case ZYDIS_MNEMONIC_FPATAN: {
+            // atan2(y,x). Fold by octant, then reduce around pi/4 so the
+            // argument has magnitude at most tan(pi/8).
+            a.fmov(x8, x);
+            a.fmov(x9, y);
+            a.fabs(d28, x);
+            a.fabs(d29, y);
+            a.fcmp(d29, d28);
+            a.cset(w10, CondCode::kGT);
+            a.fcsel(d30, d29, d28, CondCode::kGT);
+            a.fcsel(d28, d28, d29, CondCode::kGT);
+            a.fcmp(d30, 0.0);
+            a.fdiv(d28, d28, d30);
+            a.fmov(d29, xzr);
+            a.fcsel(d28, d29, d28, CondCode::kEQ);
+            Number(d29, std::numbers::sqrt2 - 1);
+            a.fcmp(d28, d29);
+            a.cset(w11, CondCode::kGT);
+            a.fmov(d30, 1.0);
+            a.fsub(d29, d28, d30);
+            a.fadd(d30, d28, d30);
+            a.fdiv(d29, d29, d30);
+            a.fcsel(d28, d29, d28, CondCode::kGT);
+            a.fmul(d29, d28, d28);
+            Polynomial(d30, d29, 12, [](int i)
+            {
+                return (i & 1 ? -1.0 : 1.0) / (2 * i + 1);
+            });
+            a.fmul(d30, d30, d28);
+            Number(d29, QuarterPi);
+            a.fadd(d28, d30, d29);
+            a.cmp(w11, 0);
+            a.fcsel(d30, d30, d28, CondCode::kEQ);
+            Number(d29, HalfPi);
+            a.fsub(d28, d29, d30);
+            a.cmp(w10, 0);
+            a.fcsel(d30, d30, d28, CondCode::kEQ);
+            Number(d29, std::numbers::pi);
+            a.fsub(d28, d29, d30);
+            a.cmp(x8, 0);
+            a.fcsel(d30, d28, d30, CondCode::kMI);
+            a.fneg(d28, d30);
+            a.cmp(x9, 0);
+            a.fcsel(y, d28, d30, CondCode::kMI);
+            Release();
+            return true;
+        }
+        case ZYDIS_MNEMONIC_FYL2X:
+        case ZYDIS_MNEMONIC_FYL2XP1: {
+            // log2(m * 2^e) = e + 2 * atanh((m-1)/(m+1)) / ln(2).
+            a.fmov(d31, 1.0);
+            if (op == ZYDIS_MNEMONIC_FYL2XP1)
+            {
+                a.fadd(x, x, d31);
+            }
+            a.fmov(x8, x);
+            a.ubfx(x9, x8, 52, 11);
+            a.sub(w9, w9, 1023);
+            a.mov(w10, 1023);
+            a.bfi(x8, x10, 52, 11);
+            a.fmov(d28, x8);
+            a.fsub(d29, d28, d31);
+            a.fadd(d28, d28, d31);
+            a.fdiv(d28, d29, d28);
+            a.fmul(d29, d28, d28);
+            Polynomial(d30, d29, 12, [](int i)
+            {
+                return (2 * std::numbers::log2e) / (2 * i + 1);
+            });
+            a.scvtf(d31, w9);
+            a.fmadd(d30, d30, d28, d31);
+            a.fcmp(x, 0.0);
+            Number(d29, -std::numeric_limits<double>::infinity());
+            a.fcsel(d30, d29, d30, CondCode::kEQ);
+            Number(d29, std::numeric_limits<double>::quiet_NaN());
+            a.fcsel(d30, d29, d30, CondCode::kMI);
+            a.fmul(y, y, d30);
+            Release();
+            return true;
+        }
+        case ZYDIS_MNEMONIC_F2XM1:
+            Number(d28, std::numbers::ln2);
+            a.fmul(d28, x, d28);
+            Polynomial(d29, d28, 13, [](int i)
+            {
+                double coefficient = 1;
+                for (int n = 2; n <= i + 1; ++n)
+                {
+                    coefficient /= n;
+                }
+                return coefficient;
+            });
+            a.fmul(x, d28, d29);
+            return true;
+        case ZYDIS_MNEMONIC_FSCALE:
+            a.fcvtzs(w8, y);
+            a.add(w8, w8, 1023);
+            a.cmp(w8, 0);
+            a.csel(w8, w8, wzr, CondCode::kGT);
+            a.mov(w9, 2047);
+            a.cmp(w8, w9);
+            a.csel(w8, w8, w9, CondCode::kLT);
+            a.lsl(x8, x8, 52);
+            a.fmov(d28, x8);
+            a.fmul(x, x, d28);
+            return true;
+        case ZYDIS_MNEMONIC_FPREM:
+        case ZYDIS_MNEMONIC_FPREM1:
+            a.fdiv(d28, x, y);
+            if (op == ZYDIS_MNEMONIC_FPREM)
+            {
+                a.frintz(d28, d28);
+            }
+            else
+            {
+                a.frintn(d28, d28);
+            }
+            a.fmsub(x, d28, y, x);
+            a.fcvtzs(w8, d28);
+            a.bfi(Status, w8, 9, 1);
+            a.lsr(w8, w8, 1);
+            a.bfi(Status, w8, 14, 1);
+            a.lsr(w8, w8, 1);
+            a.bfi(Status, w8, 8, 1);
+            a.bfc(Status, 10, 1);
+            return true;
+        default:
+            return false;
+        }
+    }
+}
