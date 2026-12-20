@@ -337,6 +337,11 @@ namespace bjit::benchmarks
                 for (unsigned i = 0; i < 4; ++i)
                     ebx += ((word >> (i * 8 + 7)) & 1) * (0x1111u << i);
             }) },
+                { "loaded byte test", &Program::FieldTest, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
+            {
+                if (ecx & 255)
+                    ebx += ecx;
+            }) },
                 { "sse flags", &Program::FloatFlags, n(50e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 // Zero, quiet NaN, negative infinity and a positive finite value.

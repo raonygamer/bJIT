@@ -393,6 +393,26 @@ namespace bjit::tests
             }, { { Buffer, Buffer ^ 0xab, 0, 0 }, 0, AllFlags, 0xab });
         });
 
+        const TestCase LoadedFields("Narrow memory loads feed TEST without changing adjacent register bits", []
+        {
+            Expect("high byte sign and parity", { 0x12345678, 0, 0, 0 }, 0x81, [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::ah, x86::byte_ptr(x86::esi));
+                a.test(x86::ah, x86::ah);
+            }, { { 0x12348178, 0, 0, 0 }, 0x84, AllFlags, 0x81 });
+            Expect("zero word", { 0x89abcdef, 0, 0, 0 }, 0xff0000, [](A& a)
+            {
+                a.mov(x86::ax, x86::word_ptr(Buffer));
+                a.test(x86::ax, x86::ax);
+            }, { { 0x89ab0000, 0, 0, 0 }, 0x44, AllFlags, 0xff0000 });
+            Expect("other byte tested", { 0x400, 0, 0, 0 }, 0x81, [](A& a)
+            {
+                a.mov(x86::al, x86::byte_ptr(Buffer));
+                a.test(x86::ah, x86::ah);
+            }, { { 0x481, 0, 0, 0 }, 0, AllFlags, 0x81 });
+        });
+
         const TestCase FieldShifts("Byte and word shifts preserve neighboring fields when flags are overwritten", []
         {
             Expect("swap nibbles", { 0xdeadbe3c, 0x12345678, 0, 0 }, 0, [](A& a)

@@ -616,6 +616,7 @@ namespace bjit::translate
             bool floatAH = false;                        ///< FCMP provides the value of AH.
             bool signedTest = false;                     ///< Signed TEST guard, distinct from a floating comparison.
             bool bitBranch = false;                      ///< Single-bit TEST or its consuming branch.
+            unsigned fieldTest = 0;                      ///< A narrow load supplied the signed TEST result in W28.
             unsigned testedBit = 0;                      ///< Bit in the containing register.
             std::uint32_t bitResult = 0;                 ///< Sign-extended result on the taken TBNZ path.
             ByteAction vectorScan = ByteAction::None;    ///< Check a vector before advancing a byte scan.
@@ -1733,7 +1734,8 @@ namespace bjit::translate
                 {
                     // The signed extract supplies SF directly. Testing for
                     // zero and computing low-byte parity give the same result.
-                    a.sbfx(FlagResult, Register(dst.reg.value), ShiftOf(dst.reg.value), bits);
+                    if (!fieldTest || fieldTest != index)
+                        a.sbfx(FlagResult, Register(dst.reg.value), ShiftOf(dst.reg.value), bits);
                     ClearLogicFlags();
                     ResultFlags(FlagResult, 32);
                     return;
@@ -2909,6 +2911,26 @@ namespace bjit::translate
                     return;
                 case ByteAction::None:
                     break;
+                }
+                // A sign-extending load gives TEST the complete flag result.
+                // BFI writes only the original byte or word into the guest GPR.
+                if (op == ZYDIS_MNEMONIC_MOV && dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size < 32 &&
+                    src.type == ZYDIS_OPERAND_TYPE_MEMORY && block.T2 && !block.Debug && !ins.IsBarrier() && !ins.Ruled &&
+                    !flagsLive && index + 1 < decoded.size())
+                {
+                    const auto& test = decoded[index + 1];
+                    if (test.Instruction.mnemonic == ZYDIS_MNEMONIC_TEST && !test.IsBarrier() && !test.Ruled &&
+                        test.Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && test.Operands[0].reg.value == dst.reg.value &&
+                        test.Operands[1].type == ZYDIS_OPERAND_TYPE_REGISTER && test.Operands[1].reg.value == dst.reg.value)
+                    {
+                        if (dst.size == 8)
+                            a.ldrsb(FlagResult, Access(src));
+                        else
+                            a.ldrsh(FlagResult, Access(src));
+                        Write(dst, FlagResult);
+                        fieldTest = index + 1;
+                        return;
+                    }
                 }
                 if (dst.type == ZYDIS_OPERAND_TYPE_REGISTER && dst.size == 32)
                 {
