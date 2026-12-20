@@ -76,6 +76,23 @@ namespace bjit::tests
             BJIT_CHECK(stop->Registers.ECX == 0);
         });
 
+        const TestCase SharedDestination("Two calls and a tail jump to one target keep separate returns", []
+        {
+            constexpr std::uint8_t Code[] = {
+                0x31, 0xC0,                   // xor eax, eax
+                0xE8, 0x08, 0x00, 0x00, 0x00, // call bump
+                0xE8, 0x03, 0x00, 0x00, 0x00, // call bump
+                0xEB, 0x01,                   // jmp bump
+                0xCC,                         // int3
+                0x40,                         // bump: inc eax
+                0xC3,                         // ret
+            };
+            const auto stop = Run(Code);
+            BJIT_CHECK(stop && stop->Reason == guest::StopReason::ThreadExit);
+            BJIT_CHECK(stop && stop->Registers.EAX == 3);
+            BJIT_CHECK(stop && stop->Registers.ESP % 0x1000 == 0);
+        });
+
         const TestCase FlagsAcrossReturn("A call's return keeps the flags the function left", []
         {
             constexpr std::uint8_t Code[] = {

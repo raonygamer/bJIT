@@ -339,10 +339,9 @@ namespace bjit::translate
             /// @param address Guest destination whose link slot is needed in X15.
             void LinkAddress(guest::Address address)
             {
-                const Label slot = a.new_label();
-                links.push_back({ slot, address });
-                // Preserve the slot for the shared direct miss stub.
-                a.adr(x15, slot);
+                // The miss stub and linker only need the guest destination.
+                // BLR keeps each call's continuation separate in X30.
+                a.adr(x15, Destination(links, address));
             }
 
             /// @param ins Guest operation between accesses to a cached host address.
@@ -705,12 +704,21 @@ namespace bjit::translate
             void Translate();
 
         private:
-            /// An edge with its own writable destination.
+            /// A direct destination shared by matching exits.
             struct Link
             {
-                Label Slot;             ///< Atomic pointer.
+                Label Slot;             ///< Exit code or atomic link pointer.
                 guest::Address Address; ///< Direct successor.
             };
+
+            /// @param exits Edges requiring the same preparation before transfer.
+            /// @param address Guest successor.
+            /// @return The unique label for this destination in this group.
+            Label Destination(std::pmr::vector<Link>& exits, guest::Address address)
+            {
+                const auto exit = std::ranges::find(exits, address, &Link::Address);
+                return exit == exits.end() ? exits.emplace_back(a.new_label(), address).Slot : exit->Slot;
+            }
 
             /// The taken path after a CMP and conditional jump.
             struct CompareExit
@@ -1780,8 +1788,7 @@ namespace bjit::translate
                     const bool equal = *directBranch == CondCode::kEQ;
                     const bool decrement = decoded[index - 1].Instruction.mnemonic == ZYDIS_MNEMONIC_DEC;
                     auto& exits = equal ? (decrement ? decrementExits : equalExits) : floatExits;
-                    const auto exit = std::ranges::find(exits, taken, &Link::Address);
-                    const Label target = exit == exits.end() ? exits.emplace_back(a.new_label(), taken).Slot : exit->Slot;
+                    const Label target = Destination(exits, taken);
                     if (bitBranch)
                         a.tbz(comparison, testedBit, target);
                     else if (equal)
