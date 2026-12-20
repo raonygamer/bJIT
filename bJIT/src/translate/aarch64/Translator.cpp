@@ -218,14 +218,24 @@ namespace bjit::translate
                 Flush();
                 if (inRule)
                     LoadResult(a);
+                Direct(address, false);
+                ended = true;
+            }
+
+            /// @param address Guest destination of the linked edge.
+            /// @param call Whether to leave a return address in X30.
+            void Direct(guest::Address address, bool call)
+            {
                 const Label slot = a.new_label();
                 links.push_back({ slot, address });
                 block.Successors.push_back(address);
                 // Preserve the slot for the shared direct miss stub.
                 a.adr(x15, slot);
                 a.ldar(x16, ptr(x15));
-                a.br(x16);
-                ended = true;
+                if (call)
+                    a.blr(x16);
+                else
+                    a.br(x16);
             }
 
             void ReturnFromFunction(std::uint16_t release) override
@@ -240,7 +250,6 @@ namespace bjit::translate
                     a.ldr(Target, ptr(Base, x4));
                     Offset(ESP, ESP, 4 + release);
                 }
-                a.ldr(x30, ptr_post(sp, 16));
                 a.ret(x30);
                 ended = true;
             }
@@ -255,6 +264,13 @@ namespace bjit::translate
             /// @param directMiss Initial destination of each direct edge.
             void Finish(void* directMiss)
             {
+                if (!checks.empty())
+                {
+                    const auto start = Position();
+                    a.bind(returnMiss);
+                    LookUp(a);
+                    Span(start, CodePart::IndirectLookup);
+                }
                 block.InstructionBytes = Position();
                 for (const auto& check : checks)
                 {
@@ -399,6 +415,7 @@ namespace bjit::translate
             WritePlan marks;                             ///< Coalesced stores.
             StackForwarding::Action rewrite;             ///< T2 plan.
             std::vector<Link> links;                     ///< Direct exits.
+            Label returnMiss;                            ///< Shared by invalidated and mismatched return addresses.
             std::vector<Check> checks;                   ///< Return address literals.
             std::vector<Literal> literals;               ///< Rule data.
             int pending = 0;                             ///< Deferred ESP displacement.
@@ -754,31 +771,29 @@ namespace bjit::translate
                 a.mov(w8, next);
                 Push(w8);
                 Flush();
-                const Label resume = a.new_label();
-                a.adr(x30, resume);
+                // BLR supplies this call's continuation. Only the previous
+                // link needs to be spilled, so leaf functions return directly.
                 a.str(x30, ptr_pre(sp, -16));
                 if (direct)
                 {
-                    JumpTo(next + std::uint32_t(op.imm.value.s));
+                    Direct(next + std::uint32_t(op.imm.value.s), true);
                 }
                 else
                 {
                     const auto lookup = Position();
-                    LookUp(a);
+                    LookUp(a, true);
                     Span(lookup, CodePart::IndirectLookup);
                 }
-                ended = false;
-                a.bind(resume);
+                a.ldr(x30, ptr_post(sp, 16));
                 const auto start = Position();
-                const Label hit = a.new_label();
+                if (checks.empty())
+                    returnMiss = a.new_label();
                 const Label slot = a.new_label();
                 checks.push_back({ slot, next });
                 a.adr(x16, slot);
                 a.ldar(w16, ptr(x16));
                 a.cmp(Target, w16);
-                a.b_eq(hit);
-                LookUp(a);
-                a.bind(hit);
+                a.b_ne(returnMiss);
                 Span(start, CodePart::ReturnCheck);
             }
 

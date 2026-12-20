@@ -100,14 +100,12 @@ namespace bjit::execute
         Transfer(a, true, {});
         LoadControl(a);
         a.adr(x30, sentinel);
-        a.str(x30, ptr_pre(sp, -16));
         a.ldr(x16, Field(offsetof(ThreadContext, Target)));
         a.br(x16);
 
         a.bind(sentinel);
         a.cmn(Target, 0u - NestedReturnAddress);
         a.b_eq(miss);
-        a.str(x30, ptr_pre(sp, -16));
         LookUp(a);
 
         // JumpTo leaves X15 pointing at the patchable destination. The guest
@@ -146,8 +144,11 @@ namespace bjit::execute
             const Label ready = a.new_label();
             a.b(CondCode::kHS, ready);
             a.ldr(x16, Field(offsetof(ThreadContext, HostRSP)));
-            a.sub(sp, x16, 16);
+            // Abandon unmatched calls and restore the bottom continuation.
+            a.mov(sp, x16);
+            a.adr(x30, sentinel);
             a.bind(ready);
+            a.str(x30, ptr_pre(sp, -16));
             if (traits.UseHostControl)
             {
                 a.msr(Predicate::SysReg::kFPCR, HostControl);
@@ -157,6 +158,7 @@ namespace bjit::execute
             a.mov(x16, reinterpret_cast<std::uintptr_t>(function));
             a.blr(x16);
             a.cbnz(w0, leave);
+            a.ldr(x30, ptr_post(sp, 16));
             Transfer(a, true, traits);
             LoadControl(a);
         };
@@ -170,7 +172,6 @@ namespace bjit::execute
             a.bind(entries[index]);
             invoke(callHost, GetCallTraits(index));
             a.ldr(Target, Field(offsetof(ThreadContext, EIP)));
-            a.ldr(x30, ptr_post(sp, 16));
             a.ret(x30);
         }
         if (errors.Failed)

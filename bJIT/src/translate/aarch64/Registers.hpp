@@ -66,14 +66,18 @@ namespace bjit::translate::aarch64
     }
 
     /// Looks up Target. The indirect prefix verifies all 32 bits.
-    /// @param a Destination assembler. X16 is scratch.
-    inline void LookUp(Assembler& a)
+    /// @param a Destination assembler. X15 and X16 are scratch.
+    /// @param call Use the link register for a guest call.
+    inline void LookUp(Assembler& a, bool call = false)
     {
         a.ldr(x16, Field(offsetof(execute::ThreadContext, IndirectTable)));
         a.ubfx(w15, Target, 0, BlockLinker::IndirectIndexBits);
         a.add(x16, x16, x15, lsl(3));
         a.ldar(x16, ptr(x16));
-        a.br(x16);
+        if (call)
+            a.blr(x16);
+        else
+            a.br(x16);
     }
 
     /// Converts SSE rounding direction and flush-to-zero to FPCR.

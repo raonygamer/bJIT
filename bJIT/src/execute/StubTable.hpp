@@ -28,10 +28,10 @@ namespace bjit::execute
     ///
     /// The host's stack pointer stays the host's: translated code runs below enter's frame,
     /// and a guest call is a host call, so that its return is a host return, which the
-    /// processor predicts. Each return frame holds the host code that goes on after a call; a
-    /// return lands there, with the guest address it returned to in a register, which that
-    /// code checks. Below enter's frame lies the sentinel, a frame for returns with no host
-    /// call to return to. It returns directly to the dispatcher for NestedReturnAddress
+    /// processor predicts. AArch64 keeps the most recent continuation in X30 and spills its
+    /// predecessor on each call. The continuation checks the guest return address passed
+    /// in a register. The sentinel handles returns without a matching host call.
+    /// It returns directly to the dispatcher for NestedReturnAddress
     /// and looks up any other address in the indirect branch table, staying in place.
     /// Frames left by guest code that does not return, such as a longjmp, are dropped
     /// whenever a stub finds them past StackLimit, and whenever the guest leaves for the

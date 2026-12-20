@@ -22,10 +22,7 @@ namespace bjit::execute
         /// return frame, or flags pushed.
         constexpr std::uintptr_t HostStackReach = 64;
 
-#if defined(__aarch64__)
-        /// The sentinel occupies one aligned AAPCS64 frame.
-        constexpr std::uintptr_t SentinelFrame = 16;
-#else
+#if !defined(__aarch64__)
         /// Where the stack pointer goes, below HostRSP, to drop the return frames: right above
         /// the sentinel's, which is 8 bytes. See execute::StubTable.
         constexpr std::uintptr_t SentinelFrame = 8;
@@ -123,7 +120,11 @@ namespace bjit::execute
                     if (signal == SIGSEGV && written < stack && stack - written <= HostStackReach)
                     {
 #if defined(__aarch64__)
-                        stack = context->HostRSP - SentinelFrame;
+                        // The retried spill saves X30. All its callers have been
+                        // dropped, so its return must resume at the guest target
+                        // through the dispatcher instead of a stale continuation.
+                        stack = context->HostRSP;
+                        machine.uc_mcontext.regs[30] = context->IndirectMiss;
 #else
                         SetRegister(machine, REG_RSP, context->HostRSP - SentinelFrame);
 #endif
