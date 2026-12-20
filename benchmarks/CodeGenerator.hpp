@@ -90,6 +90,8 @@ namespace bjit::benchmarks
         guest::Address StringCopy28 = 0;     ///< A micro kernel: rep movsd of 28 bytes.
         guest::Address StringCopy32 = 0;     ///< A micro kernel: rep movsd of 32 bytes.
         guest::Address StringCopy64 = 0;     ///< A micro kernel: rep movsd of 64 bytes.
+        guest::Address StringCopy124 = 0;    ///< A copy ending with three dwords.
+        guest::Address StringCopy272 = 0;    ///< A copy that regularly crosses a page.
         guest::Address StringCopy = 0;       ///< A micro kernel: rep movsd of 64 dwords, within 4 MB.
         guest::Address FieldStores = 0;      ///< Store three fields through a shared base and reload the middle one.
         guest::Address AlignedStore = 0;     ///< A tracked MOVAPS store.

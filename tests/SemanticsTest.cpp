@@ -2004,6 +2004,27 @@ namespace bjit::tests
                 a.mov(x86::ebx, x86::esi);
                 a.mov(x86::edx, x86::edi);
             }, { { 0, Buffer - 1, 0, Buffer }, 0, 0, 0x33221111 });
+            Expect("constant copy across a page", { 0, 0, 0, 0 }, 0x12345678, [](A& a)
+            {
+                constexpr auto destination = Buffer + 0xD80;
+                a.mov(x86::dword_ptr(Buffer + 268), 17);
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, destination);
+                a.mov(x86::ecx, 68);
+                a.rep().movsd();
+                a.mov(x86::eax, x86::dword_ptr(destination));
+                a.mov(x86::ebx, x86::dword_ptr(x86::edi, -4));
+                a.mov(x86::edx, x86::esi);
+            }, { { 0x12345678, 17, 0, Buffer + 272 }, 0, 0, 0x12345678 });
+            Expect("long forward copy propagates overlapping dwords", {}, 0x12345678, [](A& a)
+            {
+                a.mov(x86::esi, Buffer);
+                a.mov(x86::edi, Buffer + 4);
+                a.mov(x86::ecx, 31);
+                a.rep().movsd();
+                a.mov(x86::eax, x86::dword_ptr(Buffer + 124));
+                a.mov(x86::edx, x86::edi);
+            }, { { 0x12345678, 0, 0, Buffer + 128 }, 0, 0, 0x12345678 });
             Expect("fixed dword fill with a twelve-byte tail", { 0x12345678, 0, 0, 0 }, 0, [](A& a)
             {
                 a.mov(x86::dword_ptr(Buffer + 44), 7);

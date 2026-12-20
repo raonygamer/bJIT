@@ -3041,9 +3041,8 @@ namespace bjit::translate
                 Span(start, CodePart::WriteMarks);
             }
 
-            /// @param copy REP MOVSD instead of REP STOSD.
             /// @return Known byte count, or zero for the general loop.
-            unsigned FixedStringBytes(bool copy) const
+            unsigned FixedStringBytes() const
             {
                 if (decoded[index].IsBarrier() || decoded[index].Ruled)
                     return 0;
@@ -3065,7 +3064,7 @@ namespace bjit::translate
                         continue;
                     const auto& src = prev.Operands[1];
                     if (op == ZYDIS_MNEMONIC_MOV && dst.reg.value == ZYDIS_REGISTER_ECX && src.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                        src.imm.value.u >= 4 && src.imm.value.u <= (copy ? 16 : 64))
+                        src.imm.value.u >= 4 && src.imm.value.u <= 68)
                         return unsigned(src.imm.value.u) * 4;
                     break;
                 }
@@ -3123,7 +3122,6 @@ namespace bjit::translate
                 const auto scalar = a.new_label();
                 const unsigned batch = 128 / bits;
                 a.tbnz(Flags, 10, scalar);
-                const unsigned span = fixed ? fixed : 16;
                 if (!fixed)
                 {
                     a.cmp(w1, batch);
@@ -3142,19 +3140,29 @@ namespace bjit::translate
                 }
                 else
                     a.dup(bits == 8 ? v28.b16() : (bits == 16 ? v28.h8() : v28.s4()), w0);
-                a.bind(loop);
-                if (copy)
-                    a.orr(w12, w6, w7);
-                a.and_(w12, copy ? w12 : w7, pageMask);
-                a.cmp(w12, pageMask - (span - 1));
-                a.b_hi(scalar);
+                const auto checkPage = [&](unsigned span, Label fallback)
+                {
+                    if (copy)
+                        a.orr(w12, w6, w7);
+                    a.and_(w12, copy ? w12 : w7, pageMask);
+                    a.cmp(w12, pageMask - (span - 1));
+                    a.b_hi(fallback);
+                };
                 if (fixed)
                 {
+                    // A long range can cross a page even when each vector
+                    // fits. Keep the checked vector loop for that case.
+                    checkPage(fixed, fixed > 64 ? loop : scalar);
                     FixedString(copy, fixed);
                     a.b(done);
-                    a.bind(scalar);
-                    return;
+                    if (fixed <= 64)
+                    {
+                        a.bind(scalar);
+                        return;
+                    }
                 }
+                a.bind(loop);
+                checkPage(16, scalar);
                 if (copy)
                     a.ldr(q28, ptr(Base, x6));
                 a.str(q28, ptr(Base, x7));
@@ -3192,7 +3200,7 @@ namespace bjit::translate
                 if (rep)
                 {
                     const bool vector = block.T2 && !block.Debug && inst.address_width == 32 && (copy || store);
-                    const auto fixed = vector && bits == 32 ? FixedStringBytes(copy) : 0;
+                    const auto fixed = vector && bits == 32 ? FixedStringBytes() : 0;
                     if (!fixed)
                         a.cbz(w1, done);
                     if (vector)

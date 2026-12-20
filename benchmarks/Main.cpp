@@ -453,6 +453,8 @@ namespace bjit::benchmarks
                 { "rep movsd 32 B", &Program::StringCopy32, n(20e6), CopyOffset },
                 { "rep movsd 64 B", &Program::StringCopy64, n(20e6), CopyOffset },
                 { "rep movsd 28 B", &Program::StringCopy28, n(20e6), CopyOffset },
+                { "rep movsd 124 B", &Program::StringCopy124, n(20e6), CopyOffset },
+                { "rep movsd 272 B", &Program::StringCopy272, n(20e6), CopyOffset },
                 { "field stores", &Program::FieldStores, n(100e6), Folding([](std::uint32_t& ebx, std::uint32_t&, std::uint32_t&, std::uint32_t&, std::uint32_t ecx)
             {
                 ebx += ecx;

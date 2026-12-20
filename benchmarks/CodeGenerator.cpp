@@ -1255,6 +1255,8 @@ namespace bjit::benchmarks
         stringCopy(program.StringCopy32, 8);
         stringCopy(program.StringCopy64, 16);
         stringCopy(program.StringCopy28, 7);
+        stringCopy(program.StringCopy124, 31);
+        stringCopy(program.StringCopy272, 68);
         named.push_back({ &program.FieldStores, generator.Kernel([&]
         {
             a.mov(x86::edx, MicroData + HalfBytes - 16);
