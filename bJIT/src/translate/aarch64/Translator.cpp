@@ -741,6 +741,35 @@ namespace bjit::translate
                 std::optional<unsigned> Source; ///< CMP whose inputs survive, if AF was deferred.
             };
 
+            /// @param address Guest destination of the comparison guard.
+            /// @return A shared exit when the same live operands recover its flags.
+            Label CompareDestination(guest::Address address)
+            {
+                const auto same = [&](const CompareExit& exit)
+                {
+                    if (exit.Address != address)
+                        return false;
+                    if (!exit.Source || !deferredCompare)
+                        return exit.Source == deferredCompare;
+                    // ComparisonState::Flags reads the loaded value from W8
+                    // or W9. The memory addresses that supplied it can differ.
+                    const auto& lhs = decoded[*exit.Source].Operands;
+                    const auto& rhs = decoded[*deferredCompare].Operands;
+                    for (unsigned i = 0; i < 2; ++i)
+                    {
+                        if (lhs[i].size != rhs[i].size || lhs[i].type != rhs[i].type)
+                            return false;
+                        if (lhs[i].type == ZYDIS_OPERAND_TYPE_REGISTER && lhs[i].reg.value != rhs[i].reg.value)
+                            return false;
+                        if (lhs[i].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && lhs[i].imm.value.u != rhs[i].imm.value.u)
+                            return false;
+                    }
+                    return true;
+                };
+                const auto found = std::ranges::find_if(compareExits, same);
+                return found == compareExits.end() ? compareExits.emplace_back(a.new_label(), address, deferredCompare).Slot : found->Slot;
+            }
+
             /// Keep the TEST result for ordered exits and nonzero exits.
             struct TestExit
             {
@@ -1773,9 +1802,7 @@ namespace bjit::translate
                 {
                     if (selection)
                     {
-                        const auto target = a.new_label();
-                        compareExits.push_back({ target, taken, deferredCompare });
-                        a.b(*selection, target);
+                        a.b(*selection, CompareDestination(taken));
                         return;
                     }
                     if (signedTest != SignedTest::None || *directBranch == CondCode::kNE)

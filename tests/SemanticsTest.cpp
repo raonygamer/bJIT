@@ -1057,6 +1057,26 @@ namespace bjit::tests
             Expect("equal fallthrough", { 1, 1, 1, 0 }, 0, check, { { 2, 1, 1, 3 }, 0x44, AllFlags | 16 });
         });
 
+        const TestCase ComparedFields("Repeated field guards recover flags from the field that took the exit", []
+        {
+            const auto check = [](A& a)
+            {
+                const auto done = a.new_label();
+                a.cmp(x86::byte_ptr(Buffer), x86::al);
+                a.jb(done);
+                a.cmp(x86::byte_ptr(Buffer + 1), x86::al);
+                a.jb(done);
+                a.cmp(x86::byte_ptr(Buffer + 2), x86::bl);
+                a.jb(done);
+                a.add(x86::edx, 1);
+                a.bind(done);
+            };
+            Expect("first field underflows", { 1, 2, 0, 0 }, 0x020100, check, { { 1, 2, 0, 0 }, 0x95, AllFlags | 16, 0x020100 });
+            Expect("second field overflows", { 0x80, 2, 0, 0 }, 0x027F80, check, { { 0x80, 2, 0, 0 }, 0x885, AllFlags | 16, 0x027F80 });
+            Expect("different source register", { 0x10, 2, 0, 0 }, 0x011010, check, { { 0x10, 2, 0, 0 }, 0x95, AllFlags | 16, 0x011010 });
+            Expect("all fields pass", { 1, 2, 0, 0 }, 0x020101, check, { { 1, 2, 0, 1 }, 0, AllFlags | 16, 0x020101 });
+        });
+
         const TestCase ScheduledBranches("A branch after guest moves tests the original result and retains sign and parity", []
         {
             const auto check = [](x86::Assembler& a)
